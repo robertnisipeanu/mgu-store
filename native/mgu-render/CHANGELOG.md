@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An in-page app can ask for the whole screen (`full` in the JS client), with the HMI's title bar strip and pop-ups drawn over it, as over BMW's map. Every other app, the Store included, keeps the page box as before.
+
 ## 0.6.34
 
 - On iDrive 8, apps can use the controller gate in Hmi8 and hold individual controls when the gate supports it.

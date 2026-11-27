@@ -6,7 +6,7 @@
 #   make check-vsomeip  build/target/foreground_gate against COVESA vsomeip 2.10, 2.14 and 3.1 built from source, each
 #                       with a stand-in for the HMI's service on the same vsomeip (Docker; the first run builds them)
 #   make check-protocol IVI_LIB_DIR=<dir>   protocol/*.xml against the unit's libivi-*.so
-#   make test           protocol (all four dialects), foreground gate, compressed pictures and atlases, touch-routing, controller-gate-file, community-socket, kit-return, video-file, page-template-script, boot-count,
+#   make test           protocol (all four dialects), foreground gate, compressed pictures and atlases, touch-routing, controller-gate-file, community-socket, kit-return, video-file, page-template-script, page-template generator and marker, boot-count,
 #                       embed-buffer (a mock HMI compositor) and layer-list (a mock Winston) unit tests, and recorded sessions of both legacy kits replayed
 #                       through the original daemons and this one, frames compared (Docker, Mesa)
 #
@@ -89,13 +89,17 @@ in-test: build/$(OUT)/mgu-render build/$(OUT)/foreground_gate
 	build/$(OUT)/test_dialect
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_config test/test_config.c src/config.c src/log.c
 	build/$(OUT)/test_config
+	$(CC) $(CFLAGS) -o build/$(OUT)/test_pages test/test_pages.c src/pages.c
+	build/$(OUT)/test_pages
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_gate test/test_gate.c src/gate.c src/log.c
 	build/$(OUT)/test_gate
 	$(CXX) $(CXXFLAGS) -o build/$(OUT)/test_foreground_gate test/test_foreground_gate.cpp gate/gate_core.cpp
 	build/$(OUT)/test_foreground_gate
+	node test/test_template.js
+	node test/test_client.js
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_ctlgate test/test_ctlgate.c src/ctlgate.c
 	build/$(OUT)/test_ctlgate
-	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o build/$(OUT)/test_hmi_gate test/test_hmi_gate.c
+	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o build/$(OUT)/test_hmi_gate test/test_hmi_gate.c src/pages.c src/log.c
 	build/$(OUT)/test_hmi_gate
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_dbr test/test_dbr.c src/dbr.c
 	build/$(OUT)/test_dbr
