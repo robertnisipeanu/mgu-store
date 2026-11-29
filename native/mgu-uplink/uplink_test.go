@@ -431,33 +431,27 @@ func TestReconcileAppStateSkipAndResync(t *testing.T) {
 	}
 }
 
-func TestEnsureUnitAcceptAtomicUpdate(t *testing.T) {
+func TestEnsureUnitAcceptDeleteErrorStillInserts(t *testing.T) {
 	defer func(f func(string, ...string) (string, error)) { runNFT = f }(runNFT)
 	c := defaults()
-	var scripts []string
-	var calls [][]string
+	var inserts [][]string
 	runNFT = func(stdin string, args ...string) (string, error) {
-		calls = append(calls, args)
-		if stdin != "" {
-			scripts = append(scripts, stdin)
-		}
 		if len(args) > 0 && args[0] == "-a" {
 			return "table ip filter {\n\tchain output {\n\t\toifname \"" + Ifname + "\" accept comment \"" + nftComment + "\" # handle 12\n\t}\n}\n", nil
+		}
+		if len(args) > 0 && args[0] == "delete" {
+			return "", errors.New("stale handle")
+		}
+		if len(args) > 0 && args[0] == "insert" {
+			inserts = append(inserts, args)
 		}
 		return "", nil
 	}
 	if err := ensureUnitAccept(c, []string{Ifname, "wlan0"}); err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	// 1 list + 1 atomic -f - transaction (delete old handle + insert both interfaces).
-	if len(calls) != 2 || len(scripts) != 1 {
-		t.Fatalf("calls=%v scripts=%v", calls, scripts)
-	}
-	want := "delete rule ip filter output handle 12\n" +
-		"insert rule ip filter output oifname \"" + Ifname + "\" accept comment \"" + nftComment + "\"\n" +
-		"insert rule ip filter output oifname \"wlan0\" accept comment \"" + nftComment + "\"\n"
-	if scripts[0] != want {
-		t.Fatalf("script:\n%s\nwant:\n%s", scripts[0], want)
+	if len(inserts) != 2 {
+		t.Fatalf("inserts=%v, want 2", inserts)
 	}
 }
 
@@ -480,9 +474,7 @@ func TestWiFiSignalHysteresis(t *testing.T) {
 	}
 }
 
-func TestPhoneBandBackoff(t *testing.T) {
-	defer func(d time.Duration) { groupFreqRetry = d }(groupFreqRetry)
-	groupFreqRetry = 50 * time.Millisecond
+func TestPhoneBandRetriesEachTick(t *testing.T) {
 	p := newWiFiProvider(defaults(), "")
 	calls := 0
 	p.groupFreq = func(string) (int, error) {
@@ -493,17 +485,12 @@ func TestPhoneBandBackoff(t *testing.T) {
 	if b := p.phoneBand(sess); b != 0 || calls != 1 {
 		t.Fatalf("first call: band=%d calls=%d", b, calls)
 	}
-	// Immediate next tick backs off without querying D-Bus again.
-	if b := p.phoneBand(sess); b != 0 || calls != 1 {
-		t.Fatalf("backed-off call: band=%d calls=%d", b, calls)
-	}
-	time.Sleep(60 * time.Millisecond)
 	p.groupFreq = func(string) (int, error) {
 		calls++
 		return 5745, nil
 	}
 	if b := p.phoneBand(sess); b != 5 || calls != 2 {
-		t.Fatalf("retry after backoff: band=%d calls=%d", b, calls)
+		t.Fatalf("immediate retry: band=%d calls=%d", b, calls)
 	}
 }
 

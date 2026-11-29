@@ -59,11 +59,9 @@ var (
 	wifiStable        = 2 * time.Minute  // a supplicant running this long ends a run of failures
 	wifiRetake        = 60 * time.Second // after giving the interface back, not taken again before this; doubles each time
 	wifiRetakeMax     = 8 * time.Minute
-	wifiHeld          = 10 * time.Minute // holding the interface this long ends a run of give-backs
-	groupFreqRetry    = 5 * time.Second  // backoff after a failed P2P groupFreq lookup; doubles up to groupFreqRetryMax
-	groupFreqRetryMax = 60 * time.Second
-	signalHysteresis  = 3                // dBm change required to republish st.Signal before signalRefresh
-	signalRefresh     = 15 * time.Second // periodic st.Signal republish interval for smaller changes
+	wifiHeld         = 10 * time.Minute // holding the interface this long ends a run of give-backs
+	signalHysteresis = 3                // dBm change required to republish st.Signal before signalRefresh
+	signalRefresh    = 15 * time.Second // periodic st.Signal republish interval for smaller changes
 )
 
 // wifiMaxFails failures in a row stop the provider (link "failed") until
@@ -178,11 +176,9 @@ type wifiProvider struct {
 	connmanConf string
 	proj        *projection
 	groupFreq   func(ifname string) (int, error)
-	freqs       map[string]int           // the session's P2P interfaces' frequencies, read once a session (reqMu)
-	freqTryAt   map[string]time.Time     // next retry time after a failed groupFreq (reqMu)
-	freqWait    map[string]time.Duration // current backoff for failed groupFreq (reqMu)
-	sessKind    string                   // the session the last tick found (reqMu)
-	joinedOn    string                   // the network and frequency last logged (reqMu)
+	freqs       map[string]int // the session's P2P interfaces' frequencies, read once a session (reqMu)
+	sessKind    string         // the session the last tick found (reqMu)
+	joinedOn    string         // the network and frequency last logged (reqMu)
 	// the band joins use (wifiband.go), with reqMu held
 	bands      map[string]int  // each name's bands in the latest scan
 	dropped    map[string]bool // on every band after a join on 2.4 GHz did not work
@@ -237,7 +233,6 @@ func newWiFiProvider(c config, bin string) *wifiProvider {
 	return &wifiProvider{
 		ownIf: c.WiFiIf, carIf: carIfname, bcmdhd: "/sys/module/bcmdhd",
 		proj: newProjection(), groupFreq: car.groupFreq, freqs: map[string]int{},
-		freqTryAt: map[string]time.Time{}, freqWait: map[string]time.Duration{},
 		bands: map[string]int{}, dropped: map[string]bool{},
 		auto:  newAutoScan(c.wifiFreqsFile()),
 		iface: c.WiFiIf, sys: sysClassNet, proc: "/proc", record: c.wifiFile(), linkUp: wifiLinkUp,
@@ -583,42 +578,24 @@ func (p *wifiProvider) session() projSession {
 	}
 	if s.kind == "" {
 		clear(p.freqs)
-		clear(p.freqTryAt)
-		clear(p.freqWait)
 	}
 	return s
 }
 
 // phoneBand is the band of the P2P groups the phone is on (2 or 5), 0 when
 // they are on both or a frequency can't be read. Each group's frequency is
-// read once a session, with exponential backoff when a lookup fails. With
+// read once a session, and again at each tick while it can't be. With
 // reqMu held.
 func (p *wifiProvider) phoneBand(s projSession) int {
 	b := 0
-	now := time.Now()
 	for _, ifname := range s.ifaces {
 		f, ok := p.freqs[ifname]
 		if f == 0 {
-			if next, waiting := p.freqTryAt[ifname]; waiting && now.Before(next) {
-				return 0
-			}
 			var err error
-			if f, err = p.groupFreq(ifname); err != nil {
-				if !ok {
-					logf("wifi: the frequency of %s: %v", ifname, err)
-				}
-				wait := p.freqWait[ifname]
-				if wait == 0 {
-					wait = groupFreqRetry
-				} else {
-					wait = min(wait*2, groupFreqRetryMax)
-				}
-				p.freqWait[ifname] = wait
-				p.freqTryAt[ifname] = now.Add(wait)
-			} else {
+			if f, err = p.groupFreq(ifname); err != nil && !ok {
+				logf("wifi: the frequency of %s: %v", ifname, err)
+			} else if err == nil {
 				logf("wifi: %s on %d MHz", ifname, f)
-				delete(p.freqTryAt, ifname)
-				delete(p.freqWait, ifname)
 			}
 			p.freqs[ifname] = f
 		}

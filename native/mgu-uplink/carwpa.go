@@ -163,9 +163,12 @@ func (s *carSupplicant) ifaceProps() (map[string]any, error) {
 // bssProps returns BSS properties, reusing the tick snapshot and persistent
 // BSS cache across ticks until TTL, eviction, or scan completion. CurrentBSS
 // is refreshed once per tick so live signal and frequency changes are seen
-// promptly while non-current scan BSSs stay cached across ticks. With s.mu held.
-func (s *carSupplicant) bssProps(b objPath) (map[string]any, error) {
-	if s.inTick && s.tickBSS != nil {
+// promptly while non-current scan BSSs stay cached across idle ticks. When
+// fresh is true, or while a scan is in progress, live properties are read
+// directly from D-Bus so scan-age checks never see stale cached ages. With
+// s.mu held.
+func (s *carSupplicant) bssProps(b objPath, fresh bool) (map[string]any, error) {
+	if !fresh && s.inTick && s.tickBSS != nil {
 		if bm, ok := s.tickBSS[b]; ok {
 			if bm == nil {
 				return nil, errors.New("D-Bus: BSS unavailable this tick")
@@ -177,7 +180,7 @@ func (s *carSupplicant) bssProps(b objPath) (map[string]any, error) {
 	if s.tickProps != nil {
 		cur, _ = prop[objPath](s.tickProps, "CurrentBSS")
 	}
-	if b != cur {
+	if !fresh && !s.wasScanning && b != cur {
 		if c, ok := s.bssCache[b]; ok && time.Since(c.at) < bssCacheTTL {
 			if s.inTick {
 				if s.tickBSS == nil {
@@ -190,7 +193,7 @@ func (s *carSupplicant) bssProps(b objPath) (map[string]any, error) {
 	}
 	bm, err := s.getAll(b, wpaDBusBSS)
 	if err != nil {
-		if s.inTick {
+		if !fresh && s.inTick {
 			if s.tickBSS == nil {
 				s.tickBSS = map[objPath]map[string]any{}
 			}
@@ -198,10 +201,12 @@ func (s *carSupplicant) bssProps(b objPath) (map[string]any, error) {
 		}
 		return nil, err
 	}
-	if s.bssCache == nil {
-		s.bssCache = map[objPath]cachedBSS{}
+	if !s.wasScanning {
+		if s.bssCache == nil {
+			s.bssCache = map[objPath]cachedBSS{}
+		}
+		s.bssCache[b] = cachedBSS{props: bm, at: time.Now()}
 	}
-	s.bssCache[b] = cachedBSS{props: bm, at: time.Now()}
 	if s.inTick {
 		if s.tickBSS == nil {
 			s.tickBSS = map[objPath]map[string]any{}
@@ -566,7 +571,7 @@ func (s *carSupplicant) signal() (int, bool) {
 	if bss == "" || bss == "/" {
 		return 0, false
 	}
-	bm, err := s.bssProps(bss)
+	bm, err := s.bssProps(bss, false)
 	if err != nil {
 		return 0, false
 	}
@@ -591,7 +596,7 @@ func (s *carSupplicant) freq() int {
 	if bss == "" || bss == "/" {
 		return 0
 	}
-	bm, err := s.bssProps(bss)
+	bm, err := s.bssProps(bss, false)
 	if err != nil {
 		return 0
 	}
@@ -656,7 +661,7 @@ func (s *carSupplicant) seen(age time.Duration) (string, bool) {
 	scanning, _ := prop[bool](m, "Scanning")
 	have := map[string]bool{}
 	for _, b := range paths(m, "BSSs") {
-		bm, err := s.bssProps(b)
+		bm, err := s.bssProps(b, true)
 		if err != nil {
 			continue
 		}
@@ -740,7 +745,7 @@ func (s *carSupplicant) networks() ([]wifiNetwork, []string, map[string]int) {
 	if s.path != "" {
 		if m, err := s.ifaceProps(); err == nil {
 			for _, b := range paths(m, "BSSs") {
-				bm, err := s.bssProps(b)
+				bm, err := s.bssProps(b, false)
 				if err != nil {
 					continue
 				}
