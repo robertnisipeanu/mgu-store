@@ -2,9 +2,9 @@
 /**
  * The kit's fonts API (get, measure, glyph) over the Store's own glyph atlases:
  * Inter (SIL OFL 1.1, src/LICENSE-Inter.txt), baked by tools/bake_fonts.py
- * into src/font_regular.js and src/font_semibold.js. The kit's family
- * names map onto them: label and light the regular face, bold, num and gear
- * the semibold one.
+ * into the package's fonts/inter.json and fonts/inter.bin and loaded lazily
+ * per size on demand. The kit's family names map onto them: label and light
+ * the regular face, bold, num and gear the semibold one.
  *
  * While the display language has a font of its own (src/i18n.js font()),
  * text with a character Inter does not have is drawn with it:
@@ -22,12 +22,11 @@ const path = require('path');
 const zlib = require('zlib');
 const i18n = require('./i18n.js');
 
-const FACES = { regular: require('./font_regular.js'), semibold: require('./font_semibold.js') };
 const FAMILY = { label: 'regular', light: 'regular', bold: 'semibold', num: 'semibold', gear: 'semibold' };
 const OWN = ['latin', 'greek', 'cyrillic', 'vietnamese', 'chinese', 'chinese-tc', 'japanese', 'korean'];
 // Drawn with the plain character when an atlas lacks them: ‘ ’ “ ” and the no-break space.
 const PLAIN = { 0x2018: 0x27, 0x2019: 0x27, 0x201c: 0x22, 0x201d: 0x22, 0xa0: 0x20 };
-const families = Object.create(null);
+let baseFaces = null;                   // Inter regular/semibold atlases, loaded lazily from fonts/inter.{json,bin}
 let owned = null;                       // the language font in use: its name and atlases ({ all } or by face)
 
 /* An embedded Inter atlas; its pixels are inflated on first access and its
@@ -124,10 +123,10 @@ function binAtlas(s, binFile, base) {
 }
 
 function faceAtlases(face) {
-    if (!families[face]) {
-        families[face] = FACES[face].sizes.map(atlas);
+    if (!baseFaces) {
+        baseFaces = load('inter');
     }
-    return families[face];
+    return baseFaces[face];
 }
 
 function family(name) {
@@ -136,12 +135,18 @@ function family(name) {
 
 /* The package's fonts folder: beside javascript/ in the installed app, in
  * the staged tree mgu-app.json names in this repository. */
+let cachedFontDir = null;
 function fontDir() {
+    if (cachedFontDir) {
+        return cachedFontDir;
+    }
     const up = path.join(__dirname, '..');
     if (fs.existsSync(path.join(up, 'fonts'))) {
-        return path.join(up, 'fonts');
+        cachedFontDir = path.join(up, 'fonts');
+    } else {
+        cachedFontDir = path.join(up, JSON.parse(fs.readFileSync(path.join(up, 'mgu-app.json'), 'utf8')).tree, 'fonts');
     }
-    return path.join(up, JSON.parse(fs.readFileSync(path.join(up, 'mgu-app.json'), 'utf8')).tree, 'fonts');
+    return cachedFontDir;
 }
 
 /* A language font's atlases (fonts/<name>.json + fonts/<name>.bin): every
@@ -185,17 +190,38 @@ function ownSizes(wanted, fam) {
 /* Smallest baked size >= requested (downscaling looks better), else largest. */
 function pick(fam, size) {
     let best = null;
-    for (const f of fam) {
+    let largest = fam[0];
+    for (let i = 0; i < fam.length; i++) {
+        const f = fam[i];
         if (f.size >= size && (!best || f.size < best.size)) {
             best = f;
         }
+        if (f.size > largest.size) {
+            largest = f;
+        }
     }
-    return best || fam.reduce((a, f) => (f.size > a.size ? f : a));
+    return best || largest;
+}
+
+function isAsciiPrintable(s) {
+    for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c < 32 || c > 126) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function has(f, s) {
-    for (const ch of s) {
-        if (!f.glyphs[ch.codePointAt(0)]) {
+    const g = f.glyphs;
+    for (let i = 0; i < s.length; i++) {
+        let c = s.charCodeAt(i);
+        if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+            c = s.codePointAt(i);
+            i++;
+        }
+        if (!g[c]) {
             return false;
         }
     }
@@ -208,29 +234,62 @@ function has(f, s) {
 function get(name, size, text) {
     const fam = family(name);
     const s = text === undefined || text === null ? '' : String(text);
-    const sizes = ownSizes(s !== '' && !has(fam[0], s), name);
+    const langFont = i18n.font();
+    if (!owned && !langFont) {
+        return pick(fam, size);
+    }
+    const wanted = s !== '' && !isAsciiPrintable(s) && !has(fam[0], s);
+    const sizes = ownSizes(wanted, name);
     if (sizes) {
-        const whole = sizes.filter((f) => has(f, s));
-        if (whole.length) {
-            return pick(whole, size);
+        let best = null;
+        let largest = null;
+        let most = -1;
+        for (let i = 0; i < sizes.length; i++) {
+            const f = sizes[i];
+            if (has(f, s)) {
+                if (f.size >= size && (!best || f.size < best.size)) best = f;
+                if (!largest || f.size > largest.size) largest = f;
+            }
+            if (f.glyphCount > most) most = f.glyphCount;
         }
-        const most = Math.max(...sizes.map((f) => f.glyphCount));
-        return pick(sizes.filter((f) => f.glyphCount === most), size);
+        if (best || largest) {
+            return best || largest;
+        }
+        let fb = null;
+        let fl = null;
+        for (let i = 0; i < sizes.length; i++) {
+            const f = sizes[i];
+            if (f.glyphCount === most) {
+                if (f.size >= size && (!fb || f.size < fb.size)) fb = f;
+                if (!fl || f.size > fl.size) fl = f;
+            }
+        }
+        return fb || fl;
     }
     return pick(fam, size);
+}
+
+/** The glyph that draws the codepoint cp in atlas f: its own, its plain
+ * stand-in (PLAIN), else "?". */
+function glyphCp(f, cp) {
+    return f.glyphs[cp] || f.glyphs[PLAIN[cp]] || f.glyphs[63];
 }
 
 /** The glyph that draws the character ch in atlas f: its own, its plain
  * stand-in (PLAIN), else "?". */
 function glyph(f, ch) {
-    const c = ch.codePointAt(0);
-    return f.glyphs[c] || f.glyphs[PLAIN[c]] || f.glyphs[63];
+    return glyphCp(f, ch.codePointAt(0));
 }
 
 function measure(f, s) {
     let w = 0;
-    for (const ch of s) {
-        const g = glyph(f, ch);
+    for (let i = 0; i < s.length; i++) {
+        let c = s.charCodeAt(i);
+        if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+            c = s.codePointAt(i);
+            i++;
+        }
+        const g = glyphCp(f, c);
         if (g) {
             w += g[6];
         }
@@ -238,4 +297,4 @@ function measure(f, s) {
     return w;
 }
 
-module.exports = { get, measure, glyph };
+module.exports = { get, measure, glyph, glyphCp };

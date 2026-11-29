@@ -107,10 +107,15 @@ function guardSource7(guardPath) {
 }
 function helperSource(listPath) {
     return MARK + guardSource7(path.join(path.dirname(listPath), 'mgu-deploy-guard.json')) +
+        'let __mguListKey=null,__mguListVal={};' +
         'const __mguDeployFallbackList=()=>{try{' +
-        'const c=JSON.parse(require("fs").readFileSync(' + JSON.stringify(listPath) + ',"utf8"));' +
-        'return c&&typeof c==="object"?Object.keys(c).reduce((o,id)=>(o[id]=Object.assign({},' +
-        JSON.stringify(DEFAULT_FLAGS) + ',c[id]),o),{}):{}}catch(e){return{}}};' +
+        'const fs=require("fs"),F=' + JSON.stringify(listPath) + ',st=fs.statSync(F),' +
+        'k=st.size+":"+(typeof st.mtimeMs==="number"?st.mtimeMs:st.mtime.getTime())+":"+(st.ino||0);' +
+        'if(k===__mguListKey)return __mguListVal;' +
+        'const c=JSON.parse(fs.readFileSync(F,"utf8"));' +
+        '__mguListVal=c&&typeof c==="object"?Object.keys(c).reduce((o,id)=>(o[id]=Object.assign({},' +
+        JSON.stringify(DEFAULT_FLAGS) + ',c[id]),o),{}):{};' +
+        '__mguListKey=k;return __mguListVal}catch(e){__mguListKey=null;__mguListVal={};return{}}};' +
         'const __mguDeployFallbackApps=()=>{const c=__mguDeployFallbackList();' +
         'return Object.keys(c).map(id=>Object.assign({"#text":id,"-supportedECUs":"HU,RSE_LEFT,RSE_RIGHT"},c[id]))};';
 }
@@ -208,10 +213,15 @@ function filledSource(recordPath) {
 }
 function helperSource21(listPath, guardPath, statusPath) {
     return MARK + guardSource(guardPath, statusPath) + filledSource(path.join(path.dirname(listPath), 'mgu-deploy-listed.json')) +
+        'let __mguListKey=null,__mguListVal={};' +
         'const __mguDeployFallbackList=()=>{try{' +
-        'const c=JSON.parse(require("fs").readFileSync(' + JSON.stringify(listPath) + ',"utf8"));' +
-        'return c&&typeof c==="object"?Object.keys(c).reduce((o,id)=>(c[id]&&typeof c[id]==="object"&&' +
-        '(o[id]=Object.assign({},' + JSON.stringify(DEFAULT_FLAGS) + ',c[id])),o),{}):{}}catch(e){return{}}};';
+        'const fs=require("fs"),F=' + JSON.stringify(listPath) + ',st=fs.statSync(F),' +
+        'k=st.size+":"+(typeof st.mtimeMs==="number"?st.mtimeMs:st.mtime.getTime())+":"+(st.ino||0);' +
+        'if(k===__mguListKey)return __mguListVal;' +
+        'const c=JSON.parse(fs.readFileSync(F,"utf8"));' +
+        '__mguListVal=c&&typeof c==="object"?Object.keys(c).reduce((o,id)=>(c[id]&&typeof c[id]==="object"&&' +
+        '(o[id]=Object.assign({},' + JSON.stringify(DEFAULT_FLAGS) + ',c[id])),o),{}):{};' +
+        '__mguListKey=k;return __mguListVal}catch(e){__mguListKey=null;__mguListVal={};return{}}};';
 }
 
 /* The tracing of the manager's installer (AppManagerStub's members with
@@ -231,11 +241,12 @@ function tracerSource(s) {
 }
 
 function inplaceSource(requestPath, statusPath, v) {
-    var s = v.stub;
+    var s = v.stub, dir = path.dirname(requestPath), pdir = path.dirname(dir), base = path.basename(dir);
     return INPLACE_MARK + 'try{(function(mgr,registry,log){' +
         'const fs=require("fs"),REQ=' + JSON.stringify(requestPath) +
-        ',DIR=' + JSON.stringify(path.dirname(requestPath)) + ',OUT=' + JSON.stringify(statusPath) +
-        ',start=Date.now()-Math.round(1e3*process.uptime());let last=null,busy=!1,cur=null;' +
+        ',DIR=' + JSON.stringify(dir) + ',PDIR=' + JSON.stringify(pdir) + ',BASE=' + JSON.stringify(base) +
+        ',OUT=' + JSON.stringify(statusPath) +
+        ',start=Date.now()-Math.round(1e3*process.uptime());let last=null,busy=!1,cur=null,lastPut=null,w=null,pw=null,fb=null,bt=null;' +
         'const stub=' + v.installer + ',ops=[],reqOps=[],tr={fork:null},' +
         'cap=a=>{if(a.length>12){const i=a.findIndex(x=>x.end);a.splice(i<0?0:i,1)}},' +
         'add=o=>{const a=busy&&cur&&o.app===cur.app?reqOps:ops;return a.push(o),cap(a),o},' +
@@ -244,14 +255,16 @@ function inplaceSource(requestPath, statusPath, v) {
         'trace=()=>({ops:reqOps.concat(ops).sort((a,b)=>a.t-b.t),fork:tr.fork,child:!!(stub&&stub.' + s + 'childProcess),retries:mgr&&mgr.retries,' +
         'backoff:!!(mgr&&mgr.clearBackOff),resuming:!!(stub&&stub.' + s + 'resumePromise)});' +
         (v.start ? '' : tracerSource(s)) +
-        'const put=o=>{try{fs.writeFileSync(OUT+".tmp",JSON.stringify(Object.assign(' +
-        '{pid:process.pid,start:start,at:Date.now()},o))+"\\n");fs.renameSync(OUT+".tmp",OUT)}catch(e){}},' +
+        'const put=o=>{try{const k=JSON.stringify(o);if(k===lastPut)return;' +
+        'fs.writeFileSync(OUT+".tmp",JSON.stringify(Object.assign(' +
+        '{pid:process.pid,start:start,at:Date.now()},o))+"\\n");fs.renameSync(OUT+".tmp",OUT);lastPut=k}catch(e){}},' +
         'own=(p,dir)=>{const s=fs.lstatSync(p);return(dir?s.isDirectory():s.isFile())&&' +
         '(0===s.uid||s.uid===process.getuid())&&!(18&s.mode)},' +
         'tell=(r,state,why)=>{cur={request:r.id,app:r.app,action:r.action,state:state,error:why||null,' +
         'taken:"running"===state?Date.now():cur&&cur.request===r.id?cur.taken:null};' +
         'put(Object.assign({trace:trace()},cur));' +
         'try{log.info(`mgu-deploy in-place ${r.action} ${r.app}: ${state}${why?" ("+why+")":""}`)}catch(e){}},' +
+        'done=(r,state,why)=>{clearInterval(bt),bt=null,busy=!1,tell(r,state,why);try{poll()}catch(e){}},' +
         'poll=()=>{if(busy)return;let r;try{if(!own(DIR,!0)||!own(REQ,!1))return;' +
         'r=JSON.parse(fs.readFileSync(REQ,"utf8"))}catch(e){return}' +
         'if(!r||"string"!=typeof r.id||r.id===last)return;last=r.id;' +
@@ -261,9 +274,18 @@ function inplaceSource(requestPath, statusPath, v) {
         'if(!registry.getById(r.app)!==("install"===r.action))' +
         'return tell(r,"refused","install"===r.action?"already registered":"not registered");' +
         'busy=!0,reqOps.length=0,tell(r,"running");' +
+        'bt=setInterval(()=>{try{busy&&cur&&put(Object.assign({trace:trace()},cur))}catch(e){}},1e3);' +
+        'bt&&bt.unref&&bt.unref();' +
         'Promise.resolve().then(()=>' + v.run + ')' +
-        '.then(()=>{busy=!1,tell(r,"done")},e=>{busy=!1,tell(r,"failed",String(e&&(e.reason||e.message)||e))})};' +
-        (v.start ? v.start + tracerSource(s) : '') + 'put({state:"ready"}),setInterval(()=>{try{poll(),busy&&cur&&put(Object.assign({trace:trace()},cur))}catch(e){}},1e3)' +
+        '.then(()=>{done(r,"done")},e=>{done(r,"failed",String(e&&(e.reason||e.message)||e))})},' +
+        'unwatch=()=>{if(w){try{w.close()}catch(e){}w=null}if(pw){try{pw.close()}catch(e){}pw=null}},' +
+        'arm=()=>{if(!w&&!fb){fb=setInterval(()=>{try{watch(),poll()}catch(e){}},5e3);fb&&fb.unref&&fb.unref()}},' +
+        'watch=()=>{if(w)return;try{w=fs.watch(DIR,{persistent:!1},ev=>{try{poll();if("rename"===ev&&!fs.existsSync(DIR))unwatch(),watch()}catch(e){}});' +
+        'w.on("error",()=>{unwatch(),arm()});if(pw){try{pw.close()}catch(e){}pw=null}if(fb){clearInterval(fb);fb=null}poll();return}catch(e){w=null}' +
+        'if(!pw){try{pw=fs.watch(PDIR,{persistent:!1},(ev,fn)=>{if(!fn||fn===BASE)try{watch()}catch(e){}});' +
+        'pw.on("error",()=>{if(pw){try{pw.close()}catch(e){}pw=null}arm()});' +
+        'try{fs.lstatSync(DIR),watch()}catch(e){}}catch(e){pw=null}}if(!w&&!pw)arm()};' +
+        (v.start ? v.start + tracerSource(s) : '') + 'put({state:"ready"}),watch()' +
         '})' + v.args + '}catch(e){}' + INPLACE_MARK + ';';
 }
 
@@ -284,17 +306,19 @@ function inplaceSource(requestPath, statusPath, v) {
  * delay, so it cannot keep the others waiting. Nothing in it throws into the manager: on any error the
  * call stays where MainApp put it. */
 function firstSources(listPath) {
-    return { queue: 'try{global.__mguDeployFirst=(ctl,queued)=>function(resolve,reject,options){' +
+    return { queue: 'try{global.__mguDeployFirst=(()=>{let lk=null,lv=null;return(ctl,queued)=>function(resolve,reject,options){' +
         'const p=queued.apply(this,arguments);' +
         'try{const app=options&&options.appId,g=global.__mguDeployGuard;if("string"!=typeof app||options.__mguDeployFirst||g&&!g.on)return p;' +
-        'let ours;try{ours=JSON.parse(require("fs").readFileSync(' + JSON.stringify(listPath) + ',"utf8"))}catch(e){return p}' +
+        'let ours;try{const fs=require("fs"),F=' + JSON.stringify(listPath) + ',st=fs.statSync(F),' +
+        'k=st.size+":"+(typeof st.mtimeMs==="number"?st.mtimeMs:st.mtime.getTime())+":"+(st.ino||0);' +
+        'ours=k===lk?lv:(lv=JSON.parse(fs.readFileSync(F,"utf8")),lk=k,lv)}catch(e){lk=null;lv=null;return p}' +
         'if(!ours||"object"!=typeof ours||!Object.prototype.hasOwnProperty.call(ours,app))return p;' +
         'const q=getQueueDataForContext(ctl).queue,i=q.findIndex(x=>x.promise===p);if(i<0)return p;' +
         'const it=q[i],fn=it.fn;let at=1;for(;at<i&&q[at].__mguDeployFirst;)at++;' +
         'options.__mguDeployFirst=!0,it.__mguDeployFirst=!0,it.fn=()=>(ctl.retries=0,fn()),i||(ctl.retries=0),' +
         'at<i&&(q.splice(i,1),q.splice(at,0,it),' +
         'logger.info(`mgu-deploy: ${options.method} ${app} queued ahead of ${i-at} other install(s)`))' +
-        '}catch(e){}return p}}catch(e){}' + FIRST_MARK + ';',
+        '}catch(e){}return p}})()}catch(e){}' + FIRST_MARK + ';',
         controller: ',global.__mguDeployFirst&&(this.queuedRecursiveRetry=' +
             'global.__mguDeployFirst(this,this.queuedRecursiveRetry))' + FIRST_MARK };
 }
@@ -380,7 +404,16 @@ function main() {
         return 3;
     }
     var tmp = outFile + '.tmp-' + process.pid;
-    fs.writeFileSync(tmp, src);
+    var fd = fs.openSync(tmp, 'w');
+    try {
+        fs.writeFileSync(fd, src);
+        fs.fsyncSync(fd);
+    } catch (e) {
+        try { fs.closeSync(fd); } catch (e2) { /* cleanup */ }
+        try { fs.unlinkSync(tmp); } catch (e2) { /* cleanup */ }
+        throw e;
+    }
+    fs.closeSync(fd);
     fs.renameSync(tmp, outFile);
     process.stdout.write('fallback copy built: ' + outFile + '\n');
     if (!hook) {

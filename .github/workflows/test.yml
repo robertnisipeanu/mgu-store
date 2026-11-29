@@ -1,0 +1,178 @@
+# Runs each component's test suite as parallel jobs: on a pull request, the
+# jobs of the components it changes; on main, every job.
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# Actions are pinned to commits.
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      store: ${{ steps.paths.outputs.store }}
+      updater: ${{ steps.paths.outputs.updater }}
+      uplink: ${{ steps.paths.outputs.uplink }}
+      render: ${{ steps.paths.outputs.render }}
+      privacy: ${{ steps.paths.outputs.privacy }}
+      deploy: ${{ steps.paths.outputs.deploy }}
+      tools: ${{ steps.paths.outputs.tools }}
+    steps:
+      - id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          store=false updater=false uplink=false render=false privacy=false deploy=false tools=false all=false
+          if [ -z "$PR" ]; then
+            all=true
+          else
+            files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
+            while read -r f; do
+              case $f in
+              README.md|CONTRIBUTING.md|AGENTS.md|CLAUDE.md|LICENSE|LICENSES/*|docs/*) ;;
+              apps/robertn_store/*) store=true ;;
+              native/mgu-updater/*) updater=true store=true ;;
+              native/mgu-uplink/*) uplink=true ;;
+              native/mgu-render/*) render=true store=true ;;
+              native/app-privacy/*) privacy=true ;;
+              deploy/*) deploy=true ;;
+              tools/*) tools=true deploy=true store=true ;;
+              *) all=true ;;
+              esac
+            done <<< "$files"
+          fi
+          if [ "$all" = true ]; then
+            store=true updater=true uplink=true render=true privacy=true deploy=true tools=true
+          fi
+          {
+            echo "store=$store"
+            echo "updater=$updater"
+            echo "uplink=$uplink"
+            echo "render=$render"
+            echo "privacy=$privacy"
+            echo "deploy=$deploy"
+            echo "tools=$tools"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  store:
+    needs: changes
+    if: needs.changes.outputs.store == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.12.0
+      - working-directory: apps/robertn_store
+        run: |
+          node tools/test_i18n.js
+          node tools/test_fit.js
+          node tools/test_view.js
+          node tools/test_rhmi.js
+          node tools/test_qr.js
+          node tools/test_speller.js
+          node tools/test_tilt.js
+          node tools/test_screens.js
+          node tools/test_store.js
+          STORE_HMI=ID8 node tools/test_store.js
+
+  updater:
+    needs: changes
+    if: needs.changes.outputs.updater == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh native/mgu-updater/test/run.sh
+
+  uplink:
+    needs: changes
+    if: needs.changes.outputs.uplink == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: 1.27.2
+      - run: make -C native/mgu-uplink test
+
+  render:
+    needs: changes
+    if: needs.changes.outputs.render == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.12.0
+      - run: make -C native/mgu-render test
+      - run: node apps/robertn_store/tools/test_drag.js
+      - run: make -C native/mgu-render check-target
+
+  privacy:
+    needs: changes
+    if: needs.changes.outputs.privacy == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh native/app-privacy/test/run.sh
+
+  deploy:
+    needs: changes
+    if: needs.changes.outputs.deploy == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.12.0
+      - run: node deploy/test/connect_test.js
+      - run: sh deploy/test/run.sh
+
+  tools:
+    needs: changes
+    if: needs.changes.outputs.tools == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh tools/test/run.sh
+
+  ci:
+    needs: [changes, store, updater, uplink, render, privacy, deploy, tools]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do
+            case $r in success|skipped) ;; *) exit 1 ;; esac
+          done

@@ -116,7 +116,7 @@ func writeStatus() {
 	if bytes.Equal(b, ustat.last) {
 		return
 	}
-	if err := writeJSON(ustat.path, ustat.cur, 0644); err != nil {
+	if err := writeFileAtomic(ustat.path, b, 0644); err != nil {
 		logf("%s: %v", ustat.path, err)
 		return
 	}

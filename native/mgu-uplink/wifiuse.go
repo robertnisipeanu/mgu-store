@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vishvananda/netlink"
@@ -40,20 +41,48 @@ func iftypeName(t uint32) string {
 	return fmt.Sprintf("type %d", t)
 }
 
-func nl80211Iftype(iface string) (uint32, error) {
-	link, err := netlink.LinkByName(iface)
-	if err != nil {
-		return 0, err
+var (
+	nl80211FamMu sync.Mutex
+	nl80211FamID uint16
+	nl80211FamOK bool
+
+	dbusUseMu   sync.Mutex
+	dbusUseBus  *dbusConn
+	dbusUseSock string
+)
+
+func getNL80211Family() (uint16, error) {
+	nl80211FamMu.Lock()
+	defer nl80211FamMu.Unlock()
+	if nl80211FamOK {
+		return nl80211FamID, nil
 	}
 	fam, err := netlink.GenlFamilyGet("nl80211")
 	if err != nil {
 		return 0, fmt.Errorf("nl80211: %v", err)
 	}
-	req := nl.NewNetlinkRequest(int(fam.ID), 0)
+	nl80211FamID = fam.ID
+	nl80211FamOK = true
+	return nl80211FamID, nil
+}
+
+func nl80211Iftype(iface string) (uint32, error) {
+	link, err := netlink.LinkByName(iface)
+	if err != nil {
+		return 0, err
+	}
+	famID, err := getNL80211Family()
+	if err != nil {
+		return 0, err
+	}
+	req := nl.NewNetlinkRequest(int(famID), 0)
 	req.AddData(&nl.Genlmsg{Command: nl80211CmdGetInterface})
 	req.AddData(nl.NewRtAttr(nl80211AttrIfindex, nl.Uint32Attr(uint32(link.Attrs().Index))))
 	msgs, err := req.Execute(unix.NETLINK_GENERIC, 0)
 	if err != nil {
+		nl80211FamMu.Lock()
+		nl80211FamOK = false
+		nl80211FamMu.Unlock()
 		return 0, fmt.Errorf("nl80211: %v", err)
 	}
 	for _, m := range msgs {
@@ -74,10 +103,36 @@ func nl80211Iftype(iface string) (uint32, error) {
 }
 
 // dbusSupplicantHas asks the D-Bus wpa_supplicant (fi.w1.wpa_supplicant1)
-// whether it has iface, giving up after 3 s.
+// whether it has iface, reusing a persistent bus connection.
 func dbusSupplicantHas(iface string) (bool, error) {
-	err := dbusCall(3*time.Second, "fi.w1.wpa_supplicant1", "/fi/w1/wpa_supplicant1",
-		"fi.w1.wpa_supplicant1", "GetInterface", iface)
+	dbusUseMu.Lock()
+	defer dbusUseMu.Unlock()
+	if dbusUseBus != nil && dbusUseSock != systemBusSocket {
+		dbusUseBus.close()
+		dbusUseBus = nil
+	}
+	call := func() error {
+		if dbusUseBus == nil {
+			b, err := dialBus(3 * time.Second)
+			if err != nil {
+				return err
+			}
+			dbusUseBus = b
+			dbusUseSock = systemBusSocket
+		}
+		_, err := dbusUseBus.call("fi.w1.wpa_supplicant1", "/fi/w1/wpa_supplicant1",
+			"fi.w1.wpa_supplicant1", "GetInterface", "s", iface)
+		if err != nil && dbusErrorName(err) == "" {
+			dbusUseBus.close()
+			dbusUseBus = nil
+		}
+		return err
+	}
+	reused := dbusUseBus != nil
+	err := call()
+	if reused && err != nil && dbusErrorName(err) == "" {
+		err = call()
+	}
 	var e *dbusErrorReply
 	switch {
 	case err == nil:

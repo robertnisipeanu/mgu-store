@@ -374,7 +374,7 @@ function serve() {
                     continue;
                 }
                 if (msg.type === 'state') {
-                    lastState = msg;
+                    lastState = Buffer.from(line);
                 }
                 const p = msg.rid !== undefined && pending.get(msg.rid);
                 if (p) {
@@ -432,7 +432,15 @@ function serve() {
             }
             const n = Math.min(st.size, max);
             const b = Buffer.alloc(n);
-            const got = n ? fs.readSync(fd, b, 0, n, st.size - n) : 0;
+            const start = st.size - n;
+            let got = 0;
+            while (got < n) {
+                const r = fs.readSync(fd, b, got, n - got, start + got);
+                if (!r) {
+                    break;
+                }
+                got += r;
+            }
             return b.slice(0, got).toString('utf8');
         } finally {
             fs.closeSync(fd);
@@ -474,7 +482,7 @@ function serve() {
     const reply = (res, code, type, body, extra) => {
         res.writeHead(code, Object.assign({
             'Content-Type': type,
-            'Content-Length': Buffer.byteLength(body),
+            'Content-Length': Buffer.isBuffer(body) ? body.length : Buffer.byteLength(body),
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
             'X-Frame-Options': 'DENY',
@@ -529,8 +537,8 @@ function serve() {
         }
         const fail = (err) => json(res, 502, { error: err.message });
         if (u.pathname === '/api/state' && req.method === 'GET') {
-            if (lastState) {
-                json(res, 200, lastState);
+            if (lastState !== null) {
+                reply(res, 200, 'application/json; charset=utf-8', lastState);
             } else {
                 json(res, 503, { error: 'the updater is not running' });
             }

@@ -74,13 +74,62 @@ const LEGACY_HELPER_DEF = 'function ' + LEGACY_PREDICATE + '(';
 const CALL_EXPR = 'global.' + PREDICATE;
 
 // Runs inside oap-mainapp (uid 12201), which owns its registry and every
-// app folder. Defined once per bundle on global.__mguLocalOnly; caches
-// OVERRIDE_FILE, registry entries, installed package.json markers,
-// preinstalled directory listings and preinstalled .tgz markers keyed by
-// file size, mtime and inode so repeated calls avoid synchronous flash
-// reads and gunzipSync. Any read or parse failure means "not local-only",
-// so an unmarked app is reported as before.
+// app folder. Initialized once on global.__mguLocalOnly by whichever patched
+// module evaluates first and reused by the rest; caches OVERRIDE_FILE,
+// registry entries, installed package.json markers, absent-file misses
+// (keyed by parent directory stat), and preinstalled_apps/ indexed by appId
+// so repeated calls avoid synchronous flash reads, ENOENT exceptions and
+// gunzipSync. Any read or parse failure means "not local-only", so an
+// unmarked app is reported as before.
 function helperJs(preinstalledDir) {
+    return HELPER_DEF + 'global.' + PREDICATE + '||(function(){' +
+        'var fs=require("fs"),root=' + JSON.stringify(OAP_ROOT) +
+        ',dataDir=' + JSON.stringify(OAP_ROOT + 'oap_12201/data') +
+        ',ov=' + JSON.stringify(OVERRIDE_FILE) +
+        ',regDir=' + JSON.stringify(OAP_ROOT + 'oap_12201/data/apps') +
+        ',dir=' + JSON.stringify(preinstalledDir) +
+        ',cache=Object.create(null);' +
+        'function mt(st){return typeof st.mtimeMs==="number"?st.mtimeMs:st.mtime.getTime()}' +
+        'function sig(st){return st.size+":"+mt(st)+":"+(st.ino||0)}' +
+        'function dirKey(d){try{var st=fs.statSync(d);return mt(st)+":"+(typeof st.ctimeMs==="number"?st.ctimeMs:0)+":"+(st.ino||0)}catch(e){return null}}' +
+        'function cached(file,load){var k=sig(fs.statSync(file)),c=cache[file];' +
+        'if(c&&!c.miss&&c.k===k)return c.v;var v=load(file);cache[file]={k:k,v:v};return v}' +
+        'function readJson(file){return JSON.parse(fs.readFileSync(file,"utf8"))}' +
+        'function indexDir(d){var idx=Object.create(null),list=fs.readdirSync(d);' +
+        'for(var i=0;i<list.length;i++){var f=list[i],m=/^(.+)[@-](\\d+\\..+)\\.tgz$/.exec(f);' +
+        'if(m){(idx[m[1]]||(idx[m[1]]=[])).push(f)}}return idx}' +
+        'function packageMarked(file){var t,o=0;' +
+        'try{t=require("zlib").gunzipSync(fs.readFileSync(file));' +
+        'while(o+512<=t.length&&t[o]!==0){' +
+        'var name=field(o,100).replace(/^\\.\\//,""),size=parseInt(field(o+124,12).trim(),8)||0;' +
+        'if(name==="package.json"||name==="package/package.json")' +
+        'return JSON.parse(t.toString("utf8",o+512,o+512+size)).' + MARKER_KEY + '===!0;' +
+        'o+=512+Math.ceil(size/512)*512}}catch(e){}return!1;' +
+        'function field(at,len){var s=t.toString("latin1",at,at+len),' +
+        'end=s.indexOf(String.fromCharCode(0));return end<0?s:s.slice(0,end)}}' +
+        'return function(appId){' +
+        'var oc=cache[ov],odk=oc&&oc.miss?dirKey(dataDir):null;' +
+        'if(!oc||!oc.miss||odk===null||odk!==oc.dk){' +
+        'try{var listed=cached(ov,function(f){var l=readJson(f);return Array.isArray(l)?l:null});' +
+        'if(listed&&listed.indexOf(appId)>=0)return!0}' +
+        'catch(e){if(e&&e.code==="ENOENT"){var dk=dirKey(dataDir);if(dk!==null)cache[ov]={miss:!0,dk:dk};else delete cache[ov]}else delete cache[ov]}}' +
+        'if(typeof appId!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(appId))return!1;' +
+        'var regFile=regDir+"/"+appId+".json",uid=null,missing=!1,rc=cache[regFile],rdk=rc&&rc.miss?dirKey(regDir):null;' +
+        'if(rc&&rc.miss&&rdk!==null&&rdk===rc.dk){missing=!0}' +
+        'else{try{uid=cached(regFile,function(f){var u=readJson(f).userId;return typeof u==="number"&&u%1===0?u:null})}' +
+        'catch(e){if(e&&e.code==="ENOENT"){missing=!0;var dk2=dirKey(regDir);if(dk2!==null)cache[regFile]={miss:!0,dk:dk2};else delete cache[regFile]}else{delete cache[regFile];return!1}}}' +
+        'if(!missing){if(uid===null)return!1;' +
+        'var pkgFile=root+"oap_"+uid+"/source/package.json";' +
+        'try{return cached(pkgFile,function(f){return readJson(f).' + MARKER_KEY + '===!0})}' +
+        'catch(e){delete cache[pkgFile];return!1}}' +
+        'try{var idx;try{idx=cached(dir,indexDir)}' +
+        'catch(e){delete cache[dir];idx=indexDir(dir)}' +
+        'var matches=idx[appId];return!!matches&&matches.some(function(file){return cached(dir+file,packageMarked)})}catch(e){return!1}}})();';
+}
+const HELPER_JS = helperJs(PREINSTALLED_DIR);
+
+// Single-helper predicate shipped by 1.7.6 (for EARLIER_PATCH_SETS).
+function helperJs176(preinstalledDir) {
     return HELPER_DEF + '(function(){' +
         'var fs=require("fs"),root=' + JSON.stringify(OAP_ROOT) +
         ',ov=' + JSON.stringify(OVERRIDE_FILE) +
@@ -116,7 +165,7 @@ function helperJs(preinstalledDir) {
         'var m=/^(.+)[@-](\\d+\\..+)\\.tgz$/.exec(file);if(!m||m[1]!==appId)return!1;' +
         'return cached(dir+file,packageMarked)})}catch(e){return!1}}})();';
 }
-const HELPER_JS = helperJs(PREINSTALLED_DIR);
+const HELPER_JS_1_7_6 = helperJs176(PREINSTALLED_DIR);
 
 // Inline per-module predicate shipped by 1.2.0 through 1.7.5 (for EARLIER_PATCH_SETS).
 function helperJs175(preinstalledDir) {
@@ -274,8 +323,17 @@ const CRASH_EDITS = [
 const KEEP_APP = '.filter(app=>!' + CALL_EXPR + '(app.getAppId()))';
 const KEEP_APP_ID = '.filter(appId=>!' + CALL_EXPR + '(appId))';
 
+/* Builds an earlier 1.7.6 patch set (single helper in one module,
+ * global.__mguLocalOnly calls) from a current per-module patch set. */
+function v176Set(patches, helperAnchor, helper) {
+    return [[helperAnchor, helper + helperAnchor, 1]].concat(
+        patches.filter((p) => p[1].indexOf(HELPER_DEF) !== 0)
+            .map((p) => [p[0], p[1], p[2]])
+    );
+}
+
 /* Builds an earlier 1.7.5-era patch set (per-module inline helper and
- * isLocalOnlyApp calls) from a current single-helper patch set. */
+ * isLocalOnlyApp calls) from a current patch set. */
 function legacySet(patches, helperAnchors, helper) {
     return helperAnchors.map((a) => [a, helper + a, 1]).concat(
         patches.filter((p) => p[1].indexOf(HELPER_DEF) !== 0)
@@ -284,18 +342,23 @@ function legacySet(patches, helperAnchors, helper) {
 }
 
 const MAIN_PATCHES = [
-    // Single shared predicate on global.__mguLocalOnly, defined in CorruptAppsHandler.
+    // Shared predicate on global.__mguLocalOnly, initialized lazily by whichever module evaluates first.
+    helperInjection('AppManagementFfProviderImpl', 'var AppManagementFfProviderImplOptions;'),
+    helperInjection('AppManagementController', 'class AppManagementController{'),
     helperInjection('CorruptAppsHandler', 'class CorruptAppsHandler{'),
+    helperInjection('AppsAutoupdater', 'class AppsAutoupdater{'),
+    helperInjection('MainApp', 'class MainApp{'),
+    helperInjection('DiagOapProvider', 'class DiagOapProvider{'),
     // Backend inventory (AppManagement_ff.getAllInstalledApps) and the
     // backend-triggered update of every app (updateAllApps).
-    edit('backend-inventory', 'helper:CorruptAppsHandler',
+    edit('backend-inventory', 'helper:AppManagementFfProviderImpl',
         ins('installedApps=this._appRegistry.getAll()', KEEP_APP, ';', 1)),
-    edit('backend-update-all', 'helper:CorruptAppsHandler', ins('getAllAppIds()', KEEP_APP_ID, ',resultArgs=', 1)),
+    edit('backend-update-all', 'helper:AppManagementFfProviderImpl', ins('getAllAppIds()', KEEP_APP_ID, ',resultArgs=', 1)),
     // Update-availability sweep against the app repository.
-    edit('update-availability-sweep', 'helper:CorruptAppsHandler',
+    edit('update-availability-sweep', 'helper:AppManagementController',
         ins('this.appRegistry.getAll()', KEEP_APP, ',app=>{const appId', 1)),
     // Platform analytics APP_INSTALL events, success and failure.
-    edit('analytics-install', 'helper:CorruptAppsHandler',
+    edit('analytics-install', 'helper:AppManagementController',
         ins('appId&&', '!' + CALL_EXPR + '(appId)&&', 'AnalyticsServiceBuilders_1', 2)),
     // Crash recovery, and no APP_CRASH analytics event for local-only apps.
     CRASH_EDITS[0],
@@ -305,30 +368,31 @@ const MAIN_PATCHES = [
         'this._backendTransport.reportCorruptApp(appId,version', 1)),
     // Periodic autonomous update of every app, and the user-triggered
     // update of every app.
-    edit('autoupdate-all', 'helper:CorruptAppsHandler', ins('!appsUpdated.includes(entry)', '&&!' + CALL_EXPR + '(entry)', ')', 1)),
-    edit('user-update-all', 'helper:CorruptAppsHandler',
+    edit('autoupdate-all', 'helper:AppsAutoupdater', ins('!appsUpdated.includes(entry)', '&&!' + CALL_EXPR + '(entry)', ')', 1)),
+    edit('user-update-all', 'helper:MainApp',
         ins('getAllAppIds()', KEEP_APP_ID, ';return logger.info(`${logPrefix} Trying', 1)),
     // Diagnostic readout (DiagOap StatusOap).
-    edit('diag-app-list', 'helper:CorruptAppsHandler', ins('getAllAppIds())', KEEP_APP_ID, ';', 2)),
-    edit('diag-crash-status', 'helper:CorruptAppsHandler',
+    edit('diag-app-list', 'helper:DiagOapProvider', ins('getAllAppIds())', KEEP_APP_ID, ';', 2)),
+    edit('diag-crash-status', 'helper:DiagOapProvider',
         ins('data){const logPrefix=`${this.CLASS_NAME}::persistCrashedStartingRunning`;',
             'if(' + CALL_EXPR + '(data.name))return Promise.resolve();', '', 1)),
-    edit('diag-entries', 'helper:CorruptAppsHandler',
+    edit('diag-entries', 'helper:DiagOapProvider',
         ins('for(const entry of entries', '.filter(_e=>!' + CALL_EXPR + '(_e.name))', ')', 1)),
-    edit('diag-entry-values', 'helper:CorruptAppsHandler',
+    edit('diag-entry-values', 'helper:DiagOapProvider',
         ins('entryValue=entries', '.filter(_e=>!' + CALL_EXPR + '(_e.appId))', '.map(', 1))
 ];
 
 const APPMANAGEMENT_PATCHES = [
     helperInjection('AppManager', 'class AppManager{'),
+    helperInjection('NpmPackageManager', 'class NpmPackageManager{'),
     // Repository version query: local-only apps resolve from ./preinstalled.
-    edit('repository-version-query', 'helper:AppManager', ins('logPrefix),', CALL_EXPR + '(appId)?' +
+    edit('repository-version-query', 'helper:NpmPackageManager', ins('logPrefix),', CALL_EXPR + '(appId)?' +
         'Promise.reject(new OAPError(`${logPrefix} ${appId} is local-only; ' +
         'the app repository is not queried.`,"LOCAL_ONLY_APP")):', 'this._npmClient.view(appId)', 1)),
     // Package download: local-only apps never use the repository, so a
     // package missing from the preinstalled folder is never replaced by
     // one the repository serves under the app's name.
-    edit('package-source', 'helper:AppManager',
+    edit('package-source', 'helper:NpmPackageManager',
         ins('ignoreNpmRegistry=!1){const logPrefix="NpmPackageManager::download";',
             CALL_EXPR + '(appId)&&(ignoreNpmRegistry=!0);', '', 1)),
     // Corrupt-app report on package verification failure.
@@ -355,7 +419,8 @@ const PATCH_SETS = { main: MAIN_PATCHES, appmanagement: APPMANAGEMENT_PATCHES };
 // text an edit writes or HELPER_JS moves the outgoing sets here under the
 // last version that shipped them; an anchor that pins the same insertion
 // point needs no entry (tests: "the patch set is recorded", and the
-// reference firmware case). 1.7.5 (through 1.5.0) shipped per-module inline
+// reference firmware case). 1.7.6 shipped a single global.__mguLocalOnly
+// helper per bundle; 1.7.5 (through 1.5.0) shipped per-module inline
 // helpers; 1.4.0 (and 1.3.0) also lacked the CertificateManager kill time;
 // 1.2.2 (and 1.2.0, 1.2.1) also differed in the crash-recovery edit;
 // 1.1.0 (and 1.0.0) in those and the helper.
@@ -367,12 +432,15 @@ const HELPERS_8_3_2 = [
     'class CorruptAppsHandler{', 'class AppsAutoupdater{', 'class MainApp{', 'class DiagOapProvider{'
 ];
 const HELPERS_APPMGMT = ['class AppManager{', 'class NpmPackageManager{'];
+const MAIN_PATCHES_1_7_6 = v176Set(MAIN_PATCHES, 'class CorruptAppsHandler{', HELPER_JS_1_7_6);
+const APPMANAGEMENT_PATCHES_1_7_6 = v176Set(APPMANAGEMENT_PATCHES, 'class AppManager{', HELPER_JS_1_7_6);
 const MAIN_PATCHES_1_7_5 = legacySet(MAIN_PATCHES, HELPERS_8_3_2, HELPER_JS_1_7_5);
 const APPMANAGEMENT_PATCHES_1_7_5 = legacySet(APPMANAGEMENT_PATCHES, HELPERS_APPMGMT, HELPER_JS_1_7_5);
 const APPMANAGEMENT_PATCHES_1_4_0 = legacySet(APPMANAGEMENT_PATCHES_BASE, HELPERS_APPMGMT, HELPER_JS_1_7_5);
 const MAIN_PATCHES_1_2_2 = MAIN_PATCHES_1_7_5.filter((p) => p[0] !== CRASH_EDITS[1][0]).map((p) => p[0] === CRASH_EDITS[0][0] ?
     ins('Corruption:0});', 'isLocalOnlyApp(appId)||', 'buildAnalyticsService()', 1) : p);
 const EARLIER_PATCH_SETS = [
+    { version: '1.7.6', main: MAIN_PATCHES_1_7_6, appmanagement: APPMANAGEMENT_PATCHES_1_7_6 },
     { version: '1.7.5', main: MAIN_PATCHES_1_7_5, appmanagement: APPMANAGEMENT_PATCHES_1_7_5 },
     { version: '1.4.0', main: MAIN_PATCHES_1_7_5, appmanagement: APPMANAGEMENT_PATCHES_1_4_0 },
     { version: '1.2.2', main: MAIN_PATCHES_1_2_2, appmanagement: APPMANAGEMENT_PATCHES_1_4_0 },
@@ -391,28 +459,38 @@ const KNOWN_SHA256_8_1_1 = {
     appmanagement: '93b3df8b7dd00e5ae7529b2409d7a7afb062e6f18c2ab3c0344bb9efa06accf0'
 };
 const MAIN_PATCHES_8_1_1 = [
+    helperInjection('AppManagementFfProviderImpl', 'class AppManagementFfProviderImpl{'),
     helperInjection('CorruptAppsHandler', 'class CorruptAppsHandler{'),
-    edit('backend-inventory', 'helper:CorruptAppsHandler',
+    helperInjection('AppsAutoupdater', 'class AppsAutoupdater{'),
+    helperInjection('MainApp', 'class MainApp{'),
+    edit('backend-inventory', 'helper:AppManagementFfProviderImpl',
         ins('installedApps=this._appRegistry.getAll()', KEEP_APP, ';', 1)),
-    edit('backend-update-all', 'helper:CorruptAppsHandler',
+    edit('backend-update-all', 'helper:AppManagementFfProviderImpl',
         ins('getAllAppIds()', KEEP_APP_ID, ';const resultArgs=', 1)),
     edit('crash-gate', 'helper:CorruptAppsHandler',
         ins(CRASH_GATE_BEFORE, crashGateJs('CorruptAppsHandler::_tryRecoverApp', '', ''), 'let recoveryAction=', 1)),
     CRASH_EDITS[1],
     edit('corrupt-app-report', 'helper:CorruptAppsHandler', ins('()=>', CALL_EXPR + '(appId)?Promise.resolve():',
         'this._backendTransport.reportCorruptApp(appId,version', 1)),
-    edit('autoupdate-all', 'helper:CorruptAppsHandler',
+    edit('autoupdate-all', 'helper:AppsAutoupdater',
         ins('getAllAppIds()', KEEP_APP_ID, '.forEach(appId=>{this._appManager.update(appId,', 1)),
-    edit('user-update-all', 'helper:CorruptAppsHandler',
+    edit('user-update-all', 'helper:MainApp',
         ins('getAllAppIds()', KEEP_APP_ID, ';return logger.info(`${logPrefix} Trying', 1))
 ];
 const PATCH_SETS_8_1_1 = { main: MAIN_PATCHES_8_1_1, appmanagement: APPMANAGEMENT_PATCHES_BASE.concat([certEdit(1)]) };
 const HELPERS_8_1_1 = ['class AppManagementFfProviderImpl{', 'class CorruptAppsHandler{', 'class AppsAutoupdater{', 'class MainApp{'];
-const EARLIER_PATCH_SETS_8_1_1 = [{
-    version: '1.7.5',
-    main: legacySet(MAIN_PATCHES_8_1_1, HELPERS_8_1_1, HELPER_JS_1_7_5),
-    appmanagement: legacySet(PATCH_SETS_8_1_1.appmanagement, HELPERS_APPMGMT, HELPER_JS_1_7_5)
-}];
+const EARLIER_PATCH_SETS_8_1_1 = [
+    {
+        version: '1.7.6',
+        main: v176Set(MAIN_PATCHES_8_1_1, 'class CorruptAppsHandler{', HELPER_JS_1_7_6),
+        appmanagement: v176Set(PATCH_SETS_8_1_1.appmanagement, 'class AppManager{', HELPER_JS_1_7_6)
+    },
+    {
+        version: '1.7.5',
+        main: legacySet(MAIN_PATCHES_8_1_1, HELPERS_8_1_1, HELPER_JS_1_7_5),
+        appmanagement: legacySet(PATCH_SETS_8_1_1.appmanagement, HELPERS_APPMGMT, HELPER_JS_1_7_5)
+    }
+];
 
 // oap-mainapp 6.5.5. Its main.js and AppManagement.js are bytecode-loader
 // stubs that run main.bundle.js and AppManagement.bundle.js; its bundles
@@ -438,14 +516,18 @@ const KNOWN_SHA256_6_4_8 = {
     appmanagement: '68df36d7b37ee7180c7863331f9616e5e6641e056c982374167f42fc2916c00c'
 };
 const MAIN_PATCHES_6_4_8 = [
+    helperInjection('AppManagementFfProviderImpl', 'class AppManagementFfProviderImpl{'),
+    helperInjection('AppManagementProviderImpl', 'class AppManagementProviderImpl{'),
     helperInjection('CorruptAppsHandler', 'class CorruptAppsHandler{'),
-    edit('backend-inventory', 'helper:CorruptAppsHandler',
+    helperInjection('AppsAutoupdater', 'class AppsAutoupdater{'),
+    helperInjection('MainApp', 'class MainApp{'),
+    edit('backend-inventory', 'helper:AppManagementFfProviderImpl',
         ins('installedApps=this._appRegistry.getAll()', KEEP_APP, ';logger.debug(`${logPrefix} retrieved', 1)),
-    edit('backend-update-all', 'helper:CorruptAppsHandler',
+    edit('backend-update-all', 'helper:AppManagementFfProviderImpl',
         ins('getAllAppIds()', KEEP_APP_ID, ';const resultArgs=', 1)),
-    edit('provider-inventory', 'helper:CorruptAppsHandler',
+    edit('provider-inventory', 'helper:AppManagementProviderImpl',
         ins('installedApps=this._appRegistry.getAll()', KEEP_APP, ';return logger.debug(`${logPrefix} retrieved', 1)),
-    edit('provider-update-all', 'helper:CorruptAppsHandler',
+    edit('provider-update-all', 'helper:AppManagementProviderImpl',
         ins('getAllAppIds()', KEEP_APP_ID, ';return Promise.mapSeries(installedAppIds,appId=>this.updateApp(', 1)),
     edit('crash-gate', 'helper:CorruptAppsHandler',
         ins(CRASH_GATE_BEFORE, crashGateJs('CorruptAppsHandler::_tryRecoverApp', '', ''), 'let recoveryAction=', 1)),
@@ -453,19 +535,26 @@ const MAIN_PATCHES_6_4_8 = [
         ins('appCorruptInfo.recoveryAttemptsSinceCorruption++,', CRASH_COUNT_JS, 'app.disableStart();', 1)),
     edit('corrupt-app-report', 'helper:CorruptAppsHandler', ins('()=>', CALL_EXPR + '(appId)?Promise.resolve():',
         'this._backendTransport.reportCorruptApp(appId,version', 1)),
-    edit('autoupdate-all', 'helper:CorruptAppsHandler',
+    edit('autoupdate-all', 'helper:AppsAutoupdater',
         ins('getAllAppIds()', KEEP_APP_ID, '.forEach(appId=>{this._appManager.update(appId)})', 1)),
-    edit('user-update-all', 'helper:CorruptAppsHandler',
+    edit('user-update-all', 'helper:MainApp',
         ins('getAllAppIds()', KEEP_APP_ID, ';return logger.info(`${logPrefix} Trying', 1))
 ];
 const PATCH_SETS_6_4_8 = { main: MAIN_PATCHES_6_4_8, appmanagement: PATCH_SETS_8_1_1.appmanagement };
 const HELPERS_6_4_8 = ['class AppManagementFfProviderImpl{', 'class AppManagementProviderImpl{',
     'class CorruptAppsHandler{', 'class AppsAutoupdater{', 'class MainApp{'];
-const EARLIER_PATCH_SETS_6_4_8 = [{
-    version: '1.7.5',
-    main: legacySet(MAIN_PATCHES_6_4_8, HELPERS_6_4_8, HELPER_JS_1_7_5),
-    appmanagement: EARLIER_PATCH_SETS_8_1_1[0].appmanagement
-}];
+const EARLIER_PATCH_SETS_6_4_8 = [
+    {
+        version: '1.7.6',
+        main: v176Set(MAIN_PATCHES_6_4_8, 'class CorruptAppsHandler{', HELPER_JS_1_7_6),
+        appmanagement: EARLIER_PATCH_SETS_8_1_1[0].appmanagement
+    },
+    {
+        version: '1.7.5',
+        main: legacySet(MAIN_PATCHES_6_4_8, HELPERS_6_4_8, HELPER_JS_1_7_5),
+        appmanagement: EARLIER_PATCH_SETS_8_1_1[1].appmanagement
+    }
+];
 
 // oap-mainapp 8.2.10. Its update-availability sweep is
 // AppsAutoupdater._areUpdatesAvailable, which reads the registry as
@@ -476,15 +565,22 @@ const KNOWN_SHA256_8_2_10 = {
 };
 const PATCH_SETS_8_2_10 = {
     main: MAIN_PATCHES.map((p) => p[0] === 'this.appRegistry.getAll(),app=>{const appId' ?
-        edit('update-availability-sweep', 'helper:CorruptAppsHandler',
+        edit('update-availability-sweep', 'helper:AppsAutoupdater',
             ins('this._appRegistry.getAll()', KEEP_APP, ',app=>{const appId', 1)) : p),
     appmanagement: APPMANAGEMENT_PATCHES
 };
-const EARLIER_PATCH_SETS_8_2_10 = [{
-    version: '1.7.5',
-    main: legacySet(PATCH_SETS_8_2_10.main, HELPERS_8_3_2, HELPER_JS_1_7_5),
-    appmanagement: APPMANAGEMENT_PATCHES_1_7_5
-}];
+const EARLIER_PATCH_SETS_8_2_10 = [
+    {
+        version: '1.7.6',
+        main: v176Set(PATCH_SETS_8_2_10.main, 'class CorruptAppsHandler{', HELPER_JS_1_7_6),
+        appmanagement: APPMANAGEMENT_PATCHES_1_7_6
+    },
+    {
+        version: '1.7.5',
+        main: legacySet(PATCH_SETS_8_2_10.main, HELPERS_8_3_2, HELPER_JS_1_7_5),
+        appmanagement: APPMANAGEMENT_PATCHES_1_7_5
+    }
+];
 
 // oap-mainapp 8.2.0. It has no platform analytics and no
 // AppManagementController sweep; its update-availability sweep is
@@ -499,29 +595,37 @@ const KNOWN_SHA256_8_2_0 = {
 };
 const CRASH_GATE_AFTER_8_2_0 = 'recoveryAction={0:';
 const MAIN_EDITS_8_2_0 = {
-    'update-availability-sweep': edit('update-availability-sweep', 'helper:CorruptAppsHandler',
+    'update-availability-sweep': edit('update-availability-sweep', 'helper:AppsAutoupdater',
         ins('return this._appRegistry.getAll()', KEEP_APP, '.forEach(app=>{checkUpdateAvailablePromises', 1)),
     'crash-gate': edit('crash-gate', 'helper:CorruptAppsHandler', [
         CRASH_GATE_BEFORE.slice(0, -1) + ',' + CRASH_GATE_AFTER_8_2_0,
         CRASH_GATE_BEFORE + crashGateJs('CorruptAppsHandler::_tryRecoverApp', '', '') + 'const ' + CRASH_GATE_AFTER_8_2_0, 1])
 };
 const PATCH_SETS_8_2_0 = {
-    main: MAIN_PATCHES.filter((p) => EDIT_INFO.get(p).id !== 'analytics-install')
+    main: MAIN_PATCHES.filter((p) => ['analytics-install', 'helper:AppManagementController'].indexOf(EDIT_INFO.get(p).id) < 0)
         .map((p) => MAIN_EDITS_8_2_0[EDIT_INFO.get(p).id] || p),
     appmanagement: APPMANAGEMENT_PATCHES
 };
 const HELPERS_8_2_0 = HELPERS_8_3_2.filter((h) => h !== 'class AppManagementController{');
-const EARLIER_PATCH_SETS_8_2_0 = [{
-    version: '1.7.5',
-    main: legacySet(PATCH_SETS_8_2_0.main, HELPERS_8_2_0, HELPER_JS_1_7_5),
-    appmanagement: APPMANAGEMENT_PATCHES_1_7_5
-}];
+const EARLIER_PATCH_SETS_8_2_0 = [
+    {
+        version: '1.7.6',
+        main: v176Set(PATCH_SETS_8_2_0.main, 'class CorruptAppsHandler{', HELPER_JS_1_7_6),
+        appmanagement: APPMANAGEMENT_PATCHES_1_7_6
+    },
+    {
+        version: '1.7.5',
+        main: legacySet(PATCH_SETS_8_2_0.main, HELPERS_8_2_0, HELPER_JS_1_7_5),
+        appmanagement: APPMANAGEMENT_PATCHES_1_7_5
+    }
+];
 
 // MainApp-21 (iDrive 8). Its predicate decides an app MainApp-21 is
 // installing by MainApp-21's own preinstalled_apps; registry, app folders
 // and override list are where iDrive 7 has them.
 const PREINSTALLED_DIR_21 = '/usr/lib/oap-mainapp21/preinstalled_apps/';
 const HELPER_JS_21 = helperJs(PREINSTALLED_DIR_21);
+const HELPER_JS_21_1_7_6 = helperJs176(PREINSTALLED_DIR_21);
 const HELPER_JS_21_1_7_5 = helperJs175(PREINSTALLED_DIR_21);
 
 // oap-mainapp 9.3.4-pr-1052.3, HU I-step 036.010.004.
@@ -539,20 +643,28 @@ function refuseLocalOnly(method) {
 }
 
 const MAIN_PATCHES_21 = [
-    // Single shared predicate on global.__mguLocalOnly, defined in CorruptAppsHandler.
+    // Shared predicate on global.__mguLocalOnly, initialized lazily by whichever module evaluates first.
+    helperInjection('AppManagementFfProviderImpl', 'class AppManagementFfProviderImpl{', HELPER_JS_21),
+    helperInjection('AppManagementController', 'let AppManagementController=AppManagementController_1=class', HELPER_JS_21),
     helperInjection('CorruptAppsHandler', 'let CorruptAppsHandler=class', HELPER_JS_21),
+    helperInjection('AppsAutoupdater', 'let AppsAutoupdater=class', HELPER_JS_21),
+    helperInjection('MainApp', 'let MainApp=class', HELPER_JS_21),
+    helperInjection('DiagOapProvider', 'class DiagOapProvider21{', HELPER_JS_21),
+    helperInjection('NpmPackageManager', 'class NpmPackageManager{', HELPER_JS_21),
+    helperInjection('AnalyticsAppStartStopEvents', 'let AnalyticsAppStartStopEvents=class', HELPER_JS_21),
+    helperInjection('AppReleaseNotesControl', 'let AppReleaseNotesControl=class', HELPER_JS_21),
     // Backend inventory (AppManagement_ff.getAllInstalledApps) and the
     // backend-triggered update of every app (updateAllApps).
-    edit('backend-inventory', 'helper:CorruptAppsHandler',
+    edit('backend-inventory', 'helper:AppManagementFfProviderImpl',
         ins('installedApps=this._appRegistry.getAll()', KEEP_APP, ';', 1)),
-    edit('backend-update-all', 'helper:CorruptAppsHandler', ins('getAllAppIds()', KEEP_APP_ID, ',resultArgs=', 1)),
+    edit('backend-update-all', 'helper:AppManagementFfProviderImpl', ins('getAllAppIds()', KEEP_APP_ID, ',resultArgs=', 1)),
     // Update-availability sweep against the app repository.
-    edit('update-availability-sweep', 'helper:CorruptAppsHandler',
+    edit('update-availability-sweep', 'helper:AppManagementController',
         ins('this.appRegistry.getAll()', KEEP_APP, ',(app=>{const appId', 1)),
     // Platform analytics APP_INSTALL events, success and failure.
-    edit('analytics-install', 'helper:CorruptAppsHandler', ins('const settings=app.getSettings();',
+    edit('analytics-install', 'helper:AppManagementController', ins('const settings=app.getSettings();',
         CALL_EXPR + '(entry.appId)||', '(0,AnalyticsServiceBuilders_1', 1)),
-    edit('analytics-install-failed', 'helper:CorruptAppsHandler',
+    edit('analytics-install-failed', 'helper:AppManagementController',
         ins('entry.appId&&', '!' + CALL_EXPR + '(entry.appId)&&', '(0,AnalyticsServiceBuilders_1', 1)),
     // Crash recovery (after MainApp-21's head-unit-shutdown check), and no
     // APP_CRASH analytics event for local-only apps. A local-only app never
@@ -570,37 +682,37 @@ const MAIN_PATCHES_21 = [
     edit('corrupt-app-report', 'helper:CorruptAppsHandler', ins('return ', CALL_EXPR + '(appId)?Promise.resolve():',
         'this.backendTransport.reportCorruptApp(appId,version', 1)),
     // Platform analytics APP_START and APP_STOP events.
-    edit('analytics-stop', 'helper:CorruptAppsHandler',
+    edit('analytics-stop', 'helper:AnalyticsAppStartStopEvents',
         ins('sendStopEvent(payload){', 'if(' + CALL_EXPR + '(payload.appName))return;', 'const logPrefix=', 1)),
-    edit('analytics-start', 'helper:CorruptAppsHandler',
+    edit('analytics-start', 'helper:AnalyticsAppStartStopEvents',
         ins('sendStartEvent(payload){', 'if(' + CALL_EXPR + '(payload.appName))return;', 'const logPrefix=', 1)),
     // Periodic autonomous update of every app, and the user-triggered
     // update of every app.
-    edit('autoupdate-all', 'helper:CorruptAppsHandler', ins('!appsUpdated.includes(entry)', '&&!' + CALL_EXPR + '(entry)', ')', 1)),
-    edit('user-update-all', 'helper:CorruptAppsHandler', ins('getAllAppIds()', KEEP_APP_ID, ',reSortedList=', 1)),
+    edit('autoupdate-all', 'helper:AppsAutoupdater', ins('!appsUpdated.includes(entry)', '&&!' + CALL_EXPR + '(entry)', ')', 1)),
+    edit('user-update-all', 'helper:MainApp', ins('getAllAppIds()', KEEP_APP_ID, ',reSortedList=', 1)),
     // Release notes request for updated apps.
-    edit('release-notes', 'helper:CorruptAppsHandler',
+    edit('release-notes', 'helper:AppReleaseNotesControl',
         ins('apps:updatedAppsMetadata', '.filter(metadata=>!' + CALL_EXPR + '(metadata.appId))', '.map(', 1)),
     // App-repository package downloads (also the predownload before a
     // software update): a package missing from the preinstalled folder is
     // never replaced by one the repository serves under the app's name.
     // And the repository version queries.
-    edit('package-source', 'helper:CorruptAppsHandler', ins('download(params){', refuseLocalOnly('download'),
+    edit('package-source', 'helper:NpmPackageManager', ins('download(params){', refuseLocalOnly('download'),
         'const logPrefix="NpmPackageManager::download";', 1)),
-    edit('repository-version-query', 'helper:CorruptAppsHandler',
+    edit('repository-version-query', 'helper:NpmPackageManager',
         ins('getLatestAppVersion(params){', refuseLocalOnly('getLatestAppVersion'), 'const logPrefix=', 1)),
-    edit('repository-version-info', 'helper:CorruptAppsHandler',
+    edit('repository-version-info', 'helper:NpmPackageManager',
         ins('getLatestAppVersionInfo(params){', refuseLocalOnly('getLatestAppVersionInfo'), 'const logPrefix=', 1)),
     // Diagnostic readout (DiagOap StatusOap); provisioning lists our apps
     // as installable too.
-    edit('diag-app-list', 'helper:CorruptAppsHandler',
+    edit('diag-app-list', 'helper:DiagOapProvider',
         ins('_.union(this.installableApps,this.appRegistry.getAllAppIds())', KEEP_APP_ID, ';', 2)),
-    edit('diag-crash-status', 'helper:CorruptAppsHandler',
+    edit('diag-crash-status', 'helper:DiagOapProvider',
         ins('data){const logPrefix=`${this.CLASS_NAME}::persistCrashedStartingRunning`;',
             'if(' + CALL_EXPR + '(data.name))return Promise.resolve();', '', 1)),
-    edit('diag-entries', 'helper:CorruptAppsHandler',
+    edit('diag-entries', 'helper:DiagOapProvider',
         ins('for(const entry of entries', '.filter(_e=>!' + CALL_EXPR + '(_e.name))', ')', 1)),
-    edit('diag-entry-values', 'helper:CorruptAppsHandler',
+    edit('diag-entry-values', 'helper:DiagOapProvider',
         ins('entryValue=entries', '.filter(_e=>!' + CALL_EXPR + '(_e.appId))', '.map(', 1))
 ];
 
@@ -619,11 +731,18 @@ const HELPERS_21 = [
     'let AnalyticsAppStartStopEvents=class', 'let AppReleaseNotesControl=class'
 ];
 const HELPERS_APPMGMT_21 = ['class AppManager{'];
-const EARLIER_PATCH_SETS_21 = [{
-    version: '1.7.5',
-    main: legacySet(MAIN_PATCHES_21, HELPERS_21, HELPER_JS_21_1_7_5),
-    appmanagement: legacySet(APPMANAGEMENT_PATCHES_21, HELPERS_APPMGMT_21, HELPER_JS_21_1_7_5)
-}];
+const EARLIER_PATCH_SETS_21 = [
+    {
+        version: '1.7.6',
+        main: v176Set(MAIN_PATCHES_21, 'let CorruptAppsHandler=class', HELPER_JS_21_1_7_6),
+        appmanagement: v176Set(APPMANAGEMENT_PATCHES_21, 'class AppManager{', HELPER_JS_21_1_7_6)
+    },
+    {
+        version: '1.7.5',
+        main: legacySet(MAIN_PATCHES_21, HELPERS_21, HELPER_JS_21_1_7_5),
+        appmanagement: legacySet(APPMANAGEMENT_PATCHES_21, HELPERS_APPMGMT_21, HELPER_JS_21_1_7_5)
+    }
+];
 
 // oap-mainapp 9.2.15-pr-867.1, an earlier iDrive 8 release. Its bundles are
 // minified without parentheses around a lone arrow parameter; its crash
@@ -655,11 +774,18 @@ const PATCH_SETS_21_9_2_15 = {
         edit(EDIT_INFO.get(p).id, EDIT_INFO.get(p).helper, MAIN_EDITS_21_9_2_15[p[0]]) : p)),
     appmanagement: APPMANAGEMENT_PATCHES_21
 };
-const EARLIER_PATCH_SETS_21_9_2_15 = [{
-    version: '1.7.5',
-    main: legacySet(PATCH_SETS_21_9_2_15.main, HELPERS_21, HELPER_JS_21_1_7_5),
-    appmanagement: EARLIER_PATCH_SETS_21[0].appmanagement
-}];
+const EARLIER_PATCH_SETS_21_9_2_15 = [
+    {
+        version: '1.7.6',
+        main: v176Set(PATCH_SETS_21_9_2_15.main, 'let CorruptAppsHandler=class', HELPER_JS_21_1_7_6),
+        appmanagement: EARLIER_PATCH_SETS_21[0].appmanagement
+    },
+    {
+        version: '1.7.5',
+        main: legacySet(PATCH_SETS_21_9_2_15.main, HELPERS_21, HELPER_JS_21_1_7_5),
+        appmanagement: EARLIER_PATCH_SETS_21[1].appmanagement
+    }
+];
 
 function bundlePaths(root) {
     return { main: root + '/src/main.js', appmanagement: root + '/src/AppManagement/AppManagement.js' };
@@ -811,20 +937,58 @@ function classify(text, patches) {
     return ['helper defined ' + helpers + ' time(s), expected 0 or ' + helpersExpected];
 }
 
+/* Applies pairs of [from, to] in a single concat pass when matches are
+ * non-overlapping, falling back to sequential replaceAll otherwise. */
+function replaceBatch(text, pairs) {
+    const edits = [];
+    for (let k = 0; k < pairs.length; k += 1) {
+        const from = pairs[k][0];
+        const to = pairs[k][1];
+        for (let i = text.indexOf(from); i >= 0; i = text.indexOf(from, i + from.length)) {
+            edits.push({ start: i, end: i + from.length, to });
+        }
+    }
+    if (!edits.length) {
+        return text;
+    }
+    edits.sort((a, b) => a.start - b.start);
+    for (let i = 1; i < edits.length; i += 1) {
+        if (edits[i].start < edits[i - 1].end) {
+            pairs.forEach((p) => {
+                text = replaceAll(text, p[0], p[1]);
+            });
+            return text;
+        }
+    }
+    const isBuf = Buffer.isBuffer(text);
+    const parts = [];
+    let pos = 0;
+    for (let i = 0; i < edits.length; i += 1) {
+        const e = edits[i];
+        if (e.start > pos) {
+            parts.push(text.slice(pos, e.start));
+        }
+        parts.push(isBuf ? Buffer.from(e.to, 'latin1') : e.to);
+        pos = e.end;
+    }
+    if (pos < text.length) {
+        parts.push(text.slice(pos));
+    }
+    return isBuf ? Buffer.concat(parts) : parts.join('');
+}
+
 function applyPatches(text, patches) {
-    patches.forEach((p) => {
-        text = replaceAll(text, p[0], p[1]);
-    });
-    return text;
+    return replaceBatch(text, patches.map((p) => [p[0], p[1]]));
 }
 
 /* Removes exactly this tool's edits, leaving any other change to the file
  * in place; the result must patch back to the input byte for byte. */
 function removePatches(text, patches) {
+    const pairs = [];
     for (let i = patches.length - 1; i >= 0; i -= 1) {
-        text = replaceAll(text, patches[i][1], patches[i][0]);
+        pairs.push([patches[i][1], patches[i][0]]);
     }
-    return text;
+    return replaceBatch(text, pairs);
 }
 
 /* Where one patch set's edits stand in text: base, the text with every
@@ -1066,7 +1230,7 @@ function mainappStarts(procRoot, mainJs) {
         }
         try {
             const argv = fs.readFileSync(path.join(procRoot, pid, 'cmdline'), 'utf8').split('\0');
-            if (!runsMainapp(argv, fs.readlinkSync(path.join(procRoot, pid, 'cwd')), mainJs)) {
+            if (!/(^|\/)node$/.test(argv[0]) || !runsMainapp(argv, fs.readlinkSync(path.join(procRoot, pid, 'cwd')), mainJs)) {
                 return;
             }
             const stat = fs.readFileSync(path.join(procRoot, pid, 'stat'), 'utf8');
@@ -1455,6 +1619,27 @@ function readRecord(file) {
     return { latest: [], history: [] };
 }
 
+function writeAtomicFile(file, content, mode) {
+    const tmp = file + '.' + process.pid + '.tmp';
+    const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+    try {
+        const fd = fs.openSync(tmp, 'w', mode);
+        try {
+            writeAll(fd, data);
+        } finally {
+            fs.closeSync(fd);
+        }
+        fs.renameSync(tmp, file);
+    } catch (e) {
+        try {
+            fs.unlinkSync(tmp);
+        } catch (ignored) {
+            // nothing written
+        }
+        throw e;
+    }
+}
+
 function writeRecord(file, result, time) {
     const record = readRecord(file);
     const entry = { time, command: result.command, appPrivacy: VERSION, unit: result.unit,
@@ -1472,18 +1657,7 @@ function writeRecord(file, result, time) {
         record.history = record.history.concat([Object.assign({ time, command: result.command }, brief)])
             .slice(-RECORD_HISTORY);
     }
-    const tmp = file + '.' + process.pid + '.tmp';
-    try {
-        fs.writeFileSync(tmp, JSON.stringify(record) + '\n', { mode: 0o644 });
-        fs.renameSync(tmp, file);
-    } catch (e) {
-        try {
-            fs.unlinkSync(tmp);
-        } catch (ignored) {
-            // nothing written
-        }
-        throw e;
-    }
+    writeAtomicFile(file, JSON.stringify(record) + '\n', 0o644);
     return record;
 }
 
@@ -1524,7 +1698,7 @@ function bootStampText(recordFile, paths, entry, digests) {
         if (!f || f.path !== file || f.sha256 !== sum) {
             return null;
         }
-        lines.push((cached && cached.md5 ? cached.md5 : md5(data)) + '  ' + file);
+        lines.push(md5(data) + '  ' + file);
     }
     lines.push(md5(fs.readFileSync(recordFile)) + '  ' + recordFile);
     return lines.join('\n') + '\n';
@@ -1554,9 +1728,7 @@ function syncBootStamp(recordFile, paths, entry, digests) {
         if (now === text) {
             return;
         }
-        const tmp = file + '.' + process.pid + '.tmp';
-        fs.writeFileSync(tmp, text, { mode: 0o644 });
-        fs.renameSync(tmp, file);
+        writeAtomicFile(file, text, 0o644);
     } catch (e) {
         // no stamp: the next start runs boot
         try {
@@ -1630,27 +1802,47 @@ function walkFiles(dir, out) {
 function checkApps(appsDirs, log) {
     let ok = true;
     let checked = 0;
+    const scanScript = (script) => {
+        const text = fs.readFileSync(script, 'utf8').toLowerCase();
+        ANALYTICS_MARKERS.forEach((marker) => {
+            if (text.indexOf(marker) >= 0) {
+                ok = false;
+                log(script + ': contains ' + JSON.stringify(marker));
+            }
+        });
+    };
     appsDirs.forEach((appsDir) => {
         fs.readdirSync(appsDir).sort().forEach((app) => {
             const appDir = path.join(appsDir, app);
             if (!fs.statSync(appDir).isDirectory()) {
                 return;
             }
+            const manifestPath = path.join(appDir, 'mgu-app.json');
+            let manifest = null;
+            if (fs.existsSync(manifestPath)) {
+                try {
+                    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+                } catch (_) {
+                    manifest = null;
+                }
+            }
+            const manifestTree = manifest && typeof manifest.tree === 'string' ? manifest.tree : null;
             fs.readdirSync(appDir).sort().forEach((name) => {
                 const staged = path.join(appDir, name);
-                if (name.indexOf('@') < 0 || !fs.statSync(staged).isDirectory()) {
+                const isManifestTree = manifestTree !== null && name === manifestTree;
+                if ((!isManifestTree && name.indexOf('@') < 0) || !fs.statSync(staged).isDirectory()) {
                     return;
                 }
                 checked += 1;
-                walkFiles(staged, []).filter((f) => f.endsWith('.js')).forEach((script) => {
-                    const text = fs.readFileSync(script, 'utf8').toLowerCase();
-                    ANALYTICS_MARKERS.forEach((marker) => {
-                        if (text.indexOf(marker) >= 0) {
-                            ok = false;
-                            log(script + ': contains ' + JSON.stringify(marker));
+                walkFiles(staged, []).filter((f) => f.endsWith('.js')).forEach(scanScript);
+                if (isManifestTree && Array.isArray(manifest.modules)) {
+                    manifest.modules.forEach((rel) => {
+                        const script = path.join(appDir, rel);
+                        if (fs.existsSync(script) && script.endsWith('.js')) {
+                            scanScript(script);
                         }
                     });
-                });
+                }
                 const packageJson = path.join(staged, 'package.json');
                 if (!fs.existsSync(packageJson)) {
                     ok = false;

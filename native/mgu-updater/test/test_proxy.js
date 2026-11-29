@@ -24,6 +24,7 @@ const path = require('path');
 const http = require('http');
 const dgram = require('dgram');
 const https = require('https');
+const zlib = require('zlib');
 const crypto = require('crypto');
 const cp = require('child_process');
 const tunnel = require('../js/tunnel');
@@ -526,9 +527,71 @@ function testServeAgentPool(pki) {
     }));
 }
 
+/* gunzip: transparent bounded decompression of Content-Encoding: gzip, and
+ * downloadAll abort stopping sibling downloads without spurious retries. */
+function testGunzipAndHalt(pki) {
+    const plain = Buffer.from(JSON.stringify({ ok: true, pad: 'a'.repeat(4096) }));
+    const gz = zlib.gzipSync(plain);
+    const bomb = zlib.gzipSync(Buffer.alloc(128 << 10, 0x41));
+    const srv = https.createServer({ key: pki.key, cert: pki.cert }, (req, res) => {
+        if (req.url === '/gz') {
+            res.writeHead(200, { 'Content-Encoding': 'gzip', 'Content-Length': gz.length });
+            res.end(gz);
+        } else if (req.url === '/bomb') {
+            res.writeHead(200, { 'Content-Encoding': 'gzip', 'Content-Length': bomb.length });
+            res.end(bomb);
+        } else if (req.url === '/fail') {
+            res.writeHead(404);
+            res.end('nope');
+        } else if (req.url === '/slow') {
+            res.writeHead(200, { 'Content-Length': 10000 });
+            res.write('partial');
+            // intentionally stall until aborted by sibling failure
+        }
+    });
+    return listen(srv).then((port) => {
+        const destGz = path.join(T, 'gz.json');
+        const destBomb = path.join(T, 'bomb.json');
+        const base = { ca: pki.ca, dns: [], connectMs: 1000, idleMs: 2000, retryMs: 1000 };
+        return runFetch(Object.assign({}, base, {
+            url: `https://localhost:${port}/gz`,
+            headers: { 'User-Agent': 't', 'Accept-Encoding': 'gzip' },
+            dest: destGz, maxBytes: 8192, gunzip: true
+        })).then((r) => {
+            const last = r.events[r.events.length - 1] || {};
+            ok('fetch gunzip: transparently decompresses Content-Encoding: gzip',
+                r.code === 0 && last.done && last.bytes === plain.length && fs.readFileSync(destGz).equals(plain),
+                JSON.stringify(r.events));
+            return runFetch(Object.assign({}, base, {
+                url: `https://localhost:${port}/bomb`,
+                headers: { 'User-Agent': 't', 'Accept-Encoding': 'gzip' },
+                dest: destBomb, maxBytes: 4096, gunzip: true
+            }));
+        }).then((r) => {
+            const last = r.events[r.events.length - 1] || {};
+            ok('fetch gunzip: rejects response whose decompressed size exceeds maxBytes',
+                r.code !== 0 && last.tooBig === true, JSON.stringify(r.events));
+            const t0 = Date.now();
+            return runFetch(Object.assign({}, base, {
+                headers: { 'User-Agent': 't' },
+                parallel: 2,
+                files: [
+                    { url: `https://localhost:${port}/slow`, dest: path.join(T, 'halt-0'), maxBytes: 20000 },
+                    { url: `https://localhost:${port}/fail`, dest: path.join(T, 'halt-1'), maxBytes: 20000 }
+                ]
+            })).then((r) => {
+                const retries = r.events.filter((e) => e.retry);
+                ok('downloadAll halt: aborted sibling emits no retry and exits promptly',
+                    r.code !== 0 && retries.length === 0 && Date.now() - t0 < 800,
+                    `ms=${Date.now() - t0} events=${JSON.stringify(r.events)}`);
+            });
+        }).then(() => srv.close(), (e) => { srv.close(); throw e; });
+    });
+}
+
 testParse();
 Promise.resolve(certs())
-    .then((pki) => testFetch(pki).then(() => testServeAgentPool(pki)))
+    .then((pki) => testFetch(pki).then(() => testServeAgentPool(pki)).then(() => testGunzipAndHalt(pki)))
     .then(testBuildProxy)
     .catch((e) => {
         failed++;

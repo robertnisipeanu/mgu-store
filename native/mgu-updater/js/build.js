@@ -376,7 +376,7 @@ function runBuild(opts) {
                             stop(`wrote more than ${maxBytes} bytes`);
                         }
                     });
-                }, room ? 500 : 2000);
+                }, 2000);
                 child.on('error', (err) => {
                     exited = true;
                     clearTimeout(timer);

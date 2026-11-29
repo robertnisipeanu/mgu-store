@@ -163,11 +163,31 @@ function groupGid(conf, name) {
     return isId(gid) ? gid : null;
 }
 
+function isLegacyVersion(version) {
+    const v = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version));
+    if (!v) {
+        return false;
+    }
+    for (let i = 0; i < 3; i++) {
+        if (Number(v[i + 1]) !== UIDS_D_SINCE[i]) {
+            return Number(v[i + 1]) < UIDS_D_SINCE[i];
+        }
+    }
+    return false;
+}
+
 /* The uplink in use reads no uids.d: the version its running process
  * was started from (an update can be pending a restart), else the
  * installed one. */
 function legacyUplink(conf) {
     const dir = path.join(conf.tool_root || '/var/opt', conf.uplink_tool || 'mgu-uplink');
+    const c = readJson(path.join(dir, 'current', 'component.json'));
+    const installed = c && c.version;
+    if (installed && !isLegacyVersion(installed) &&
+        !list(path.join(dir, 'versions')).some(isLegacyVersion) &&
+        !fs.existsSync(path.join(dir, 'pending-reboot'))) {
+        return false;
+    }
     const proc = conf.proc_dir || '/proc';
     let version = null;
     list(proc).filter((n) => /^\d+$/.test(n)).some((n) => {
@@ -181,20 +201,7 @@ function legacyUplink(conf) {
         version = m ? m[1] : null;
         return !!version;
     });
-    if (!version) {
-        const c = readJson(path.join(dir, 'current', 'component.json'));
-        version = c && c.version;
-    }
-    const v = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version));
-    if (!v) {
-        return false;
-    }
-    for (let i = 0; i < 3; i++) {
-        if (Number(v[i + 1]) !== UIDS_D_SINCE[i]) {
-            return Number(v[i + 1]) < UIDS_D_SINCE[i];
-        }
-    }
-    return false;
+    return isLegacyVersion(version || installed);
 }
 
 function writeIfChanged(file, text) {
@@ -377,7 +384,12 @@ function retireOld(conf, role, free) {
     };
     const note = (p, st) => {
         if (st && st.isDirectory() && st.uid !== 0 && st.uid !== own) {
-            byUid.set(st.uid, (byUid.get(st.uid) || []).concat([p]));
+            let dirs = byUid.get(st.uid);
+            if (!dirs) {
+                dirs = [];
+                byUid.set(st.uid, dirs);
+            }
+            dirs.push(p);
         }
     };
     list(conf.state_dir).filter((n) => prefix.test(n)).forEach((n) => {

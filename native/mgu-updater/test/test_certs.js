@@ -251,6 +251,17 @@ function testDirect() {
             return false;
         }
     }), roots.length);
+    const cacheFile = path.join(T, 'node-roots.pem');
+    const first = certs.nodeRoots(cacheFile);
+    ok('nodeRoots: writes PEM cache file matching scanned roots',
+        fs.existsSync(cacheFile) && first.length === roots.length && first[0].equals(roots[0]));
+    const second = certs.nodeRoots(cacheFile);
+    ok('nodeRoots: reloads identical roots from cache file',
+        second.length === roots.length && second.every((r, i) => r.equals(roots[i])));
+    fs.writeFileSync(cacheFile, '# stale\n');
+    const refreshed = certs.nodeRoots(cacheFile);
+    ok('nodeRoots: regenerates cache when execPath stamp is stale',
+        refreshed.length === roots.length && fs.readFileSync(cacheFile, 'latin1').indexOf('# stale\n') !== 0);
 }
 
 function testFetch() {

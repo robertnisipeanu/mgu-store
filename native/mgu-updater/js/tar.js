@@ -175,16 +175,18 @@ function header(name, size, mode, mtime) {
     return h;
 }
 
+const ZERO = Buffer.alloc(1024);
+
 function tarBuf(entries, mtime) {
     const parts = [];
     entries.forEach((e) => {
         parts.push(header(e.name, e.data.length, e.mode, mtime), e.data);
         const pad = (512 - (e.data.length % 512)) % 512;
         if (pad) {
-            parts.push(Buffer.alloc(pad));
+            parts.push(ZERO.slice(0, pad));
         }
     });
-    parts.push(Buffer.alloc(1024));
+    parts.push(ZERO);
     return Buffer.concat(parts);
 }
 

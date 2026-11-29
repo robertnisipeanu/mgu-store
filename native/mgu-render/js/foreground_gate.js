@@ -139,13 +139,15 @@ function registeredUids(dir) {
 /* RHMI uuid -> uid of the installed apps. A uuid more than one folder claims (an earlier
  * install's folder left behind) goes to the one the app manager has registered, when exactly
  * one of them is; else it is left out. */
-function readApps(dir, log) {
+function readApps(dir, log, preNames) {
     const claims = new Map();
-    let names = [];
-    try {
-        names = fs.readdirSync(dir);
-    } catch (e) {
-        log(`apps: ${e.message}`);
+    let names = preNames || [];
+    if (!preNames) {
+        try {
+            names = fs.readdirSync(dir);
+        } catch (e) {
+            log(`apps: ${e.message}`);
+        }
     }
     names.forEach((name) => {
         const m = /^oap_(\d+)$/.exec(name);
@@ -213,12 +215,14 @@ function appsReader(dir, log) {
         try {
             names = fs.readdirSync(dir).filter((n) => /^oap_\d+$/.test(n));
         } catch (e) {
-            // readApps logs the error
+            log(`apps: ${e.message}`);
+            apps = new Map();
+            return apps;
         }
         names.forEach((n) => {
             fileKeys.set(n, statKey(path.join(dir, n, 'rhmiData', 'application.json')));
         });
-        apps = readApps(dir, log);
+        apps = readApps(dir, log, names);
         return apps;
     };
 }
@@ -250,6 +254,7 @@ function startGate(opts) {
     let apps = getApps();
     let last = null;
     let lastCovered = 'covered';
+    let lastCoveredSet = new Set();
     let settle = null;
 
     const focusOf = (name) => {
@@ -289,8 +294,7 @@ function startGate(opts) {
         if (line === lastCovered) {
             return;
         }
-        const was = lastCovered.split(' ').slice(1).map(Number);
-        if (!settled && uids.some((uid) => !was.includes(uid))) {
+        if (!settled && uids.some((uid) => !lastCoveredSet.has(uid))) {
             settle = setTimeout(() => {
                 settle = null;
                 reportCovered(true);
@@ -298,6 +302,7 @@ function startGate(opts) {
             return;
         }
         lastCovered = line;
+        lastCoveredSet = new Set(uids);
         write(`${line}\n`);
     };
     const fail = (name) => (e) => log(`${name}: ${e && e.message || e}`);

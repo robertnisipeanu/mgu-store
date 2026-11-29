@@ -343,7 +343,8 @@ func (f *fakeCar) conn(c net.Conn) {
 		errName, sig, vals := f.reply(m)
 		f.mu.Lock()
 		var slow time.Duration
-		if m.member == "Get" && len(m.body) > 1 && m.body[1] == "Frequency" {
+		if (m.member == "Get" && len(m.body) > 1 && m.body[1] == "Frequency") ||
+			(m.member == "GetAll" && len(m.body) > 0 && m.body[0] == wpaDBusBSS) {
 			slow = f.slowGet
 		}
 		f.mu.Unlock()
@@ -942,8 +943,26 @@ func TestCarSupplicantTickReuse(t *testing.T) {
 	if n := f.called("GetAll"); n != 4 {
 		t.Fatalf("GetAll called %d times, want 4 (1 iface + 3 BSSs): %v", n, f.calls)
 	}
-	// 1 Get for Frequency only (CurrentBSS reused from tick's GetAll).
-	if n := f.called("Get"); n != 1 {
-		t.Fatalf("Get called %d times, want 1 (Frequency only): %v", n, f.calls)
+	// 0 Get calls: Frequency is read from cached BSS properties.
+	if n := f.called("Get"); n != 0 {
+		t.Fatalf("Get called %d times, want 0: %v", n, f.calls)
+	}
+
+	// Second tick reuses the persistent BSS cache for non-current BSSs (1 iface + 1 CurrentBSS = 2).
+	f.do(func() { f.calls = nil })
+	end = p.car.beginTick()
+	ws = p.car.status()
+	nets, saved, _ = p.car.networks()
+	sig, ok = p.car.signal()
+	freq = p.car.freq()
+	end()
+	if ws["wpa_state"] != "COMPLETED" || len(nets) != 3 || len(saved) != 1 || !ok || sig != -44 || freq != 5745 {
+		t.Fatalf("second tick results: ws=%v nets=%d saved=%d sig=%d/%v freq=%d", ws, len(nets), len(saved), sig, ok, freq)
+	}
+	if n := f.called("GetAll"); n != 2 {
+		t.Fatalf("second tick GetAll called %d times, want 2 (iface + CurrentBSS): %v", n, f.calls)
+	}
+	if n := f.called("Get"); n != 0 {
+		t.Fatalf("second tick Get called %d times, want 0: %v", n, f.calls)
 	}
 }

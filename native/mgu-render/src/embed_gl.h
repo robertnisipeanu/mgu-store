@@ -12,6 +12,9 @@
 /* the context to draw with (current), made current by each call below; pbo: read back through a pixel buffer
    (GLES 3) */
 void embed_gl_init(EGLDisplay d, EGLSurface s, EGLContext ctx, int pbo, int finish);
+/* caches the current EGLSurface across layer and embed drawing; invalidate before destroying a surface */
+void embed_gl_make_current(EGLSurface s);
+void embed_gl_invalidate(EGLSurface s);
 /* n dmabufs of w x h XRGB8888 (linear), each with an FBO: their fds and strides (kept open, owned here, made once
    and kept for later connections); 0, or -1 with the reason in why */
 int embed_gl_buffers(int n, int w, int h, int fd[], uint32_t stride[], char *why, size_t len);

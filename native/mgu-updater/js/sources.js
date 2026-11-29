@@ -49,8 +49,8 @@ const PART_PARALLEL = 6;
 const MANIFEST_PARALLEL = 6;
 const COPY_CHUNK = 256 << 10;
 // what one queue's installs keep (batchCache): repo files by git id, and the last whole repo read
-const BATCH_BYTES = 64 << 20;
-const WHOLE_BYTES = 96 << 20;
+const BATCH_BYTES = 16 << 20;
+const WHOLE_BYTES = 32 << 20;
 const DISK_BLOB_BYTES = 160 << 20;
 const GIT_ID = /^[0-9a-f]{40}$/;
 // a root-service package's mguService: the capability the tool made of it provides
@@ -715,7 +715,12 @@ function contentOf(tree, spec) {
         const children = new Map();
         tree.entries.forEach((e) => {
             const parent = e.path.indexOf('/') < 0 ? '' : e.path.slice(0, e.path.lastIndexOf('/'));
-            children.set(parent, (children.get(parent) || []).concat([e.path]));
+            let list = children.get(parent);
+            if (!list) {
+                list = [];
+                children.set(parent, list);
+            }
+            list.push(e.path);
         });
         Object.defineProperty(tree, 'index', { value: { sha: new Map(tree.entries.map((e) => [e.path, e.sha])), children } });
     }
@@ -1135,6 +1140,14 @@ function ua(version) {
     return { 'User-Agent': `mgu-updater/${version}` };
 }
 
+function gzipHeaders(h) {
+    return Object.assign({ 'Accept-Encoding': 'gzip' }, h);
+}
+
+function fetchCached(net, url, headers, name, maxBytes, opts) {
+    return net.cached ? net.cached(url, headers, name, maxBytes, opts) : net.get(url, headers, name, maxBytes, null, null, opts);
+}
+
 /* GitHub refusing a token: 401, or a 403 that is no rate limit (an
  * organisation's SSO, a permission, a GitHub App not installed there). */
 function tokenRefused(err) {
@@ -1287,11 +1300,14 @@ function batchCache(dir, maxDisk) {
             }
             return data;
         },
-        clear() {
-            this.trees.clear();
+        releaseMem() {
             this.blobs.clear();
             this.bytes = 0;
             this.whole = null;
+        },
+        clear() {
+            this.trees.clear();
+            this.releaseMem();
             disk = null;
         },
         drop() {
@@ -1622,7 +1638,7 @@ function httpsReader(s, ctx) {
     };
     return {
         network: true,
-        catalog: () => (ctx.net.cached || ctx.net.get).call(ctx.net, s.url, ua(ctx.version), 'catalog.json', 4 << 20).then((b) => {
+        catalog: () => fetchCached(ctx.net, s.url, gzipHeaders(ua(ctx.version)), 'catalog.json', 4 << 20, { gunzip: true }).then((b) => {
             const text = b.toString('utf8');
             let doc = null;
             try {
@@ -1746,12 +1762,14 @@ function githubReader(s, ctx) {
         });
     };
     // asked for again with their ETag: an unchanged answer is a 304 and the body kept from before
-    const json = (url, name) => counted(url, () => ctx.net.cached(url, headers(url, 'application/vnd.github+json'), name, 4 << 20))
+    const json = (url, name) => counted(url, () => ctx.net.cached(url, gzipHeaders(headers(url, 'application/vnd.github+json')), name, 4 << 20, { gunzip: true }))
         .then((b) => parseJson(b, url));
     // a listing read before from the same commit or the same catalog.json (its memoKey): the updater's copy
     const reuse = (key) => (ctx.reuse ? ctx.reuse(key) : null);
-    const raw = (url, name, max, onProgress, anon, opts) => counted(url, () => ctx.net.get(url, headers(url, 'application/octet-stream', anon),
-        name, max, onProgress, null, opts));
+    const raw = (url, name, max, onProgress, anon, opts) => {
+        const h = headers(url, 'application/octet-stream', anon);
+        return counted(url, () => ctx.net.get(url, opts && opts.gunzip ? gzipHeaders(h) : h, name, max, onProgress, null, opts));
+    };
     // the tarball endpoint redirects to codeload for its JSON media type; octet-stream is refused (415).
     // Without a token, codeload itself.
     const tarball = (commit, onProgress, anon) => {
@@ -1772,17 +1790,17 @@ function githubReader(s, ctx) {
         });
     });
     // a file's own bytes from the contents API (else it answers with JSON around them)
-    const content = (url, name, max) => counted(url, () => ctx.net.get(url, headers(url, 'application/vnd.github.raw+json'), name, max));
+    const content = (url, name, max) => counted(url, () => ctx.net.get(url, gzipHeaders(headers(url, 'application/vnd.github.raw+json')), name, max, null, null, { gunzip: true }));
     const encode = (rel) => rel.split('/').map(encodeURIComponent).join('/');
     // a file of the repo at a commit: raw.githubusercontent.com without a token, else the contents API
-    const fileAt = (sha, rel, max, anon) => (anon || anonymous() ? raw(`${rawHost}/${s.repo}/${sha}/${encode(rel)}`, path.posix.basename(rel), max)
+    const fileAt = (sha, rel, max, anon) => (anon || anonymous() ? raw(`${rawHost}/${s.repo}/${sha}/${encode(rel)}`, path.posix.basename(rel), max, null, anon, { gunzip: true })
         : content(`${repoUrl}/contents/${encode(rel)}?ref=${sha}`, path.posix.basename(rel), max));
     // a release asset's download from github.com, which redirects to its storage
     const download = (tag, name) => `${web}/${s.repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
     // the refs github.com advertises to git (parseRefs)
     const refs = () => {
         const url = `${web}/${s.repo}.git/info/refs?service=git-upload-pack`;
-        return counted(url, () => (ctx.net.cached || ctx.net.get).call(ctx.net, url, ua(ctx.version), 'refs', 4 << 20)).then(parseRefs);
+        return counted(url, () => fetchCached(ctx.net, url, gzipHeaders(ua(ctx.version)), 'refs', 4 << 20, { gunzip: true })).then(parseRefs);
     };
     // an icon named by a release asset's name is that asset; an https URL stays
     const assetIcon = (c, assets) => {
@@ -1806,7 +1824,7 @@ function githubReader(s, ctx) {
         if (known) {
             return Promise.resolve(known);
         }
-        return raw(asset.url, 'catalog.json', 4 << 20).then((b) => {
+        return raw(asset.url, 'catalog.json', 4 << 20, null, undefined, { gunzip: true }).then((b) => {
             const cat = Object.assign({ mode: 'catalog', memoKey: key }, catalogLib.parse(b.toString('utf8')));
             cat.components.forEach((c) => assetIcon(c, release.assets || []));
             return cat;
@@ -1819,7 +1837,7 @@ function githubReader(s, ctx) {
      * null when it is not there or no catalog. */
     const webCatalog = () => {
         const url = download('catalog', 'catalog.json');
-        return counted(url, () => ctx.net.cached(url, headers(url, 'application/octet-stream'), 'catalog.json', 4 << 20)).then((b) => {
+        return counted(url, () => ctx.net.cached(url, gzipHeaders(headers(url, 'application/octet-stream')), 'catalog.json', 4 << 20, { gunzip: true })).then((b) => {
             let cat;
             try {
                 cat = Object.assign({ mode: 'catalog' }, catalogLib.parse(b.toString('utf8')));
@@ -1875,7 +1893,7 @@ function githubReader(s, ctx) {
         if (known) {
             return Promise.resolve(known);
         }
-        const titles = meta ? raw(meta.url, 'mgu-store.json', SMALL)
+        const titles = meta ? raw(meta.url, 'mgu-store.json', SMALL, null, undefined, { gunzip: true })
             .then((b) => (parseJson(b, 'mgu-store.json') || {}).apps || {}, () => null) : Promise.resolve({});
         return titles.then((apps) => ({
             mode: 'releases',
@@ -2001,7 +2019,7 @@ function githubReader(s, ctx) {
         const branch = channel.slice('branch:'.length);
         // the head commit's sha alone (its media type): the commit's files are read only when it moved
         const url = `${repoUrl}/commits/${encodeURIComponent(branch)}`;
-        return counted(url, () => ctx.net.cached(url, headers(url, 'application/vnd.github.sha'), 'commit.sha', 1024))
+        return counted(url, () => ctx.net.cached(url, gzipHeaders(headers(url, 'application/vnd.github.sha')), 'commit.sha', 1024, { gunzip: true }))
             .then((b) => atCommit(b.toString('utf8').trim(), true), (err) => {
                 throw err.status === 404 || err.status === 422 ? new Error(`no branch ${branch}`) : err;
             });

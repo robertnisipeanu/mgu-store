@@ -45,7 +45,6 @@ const KEEPALIVE_MS = 1000;              // the renderer hides an app silent for 
 const CLOSED_RESHOW_MS = 700;           // a touch outside that left the page where it was
 const DRAG_PX = 14;
 const DRAG_ROWS_PX = 2048;                // a drag's cached rows: at most this high on the device (mgu-render takes 4096)
-const PREBUILD_MS = 300;                  // a drag's layers made ahead once the page has stayed this long
 const PICTURES_MS = 100;                  // a new page's first frame waits at most this long for its pictures
 const STATS_LOG = '/run/mgu-render/stats-log';  // mgu-render's per-second stats switch: the Store's own then too
 const STATS_OUT = '/dev/shm/robertn_store-stats.log';   // where they go (an OAP app's own log goes to DLT)
@@ -68,6 +67,49 @@ const FRONT_TILTS = ['E', 'S'];
 
 const msNow = () => { const t = process.hrtime(); return t[0] * 1e3 + t[1] / 1e6; };
 const usNow = () => { const t = process.hrtime(); return t[0] * 1e6 + Math.floor(t[1] / 1e3); };   // CLOCK_MONOTONIC, as mgu-render's
+
+function deepEqual(a, b) {
+    if (a === b) {
+        return true;
+    }
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') {
+        return false;
+    }
+    if (Array.isArray(a)) {
+        if (!Array.isArray(b) || a.length !== b.length) {
+            return false;
+        }
+        for (let i = 0; i < a.length; i++) {
+            if (!deepEqual(a[i], b[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (Array.isArray(b)) {
+        return false;
+    }
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    if (ka.length !== kb.length) {
+        return false;
+    }
+    for (let i = 0; i < ka.length; i++) {
+        const k = ka[i];
+        if (!Object.prototype.hasOwnProperty.call(b, k) || !deepEqual(a[k], b[k])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function snapshotModel(m) {
+    return Object.assign({}, m, {
+        stack: m.stack.map((p) => Object.assign({}, p)),
+        login: m.login ? Object.assign({}, m.login) : m.login,
+        held: m.held ? { apps: m.held.apps, services: m.held.services, restart: m.held.restart } : null
+    });
+}
 
 /* While mgu-render's stats-log is on, once a second a line into out: the frames built and sent, their build and send
  * times, the touch events and the time they took, and the process's CPU, so its share outside drawing shows. */
@@ -154,7 +196,8 @@ class Drawn extends EventEmitter {
         super();
         this.host = host;
         this.log = host.log;
-        this.gpu = (opts && opts.client) || new RenderClient('robertn_store', this.log, { kit, mode: 'layer' });
+        this.gpu = (opts && opts.client) || new RenderClient('robertn_store', this.log, { kit, mode: null });
+        this._connecting = false;
         this.gpu.fps(FPS);
         this.timing = new Timing((opts && opts.statsLog) || STATS_LOG, (opts && opts.statsOut) || STATS_OUT, (opts && opts.traceOut) || TRACE_OUT);
         this.mode = null;
@@ -183,10 +226,9 @@ class Drawn extends EventEmitter {
         this.touch = null;
         this.drag = null;                   // a drag's cached layers (_dragFrame), for the page as at gen
         this.gen = 0;                       // counts changes to what the page draws besides a grid's or list's scroll
-        this.drawn = null;                  // the model the page was last built from (JSON), and its focus
+        this.drawn = null;                  // snapshot of the model the page was last built from, and its focus
         this.drawnFocus = 0;
         this.settleKey = null;              // a released drag's region whose last position is still to be drawn
-        this.prebuild = null;
         this.pageAt = 0;                    // when the page last changed (_page)
         this.held = null;                   // a new page's frame held for its pictures
         this.showing = false;               // _updateShow's frame: sent at once
@@ -231,13 +273,16 @@ class Drawn extends EventEmitter {
     }
 
     connect() {
+        if (this._connecting) {
+            return;
+        }
+        this._connecting = true;
         this.gpu.connect();
     }
 
     /* At shutdown: the connection ends without switching to the widget screens. */
     close() {
         clearInterval(this.keepalive);
-        clearTimeout(this.prebuild);
         clearTimeout(this.held);
         clearImmediate(this.picRefresh);
         this.picRefresh = null;
@@ -483,24 +528,36 @@ class Drawn extends EventEmitter {
     /* Draws the frame (sent while the renderer is ready and the page is
      * shown, one at a time) and writes the top host state's proxies. same:
      * nothing but a scroll changed since the last build. */
-    render(same, pre) {
+    render(same, pre, forceGen) {
         if (!this.mode || !this.w) {
             return;
         }
         this.settleKey = null;
         const b0 = this.timing.on ? usNow() : 0;
         const t0 = this.timing.on ? msNow() : 0;
-        const m = pre ? pre.m : this._model();
-        const json = pre ? pre.json : JSON.stringify(m);
-        if (!same || json !== this.drawn) {
-            this.gen++;
-            same = false;
-        }
-        this.drawn = json;
+        const m = pre || this._model();
+        const modelSame = !forceGen && !!this.drawn && deepEqual(m, this.drawn);
+        const prevScroll = Object.assign({}, this.scroll);
+        this.drawn = snapshotModel(m);
         this.drawnFocus = this.focus;
         const tm = t0 ? msNow() : 0;
         const r = frame(m, { textScale: this.scale, focus: this.focus, scroll: this.scroll, layout: this.layout });
         if (t0) { this.timing.model += tm - t0; this.timing.layout += msNow() - tm; }
+        let scrollChanged = false;
+        const sk = Object.keys(this.scroll);
+        if (sk.length !== Object.keys(prevScroll).length) {
+            scrollChanged = true;
+        } else {
+            for (let i = 0; i < sk.length; i++) {
+                if (this.scroll[sk[i]] !== prevScroll[sk[i]]) {
+                    scrollChanged = true;
+                    break;
+                }
+            }
+        }
+        if (!modelSame || (!same && scrollChanged)) {
+            this.gen++;
+        }
         const rec = r.rec;
         this.items = r.items;
         this.regions = r.regions;
@@ -515,9 +572,6 @@ class Drawn extends EventEmitter {
         this._pictures(r.icons);
         if (this.drag && this.drag.gen !== this.gen) {
             this._dragEnd();                // a drag goes on from this page
-        }
-        if (!same) {
-            this._prebuildSoon();
         }
         if (t0) {
             const ms = msNow() - t0;
@@ -555,10 +609,8 @@ class Drawn extends EventEmitter {
         let pre = null;
         let same = false;
         if (!pictures && this.mode) {
-            const m = this._model();
-            const json = JSON.stringify(m);
-            pre = { m, json };
-            same = json === this.drawn;
+            pre = this._model();
+            same = !!this.drawn && deepEqual(pre, this.drawn);
         }
         if (this.touch && this.touch.drag) {
             if (!same) {
@@ -573,38 +625,7 @@ class Drawn extends EventEmitter {
             this._proxies();                // cells the host asked to be written again
             return;
         }
-        this.render(false, pre);
-    }
-
-    /* A drag's layers made ahead for the page's largest scrolling grid or
-     * list, once it has stayed PREBUILD_MS, so a drag's first frame is as
-     * quick as the rest. */
-    _prebuildSoon() {
-        clearTimeout(this.prebuild);
-        this.prebuild = setTimeout(() => {
-            this.prebuild = null;
-            if (this.touch) {
-                this._prebuildSoon();
-                return;
-            }
-            if (!this.on_ || (this.drag && this.drag.gen === this.gen)) {
-                return;
-            }
-            const g = this.regions.filter((x) => x.max > 0).sort((a, b) => b.w * b.h - a.w * a.h)[0];
-            if (!g) {
-                return;
-            }
-            this._dragEnd();
-            this.timing.trace('prebuild-start', this.timing.sent);
-            this.drag = this._dragStart(g.key, this.gen);
-            if (this.drag) {
-                this._dragRows(this.drag, this.scroll[g.key] || 0);
-            }
-            this.timing.trace('prebuild-end', this.timing.sent);
-        }, PREBUILD_MS);
-        if (this.prebuild.unref) {
-            this.prebuild.unref();
-        }
+        this.render(false, pre, !!pictures);
     }
 
     _model() {
@@ -785,6 +806,14 @@ class Drawn extends EventEmitter {
             this.touch.gen = this.gen;
             if (this.touch.region) {
                 this.touch.from = this.scroll[this.touch.region.key] || 0;
+                if (this.on_ && this.touch.region.max > 0 &&
+                    (!this.drag || this.drag.key !== this.touch.region.key || this.drag.gen !== this.gen)) {
+                    this._dragEnd();
+                    this.drag = this._dragStart(this.touch.region.key, this.gen);
+                    if (this.drag) {
+                        this._dragRows(this.drag, this.touch.from);
+                    }
+                }
             }
         } else if (this.touch && phase === 'move') {
             const t = this.touch;
@@ -847,7 +876,7 @@ class Drawn extends EventEmitter {
                     png.decodeAsync(buf, (e, img) => {
                         let pic = null;
                         if (!e) {
-                            const small = png.fit(img, 256);
+                            const small = png.fit(img, this.layout ? 128 : 256);
                             pic = kit.makeImage(small.w, small.h, small.data);
                             setPicture(f, pic);
                         }

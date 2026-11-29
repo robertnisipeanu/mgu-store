@@ -3003,10 +3003,18 @@ function testSelf() {
         'files/oap_link.js', 'files/oap_pack.js', 'files/safe_mode.sh', 'files/var-opt-ro-safe-mode.conf']),
     tarList(builds[0].file).join(' '));
     const built = untar(builds[0].file)['component.json'].data;
-    const huText = fs.readFileSync(HU, 'utf8');
-    const unstaged = readJson(path.join(DEPLOY, 'component.json')).files.map((f) => f.path)
-        .filter((n) => huText.indexOf(`{ name: '${n}'`) < 0);
-    check('self: deploy/hu stages every file of the deploy tool\'s manifest', unstaged.length === 0, unstaged.join(' '));
+    const compManifest = readJson(path.join(DEPLOY, 'component.json'));
+    const bin16 = fs.mkdtempSync(path.join(T, 'bin16-'));
+    fs.symlinkSync(path.join(HERE, 'fake_ssh.sh'), path.join(bin16, 'ssh'));
+    const log16 = path.join(fs.mkdtempSync(path.join(T, 'ssh16-')), 'log');
+    const stage16 = hu(['status'], { PATH: `${bin16}:${process.env.PATH}`, FAKE_SSH_LOG: log16, HU_HOST: '127.0.0.1' });
+    const stageTar = path.join(path.dirname(log16), 'stage.tgz');
+    if (fs.existsSync(`${log16}.0`)) fs.copyFileSync(`${log16}.0`, stageTar);
+    const stagedFiles = fs.existsSync(stageTar) ? untar(stageTar) : {};
+    const unstaged = compManifest.files.filter((f) => !stagedFiles[f.path] || stagedFiles[f.path].mode !== parseInt(f.mode, 8))
+        .map((f) => `${f.path}(want ${f.mode}, got ${stagedFiles[f.path] ? stagedFiles[f.path].mode.toString(8) : 'missing'})`);
+    check('self: deploy/hu stages every file of the deploy tool\'s manifest with its mode',
+        stage16.status === 0 && unstaged.length === 0, unstaged.join(' ') || stage16.stderr);
 
     // run from deploy/unit (no component.json beside it): the manifest is synthesized
     const root = fakeRoot();
@@ -11009,6 +11017,102 @@ function testStreamingAndValidate() {
     check('tar -tvzf: hardlink entry is refused', hr.status === 2 && hr.out.includes('hardlink in artifact'), hr.out);
 }
 
+/* Status rootfs coalescing, stale temp cleanup, LOCK_BREAK bootId
+ * recovery, safe_mode.sh short-circuiting and fallback_build.js caching. */
+function testUpkeepAndSafety() {
+    // 1. Coalesced status rootfs upkeep: 1 remount + 1 snapshot for 3 rootfs steps
+    const root = fakeRoot();
+    Object.assign(root.env, { MGU_DEPLOY_FAKE_SH_WINDOW: '1', MGU_DEPLOY_MOUNT: path.join(HERE, 'fake_mount.sh'),
+        FAKE_MOUNT_LOG: `${root.R}.mount.log` });
+    write(root.p('etc/crashhandler-restartlist.conf'), CRASH_LIST, 0o640);
+    root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    root.run(['fallback', 'on', '--yes']);
+    // Perturb crash list, service limits drop-in and fallback unit
+    const compPath = root.p('var/opt/fixture-tool/versions/0.2.0/component.json');
+    write(compPath, JSON.stringify(Object.assign(readJson(compPath), { crashNames: ['fixture-tool'] }), null, 2) + '\n');
+    write(root.p('etc/crashhandler-restartlist.conf'), CRASH_LIST, 0o640);
+    fs.unlinkSync(root.p('etc/systemd/system/fixture-tool.service.d/zz-mgu-deploy-limits.conf'));
+    write(root.p('etc/systemd/system/mgu-app-fallback.service'), '[Unit]\nDescription=old\n');
+    write(`${root.R}.mount.log`, '');
+    const snapsBefore = fs.readdirSync(root.p('var/opt/mgu-deploy/backups')).length;
+    const sr = root.run(['status', '--json']);
+    const st = sr.status === 0 ? JSON.parse(sr.stdout) : {};
+    const mounts = fs.readFileSync(`${root.R}.mount.log`, 'utf8').trim().split('\n').filter(Boolean);
+    const snapsAfter = fs.readdirSync(root.p('var/opt/mgu-deploy/backups')).length;
+    check('status coalesce: crash list, service limits and fallback unit all update in one status run',
+        sr.status === 0 && st.crash_list && st.crash_list.state === 'changed' &&
+        st.service_limits && st.service_limits.state === 'changed' &&
+        st.listing && st.listing.state === 'changed', sr.out);
+    check('status coalesce: all three rootfs steps share one remount rw/ro and one snapshot',
+        JSON.stringify(mounts) === '["remount,rw","remount,ro"]' && snapsAfter - snapsBefore === 1,
+        `mounts=${JSON.stringify(mounts)} snaps=${snapsAfter - snapsBefore}`);
+
+    // 2. Stale temp cleanup and LOCK_BREAK bootId recovery
+    const root2 = fakeRoot();
+    root2.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    const gone = Number(cp.spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim());
+    const dd = root2.p('var/opt/mgu-deploy');
+    [`safe-mode-count.tmp.${gone}`, `.crash-key.${gone}`, `edit-record.json.${gone}.tmp`].forEach((n) => write(path.join(dd, n), 'x'));
+    write(path.join(dd, `safe-mode-count.tmp.${process.pid}`), 'live');
+    write(path.join(dd, 'lock'), `${gone} earlier-boot\n`);
+    write(path.join(dd, 'lock.break'), `${process.pid} earlier-boot\n`);
+    const t0 = Date.now();
+    const r2 = root2.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    check('stale + lock.break: stale temp files removed, live kept, and earlier-boot lock.break cleared immediately',
+        r2.status === 0 && Date.now() - t0 < 15000 &&
+        !fs.existsSync(path.join(dd, `safe-mode-count.tmp.${gone}`)) &&
+        !fs.existsSync(path.join(dd, `.crash-key.${gone}`)) &&
+        !fs.existsSync(path.join(dd, `edit-record.json.${gone}.tmp`)) &&
+        fs.existsSync(path.join(dd, `safe-mode-count.tmp.${process.pid}`)) &&
+        !fs.existsSync(path.join(dd, 'lock.break')), r2.out);
+
+    // 3. safe_mode.sh: short-circuit sqlite3 when up >= UP_S and skip rewriting unchanged count
+    const G = fs.mkdtempSync(path.join(T, 'sm-perf-'));
+    const gp = (rel) => path.join(G, rel);
+    fs.mkdirSync(gp('var/opt/mgu-deploy'), { recursive: true });
+    fs.mkdirSync(gp('run/mgu-deploy'), { recursive: true });
+    const sqlLog = gp('sql.log');
+    write(gp('bin/sqlite3'), `#!/bin/sh\necho called >> '${sqlLog}'\necho 5\n`, 0o755);
+    write(gp('var/opt/public/sin/recmgr/recmgr_stats.db'), 'db\n');
+    write(gp('proc/boot_id'), '00000001-aaaa-4bbb-8ccc-dddddddddddd\n');
+    write(gp('proc/stat'), `cpu 0 0 0 0\nbtime ${Math.floor(Date.now() / 1000) - 400}\n`);
+    write(gp('proc/uptime'), '400.00 10.00\n');
+    const smEnv = { PATH: `${gp('bin')}:${process.env.PATH}`, MGU_DEPLOY_VAR_OPT: gp('var/opt'),
+        MGU_DEPLOY_RUN: gp('run/mgu-deploy'), MGU_DEPLOY_BOOT_ID: gp('proc/boot_id'),
+        MGU_DEPLOY_PROC: gp('proc'), MGU_DEPLOY_PROC_STAT: gp('proc/stat') };
+    const sm = (cmd) => cp.spawnSync('sh', [path.join(DEPLOY, 'unit', 'safe_mode.sh'), cmd], { encoding: 'utf8', env: smEnv });
+    sm('boot');
+    fs.rmSync(sqlLog, { force: true });
+    sm('mark');
+    const ino1 = fs.statSync(gp('var/opt/mgu-deploy/safe-mode-count')).ino;
+    sm('mark');
+    const ino2 = fs.statSync(gp('var/opt/mgu-deploy/safe-mode-count')).ino;
+    check('safe mode perf: mark skips sqlite3 when up >= UP_S and skips rewriting unchanged count',
+        !fs.existsSync(sqlLog) && ino1 === ino2 &&
+        fs.readdirSync(gp('run/mgu-deploy')).length === 0,
+        `sql=${fs.existsSync(sqlLog)} ino=${ino1}/${ino2}`);
+
+    // 4. fallback_build.js: custom_apps.json stat-keyed cache
+    const fdir = fs.mkdtempSync(path.join(T, 'fb-cache-'));
+    const list = path.join(fdir, 'custom_apps.json');
+    write(list, JSON.stringify({ our_app: { '-appStartType': 'manually' } }));
+    const built = path.join(fdir, 'built.js');
+    const br = cp.spawnSync(UNIT_NODE, [path.join(DEPLOY, 'unit', 'fallback_build.js'),
+        path.join(HERE, 'fixtures', 'main.js'), built, list], { encoding: 'utf8' });
+    const cacheRes = br.status === 0 ? JSON.parse(cp.spawnSync(UNIT_NODE, ['-e',
+        `const fs=require('fs'),F=${JSON.stringify(list)};let reads=0;const orig=fs.readFileSync;` +
+        'fs.readFileSync=function(p){if(p===F)reads++;return orig.apply(fs,arguments)};' +
+        `const P=require(${JSON.stringify(built)}),p=new P();` +
+        'const a=p.handle("our_app",undefined),b=p.handle("our_app",undefined),r1=reads;' +
+        'fs.writeFileSync(F,JSON.stringify({our_app:{"-appStartType":"autostart"}}));' +
+        'const c=p.handle("our_app",undefined),r2=reads;' +
+        'console.log(JSON.stringify({a:a&&a["-appStartType"],b:b&&b["-appStartType"],c:c&&c["-appStartType"],r1,r2}))'],
+    { encoding: 'utf8' }).stdout || 'null') : null;
+    check('fallback cache: custom_apps.json is read once while stat is unchanged and invalidated on update',
+        br.status === 0 && cacheRes && cacheRes.a === 'manually' && cacheRes.b === 'manually' &&
+        cacheRes.c === 'autostart' && cacheRes.r1 === 1 && cacheRes.r2 === 2, JSON.stringify(cacheRes) + br.stderr);
+}
+
 const SUITES = [
     testArtifact,
     testSelf,
@@ -11144,7 +11248,8 @@ const SUITES = [
     testMguInstallUsbIcons,
     testKeepApps,
     testDeactivatedReset,
-    testStreamingAndValidate
+    testStreamingAndValidate,
+    testUpkeepAndSafety
 ];
 const ONLY = (process.env.MGU_TEST_ONLY || '').split(',').filter(Boolean);
 let crashed = null;

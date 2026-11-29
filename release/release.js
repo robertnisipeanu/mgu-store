@@ -602,6 +602,12 @@ function cmdList() {
 function cmdBuild(ids) {
     warnDirty();
     const entries = build(ids, OUT);
+    const kept = new Set(entries.map((e) => e.artifact.name));
+    fs.readdirSync(OUT).forEach((n) => {
+        if (n.endsWith('.tgz') && !kept.has(n)) {
+            fs.unlinkSync(path.join(OUT, n));
+        }
+    });
     console.log(`wrote ${path.relative(REPO, writeCatalog(entries, OUT))}`);
 }
 

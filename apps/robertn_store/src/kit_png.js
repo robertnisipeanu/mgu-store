@@ -15,8 +15,14 @@ const zlib = require('zlib');
 const MAX = 1024;
 const SIG = '89504e470d0a1a0a';
 const CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
-// does this node honour maxOutputLength? (node 8 ignores the option and inflates the 2 bytes)
-const BOUNDED = (() => { try { zlib.inflateSync(zlib.deflateSync(Buffer.alloc(2)), { maxOutputLength: 1 }); return false; } catch (e) { return true; } })();
+// Probed lazily on first synchronous decode(): node 8 ignores maxOutputLength and inflates the 2 bytes.
+let bounded = null;
+function isBounded() {
+    if (bounded === null) {
+        try { zlib.inflateSync(zlib.deflateSync(Buffer.alloc(2)), { maxOutputLength: 1 }); bounded = false; } catch (e) { bounded = true; }
+    }
+    return bounded;
+}
 
 /** Chunks and header -> what the pixel step needs; size = bytes the inflated data must have. */
 function parse(buf) {
@@ -94,7 +100,7 @@ function pixels(p, raw) {
 function decode(buf) {
     const p = parse(buf);
     let raw;
-    try { raw = zlib.inflateSync(p.z, BOUNDED ? { maxOutputLength: p.size } : {}); } catch (e) {
+    try { raw = zlib.inflateSync(p.z, isBounded() ? { maxOutputLength: p.size } : {}); } catch (e) {
         throw new Error(e instanceof RangeError ? 'png: image data larger than the header says' : `png: ${e.message}`);
     }
     return pixels(p, raw);
@@ -144,4 +150,4 @@ function fit(img, max) {
     return { w: nw, h: nh, data: out };
 }
 
-module.exports = { decode, decodeAsync, fit, MAX, BOUNDED };
+module.exports = { decode, decodeAsync, fit, MAX };

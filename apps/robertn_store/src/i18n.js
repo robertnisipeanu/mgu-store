@@ -110,10 +110,17 @@ function text(c, field) {
     return pick(code) || pick(code.split('-')[0]) || own;
 }
 
-function t(key, ...args) {
+function t(key) {
     const words = wordsOf(active());
     const text = words && Object.prototype.hasOwnProperty.call(words, key) && typeof words[key] === 'string' ? words[key] : key;
-    return text.replace(/\{(\d+)\}/g, (match, i) => (Number(i) < args.length ? String(args[i]) : match));
+    if (arguments.length <= 1) {
+        return text;
+    }
+    const args = arguments;
+    return text.replace(/\{(\d+)\}/g, (match, i) => {
+        const idx = Number(i) + 1;
+        return idx < args.length ? String(args[idx]) : match;
+    });
 }
 
 module.exports = { codes, setHmiLanguage, useDrawn, language, font, text, t };

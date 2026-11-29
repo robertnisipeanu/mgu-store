@@ -461,6 +461,9 @@ func (u *scanUplink) modeSwitch(info usbDeviceInfo) {
 // working link down again and again. A stick in CD-ROM mode is switched
 // from here; it is preferred once it returns as a network device.
 func (u *scanUplink) preferred(cur candidate) *candidate {
+	if u.rank(cur.kind) == 0 {
+		return nil
+	}
 	for _, c := range u.candidates() {
 		if u.rank(c.kind) >= u.rank(cur.kind) || c.busy != "" {
 			continue

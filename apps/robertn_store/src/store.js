@@ -179,26 +179,32 @@ function readFile(file) {
     }
 }
 
+const SECRET_TTL_MS = 5000;
 let secretCache = null;
 
 function dropSecret() {
     secretCache = null;
 }
 
-function readSecret() {
+function readSecret(fresh) {
+    const now = Date.now();
+    if (!fresh && secretCache && now - secretCache.at < SECRET_TTL_MS) {
+        return secretCache.value;
+    }
     let st;
     try {
         st = fs.statSync(SECRET_FILE);
     } catch (e) {
-        secretCache = null;
+        secretCache = { value: null, at: now, mtime: 0, size: 0, ino: 0 };
         return null;
     }
     const mtime = st.mtimeMs !== undefined ? st.mtimeMs : st.mtime.getTime();
-    if (secretCache && secretCache.mtime === mtime && secretCache.size === st.size && secretCache.ino === st.ino) {
+    if (secretCache && secretCache.value !== null && secretCache.mtime === mtime && secretCache.size === st.size && secretCache.ino === st.ino) {
+        secretCache.at = now;
         return secretCache.value;
     }
     const value = readFile(SECRET_FILE).trim() || null;
-    secretCache = { value, mtime, size: st.size, ino: st.ino };
+    secretCache = { value, at: now, mtime, size: st.size, ino: st.ino };
     return value;
 }
 
@@ -294,14 +300,18 @@ class Store extends OnlineApp {
         this._client = new UpdaterClient(SOCKET, { reconnectMs: RECONNECT_MS });
         this._awayTimer = null;
         this._client.on('state', (st) => {
-            if (!this._connected || this._awayTimer) {
+            const reconnecting = !this._connected || this._awayTimer;
+            if (reconnecting) {
+                dropSecret();
                 this._hello();
             }
             clearTimeout(this._awayTimer);
             this._awayTimer = null;
             this._connected = true;
-            this._stRaw = st;
-            this._st = localized(st);
+            if (reconnecting || st !== this._stRaw) {
+                this._stRaw = st;
+                this._st = localized(st);
+            }
             this._tokenAdded(st);
             this._reprobe();
             this._render();
@@ -318,6 +328,7 @@ class Store extends OnlineApp {
             this._render();
         });
         this._client.on('down', () => {
+            dropSecret();
             const away = () => {
                 this._awayTimer = null;
                 this._connected = false;
@@ -527,7 +538,7 @@ class Store extends OnlineApp {
      * takes longer than RENDERER_WAIT_MS. */
     _rendererAnswer() {
         this._drawn.connect();
-        if (!this._hostModes.length) {
+        if (!this._hostModes.length || this._drawn.gpu.ready || this._drawn.mode) {
             return Promise.resolve();
         }
         return new Promise((resolve) => {
@@ -692,6 +703,10 @@ class Store extends OnlineApp {
                 }, HIDE_SETTLE_MS);
             }
         }));
+        // Start connecting to mgu-render in parallel with the RHMI updateResources() roundtrips.
+        if (this._hostModes.length) {
+            this._drawn.connect();
+        }
         return Promise.all(stateNames.map((name) => this._states[name].updateResources()));
     }
 
@@ -970,7 +985,7 @@ class Store extends OnlineApp {
     /* Sends a request that needs the updater's secret; without the secret
      * file nothing is sent. */
     _privileged(req) {
-        const secret = readSecret();
+        const secret = readSecret(true);
         if (!secret) {
             logger.warn(`${req.op}: no updater secret in ${SECRET_FILE}`);
             return false;

@@ -153,16 +153,20 @@ func ensureUnitAccept(c config, ifnames []string) error {
 	if strings.Join(got, " ") == strings.Join(want, " ") {
 		return nil
 	}
+	var b strings.Builder
+	handles := make([]string, 0, len(have))
 	for h := range have {
-		c.nft("", "delete", "rule", "ip", "filter", "output", "handle", h)
+		handles = append(handles, h)
+	}
+	sort.Strings(handles)
+	for _, h := range handles {
+		fmt.Fprintf(&b, "delete rule ip filter output handle %s\n", h)
 	}
 	for _, n := range ifnames {
-		if _, err := c.nft("", "insert", "rule", "ip", "filter", "output",
-			"oifname", fmt.Sprintf("%q", n), "accept", "comment", fmt.Sprintf("%q", nftComment)); err != nil {
-			return err
-		}
+		fmt.Fprintf(&b, "insert rule ip filter output oifname %q accept comment %q\n", n, nftComment)
 	}
-	return nil
+	_, err := c.nft(b.String(), "-f", "-")
+	return err
 }
 
 func deleteFirewall(c config) {

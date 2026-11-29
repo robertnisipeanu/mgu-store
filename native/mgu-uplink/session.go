@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -42,6 +43,7 @@ type service struct {
 	missing []string
 	// badDropIns are the drop-in entries last logged as ignored.
 	badDropIns  string
+	uidStamp    string // stat stamp of uids.d/, apps.d/, and uids.txt
 	link        Link
 	lease       *Lease
 	dhcp        *dhcpClient
@@ -173,13 +175,19 @@ func runService(c config, up Uplink) error {
 			reopen = nil
 			open()
 		case <-linkDone:
-			logf("uplink down: %s: %v", s.link, s.link.Err())
+			linkErr := s.link.Err()
+			logf("uplink down: %s: %v", s.link, linkErr)
 			s.detach()
 			setLinkNote("")
 			setLinkTrust(false, "")
 			setStatus(nil, stateSearching, "")
 			linkDone, dhcpDone, restartDHCP = nil, nil, nil
-			reopen = time.After(2 * time.Second)
+			var pe *preferredError
+			if errors.As(linkErr, &pe) {
+				open()
+			} else {
+				reopen = time.After(2 * time.Second)
+			}
 		case <-dhcpDone:
 			logf("udhcpc exited: %v; restarting it", s.dhcp.err)
 			s.dhcp = nil
@@ -300,23 +308,67 @@ func (s *service) shutdown() {
 	cleanup(s.cfg)
 }
 
+func statStamp(fi os.FileInfo) string {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return fmt.Sprintf("%d:%d:%d:%d", fi.Size(), fi.ModTime().UnixNano(), st.Ino, st.Ctim.Nano())
+	}
+	return fmt.Sprintf("%d:%d", fi.Size(), fi.ModTime().UnixNano())
+}
+
+func pathStamp(path string) string {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return "-"
+	}
+	return statStamp(fi)
+}
+
+func dirStamp(dir string) string {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return "-"
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "-"
+	}
+	var b strings.Builder
+	b.WriteString(statStamp(fi))
+	for _, e := range entries {
+		n := e.Name()
+		if strings.HasPrefix(n, ".") || strings.HasSuffix(n, ".tmp") || !e.Type().IsRegular() {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			fmt.Fprintf(&b, ";%s=%s", n, statStamp(info))
+		}
+	}
+	return b.String()
+}
+
 // reconcile brings rules, table, firewall, address and files in line with the
 // current uids and lease. force reloads the firewall even when present. Each
 // distinct error is logged once.
 func (s *service) reconcile(force bool) {
 	c := s.cfg
-	dUIDs, dApps, bad := dropIns(c)
-	uids, byApp, missing := resolveUIDsWith(c, dUIDs, dApps)
-	uidsChanged := fmt.Sprint(uids) != fmt.Sprint(s.uids) || fmt.Sprint(missing) != fmt.Sprint(s.missing)
-	byAppChanged := !maps.Equal(byApp, s.byApp)
-	if uidsChanged {
-		logf("allowed uids %v (apps %v; not installed: %v)", uids, byApp, missing)
-	}
-	if badStr := strings.Join(bad, ", "); badStr != s.badDropIns {
-		s.badDropIns = badStr
-		if s.badDropIns != "" {
-			logf("ignored drop-in entries: %s", s.badDropIns)
+	uids, byApp, missing := s.uids, s.byApp, s.missing
+	uidsChanged, byAppChanged := false, false
+	stamp := dirStamp(c.uidsDir()) + "|" + dirStamp(c.appsDir()) + "|" + pathStamp(c.uidsFile())
+	if force || s.uidStamp == "" || stamp != s.uidStamp {
+		dUIDs, dApps, bad := dropIns(c)
+		uids, byApp, missing = resolveUIDsWith(c, dUIDs, dApps)
+		uidsChanged = !slices.Equal(uids, s.uids) || !slices.Equal(missing, s.missing)
+		byAppChanged = !maps.Equal(byApp, s.byApp)
+		if uidsChanged {
+			logf("allowed uids %v (apps %v; not installed: %v)", uids, byApp, missing)
 		}
+		if badStr := strings.Join(bad, ", "); badStr != s.badDropIns {
+			s.badDropIns = badStr
+			if s.badDropIns != "" {
+				logf("ignored drop-in entries: %s", s.badDropIns)
+			}
+		}
+		s.uidStamp = stamp
 	}
 	s.publishStatus()
 	s.uids, s.byApp, s.missing = uids, byApp, missing
