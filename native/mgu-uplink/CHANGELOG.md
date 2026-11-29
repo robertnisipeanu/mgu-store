@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The phone itself (the uplink's router, on a phone's hotspot or USB tethering) can open the Store's phone page on the uplink address; nothing else can connect in. `status.json` reports the page's port as `pagePort`.
+
 ## 0.7.17
 
 - Uses less idle CPU on Wi-Fi and USB links, connects faster when plugging in an iPhone or switching to a preferred uplink, writes saved Wi-Fi networks and settings durably across sudden power loss, and installs smaller binaries.

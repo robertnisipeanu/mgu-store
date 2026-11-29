@@ -405,16 +405,20 @@ func (s *service) reconcile(force bool) {
 
 func (s *service) reconcileFirewall(force, uidsChanged bool, uids []int) error {
 	guarded := s.guarded()
-	guards := strings.Join(guarded, " ")
+	var page pageAccess
+	if s.lease != nil && slices.Contains(guarded, s.lease.Interface) {
+		page = pageAccess{ifname: s.lease.Interface, from: s.lease.Router, to: s.lease.IP}
+	}
+	guards := strings.Join(guarded, " ") + " page:" + page.ifname + "/" + page.from + "/" + page.to
 	now := time.Now()
 	var err error
 	switch {
 	case force || uidsChanged || guards != s.guards || s.fwCheckedAt.IsZero():
-		err = applyFirewall(s.cfg, guarded, uids)
+		err = applyFirewall(s.cfg, guarded, uids, page)
 	case now.Sub(s.fwCheckedAt) < fwCheckEvery:
 		return nil
 	case !firewallPresent(s.cfg):
-		err = applyFirewall(s.cfg, guarded, uids)
+		err = applyFirewall(s.cfg, guarded, uids, page)
 	default:
 		err = ensureUnitAccept(s.cfg, guarded)
 	}

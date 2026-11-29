@@ -115,7 +115,11 @@ let hotspotUp = false;
 const web = require('../js/web');
 web._interfaces = () => (hotspotUp ? { wlan_bridge: [{ family: 'IPv4', address: HOT, internal: false }] } : {});
 
-const conf = { socket: sockPath, log_file: logFile, web_secret: secretFile, web_uid: WEB_UID, web_gid: WEB_GID };
+/* The uplink's lease and status.json (native/mgu-uplink); 127.0.0.2 stands in for its address, 127.0.0.3 for its router. */
+const leaseFile = path.join(tmp, 'lease.json');
+const uplinkStatus = path.join(tmp, 'uplink-status.json');
+const conf = { socket: sockPath, log_file: logFile, web_secret: secretFile, web_uid: WEB_UID, web_gid: WEB_GID,
+    lease: leaseFile, uplink_status: uplinkStatus };
 const logs = [];
 const log = (l) => logs.push(l);
 let changes = 0;
@@ -133,7 +137,7 @@ function request(host, method, p, opts) {
             body = JSON.stringify(body);
             headers['Content-Type'] = 'application/json';
         }
-        const req = http.request({ host, port: PORT, method, path: p, headers, agent: false }, (res) => {
+        const req = http.request({ host, port: PORT, method, path: p, headers, agent: false, localAddress: opts.localAddress }, (res) => {
             let text = '';
             res.setEncoding('utf8');
             res.on('data', (d) => { text += d; });
@@ -222,7 +226,7 @@ test('hotspot address appearing later is served, url in state without the token'
         assert(/Scan the code in the Store/.test(r.text));
         assert(/script-src 'sha256-[A-Za-z0-9+/=]+'/.test(r.headers['content-security-policy']));
         assert.strictEqual(r.headers['cache-control'], 'no-store');
-        assert(!/<(script|link|img|iframe)[^>]*\s(src|href)=|@import|url\(/i.test(r.text), 'no external resources');
+        assert(!/<(script|link|img|iframe)[^>]*\s(src|href)=|@import|\burl\(/i.test(r.text), 'no external resources');
     });
 });
 
@@ -233,8 +237,8 @@ test('the inline script matches its CSP hash and parses', () => get('/').then((r
     new Function(m[1]); // eslint-disable-line no-new-func
 }));
 
-test('the page: tokens are a section of their own; adding a source asks for none', () => get('/').then((r) => {
-    assert(/<h2>Tokens<\/h2>\s*<div id="tokens"><\/div>/.test(r.text));
+test('the page: accounts are a section of their own; adding a source asks for no token', () => get('/').then((r) => {
+    assert(/<h2>Accounts<\/h2>\s*<div id="tokens"><\/div>/.test(r.text));
     assert(/<form id="tokenForm"><input id="tokenValue" type="password"[^>]*>/.test(r.text));
     assert(/id="loginStart"[^>]*>Sign in with GitHub</.test(r.text));
     const add = /<form id="addForm">[\s\S]*?<\/form>/.exec(r.text)[0];
@@ -320,10 +324,43 @@ test('ops go to the updater with the web secret and only their own fields', () =
         });
 });
 
+test('the Store\'s other requests: only their own fields', () => {
+    const asks = [
+        [{ op: 'check', id: 'x' }, { op: 'check' }],
+        [{ op: 'install', id: 'doom', replace: true }, { op: 'install', id: 'doom' }],
+        [{ op: 'uninstall', id: 'doom', tools: ['r'], all: true }, { op: 'uninstall', id: 'doom', tools: ['r'] }],
+        [{ op: 'uninstall', id: 'doom', tools: [] }, { op: 'uninstall', id: 'doom' }],
+        [{ op: 'rollback', id: 'doom' }, { op: 'rollback', id: 'doom' }],
+        [{ op: 'setup', id: 'mgu-render' }, { op: 'setup', id: 'mgu-render' }],
+        [{ op: 'safe-mode-off' }, { op: 'safe-mode-off' }],
+        [{ op: 'stats', on: false }, { op: 'stats', on: false }],
+        [{ op: 'wifi-enable', on: true }, { op: 'wifi-enable', on: true }],
+        [{ op: 'wifi-5ghz', on: false }, { op: 'wifi-5ghz', on: false }],
+        [{ op: 'wifi-scan' }, { op: 'wifi-scan' }],
+        [{ op: 'wifi-connect', ssid: 'Home', psk: 'secret12' }, { op: 'wifi-connect', ssid: 'Home', psk: 'secret12' }],
+        [{ op: 'wifi-connect', ssid: 'Cafe' }, { op: 'wifi-connect', ssid: 'Cafe' }],
+        [{ op: 'wifi-forget', ssid: 'Home' }, { op: 'wifi-forget', ssid: 'Home' }],
+        [{ op: 'uplink-prefer', kind: '' }, { op: 'uplink-prefer', kind: '' }],
+        [{ op: 'usb-phone', on: false }, { op: 'usb-phone', on: false }]];
+    return asks.reduce((p, a) => p.then(() => {
+        received.length = 0;
+        return post('/api/op', { token, body: a[0] }).then((r) => {
+            assert.deepStrictEqual(r.json, { ok: true }, JSON.stringify(a[0]));
+            const q = Object.assign({}, received[0]);
+            assert.strictEqual(q.secret, 'websecret123');
+            delete q.rid;
+            delete q.secret;
+            assert.deepStrictEqual(q, a[1]);
+        });
+    }), Promise.resolve());
+});
+
 test('requests the page cannot make are refused before the updater', () => {
     received.length = 0;
     const bad = [
-        { op: 'web', enable: false }, { op: 'reboot' }, { op: 'install', id: 'doom' }, { op: 'install', id: 'doom', replace: true },
+        { op: 'web', enable: false }, { op: 'reboot' }, { op: 'install' }, { op: 'install', id: 5 }, { op: 'uninstall', id: 'a', tools: 'b' },
+        { op: 'uninstall', id: 'a', tools: [1] }, { op: 'wifi-connect', ssid: 5 }, { op: 'wifi-connect', ssid: 'n', psk: 'x'.repeat(64) },
+        { op: 'wifi-enable' }, { op: 'stats', on: 'yes' }, { op: 'uplink-prefer', kind: 1 }, { op: 'logs', unit: 'mgu-uplink' },
         { op: 'source-probe' },
         { op: 'source-add', type: 'github', repo: 'a/b', channel: 3 },
         { op: 'source-add', type: 'https' },
@@ -381,6 +418,37 @@ test('the updater going away and coming back', () => {
 test('a removed rule is put back', () => {
     setNft({ present: true, next: 50, rules: [{ handle: 1, text: 'iifname lo accept' }] });
     return until('the rule back', () => nftRules().length === 2 && /mgu-updater-web/.test(nftRules()[0].text));
+});
+
+test('the uplink address: served to its router alone, first with a phone or Wi-Fi uplink, its rule in and out', () => {
+    const UP = '127.0.0.2';
+    const ROUTER = '127.0.0.3';
+    const ours = () => nftRules().filter((r) => /mgu-updater-web/.test(r.text)).map((r) => r.text);
+    const upStatus = (kind, pagePort) => fs.writeFileSync(uplinkStatus, JSON.stringify({ device: { kind, name: 'x' }, state: 'online', pagePort }));
+    fs.writeFileSync(leaseFile, JSON.stringify({ interface: 'vethuplink', ip: UP, prefix: 28, router: ROUTER, dns: [] }));
+    upStatus('wifi', 9999);
+    return delay(500).then(() => {
+        assert.deepStrictEqual(web.state().urls, [`http://${HOT}:${PORT}/`], 'not while the uplink lets the router in on another port');
+        upStatus('iphone', PORT);
+        return until('the uplink url first', () => web.state().urls[0] === `http://${UP}:${PORT}/`);
+    }).then(() => {
+        assert.deepStrictEqual(web.state().urls, [`http://${UP}:${PORT}/`, `http://${HOT}:${PORT}/`]);
+        assert.strictEqual(web.accessUrls()[0].indexOf(`http://${UP}:${PORT}/#t=`), 0);
+        return until('its rule', () => ours().length === 2 &&
+            ours().indexOf(`iifname "vethuplink" ip saddr ${ROUTER} tcp dport ${PORT} accept comment "mgu-updater-web"`) >= 0);
+    }).then(() => until('served to the router', () => request(UP, 'GET', '/api/state', { token, localAddress: ROUTER }).then((r) => r.status === 200)))
+        .then(() => request(UP, 'GET', '/api/state', { token }).then(() => false, () => true))
+        .then((refused) => {
+            assert(refused, 'no other client');
+            upStatus('usb', PORT);
+            return until('the car\'s Wi-Fi first', () => web.state().urls[0] === `http://${HOT}:${PORT}/`);
+        })
+        .then(() => {
+            fs.unlinkSync(leaseFile);
+            return until('the uplink gone', () => web.state().urls.length === 1 && ours().length === 1);
+        })
+        .then(() => request(UP, 'GET', '/', {}).then(() => false, () => true))
+        .then((refused) => assert(refused, 'nothing on the uplink address'));
 });
 
 test('a server that dies is started again', () => {

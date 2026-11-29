@@ -139,8 +139,15 @@ func TestHookLease(t *testing.T) {
 }
 
 func TestNftRuleset(t *testing.T) {
-	r := nftRuleset([]string{"vethuplink", "wlan1"}, []int{12205, 12990})
+	r := nftRuleset([]string{"vethuplink", "wlan1"}, []int{12205, 12990}, pageAccess{ifname: "vethuplink", from: "172.20.10.1", to: "172.20.10.2"})
+	if strings.Count(r, "tcp dport") != 1 {
+		t.Errorf("want one way in, the router's to the phone page:\n%s", r)
+	}
+	if n := nftRuleset([]string{"vethuplink"}, []int{12205}, pageAccess{ifname: "vethuplink", from: "1.2.3.4; drop", to: "172.20.10.2"}); strings.Contains(n, "tcp dport") {
+		t.Errorf("a router that is no IPv4 address let in:\n%s", n)
+	}
 	for _, want := range []string{
+		"\t\tiifname \"vethuplink\" udp sport 67 udp dport 68 accept\n\t\tiifname \"vethuplink\" ip saddr 172.20.10.1 ip daddr 172.20.10.2 tcp dport 8470 accept\n\t\tiifname \"vethuplink\" counter drop\n",
 		"add table inet mgu_uplink\ndelete table inet mgu_uplink\n",
 		`oifname "vethuplink" meta nfproto ipv4 meta skuid 12205 accept`,
 		`oifname "vethuplink" meta nfproto ipv4 meta skuid 12990 accept`,
