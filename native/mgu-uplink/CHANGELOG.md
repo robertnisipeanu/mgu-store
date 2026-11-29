@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.19
+
 - Builds `mgu-wpa` with the standard head-unit compiler/linker flags and reads fresh D-Bus BSS properties on each tick for the car's `wlan0` backend.
 
 ## 0.7.18
