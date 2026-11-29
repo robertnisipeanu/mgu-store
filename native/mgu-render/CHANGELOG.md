@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.29
+
 - Keeps the renderer service stable on the head unit across restarts and Store navigation.
 
 ## 0.6.28
