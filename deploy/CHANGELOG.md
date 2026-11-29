@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.33
+
 - Uses less background CPU, memory, and flash wear during normal driving, boot, shutdown, and installs, and uploads kits faster when installing from a computer (including Linux systems without `ifconfig`).
 
 ## 0.8.32

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.17
+
 - Uses less idle CPU on Wi-Fi and USB links, connects faster when plugging in an iPhone or switching to a preferred uplink, writes saved Wi-Fi networks and settings durably across sudden power loss, and installs smaller binaries.
 
 ## 0.7.16

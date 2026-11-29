@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.48
+
 - Opens faster, uses less memory (including smaller app icon caches on iDrive 7 and on-demand base fonts), and scrolls and navigates more smoothly with dial or touch.
 
 ## 0.9.47

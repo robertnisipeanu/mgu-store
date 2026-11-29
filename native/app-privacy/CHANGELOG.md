@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.7.7
+
 - Uses less CPU and memory in the running app manager and when applying or reverting patches, stays resilient to module load order, and writes records and boot stamps durably across sudden power loss.
 
 ## 1.7.6

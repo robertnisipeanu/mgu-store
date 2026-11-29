@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.65
+
 - Uses less memory and idle CPU across downloads, builds, certificate checks and background polling, transfers catalog and repository metadata with gzip compression, and stops aborted multi-file downloads cleanly without lingering retries.
 
 ## 0.8.64
