@@ -51,15 +51,7 @@ const (
 	carWiFiOff = "the car's Wi-Fi is off"
 )
 
-var (
-	dbusTimeout = 3 * time.Second  // replaced by tests
-	bssCacheTTL = 20 * time.Second // persistent BSS cache refresh interval
-)
-
-type cachedBSS struct {
-	props map[string]any
-	at    time.Time
-}
+var dbusTimeout = 3 * time.Second // replaced by tests
 
 // savedNet is a saved network in wpa.conf.
 type savedNet struct {
@@ -76,29 +68,27 @@ type carSupplicant struct {
 	conf  string // the saved networks
 	ctrl  string // wpa.conf's ctrl_interface, for the mgu-wpa backend
 
-	mu          sync.Mutex
-	bus         *dbusConn
-	path        objPath // the interface object; "" until ensure
-	at          time.Time
-	ours        map[objPath]string // our networks in the car's supplicant: SSID
-	pending     *savedNet          // join's network until joined or reload
-	setAside    bool
-	quiet       bool   // our networks are off (hold)
-	scanFreq    string // the scan_freq our saved networks get (hold), "" none
-	freqOn      map[objPath]string
-	noFreq      bool             // the supplicant refused a scan_freq: hold turns ours off instead
-	lim         map[objPath]bool // ours on 2.4 GHz only (freq_list)
-	noLimit     bool             // the supplicant refused a freq_list: ours on every band
-	confCache   wpaConfCache
-	inTick      bool
-	tickProps   map[string]any
-	tickBSS     map[objPath]map[string]any
-	bssCache    map[objPath]cachedBSS
-	wasScanning bool
+	mu        sync.Mutex
+	bus       *dbusConn
+	path      objPath // the interface object; "" until ensure
+	at        time.Time
+	ours      map[objPath]string // our networks in the car's supplicant: SSID
+	pending   *savedNet          // join's network until joined or reload
+	setAside  bool
+	quiet     bool   // our networks are off (hold)
+	scanFreq  string // the scan_freq our saved networks get (hold), "" none
+	freqOn    map[objPath]string
+	noFreq    bool             // the supplicant refused a scan_freq: hold turns ours off instead
+	lim       map[objPath]bool // ours on 2.4 GHz only (freq_list)
+	noLimit   bool             // the supplicant refused a freq_list: ours on every band
+	confCache wpaConfCache
+	inTick    bool
+	tickProps map[string]any
+	tickBSS   map[objPath]map[string]any
 }
 
 func newCarSupplicant(iface, conf, ctrl string) *carSupplicant {
-	return &carSupplicant{iface: iface, conf: conf, ctrl: ctrl, ours: map[objPath]string{}, freqOn: map[objPath]string{}, lim: map[objPath]bool{}, bssCache: map[objPath]cachedBSS{}}
+	return &carSupplicant{iface: iface, conf: conf, ctrl: ctrl, ours: map[objPath]string{}, freqOn: map[objPath]string{}, lim: map[objPath]bool{}}
 }
 
 func (s *carSupplicant) name() string { return backendCar }
@@ -130,45 +120,15 @@ func (s *carSupplicant) ifaceProps() (map[string]any, error) {
 		return s.tickProps, nil
 	}
 	m, err := s.getAll(s.path, wpaDBusIface)
-	if err != nil {
-		return nil, err
-	}
-	scanning, _ := prop[bool](m, "Scanning")
-	if s.wasScanning && !scanning {
-		clear(s.bssCache)
-	}
-	s.wasScanning = scanning
-	if len(s.bssCache) > 0 {
-		bsss := paths(m, "BSSs")
-		cur, _ := prop[objPath](m, "CurrentBSS")
-		present := make(map[objPath]struct{}, len(bsss)+1)
-		for _, b := range bsss {
-			present[b] = struct{}{}
-		}
-		if cur != "" && cur != "/" {
-			present[cur] = struct{}{}
-		}
-		for b := range s.bssCache {
-			if _, ok := present[b]; !ok {
-				delete(s.bssCache, b)
-			}
-		}
-	}
-	if s.inTick {
+	if err == nil && s.inTick {
 		s.tickProps = m
 	}
-	return m, nil
+	return m, err
 }
 
-// bssProps returns BSS properties, reusing the tick snapshot and persistent
-// BSS cache across ticks until TTL, eviction, or scan completion. CurrentBSS
-// is refreshed once per tick so live signal and frequency changes are seen
-// promptly while non-current scan BSSs stay cached across idle ticks. When
-// fresh is true, or while a scan is in progress, live properties are read
-// directly from D-Bus so scan-age checks never see stale cached ages. With
-// s.mu held.
-func (s *carSupplicant) bssProps(b objPath, fresh bool) (map[string]any, error) {
-	if !fresh && s.inTick && s.tickBSS != nil {
+// bssProps returns BSS properties, reusing the tick's snapshot when active. With s.mu held.
+func (s *carSupplicant) bssProps(b objPath) (map[string]any, error) {
+	if s.inTick && s.tickBSS != nil {
 		if bm, ok := s.tickBSS[b]; ok {
 			if bm == nil {
 				return nil, errors.New("D-Bus: BSS unavailable this tick")
@@ -176,36 +136,15 @@ func (s *carSupplicant) bssProps(b objPath, fresh bool) (map[string]any, error) 
 			return bm, nil
 		}
 	}
-	var cur objPath
-	if s.tickProps != nil {
-		cur, _ = prop[objPath](s.tickProps, "CurrentBSS")
-	}
-	if !fresh && !s.wasScanning && b != cur {
-		if c, ok := s.bssCache[b]; ok && time.Since(c.at) < bssCacheTTL {
-			if s.inTick {
-				if s.tickBSS == nil {
-					s.tickBSS = map[objPath]map[string]any{}
-				}
-				s.tickBSS[b] = c.props
-			}
-			return c.props, nil
-		}
-	}
 	bm, err := s.getAll(b, wpaDBusBSS)
 	if err != nil {
-		if !fresh && s.inTick {
+		if s.inTick {
 			if s.tickBSS == nil {
 				s.tickBSS = map[objPath]map[string]any{}
 			}
 			s.tickBSS[b] = nil
 		}
 		return nil, err
-	}
-	if !s.wasScanning {
-		if s.bssCache == nil {
-			s.bssCache = map[objPath]cachedBSS{}
-		}
-		s.bssCache[b] = cachedBSS{props: bm, at: time.Now()}
 	}
 	if s.inTick {
 		if s.tickBSS == nil {
@@ -363,8 +302,7 @@ func (s *carSupplicant) ensure(string) error {
 		return fmt.Errorf("the car's wpa_supplicant: %v", err)
 	}
 	s.path, s.at, s.ours, s.freqOn, s.lim, s.pending = p, time.Now(), map[objPath]string{}, map[objPath]string{}, map[objPath]bool{}, nil
-	s.noFreq, s.noLimit, s.wasScanning = false, false, false
-	clear(s.bssCache)
+	s.noFreq, s.noLimit = false, false
 	for _, n := range paths(m, "Networks") {
 		if s.tagged(n) {
 			s.call(p, wpaDBusIface, "RemoveNetwork", "o", n)
@@ -496,9 +434,8 @@ func (s *carSupplicant) stop() {
 	if car, err := s.carNetwork(); onOurs && !car && err == nil {
 		s.call(s.path, wpaDBusIface, "Disconnect", "")
 	}
-	s.path, s.pending, s.quiet, s.scanFreq, s.wasScanning = "", nil, false, "", false
+	s.path, s.pending, s.quiet, s.scanFreq = "", nil, false, ""
 	s.clearTick()
-	clear(s.bssCache)
 	if s.bus != nil {
 		s.bus.close()
 		s.bus = nil
@@ -571,7 +508,7 @@ func (s *carSupplicant) signal() (int, bool) {
 	if bss == "" || bss == "/" {
 		return 0, false
 	}
-	bm, err := s.bssProps(bss, false)
+	bm, err := s.bssProps(bss)
 	if err != nil {
 		return 0, false
 	}
@@ -596,7 +533,7 @@ func (s *carSupplicant) freq() int {
 	if bss == "" || bss == "/" {
 		return 0
 	}
-	bm, err := s.bssProps(bss, false)
+	bm, err := s.bssProps(bss)
 	if err != nil {
 		return 0
 	}
@@ -637,7 +574,6 @@ func (s *carSupplicant) scanFor(freqs []int, directed bool) error {
 	}
 	_, err := s.call(s.path, wpaDBusIface, "Scan", "a{sv}", args)
 	s.clearTick()
-	clear(s.bssCache)
 	// rejected: it is scanning anyway
 	if err != nil && dbusErrorName(err) != wpaDBusIface+".ScanError" {
 		return fmt.Errorf("scan: %v", err)
@@ -661,7 +597,7 @@ func (s *carSupplicant) seen(age time.Duration) (string, bool) {
 	scanning, _ := prop[bool](m, "Scanning")
 	have := map[string]bool{}
 	for _, b := range paths(m, "BSSs") {
-		bm, err := s.bssProps(b, true)
+		bm, err := s.bssProps(b)
 		if err != nil {
 			continue
 		}
@@ -745,7 +681,7 @@ func (s *carSupplicant) networks() ([]wifiNetwork, []string, map[string]int) {
 	if s.path != "" {
 		if m, err := s.ifaceProps(); err == nil {
 			for _, b := range paths(m, "BSSs") {
-				bm, err := s.bssProps(b, false)
+				bm, err := s.bssProps(b)
 				if err != nil {
 					continue
 				}

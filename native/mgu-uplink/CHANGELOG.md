@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Builds `mgu-wpa` with the standard head-unit compiler/linker flags and reads fresh D-Bus BSS properties on each tick for the car's `wlan0` backend.
+
 ## 0.7.18
 
 - The phone itself (the uplink's router, on a phone's hotspot or USB tethering) can open the Store's phone page on the uplink address; nothing else can connect in. `status.json` reports the page's port as `pagePort`.
