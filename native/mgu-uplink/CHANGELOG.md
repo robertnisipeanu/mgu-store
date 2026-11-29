@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The phone itself (the uplink's router, on a phone's hotspot or USB tethering) can open the Store's phone page on the uplink address; nothing else can connect in. `status.json` reports the page's port as `pagePort`.
+- Waits for an iPhone's Personal Hotspot carrier before starting USB frames, reads fresh scan ages when auto-joining saved Wi-Fi networks, retries P2P group frequency lookups on each tick during wireless CarPlay/Android Auto, and updates unit firewall accept rules resiliently.
 
 ## 0.7.17
 

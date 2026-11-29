@@ -16,7 +16,7 @@ WPA_IMAGE = mgu-uplink-wpa:$(WPA_HASH)
 .PHONY: target test test-docker clean
 
 target: build/target/mgu-wpa
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v2 $(GO) build -trimpath -buildvcs=false \
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -buildvcs=false \
 		-ldflags='$(LDFLAGS)' -o $(BUILD)/target/mgu-uplink .
 
 # wpa/build.sh writes build/ (component.json ships it from there).

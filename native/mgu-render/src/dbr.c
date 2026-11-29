@@ -131,19 +131,16 @@ void dbr_to_rgba(uint8_t *dst, const uint8_t *src, size_t n, unsigned format)
 void dbr_rgba(uint8_t *dst, const uint8_t *src, int w, int h, unsigned format, const uint32_t lut[256])
 {
     size_t n = (size_t)w * h;
-    if (format == DBR_FMT_INDEX8) {
-        for (size_t i = 0; i < n; i++, dst += 4) {
-            uint32_t v = lut[src[i]];
-            dst[0] = (uint8_t)(v >> 16); dst[1] = (uint8_t)(v >> 8); dst[2] = (uint8_t)v; dst[3] = 255;
+    for (size_t i = 0; i < n; i++, dst += 4) {
+        uint32_t v;
+        if (format == DBR_FMT_INDEX8) {
+            v = lut[src[i]];
+        } else {
+            const uint8_t *p = src + i * 4;
+            v = format == DBR_FMT_RGBA8888 ? (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2]
+                                           : (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
         }
-    } else if (format == DBR_FMT_RGBA8888) {
-        for (size_t i = 0; i < n; i++, src += 4, dst += 4) {
-            dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; dst[3] = 255;
-        }
-    } else {
-        for (size_t i = 0; i < n; i++, src += 4, dst += 4) {
-            dst[0] = src[2]; dst[1] = src[1]; dst[2] = src[0]; dst[3] = 255;
-        }
+        dst[0] = (uint8_t)(v >> 16); dst[1] = (uint8_t)(v >> 8); dst[2] = (uint8_t)v; dst[3] = 255;
     }
 }
 

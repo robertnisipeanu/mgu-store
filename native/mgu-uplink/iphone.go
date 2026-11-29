@@ -34,9 +34,10 @@ package main
 //	GET_MACADDR    0xc0/0x00: the host-side MAC
 //	ENABLE_NCM     0x41/0x04: accepted means NCM framing for what the phone
 //	               sends; refused means legacy framing
-//	CARRIER_CHECK  0xc0/0x45: 0x04 means Personal Hotspot is sharing; checked
-//	               once before frames flow, then polled every second during
-//	               bring-up (every 5 s once data flows with carrier on)
+//	CARRIER_CHECK  0xc0/0x45: 0x04 means Personal Hotspot is sharing; polled
+//	               up to 10 times, 500 ms apart, before frames flow, then
+//	               every second during bring-up (every 5 s once data flows
+//	               with carrier on)
 //	CLEAR_HALT     on both bulk endpoints, before frames flow
 //	TX             one raw Ethernet frame per transfer, no padding, no
 //	               zero-length packet
@@ -74,6 +75,11 @@ const (
 	iphethNDPMaxDPE         = 22
 	iphethCarrierPoll       = time.Second
 	iphethCarrierPollSteady = 5 * time.Second
+
+	// iphoneCarrierTries CARRIER_CHECK polls, iphoneCarrierWait apart,
+	// before frames flow.
+	iphoneCarrierTries = 10
+	iphoneCarrierWait  = 500 * time.Millisecond
 
 	// iphoneGrabTries reauthorize rounds, iphoneGrabWindow of inner claim
 	// retries after each, with the paced sleeps the media daemon is raced
@@ -146,7 +152,7 @@ func openIPhoneLink(ctx context.Context, info usbDeviceInfo, fn netFunction, pai
 	}
 	_, err = dev.control(0x41, iphethEnableNCM, 0, iface, nil, 5000)
 	ncm := err == nil
-	carrier := iphoneWaitCarrier(dev, iface)
+	carrier := iphoneWaitCarrier(ctx, dev, iface)
 	dev.clearHalt(fn.bulkIn)
 	dev.clearHalt(fn.bulkOut)
 	logf("iPhone %s: hotspot interface %d, MAC %s, NCM receive %v, carrier %v", cur, fn.dataIface, net.HardwareAddr(mac), ncm, carrier)
@@ -157,12 +163,21 @@ func openIPhoneLink(ctx context.Context, info usbDeviceInfo, fn netFunction, pai
 	return startRelay(kindIPhone, cur, dev, claimed, fr, mac, 0)
 }
 
-// iphoneWaitCarrier performs one immediate CARRIER_CHECK before frames flow;
-// background() keeps polling carrier once the phone trusts the unit.
-func iphoneWaitCarrier(dev *usbDevice, iface uint16) bool {
+// iphoneWaitCarrier polls CARRIER_CHECK until the phone reports Personal
+// Hotspot sharing, up to iphoneCarrierTries times. A phone that does not is
+// used anyway: an untrusted phone, or one with the hotspot off, says so
+// later.
+func iphoneWaitCarrier(ctx context.Context, dev *usbDevice, iface uint16) bool {
 	buf := make([]byte, 64)
-	n, err := dev.control(0xc0, iphethCarrier, 0, iface, buf, 5000)
-	return err == nil && carrierOn(buf[:n])
+	for i := 0; i < iphoneCarrierTries; i++ {
+		if n, err := dev.control(0xc0, iphethCarrier, 0, iface, buf, 5000); err == nil && carrierOn(buf[:n]) {
+			return true
+		}
+		if sleepCtx(ctx, iphoneCarrierWait) != nil {
+			return false
+		}
+	}
+	return false
 }
 
 func sysDevDir(sysName string) string          { return sysBusUSB + "/" + sysName }

@@ -12,11 +12,7 @@
 
 DOCKER  ?= docker
 CFLAGS  ?= -O2 -g0 -Wall -Wextra -Wno-unused-parameter -Wno-misleading-indentation -Werror
-override CFLAGS += -std=gnu11 -Isrc -Ibuild/$(OUT)/protocol
-TARGET_CFLAGS = -O2 -g0 -msse4.2 -mpopcnt -mtune=intel -ffunction-sections -fdata-sections \
-                -fno-asynchronous-unwind-tables -fno-unwind-tables -fvisibility=hidden -flto \
-                -Wall -Wextra -Wno-unused-parameter -Wno-misleading-indentation -Werror
-TARGET_LDFLAGS = -Wl,--dynamic-linker=/lib/ld-linux-x86-64.so.2 -Wl,--gc-sections -Wl,--as-needed -flto
+CFLAGS  += -std=gnu11 -Isrc -Ibuild/$(OUT)/protocol
 LIBS     = -lwayland-client -lwayland-egl -lEGL -lGLESv2 -lm -ldl
 SRC      = $(wildcard src/*.c)
 HDR      = $(wildcard src/*.h)
@@ -41,10 +37,8 @@ check-protocol:
 
 target:
 	@test -n "$(TARGET_HASH)" || { echo "could not hash docker/target"; exit 2; }
-	$(DOCKER) image inspect $(TARGET_IMAGE) >/dev/null 2>&1 || \
-		$(DOCKER) build -q --platform linux/amd64 -t $(TARGET_IMAGE) docker/target >/dev/null
-	$(RUN) --platform linux/amd64 $(TARGET_IMAGE) make -s in-build OUT=target \
-		CFLAGS="$(TARGET_CFLAGS)" LDFLAGS="$(TARGET_LDFLAGS)"
+	$(DOCKER) build -q --platform linux/amd64 -t $(TARGET_IMAGE) docker/target >/dev/null
+	$(RUN) --platform linux/amd64 $(TARGET_IMAGE) make -s in-build OUT=target LDFLAGS=-Wl,--dynamic-linker=/lib/ld-linux-x86-64.so.2
 
 check-target: target
 	$(RUN) --platform linux/amd64 $(TARGET_IMAGE) sh tools/check_target.sh build/target/mgu-render
@@ -62,7 +56,7 @@ $(GEN_DIR)/%-protocol.c: protocol/%.xml
 
 build/$(OUT)/mgu-render: $(SRC) $(HDR) $(GEN_H) $(GEN_C)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(SRC) $(GEN_C) $(LIBS)
-	strip --strip-all -R .comment -R .note.ABI-tag $@
+	strip $@
 
 in-build: build/$(OUT)/mgu-render
 

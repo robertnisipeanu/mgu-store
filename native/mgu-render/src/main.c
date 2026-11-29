@@ -70,14 +70,12 @@
 
 #define MAX_CLIENTS 16
 #define MAX_MSG (24u << 20)
-#define IN_KEEP (256u << 10)         /* shrink transient large receive buffers back to this when empty */
 #define LAYER_BASE 0x4d520000u      /* "MR"; the community renderers use "MG", 0x4d470000 and 0x4d470100 */
 #define SURF_BASE 0x4d520100u
 #define WATCHDOG_US 3000000ull       /* an app on screen that says nothing for this long is hidden */
 #define GRAB_US 1500000ull           /* a GRAB holds this long unless repeated */
 #define GATE_TOUCH_US 200000ull      /* the controller gate's file is refreshed this often while held */
-#define SHARE_US 2000000ull          /* initial community-socket check interval; backs off to SHARE_MAX_US once stable */
-#define SHARE_MAX_US 10000000ull
+#define SHARE_US 2000000ull          /* the community socket's rule is applied this often */
 #define DROP_WINDOW_US 10000000ull   /* a layer taken off while shown goes back at once at most DROP_MAX times in this */
 #define DROP_MAX 10
 /* An app whose picture stays as it was through DEAF_INPUTS touches or controller turns in a row (in DEAF_WINDOW_US)
@@ -529,7 +527,7 @@ static void surface_destroy(client *c) {
     if (c->frame_cb) { wl_callback_destroy(c->frame_cb); c->frame_cb = NULL; }
     if (c->cl) { ivi_controller_layer_destroy(c->cl, 1); c->cl = NULL; }
     if (c->cs) { ivi_controller_surface_destroy(c->cs, 1); c->cs = NULL; }
-    if (c->es != EGL_NO_SURFACE) { embed_gl_make_current(init_es); embed_gl_invalidate(c->es); eglDestroySurface(edpy, c->es); c->es = EGL_NO_SURFACE; }
+    if (c->es != EGL_NO_SURFACE) { eglMakeCurrent(edpy, init_es, init_es, ectx); eglDestroySurface(edpy, c->es); c->es = EGL_NO_SURFACE; }
     if (c->win) { wl_egl_window_destroy(c->win); c->win = NULL; }
     if (c->is) { ivi_surface_destroy(c->is); c->is = NULL; }
     if (c->ws) { wl_surface_destroy(c->ws); c->ws = NULL; }
@@ -590,7 +588,7 @@ static int surface_create(client *c) {
     c->win = wl_egl_window_create(c->ws, c->w, c->h);
     c->es = eglCreateWindowSurface(edpy, ecfg, (EGLNativeWindowType)c->win, NULL);
     if (c->es == EGL_NO_SURFACE) { log_error("%s: eglCreateWindowSurface failed 0x%x", c->app, eglGetError()); return -1; }
-    embed_gl_make_current(c->es);
+    eglMakeCurrent(edpy, c->es, c->es, ectx);
     eglSwapInterval(edpy, 0);                             /* pacing comes from frame callbacks */
     /* first buffer: transparent, so the surface exists before it is placed */
     glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
@@ -678,7 +676,7 @@ static void render_layer(client *c) {
     c->drawn_changes = c->changes;
     c->tr_drawn = c->tr_committed = c->tr_frames;
     if (trace_on()) trace(t0, "draw-start", c->app, c->tr_drawn);
-    embed_gl_make_current(c->es);
+    eglMakeCurrent(edpy, c->es, c->es, ectx);
     gfx_draw(&c->g, &c->xf, c->w, c->h, c->frame, c->frame_words, 1);
     if (trace_on()) trace(now_us(), "draw-end", c->app, c->tr_drawn);
     c->frame_cb = wl_surface_frame(c->ws);
@@ -1022,7 +1020,7 @@ static void client_free(client *c) {
     touch_forget(c->slot);
     if (c == embed_owner) embed_owner = NULL;
     if (dpy) {
-        embed_gl_make_current(init_es);
+        eglMakeCurrent(edpy, init_es, init_es, ectx);
         surface_destroy(c);
         gfx_client_free(&c->g);
         wl_display_flush(dpy);
@@ -1037,7 +1035,8 @@ static void client_free(client *c) {
 
 static void make_current_any(client *c) {
     if (!dpy) return;
-    embed_gl_make_current(c->es != EGL_NO_SURFACE ? c->es : init_es);
+    if (c->es != EGL_NO_SURFACE) eglMakeCurrent(edpy, c->es, c->es, ectx);
+    else eglMakeCurrent(edpy, init_es, init_es, ectx);
 }
 
 static void app_area(int r[4]) {
@@ -1530,10 +1529,6 @@ static int client_read(client *c) {
             off += DBR_HEADER + len;
         }
         if (off) { memmove(c->in, c->in + off, c->inlen - off); c->inlen -= off; }
-        if (c->inlen == 0 && c->incap > IN_KEEP) {
-            uint8_t *n = realloc(c->in, IN_KEEP);
-            if (n) { c->in = n; c->incap = IN_KEEP; }
-        }
         return 0;
     }
     while (c->inlen - off >= 8) {
@@ -1566,10 +1561,6 @@ static int client_read(client *c) {
         off += 8 + len;
     }
     if (off) { memmove(c->in, c->in + off, c->inlen - off); c->inlen -= off; }
-    if (c->inlen == 0 && c->incap > IN_KEEP) {
-        uint8_t *n = realloc(c->in, IN_KEEP);
-        if (n) { c->in = n; c->incap = IN_KEEP; }
-    }
     return 0;
 }
 
@@ -1739,17 +1730,13 @@ static void share_setup(void) {
     shares[1].shared = cfg.bridge_path;
 }
 
-static int share_tick(void) {
-    int changed = 0;
+static void share_tick(void) {
     for (int i = 0; i < 2; i++) {
         if (!shares[i].shared[0]) continue;
         int r = share_update(&shares[i]);
-        int st = r == SHARE_TAKEN ? SHARE_HELD : r == SHARE_DROPPED ? SHARE_NONE : r;
         if (r != share_state[i] && r != SHARE_HELD) log_info("%s: %s", shares[i].shared, share_name(r));
-        if (st != share_state[i] || r == SHARE_TAKEN || r == SHARE_DROPPED) changed = 1;
-        share_state[i] = st;
+        share_state[i] = r == SHARE_TAKEN ? SHARE_HELD : r == SHARE_DROPPED ? SHARE_NONE : r;
     }
-    return changed;
 }
 
 /* Kit apps on our socket go back to the community socket's own renderer once it listens there steadily (kit.h).
@@ -1840,14 +1827,13 @@ int main(int argc, char **argv) {
     if (cfg.embed) embed_connect(cfg.hmi_display, cfg.embed_surface_id, cfg.embed_area[2], cfg.embed_area[3], cfg.embed_zero_copy);
     share_tick();
 
-    uint64_t gate_retry = 0, embed_retry = 0, share_interval = SHARE_US, share_next = t_listen + SHARE_US;
+    uint64_t gate_retry = 0, embed_retry = 0, share_next = 0;
     while (!quit) {
         uint64_t tnow = now_us();
-        int video_on = 0, any_kit = 0;
+        int video_on = 0;
         for (int i = 0; i < MAX_CLIENTS; i++) {
             client *c = clients[i];
             if (!c) continue;
-            if (c->kit == 1) any_kit = 1;
             /* apps send something at least every second while shown; 3 s of silence = hung */
             if (shown(c) && !c->stale && c->last_msg && tnow - c->last_msg > WATCHDOG_US) {
                 c->stale = 1; log_warn("%s: no frames for 3 s - hidden", c->app); update_all();
@@ -1869,21 +1855,8 @@ int main(int argc, char **argv) {
         render_embed();
         ctl_gate_update(tnow);
         if (touch_on) touch_tick(any_claim());
-        trace_check(tnow);
-        if (any_kit && share_interval > SHARE_US) {
-            share_interval = SHARE_US;
-            if (share_next > tnow + SHARE_US) share_next = tnow + SHARE_US;
-        }
-        if (tnow >= share_next) {
-            int ch = share_tick();
-            kit_tick(tnow);
-            if (ch || any_kit) share_interval = SHARE_US;
-            else if (share_interval < SHARE_MAX_US) {
-                share_interval *= 2;
-                if (share_interval > SHARE_MAX_US) share_interval = SHARE_MAX_US;
-            }
-            share_next = tnow + share_interval;
-        }
+        trace_check(now_us());
+        if (tnow >= share_next) { share_next = tnow + SHARE_US; share_tick(); kit_tick(tnow); }
         if (cfg.foreground_gate[0] && !gate_unavailable() && gate_fd() < 0 && tnow >= gate_retry) {
             gate_retry = tnow + 5000000;
             gate_start(cfg.foreground_gate);
@@ -1903,37 +1876,39 @@ int main(int argc, char **argv) {
         pf[np].fd = gate_fd(); pf[np].events = POLLIN; map[np++] = -4;
         pf[np].fd = ccu_fd; pf[np].events = POLLIN; map[np++] = -5;
         embed_prepare(&pf[np]); map[np++] = -6;
+        int has_clients = 0;
         for (int i = 0; i < MAX_CLIENTS; i++) if (clients[i]) {
+            has_clients = 1;
             pf[np].fd = clients[i]->fd;
             pf[np].events = POLLIN | (clients[i]->outlen ? POLLOUT : 0);
             map[np++] = i;
         }
-        /* Sleep until the earliest active deadline (video, controller hold, watchdog, deaf, frame cap, share/retry). */
-        int wait_ms = -1;
-        #define SOONER_MS(ms) do { int _m = (ms); if (wait_ms < 0 || _m < wait_ms) wait_ms = _m; } while (0)
-        #define SOONER(at) do { \
-            int _d = (at) > tnow ? (int)(((at) - tnow + 999) / 1000) : 1; \
-            SOONER_MS(_d); \
-        } while (0)
-        if (video_on) SOONER_MS(5);
-        if (ctl_gate_on) SOONER_MS(100);
-        if (shares[0].shared[0] || shares[1].shared[0] || any_kit) SOONER(share_next);
-        if (cfg.foreground_gate[0] && !gate_unavailable() && gate_fd() < 0) SOONER(gate_retry);
-        if (cfg.embed && !embed_connected() && !embed_connecting()) SOONER(embed_retry);
-        if (embed_settling(tnow)) SOONER(t_listen + 3000000ull);
-        else if (cfg.embed && embed_connecting()) SOONER(tnow + 1000000ull);
-        if (touch_on && touch_busy()) SOONER_MS(20);          /* nft's answer, seen within 20 ms */
-        for (int i = 0; i < MAX_CLIENTS; i++) {
-            client *c = clients[i];
-            if (!c) continue;
-            if (shown(c) && !c->stale && c->last_msg) SOONER(c->last_msg + WATCHDOG_US + 1000);
-            if (c->deaf_until) SOONER(c->deaf_until);
-            if (c->tick_at) SOONER(c->tick_at);
-            uint64_t us = cap_wait(c, tnow);
-            if (us) SOONER(tnow + us);
+        /* controller held: keep its file fresh; a video's next frame: look every 5 ms;
+           idle with no clients: sleep until the next active timer. */
+        int wait_ms;
+        if (video_on) wait_ms = 5;
+        else if (ctl_gate_on) wait_ms = 100;
+        else if (has_clients) wait_ms = 250;
+        else {
+            wait_ms = -1;
+            uint64_t now = now_us();
+            #define SOONER(at) do { \
+                int d = (at) > now ? (int)(((at) - now + 999) / 1000) : 1; \
+                if (wait_ms < 0 || d < wait_ms) wait_ms = d; \
+            } while (0)
+            if (shares[0].shared[0] || shares[1].shared[0]) SOONER(share_next);
+            if (cfg.foreground_gate[0] && !gate_unavailable() && gate_fd() < 0) SOONER(gate_retry);
+            if (cfg.embed && !embed_connected() && !embed_connecting()) SOONER(embed_retry);
+            if (embed_settling(now)) SOONER(t_listen + 3000000ull);
+            else if (cfg.embed && embed_connecting()) SOONER(now + 1000000ull);
+            #undef SOONER
         }
-        #undef SOONER
-        #undef SOONER_MS
+        if (touch_on && touch_busy() && (wait_ms < 0 || wait_ms > 20)) wait_ms = 20;   /* nft's answer, seen within 20 ms */
+        for (int i = 0; i < MAX_CLIENTS; i++) if (clients[i]) {   /* in time for a capped app's waiting frame */
+            uint64_t us = cap_wait(clients[i], tnow), t = clients[i]->tick_at;
+            if (t) { uint64_t d = t > tnow ? t - tnow : 1; if (!us || d < us) us = d; }
+            if (us && (int)(us / 1000) + 1 < wait_ms) wait_ms = (int)(us / 1000) + 1;
+        }
         int r = poll(pf, np, wait_ms);
         if (r < 0 && errno != EINTR) { wl_display_cancel_read(dpy); break; }
         if (pf[0].revents & POLLIN) wl_display_read_events(dpy); else wl_display_cancel_read(dpy);
