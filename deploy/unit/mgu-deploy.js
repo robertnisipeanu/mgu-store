@@ -275,7 +275,7 @@ function fsyncDir(dir) {
     var fd = fs.openSync(dir, 'r');
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
-function copyFileFd(src, dest, mode) {
+function copyFileFd(src, dest, mode, sync) {
     var rfd = fs.openSync(src, 'r'), wfd = null, buf = Buffer.allocUnsafe(IO_CHUNK), n, off;
     try {
         wfd = fs.openSync(dest, 'w', mode !== undefined ? mode : 0o666);
@@ -284,6 +284,7 @@ function copyFileFd(src, dest, mode) {
             while (off < n) off += fs.writeSync(wfd, buf, off, n - off);
         }
         if (mode !== undefined) fs.fchmodSync(wfd, mode);
+        if (sync) fs.fsyncSync(wfd);
     } finally {
         if (wfd !== null) fs.closeSync(wfd);
         fs.closeSync(rfd);
@@ -293,7 +294,7 @@ function copyFileMode(src, dest, mode) {
     mkdirp(path.dirname(dest));
     var tmp = dest + '.tmp-' + process.pid;
     try {
-        copyFileFd(src, tmp, mode);
+        copyFileFd(src, tmp, mode, true);
         fs.renameSync(tmp, dest);
     } catch (e) {
         try { fs.unlinkSync(tmp); } catch (e2) { /* cleanup */ }
@@ -1646,6 +1647,46 @@ function bootListsPlan() {
         record: !!crash && JSON.stringify(crash.owned) !== JSON.stringify(crashOwned().slice().sort())
     };
 }
+/* Shared lock, snapshot and rootfs window for status's upkeep steps. */
+var statusBatch = null;
+function statusAcquireLock() {
+    if (!statusBatch) return statusLock();
+    if (statusBatch.locked) return true;
+    if (statusLock()) { statusBatch.locked = true; return true; }
+    return false;
+}
+function statusReleaseLock(hadLock) {
+    if (!statusBatch && hadLock) releaseLock();
+}
+function queueStatusRootfs(snapName, paths, ops, result, reload, onCommit, onError) {
+    statusBatch.paths = statusBatch.paths.concat(paths);
+    statusBatch.ops = statusBatch.ops.concat(ops);
+    statusBatch.steps.push({ snapName: snapName, result: result, reload: !!reload, onCommit: onCommit, onError: onError });
+    return result;
+}
+function flushStatusBatch(reloadBy) {
+    if (!statusBatch || !statusBatch.ops.length) return;
+    var steps = statusBatch.steps, paths = statusBatch.paths, ops = statusBatch.ops;
+    statusBatch.steps = []; statusBatch.paths = []; statusBatch.ops = [];
+    var out = process.stdout.write;
+    process.stdout.write = function () { return true; };
+    try {
+        takeSnapshot(steps.length === 1 ? steps[0].snapName : 'status-sync', paths);
+        var remounts = rootMountMode() === 'ro';
+        rootfsWindow(ops);
+        steps.forEach(function (step) {
+            if (step.onCommit) step.onCommit(remounts);
+            if (step.reload && reloadBy) reloadBy.push(step.result);
+        });
+        pruneBackups();
+    } catch (e) {
+        steps.forEach(function (step) {
+            if (step.onError) step.onError(e);
+        });
+    } finally {
+        process.stdout.write = out;
+    }
+}
 /* status's step: brings the crash handler's list and recmgr's to what the
  * installed tools want, so a deploy tool update (which the version before
  * it installs) writes them at the updater's status check after it, and a
@@ -1674,7 +1715,7 @@ function syncBootLists() {
         if (statusReadOnly) return { state: 'pending', reason: 'read-only' };
         var busy = plan.ops.length && rootBusy();
         if (busy) return { state: 'pending', reason: busy };
-        locked = statusLock();
+        locked = statusAcquireLock();
         if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
         plan = bootListsPlan();
         if (!plan.ops.length && !plan.record) return idle();
@@ -1685,22 +1726,37 @@ function syncBootLists() {
         }
         busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
-        takeSnapshot('crash-list', [CFG.crashList, CFG.recmgr, CRASH_OWNED, RECMGR_OWNED]);
+        var finish = function (remounts) {
+            if (plan.rec) recmgrOwnedDone(plan.recText);
+            var lines = [], line = crashListDone(plan.crash, remounts);
+            if (line) lines.push('crash handler whitelist: ' + line);
+            if (plan.rec) lines.push('recmgr list: added ' + plan.rec.added.join(', '));
+            lines.forEach(function (l) { process.stderr.write(l + '\n'); });
+            if (plan.errors.length) return failed(plan.errors, lines);
+            return { state: 'changed', reason: line && !plan.rec ? line : lines.join('; ') };
+        };
+        var paths = [CFG.crashList, CFG.recmgr, CRASH_OWNED, RECMGR_OWNED];
+        if (statusBatch) {
+            var res = { state: 'changed', reason: '' };
+            return queueStatusRootfs('crash-list', paths, plan.ops, res, false, function (remounts) {
+                var r = finish(remounts);
+                res.state = r.state; res.reason = r.reason;
+            }, function (e) {
+                process.stderr.write('mgu-deploy: restart lists not updated: ' + e.message + '\n');
+                res.state = 'error'; res.reason = e.message;
+            });
+        }
+        takeSnapshot('crash-list', paths);
         var remounts = rootMountMode() === 'ro';
         rootfsWindow(plan.ops);
-        if (plan.rec) recmgrOwnedDone(plan.recText);
-        var lines = [], line = crashListDone(plan.crash, remounts);
-        if (line) lines.push('crash handler whitelist: ' + line);
-        if (plan.rec) lines.push('recmgr list: added ' + plan.rec.added.join(', '));
-        lines.forEach(function (l) { process.stderr.write(l + '\n'); });
+        var done = finish(remounts);
         pruneBackups();
-        if (plan.errors.length) return failed(plan.errors, lines);
-        return { state: 'changed', reason: line && !plan.rec ? line : lines.join('; ') };
+        return done;
     } catch (e) {
         process.stderr.write('mgu-deploy: restart lists not updated: ' + e.message + '\n');
         return { state: 'error', reason: e.message };
     } finally {
-        if (locked) releaseLock();
+        statusReleaseLock(locked);
         process.stdout.write = out;
     }
 }
@@ -1721,17 +1777,26 @@ function syncLimits() {
         if (statusReadOnly) return { state: 'pending', reason: 'read-only' };
         var busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
-        locked = statusLock();
+        locked = statusAcquireLock();
         if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
         var plan = limitsPlan(installedTools(), null), guard = safeModePlan(false);
         if (!plan.ops.length && !guard.changed) return { state: 'ok', reason: 'up to date' };
         busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
+        var line = (plan.changed.length ? 'drop-in ' + plan.changed.join(', ') : '') +
+            (guard.changed ? (plan.changed.length ? '; ' : '') + 'safe mode guard ' + SAFE_MODE_UNIT : '');
+        if (statusBatch) {
+            var res = { state: 'changed', reason: line };
+            return queueStatusRootfs('service-limits', plan.paths.concat(guard.paths), guard.ops.concat(plan.ops), res, true, function () {
+                process.stderr.write('service limits: ' + line + '\n');
+            }, function (e) {
+                process.stderr.write('mgu-deploy: service limits not updated: ' + e.message + '\n');
+                res.state = 'error'; res.reason = e.message;
+            });
+        }
         takeSnapshot('service-limits', plan.paths.concat(guard.paths));
         rootfsWindow(guard.ops.concat(plan.ops));
         daemonReload();
-        var line = (plan.changed.length ? 'drop-in ' + plan.changed.join(', ') : '') +
-            (guard.changed ? (plan.changed.length ? '; ' : '') + 'safe mode guard ' + SAFE_MODE_UNIT : '');
         process.stderr.write('service limits: ' + line + '\n');
         pruneBackups();
         return { state: 'changed', reason: line };
@@ -1739,7 +1804,7 @@ function syncLimits() {
         process.stderr.write('mgu-deploy: service limits not updated: ' + e.message + '\n');
         return { state: 'error', reason: e.message };
     } finally {
-        if (locked) releaseLock();
+        statusReleaseLock(locked);
         process.stdout.write = out;
     }
 }
@@ -1757,7 +1822,7 @@ function syncLimits() {
  * changes. Same rules for remounting / as the crash list's step. Returns
  * { state: ok | changed | pending | error, reason }, null off iDrive 8. */
 var ID8_LIVE_RECORD = path.join(DEPLOY_DIR, 'id8-live.json');
-function syncLiveId8() {
+function syncLiveId8(reloadBy) {
     if (!isId8()) return null;
     var out = process.stdout.write, locked = false, rec = readJsonOrNull(ID8_LIVE_RECORD) || {};
     var key = [shaOrNull(mainJs()), VERSION, shaOrNull(privacyTool())].join(' ');
@@ -1772,7 +1837,7 @@ function syncLiveId8() {
         if (!runningInstalled() && !FAKE) return { state: 'pending', reason: 'this deploy tool is not the installed one' };
         var busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
-        locked = statusLock();
+        locked = statusAcquireLock();
         if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
         if (fallbackPresent()) return { state: 'ok', reason: done('on') };
         try { preflightFallback(); } catch (e) {
@@ -1782,6 +1847,10 @@ function syncLiveId8() {
         }
         busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
+        // ensureFallback reads CFG.recmgr, so commit any queued boot-list edit first
+        if (statusBatch && statusBatch.ops.some(function (op) { return op.path === CFG.recmgr; })) {
+            flushStatusBatch(reloadBy);
+        }
         var state = loadState();
         takeSnapshot('live-installs', fallbackTouched());
         ensureFallback(state, false);
@@ -1793,7 +1862,7 @@ function syncLiveId8() {
         process.stderr.write('mgu-deploy: live app installs not turned on: ' + e.message + '\n');
         return { state: 'error', reason: e.message };
     } finally {
-        if (locked) releaseLock();
+        statusReleaseLock(locked);
         process.stdout.write = out;
     }
 }
@@ -1853,12 +1922,14 @@ function storedLike(sha, size, p, idx) {
  * or kept package holds already is linked to it, not written again. */
 function writeSnapshot(dir, command, paths) {
     var filesDir = path.join(dir, 'files'), manifest = [], n = 0, idx = storedIndex();
+    var mainPath = mainJs(), mainEntry = null, touchesMain = paths.indexOf(mainPath) >= 0;
     mkdirp(filesDir, 0o700);
     paths.forEach(function (p) {
         /* the copy bound over main.js is not main.js: a snapshot copies
          * main.js only while nothing is bound over it */
-        if (p === mainJs() && binds() && bindMounted(p)) return;
+        if (p === mainPath && binds() && bindMounted(p)) return;
         var e = snapshotEntry(p);
+        if (p === mainPath) mainEntry = e;
         if (e.kind === 'file') {
             e.stored = 'files/' + n;
             var to = path.join(dir, e.stored), st = lstatOrNull(p);
@@ -1870,10 +1941,12 @@ function writeSnapshot(dir, command, paths) {
         }
         manifest.push(e);
     });
-    var rec = snapshotEntry(mainJs());
-    manifest.push({ path: mainJs(), kind: 'record',
-        sha256: rec.kind === 'file' ? rec.sha256 : null,
-        bind_mounted: bindMounted(mainJs()) });
+    if (touchesMain) {
+        var rec = mainEntry || snapshotEntry(mainPath);
+        manifest.push({ path: mainPath, kind: 'record',
+            sha256: rec.kind === 'file' ? rec.sha256 : null,
+            bind_mounted: bindMounted(mainPath) });
+    }
     writeAtomic(path.join(dir, 'manifest.json'), JSON.stringify({ command: command, created: new Date().toISOString(),
         firmware: unitInfo().firmware, entries: manifest }, null, 2) + '\n');
     return dir;
@@ -2080,11 +2153,15 @@ function lockState() {
     return { pid: pid, live: live };
 }
 function breakStaleLock() {
-    try { fs.writeFileSync(LOCK_BREAK, String(process.pid), { flag: 'wx' }); }
+    try { fs.writeFileSync(LOCK_BREAK, process.pid + ' ' + bootId() + '\n', { flag: 'wx' }); }
     catch (e) {
         if (e.code !== 'EEXIST') throw e;
-        var brk = lstatOrNull(LOCK_BREAK);
-        if (brk && Date.now() - brk.mtime.getTime() > 30000) rmrf(LOCK_BREAK);
+        var f = null, brk = lstatOrNull(LOCK_BREAK);
+        try { f = fs.readFileSync(LOCK_BREAK, 'utf8').trim().split(' '); } catch (e2) { /* gone */ }
+        var pid = f ? Number(f[0]) : 0, sameBoot = !!(f && f[1] === String(bootId()));
+        var stale = !brk || (f && f[1] ? (!sameBoot || !pid || !pidAlive(pid) || Date.now() - brk.mtime.getTime() > 30000) :
+            (Date.now() - brk.mtime.getTime() > 30000));
+        if (stale && brk) rmrf(LOCK_BREAK);
         return;
     }
     try {
@@ -2111,7 +2188,7 @@ function acquireLock() {
 /* Files a killed run left: its staging, rootfs-window and temp files (named
  * after its pid, gone now), its in-place request, and a deploy/hu kit
  * folder a day old. */
-var RUN_TEMP = /^(?:stage-|preflight-|window-|main\.fallback-|CertificateManager\.tmp-|app-home-|lock\.|\.mgu-deploy-probe-)(\d+)(?:\.sh|\.js)?$|^write-(\d+)-\d+$|\.(?:tmp|partial|old)-(\d+)$/;
+var RUN_TEMP = /^(?:stage-|preflight-|window-|main\.fallback-|CertificateManager\.tmp-|app-home-|lock\.|\.mgu-deploy-probe-|\.crash-key\.)(\d+)(?:\.sh|\.js)?$|^write-(\d+)-\d+$|\.(?:(?:tmp|partial|old)-|tmp\.)(\d+)$|\.(\d+)\.tmp$/;
 function pidAlive(pid) {
     if (pid === process.pid) return true;
     try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
@@ -2126,7 +2203,7 @@ function cleanStale() {
     dirs.forEach(function (d) {
         if (!fs.existsSync(d)) return;
         fs.readdirSync(d).forEach(function (n) {
-            var m = RUN_TEMP.exec(n), pid = m && Number(m[1] || m[2] || m[3]);
+            var m = RUN_TEMP.exec(n), pid = m && Number(m[1] || m[2] || m[3] || m[4]);
             if (!pid || pidAlive(pid)) return;
             /* a version folder a killed install moved aside (placeVersion)
              * and did not replace: back in place, where current may point */
@@ -2209,33 +2286,51 @@ function rootfsWindowRun(ops) {
     if (!ops.length) return;
     var batches = rootfsBatches(ops);
     if (FAKE && !FAKE_SH_WINDOW) {
-        batches.forEach(function (batch) {
-            var copies = batch.filter(function (op) { return op.type === 'copy'; });
-            copies.forEach(function (op) {
-                var tmp = op.path + '.tmp-' + process.pid;
-                mkdirp(path.dirname(op.path));
-                copyFileFd(op.src, tmp, op.mode);
+        var fakeTmps = [];
+        try {
+            batches.forEach(function (batch) {
+                var copies = batch.filter(function (op) { return op.type === 'copy'; });
+                copies.forEach(function (op) {
+                    var tmp = op.path + '.tmp-' + process.pid;
+                    mkdirp(path.dirname(op.path));
+                    fakeTmps.push(tmp);
+                    copyFileFd(op.src, tmp, op.mode);
+                });
+                if (copies.length) syncDisks();
+                batch.forEach(function (op) {
+                    if (op.type === 'delete') rmrf(op.path);
+                    else if (op.type === 'mkdir') mkdirp(op.path, op.mode || 0o755);
+                    else if (op.type === 'rmdir') fs.rmdirSync(op.path);
+                    else if (op.type === 'symlink') { mkdirp(path.dirname(op.path)); rmrf(op.path); fs.symlinkSync(op.target, op.path); }
+                    else if (op.type === 'copy') fs.renameSync(op.path + '.tmp-' + process.pid, op.path);
+                    else if (op.type === 'tree') { rmrf(op.path); copyTree(op.src, op.path); }
+                    else if (op.type === 'mode') { if (op.uid !== undefined) fs.chownSync(op.path, op.uid, op.gid); fs.chmodSync(op.path, op.mode); }
+                });
+                syncDisks();
             });
-            if (copies.length) syncDisks();
-            batch.forEach(function (op) {
-                if (op.type === 'delete') rmrf(op.path);
-                else if (op.type === 'mkdir') mkdirp(op.path, op.mode || 0o755);
-                else if (op.type === 'rmdir') fs.rmdirSync(op.path);
-                else if (op.type === 'symlink') { mkdirp(path.dirname(op.path)); rmrf(op.path); fs.symlinkSync(op.target, op.path); }
-                else if (op.type === 'copy') fs.renameSync(op.path + '.tmp-' + process.pid, op.path);
-                else if (op.type === 'tree') { rmrf(op.path); copyTree(op.src, op.path); }
-                else if (op.type === 'mode') { if (op.uid !== undefined) fs.chownSync(op.path, op.uid, op.gid); fs.chmodSync(op.path, op.mode); }
-            });
-            syncDisks();
-        });
+        } finally {
+            fakeTmps.forEach(function (tmp) { try { fs.unlinkSync(tmp); } catch (e) { /* renamed or absent */ } });
+        }
         return;
     }
-    var before = rootMountMode(), lines = ['set -e'];
+    var before = rootMountMode(), lines = ['set -e'], tmps = [];
+    batches.forEach(function (batch) {
+        batch.forEach(function (op) {
+            if (op.type === 'copy') tmps.push(shQuote(op.path) + '.tmp-' + process.pid);
+        });
+    });
     if (before === 'rw') {
         say('/ is read-write; leaving it as found');
+        if (tmps.length) {
+            lines.push('cleanup() { trap - EXIT INT TERM HUP; rm -f ' + tmps.join(' ') + ' || true; }');
+            lines.push('trap cleanup EXIT INT TERM HUP');
+        }
     } else {
-        lines.push("trap '" + CFG.sync + "; " + CFG.mount + " -o remount,ro /' EXIT INT TERM HUP");
-        lines.push(CFG.mount + ' -o remount,rw /');
+        lines.push('cleanup() { trap - EXIT INT TERM HUP; ' +
+            (tmps.length ? 'rm -f ' + tmps.join(' ') + ' || true; ' : '') +
+            shQuote(CFG.sync) + '; ' + shQuote(CFG.mount) + ' -o remount,ro /; }');
+        lines.push('trap cleanup EXIT INT TERM HUP');
+        lines.push(shQuote(CFG.mount) + ' -o remount,rw /');
     }
     batches.forEach(function (batch) {
         var copies = batch.filter(function (op) { return op.type === 'copy'; });
@@ -2733,8 +2828,13 @@ function syncId7Parts() {
             off.forEach(function (app) {
                 app.parts.forEach(function (p) {
                     var tmp = p.dest + '.tmp-' + process.pid;
-                    fs.writeFileSync(tmp, p.text !== undefined ? p.text : fs.readFileSync(p.from));
-                    fs.chmodSync(tmp, p.mode);
+                    if (p.text !== undefined) {
+                        var fd = fs.openSync(tmp, 'w', p.mode);
+                        try { fs.writeFileSync(fd, p.text); fs.fchmodSync(fd, p.mode); fs.fsyncSync(fd); }
+                        finally { fs.closeSync(fd); }
+                    } else {
+                        copyFileFd(p.from, tmp, p.mode, true);
+                    }
                     chownMaybe(tmp, MGR_UID, MGR_UID);
                     fs.renameSync(tmp, p.dest);
                 });
@@ -2899,8 +2999,8 @@ function validateService(file, dir, pkgDir, pkg) {
     var hmi = hmiList(pkg.mguHmi, file + ' package.json'), unit = s.name + '.service';
     var kit = path.join(path.dirname(dir), 'svc' + Math.floor(Math.random() * 1e9));
     mkdirp(path.join(kit, 'files')); mkdirp(path.join(kit, 'units'));
-    fs.writeFileSync(path.join(kit, 'files', s.name), fs.readFileSync(bin));
-    fs.writeFileSync(path.join(kit, 'files', 'package.json'), fs.readFileSync(path.join(pkgDir, 'package.json')));
+    copyFileFd(bin, path.join(kit, 'files', s.name));
+    copyFileFd(path.join(pkgDir, 'package.json'), path.join(kit, 'files', 'package.json'));
     fs.writeFileSync(path.join(kit, 'units', unit), serviceUnit(path.join(CFG.varOpt, s.name, 'current', s.name)));
     var c = { id: s.name, kind: 'tool', version: pkg.version,
         title: typeof pkg.productName === 'string' && pkg.productName ? pkg.productName : s.title,
@@ -3119,8 +3219,7 @@ function registryEntries() {
     });
     return out;
 }
-function installedApp(id) {
-    var entry = readJsonOrNull(appEntryFile(id));
+function installedAppFromEntry(id, entry) {
     if (!entry || !entry.userId) return null;
     var pkg = readJsonOrNull(path.join(appHome(entry.userId), 'source', 'package.json'));
     if (!pkg || pkg.name !== id) return null;
@@ -3128,8 +3227,11 @@ function installedApp(id) {
         installationSource: entry.installationSource === undefined ? null : entry.installationSource,
         entry: entry, pkg: pkg };
 }
+function installedApp(id) {
+    return installedAppFromEntry(id, readJsonOrNull(appEntryFile(id)));
+}
 function installedApps() {
-    return registryEntries().map(function (r) { return installedApp(r.id); })
+    return registryEntries().map(function (r) { return installedAppFromEntry(r.id, r.entry); })
         .filter(function (a) { return a; });
 }
 function appRunning(uid) {
@@ -3218,7 +3320,10 @@ function syncDropIns() {
 /* ---- tool paths --------------------------------------------------------------- */
 
 function bytesEqualFile(buf, p) {
-    try { return fs.readFileSync(p).equals(buf); } catch (e) { return false; }
+    try {
+        if (fs.statSync(p).size !== buf.length) return false;
+        return fs.readFileSync(p).equals(buf);
+    } catch (e) { return false; }
 }
 /* The deploy tool's own current link is kept out of snapshots: a restore
  * never removes the tool that holds the backups. */
@@ -3740,18 +3845,26 @@ function installTool(a, state, tx) {
     say('installing tool ' + c.id + ' ' + c.version);
     if (!samePayload) {
         var partial = dest + '.partial-' + process.pid, aside = dest + '.old-' + process.pid;
+        var canMove = path.resolve(a.dir).indexOf(path.resolve(path.join(DEPLOY_DIR, 'stage-' + process.pid)) + path.sep) === 0;
         mkdirp(versions);
         rmrf(partial); mkdirp(partial);
         c.files.forEach(function (f) {
-            var d = path.join(partial, f.path);
+            var src = path.join(a.dir, 'files', f.path), d = path.join(partial, f.path), mode = octalMode(f.mode);
             mkdirp(path.dirname(d));
-            fs.writeFileSync(d, fs.readFileSync(path.join(a.dir, 'files', f.path)));
-            fs.chmodSync(d, octalMode(f.mode));
+            if (canMove) {
+                try {
+                    fs.renameSync(src, d);
+                    fs.chmodSync(d, mode);
+                    return;
+                } catch (e) {
+                    if (e.code !== 'EXDEV') throw e;
+                }
+            }
+            copyFileFd(src, d, mode);
         });
         walk(partial, '', []).forEach(function (e) { if (e.stat.isDirectory()) fs.chmodSync(e.path, 0o755); });
         fs.chmodSync(partial, 0o755);
-        fs.writeFileSync(path.join(partial, 'component.json'),
-            fs.readFileSync(path.join(a.dir, 'component.json')));
+        copyFileFd(path.join(a.dir, 'component.json'), path.join(partial, 'component.json'), 0o644);
         placeVersion(partial, dest, aside);
     }
     if (before !== c.version) switchCurrent(root, c.version);
@@ -3808,7 +3921,7 @@ function installTool(a, state, tx) {
         }
     }
     if (crashRemove) ops.push(crashRemove);
-    if (ops.length) { syncDisks(); rootfsWindow(ops); }
+    if (ops.length) rootfsWindow(ops);
     if (ops.some(function (op) { return op.path === CFG.recmgr; })) recmgrOwnedDone(recText);
     crashListDone(crash, remounts);
     if (unitChanged) runOk(CFG.systemctl, ['daemon-reload']);
@@ -4418,11 +4531,11 @@ function selfInstall() {
     } else if (cur && semverCmp(cur.version, VERSION) > 0) {
         say('deploy tool ' + cur.version + ' stays current (this one is ' + VERSION + ')');
     } else {
-        var text = JSON.stringify(selfManifest(), null, 2) + '\n', dest = path.join(versions, VERSION);
+        var manifest = selfManifest(), text = JSON.stringify(manifest, null, 2) + '\n', dest = path.join(versions, VERSION);
         if (!bytesEqualFile(Buffer.from(text), path.join(dest, 'component.json'))) {
             var partial = dest + '.partial-' + process.pid, aside = dest + '.old-' + process.pid;
             rmrf(partial); mkdirp(partial);
-            selfManifest().files.forEach(function (f) {
+            manifest.files.forEach(function (f) {
                 copyFileMode(selfFile(f.path), path.join(partial, f.path), octalMode(f.mode));
             });
             fs.writeFileSync(path.join(partial, 'component.json'), text);
@@ -4474,8 +4587,14 @@ var START_TYPES = ['autostart', 'lum', 'manually'];
 
 function filesOwnedBy(uid) {
     if (FAKE) return null;
-    var r = run('find', [CFG.varOpt, '-xdev', '-uid', String(uid)], { allowFail: true, timeout: 60000 });
+    var listed = quotaListed();
+    if (listed && !listed[String(uid)]) return null;
+    var r = run('find', [CFG.varOpt, '-xdev', '-uid', String(uid), '-print', '-quit'], { allowFail: true, timeout: 60000 });
     var first = (r.stdout || '').split('\n').filter(function (l) { return l; })[0];
+    if (!first && r.status !== 0 && /unrecognized|unknown|invalid/i.test(r.stderr || '')) {
+        r = run('find', [CFG.varOpt, '-xdev', '-uid', String(uid)], { allowFail: true, timeout: 60000 });
+        first = (r.stdout || '').split('\n').filter(function (l) { return l; })[0];
+    }
     return first || null;
 }
 /* ---- app uids ---------------------------------------------------------------- */
@@ -5059,7 +5178,9 @@ function bindCertCopy() {
     if (!bytesEqualFile(Buffer.from(built), CERT_COPY)) {
         var tmp = path.join(DEPLOY_DIR, 'CertificateManager.tmp-' + process.pid + '.js');
         writeAtomic(tmp, built, 0o755);
-        if (run(CFG.node, ['--check', tmp], { allowFail: true, timeout: 60000 }).status !== 0) {
+        try {
+            checkJsSyntax(tmp, stock);
+        } catch (e) {
             rmrf(tmp);
             rmrf(CERT_COPY);
             warn('the copy of ' + stock + ' does not parse: MainApp keeps its 30 s keychain wait, without the diagnosis');
@@ -5826,7 +5947,6 @@ function ensureBootUnit(state, unit, name) {
         ops.push({ type: 'symlink', path: link, target: '../' + unit });
     }
     if (ops.length) {
-        syncDisks();
         rootfsWindow(ops);
         runOk(CFG.systemctl, ['daemon-reload']);
         say(unit + ' installed');
@@ -5861,28 +5981,41 @@ function statIfThere(p) {
         throw idReadFailure(p, e);
     }
 }
+var id8FileAppletCache = {}, id8TgzAppletCache = {}, id8BuiltinAppletCache = null;
+function appletStatKey(st) {
+    return st.size + ':' + (typeof st.mtimeMs === 'number' ? st.mtimeMs : st.mtime.getTime()) + ':' + (st.ino || 0);
+}
 /* An application.json's appletIds: none without the file, the id, or any
  * text; of one that does not parse, each "appletId": <n> in its text. */
 function fileAppletIds(f) {
-    if (!statIfThere(f)) return [];
-    var t;
+    var st = statIfThere(f);
+    if (!st) return [];
+    var k = appletStatKey(st), hit = id8FileAppletCache[f];
+    if (hit && hit.k === k) return hit.v;
+    var t, res;
     try { t = fs.readFileSync(f, 'utf8'); } catch (e) { throw idReadFailure(f, e); }
     if (!t.replace(/^﻿/, '').trim()) {
         warn(f + ' is empty: no appletId in it');
-        return [];
+        res = [];
+    } else {
+        try {
+            var v = appletIdOf(parseJsonText(t));
+            res = v === null ? [] : [v];
+        } catch (e) {
+            var ids = [], re = /"appletId"\s*:\s*(\d+)/g, m;
+            while ((m = re.exec(t))) ids.push(Number(m[1]));
+            warn(f + ' does not parse (' + e.message + '): ' + (ids.length ? 'appletId ' + ids.join(', ') + ' in its text kept clear' : 'no appletId in its text'));
+            res = ids;
+        }
     }
-    try {
-        var v = appletIdOf(parseJsonText(t));
-        return v === null ? [] : [v];
-    } catch (e) {
-        var ids = [], re = /"appletId"\s*:\s*(\d+)/g, m;
-        while ((m = re.exec(t))) ids.push(Number(m[1]));
-        warn(f + ' does not parse (' + e.message + '): ' + (ids.length ? 'appletId ' + ids.join(', ') + ' in its text kept clear' : 'no appletId in its text'));
-        return ids;
-    }
+    id8FileAppletCache[f] = { k: k, v: res };
+    return res;
 }
 /* A package's appletId; one that cannot be read is passed over (null). */
 function tgzAppletId(file) {
+    var st = null, k = null;
+    try { st = fs.statSync(file); k = appletStatKey(st); } catch (e) { /* handled below */ }
+    if (k && id8TgzAppletCache[file] && id8TgzAppletCache[file].k === k) return id8TgzAppletCache[file].v;
     var j = null;
     try {
         var members = linker().untar(fs.readFileSync(file));
@@ -5892,9 +6025,12 @@ function tgzAppletId(file) {
         });
     } catch (e) {
         warn('the appletId of ' + file + ' is not known, passed over: ' + e.message);
+        if (k) id8TgzAppletCache[file] = { k: k, v: null };
         return null;
     }
-    return appletIdOf(j);
+    var out = appletIdOf(j);
+    if (k) id8TgzAppletCache[file] = { k: k, v: out };
+    return out;
 }
 /* The files below dir, symlinks followed (depth-bounded against loops). */
 function filesBelow(dir, depth) {
@@ -5912,6 +6048,7 @@ function filesBelow(dir, depth) {
  * data folder must be there; an applets folder a unit does not have holds
  * none. An empty id is passed over; ids are decimal or 0x hex. */
 function builtinAppletIds() {
+    if (id8BuiltinAppletCache !== null) return id8BuiltinAppletCache.slice();
     var ids = [], read = function (f) {
         try { return fs.readFileSync(f, 'utf8'); } catch (e) { throw idReadFailure(f, e); }
     }, list = function (d, ext) {
@@ -5933,7 +6070,8 @@ function builtinAppletIds() {
         var re = /key="AppletId"\s+value="\s*([^"]*?)\s*"/g, m, x = read(f);
         while ((m = re.exec(x))) add(f, m[1]);
     });
-    return ids;
+    id8BuiltinAppletCache = ids;
+    return ids.slice();
 }
 /* The appletIds on this unit, as { others: [...], own: id's or null }. */
 function id8AppletIds(id) {
@@ -6134,13 +6272,22 @@ function syncListingId8() {
         if (held) return { state: 'pending', reason: held };
         if (!runningInstalled() && !FAKE) return { state: 'pending', reason: 'this deploy tool is not the installed one' };
         if (!mgrDataReady()) return { state: 'pending', reason: 'the app manager has not created its data folder yet' };
-        locked = statusLock();
+        locked = statusAcquireLock();
         if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
         var ids = relistId8(), done = ids.length ? ['listed ' + ids.join(', ')] : [];
         if (ids.length) process.stderr.write('listed for the provisioning fallback, from the next start: ' + ids.join(', ') + '\n');
         if (fallbackUnitOld()) {
             var busy = rootBusy();
             if (busy) return { state: ids.length ? 'changed' : 'pending', reason: done.concat(['boot unit: ' + busy]).join('; ') };
+            if (statusBatch) {
+                var res = { state: 'changed', reason: done.concat(['boot unit brought up to date']).join('; ') };
+                return queueStatusRootfs('listing', [path.join(CFG.systemd, FALLBACK_UNIT)],
+                    [{ type: 'copy', src: fallbackUnitSource(), path: path.join(CFG.systemd, FALLBACK_UNIT), mode: 0o644 }],
+                    res, true, null, function (e) {
+                        process.stderr.write('mgu-deploy: our apps not listed again: ' + e.message + '\n');
+                        res.state = 'error'; res.reason = e.message;
+                    });
+            }
             refreshFallbackUnit();
             done.push('boot unit brought up to date');
         }
@@ -6149,7 +6296,7 @@ function syncListingId8() {
         process.stderr.write('mgu-deploy: our apps not listed again: ' + e.message + '\n');
         return { state: 'error', reason: e.message };
     } finally {
-        if (locked) releaseLock();
+        statusReleaseLock(locked);
         process.stdout.write = out;
     }
 }
@@ -6157,7 +6304,6 @@ function syncListingId8() {
  * (main.js stays bound as it is). */
 function refreshFallbackUnit() {
     takeSnapshot('listing', [path.join(CFG.systemd, FALLBACK_UNIT)]);
-    syncDisks();
     rootfsWindow([{ type: 'copy', src: fallbackUnitSource(), path: path.join(CFG.systemd, FALLBACK_UNIT), mode: 0o644 }]);
     daemonReload();
     pruneBackups();
@@ -6179,7 +6325,7 @@ function syncListingId7() {
         var held = statusHeld();
         if (held) return { state: 'pending', reason: held };
         if (!runningInstalled() && !FAKE) return { state: 'pending', reason: 'this deploy tool is not the installed one' };
-        locked = statusLock();
+        locked = statusAcquireLock();
         if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
         var s = loadState(), ids = listUnlistedId7(s), done = [];
         if (ids.length) {
@@ -6191,6 +6337,15 @@ function syncListingId7() {
         if (unitOld()) {
             var busy = rootBusy();
             if (busy) return { state: ids.length ? 'changed' : 'pending', reason: done.concat(['boot unit: ' + busy]).join('; ') };
+            if (statusBatch) {
+                var res = { state: 'changed', reason: done.concat(['boot unit brought up to date']).join('; ') };
+                return queueStatusRootfs('listing', [path.join(CFG.systemd, FALLBACK_UNIT)],
+                    [{ type: 'copy', src: fallbackUnitSource(), path: path.join(CFG.systemd, FALLBACK_UNIT), mode: 0o644 }],
+                    res, true, null, function (e) {
+                        process.stderr.write('mgu-deploy: our apps not listed again: ' + e.message + '\n');
+                        res.state = 'error'; res.reason = e.message;
+                    });
+            }
             refreshFallbackUnit();
             done.push('boot unit brought up to date');
         }
@@ -6200,7 +6355,7 @@ function syncListingId7() {
         process.stderr.write('mgu-deploy: our apps not listed again: ' + e.message + '\n');
         return { state: 'error', reason: e.message };
     } finally {
-        if (locked) releaseLock();
+        statusReleaseLock(locked);
         process.stdout.write = out;
     }
 }
@@ -6339,7 +6494,7 @@ function copyTree(src, dst) {
     else if (st.isDirectory()) {
         fs.mkdirSync(dst, st.mode & 0o7777);
         fs.readdirSync(src).forEach(function (n) { copyTree(path.join(src, n), path.join(dst, n)); });
-    } else fs.writeFileSync(dst, fs.readFileSync(src), { mode: st.mode & 0o7777 });
+    } else copyFileFd(src, dst, st.mode & 0o7777);
     if (st.isSymbolicLink()) {
         /* Node 8 has lchown on macOS only */
         if (!FAKE) run('chown', ['-h', st.uid + ':' + st.gid, dst], { allowFail: true });
@@ -6778,7 +6933,7 @@ function amRenderer(state, stage) {
     if (!r) return null;
     var dir = path.join(stage, 'am-renderer'), pkgDir = path.join(dir, 'package');
     mkdirp(pkgDir);
-    fs.writeFileSync(path.join(pkgDir, 'mgu-renderd'), fs.readFileSync(r.bin));
+    copyFileFd(r.bin, path.join(pkgDir, 'mgu-renderd'));
     fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'mgu-renderd', version: r.version,
         productName: 'GPU renderer', mguService: 'renderer' }, null, 2) + '\n');
     var a = validateService(r.bin, dir, pkgDir, readJson(path.join(pkgDir, 'package.json'))), tx = {};
@@ -7065,7 +7220,6 @@ function ensureFallback(state, keepRunning) {
         ops.push({ type: 'symlink', path: link, target: '../' + FALLBACK_UNIT });
     }
     if (ops.length) {
-        syncDisks();
         rootfsWindow(ops);
         daemonReload();
     }
@@ -7854,15 +8008,23 @@ function readStdin(max) {
     }
     return Buffer.concat(chunks);
 }
-/* A root-only file written by rename. */
+/* A root-only file written by rename, synced before replace. */
 function writePrivate(file, text) {
     var tmp = file + '.tmp-' + process.pid, fd;
     rmrf(tmp);
-    fd = fs.openSync(tmp, 'wx', 0o600);
-    try { fs.writeSync(fd, text); } finally { fs.closeSync(fd); }
-    fs.chmodSync(tmp, 0o600);
-    chownMaybe(tmp, 0, 0);
-    fs.renameSync(tmp, file);
+    try {
+        fd = fs.openSync(tmp, 'wx', 0o600);
+        try {
+            fs.writeFileSync(fd, text);
+            fs.fchmodSync(fd, 0o600);
+            fs.fsyncSync(fd);
+        } finally { fs.closeSync(fd); }
+        chownMaybe(tmp, 0, 0);
+        fs.renameSync(tmp, file);
+    } catch (e) {
+        rmrf(tmp);
+        throw e;
+    }
 }
 /* The stored tokens: tokens.json's entries whose file is there, then the
  * files it does not name. */
@@ -7957,13 +8119,7 @@ function cmdUpdaterSources() {
         return 0;
     }
     takeSnapshot('updater-sources', [file]);
-    var tmp = file + '.tmp-' + process.pid, fd;
-    rmrf(tmp);
-    fd = fs.openSync(tmp, 'wx', 0o600);
-    try { fs.writeSync(fd, JSON.stringify(doc, null, 2) + '\n'); } finally { fs.closeSync(fd); }
-    fs.chmodSync(tmp, 0o600);
-    chownMaybe(tmp, 0, 0);
-    fs.renameSync(tmp, file);
+    writePrivate(file, JSON.stringify(doc, null, 2) + '\n');
     saveState(state);
     say('updater sources written to ' + file + ': ' + doc.sources.map(function (src) { return src.id; }).join(', '));
     return 0;
@@ -9449,12 +9605,19 @@ function runCommand() {
             syncMgrHome(); syncGuard(); syncStashes(); syncHeld(); syncId7Parts();
             var crashList, live, limits, listing, reloadBy = [];
             deferReload = true;
+            statusBatch = { locked: false, paths: [], ops: [], steps: [] };
             try {
                 crashList = syncBootLists();
-                reloadNeeded = false; live = syncLiveId8(); if (reloadNeeded) reloadBy.push(live);
+                reloadNeeded = false; live = syncLiveId8(reloadBy); if (reloadNeeded) reloadBy.push(live);
                 reloadNeeded = false; limits = syncLimits(); if (reloadNeeded) reloadBy.push(limits);
                 reloadNeeded = false; listing = isId8() ? syncListingId8() : syncListingId7(); if (reloadNeeded) reloadBy.push(listing);
-            } finally { deferReload = false; reloadNeeded = false; }
+                flushStatusBatch(reloadBy);
+            } finally {
+                var releaseStatus = statusBatch && statusBatch.locked;
+                statusBatch = null;
+                if (releaseStatus) releaseLock();
+                deferReload = false; reloadNeeded = false;
+            }
             if (reloadBy.length) {
                 var rr = systemctl(['daemon-reload']);
                 if (rr.error || rr.status !== 0) {

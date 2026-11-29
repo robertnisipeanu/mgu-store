@@ -233,16 +233,28 @@ const button = (text, act, extra) => Object.assign({ hidden: false, disabled: fa
 
 function storeView(m) {
     const busy = busyOf(m);
-    const busyRow = busy && find(comps(m), busy.id);
+    const allComps = comps(m);
+    const srcs = sources(m);
+    const busyRow = busy && find(allComps, busy.id);
     // the status line names a row as the tiles tell it apart
-    const st = m.st && Object.assign({}, m.st, { components: m.st.components.map((c) => (listed(c) ? Object.assign({}, c, { title: named(m, c) }) : c)) });
-    const list = comps(m).filter((c) => m.filter === 'all' || (m.filter === 'app' ? !isTool(c) : isTool(c)));
-    const name = sourceNames(list, sources(m));
+    const allName = sourceNames(allComps, srcs);
+    const titleCount = Object.create(null);
+    for (let i = 0; i < allComps.length; i++) {
+        const tt = allComps[i].title;
+        titleCount[tt] = (titleCount[tt] || 0) + 1;
+    }
+    const nameOf = (c) => {
+        const n = allName(c);
+        return n && titleCount[c.title] > 1 ? `${c.title} (${n})` : c.title;
+    };
+    const st = m.st && Object.assign({}, m.st, { components: m.st.components.map((c) => (listed(c) ? Object.assign({}, c, { title: nameOf(c) }) : c)) });
+    const list = allComps.filter((c) => m.filter === 'all' || (m.filter === 'app' ? !isTool(c) : isTool(c)));
+    const name = sourceNames(list, srcs);
     const checking = !!(m.connected && m.st && m.st.catalog && m.st.catalog.checking);
     const online = m.connected && m.st && m.st.online;
     return {
         title: { text: tr("Store") },
-        subtitle: busyRow ? { text: `${busy.phase === 'download' ? tr("Downloading {0} %", percent(busy)) : tr(PHASE[busy.phase] || 'Installing')} · ${named(m, busyRow)}`, color: BLUE }
+        subtitle: busyRow ? { text: `${busy.phase === 'download' ? tr("Downloading {0} %", percent(busy)) : tr(PHASE[busy.phase] || 'Installing')} · ${nameOf(busyRow)}`, color: BLUE }
             : { text: m.connected ? statusLine(st, true) : statusLine(null, false, m.secret), color: DIM },
         filter: { sel: Math.max(0, FILTERS.indexOf(m.filter)), acts: FILTERS.map((f) => ({ do: 'filter', filter: f })) },
         online: { items: !m.connected ? [] : checking ? [{ text: tr("Checking"), color: BLUE, dot: true }]
@@ -814,9 +826,14 @@ function view(m) {
  * screen st, only non-hidden components and visible grid/list rows are included. */
 function icons(v, st) {
     const out = [];
+    const seen = new Set();
     const add = (x) => {
-        if (x && /^key:/.test(x.icon || '')) {
-            out.push(x.icon.slice(4));
+        if (x && typeof x.icon === 'string' && x.icon.indexOf('key:') === 0) {
+            const f = x.icon.slice(4);
+            if (!seen.has(f)) {
+                seen.add(f);
+                out.push(f);
+            }
         }
     };
     if (st && Array.isArray(st.components)) {
@@ -842,7 +859,7 @@ function icons(v, st) {
             (o && Array.isArray(o.items) ? o.items : []).forEach(add);
         });
     }
-    return out.filter((f, i) => out.indexOf(f) === i);
+    return out;
 }
 
 module.exports = { view, icons, typeKey, wifiOf, proxyOf, statsOf, TABS, FILTERS, restartShown, canRestart };

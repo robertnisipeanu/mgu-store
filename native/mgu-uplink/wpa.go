@@ -364,11 +364,11 @@ func (s *supplicant) networks() ([]wifiNetwork, []string, map[string]int) {
 	if r, err := s.request("SCAN_RESULTS"); err == nil {
 		rows = parseScanRows(r)
 	}
-	nets := bestNetworks(rows)
+	nets, bands := bestNetworksWithBands(rows)
 	for i := range nets {
 		_, nets[i].Saved = saved[nets[i].SSID]
 	}
-	return nets, names, bandsOf(rows)
+	return nets, names, bands
 }
 
 // limited is the saved networks on 2.4 GHz only (wpa.conf's freq_list, as
@@ -640,13 +640,19 @@ func parseScanRows(r string) []wifiNetwork {
 // bestNetworks is one row per name, the strongest; hidden ones left out;
 // strongest first; at most maxNetworks.
 func bestNetworks(rows []wifiNetwork) []wifiNetwork {
+	out, _ := bestNetworksWithBands(rows)
+	return out
+}
+
+func bestNetworksWithBands(rows []wifiNetwork) ([]wifiNetwork, map[string]int) {
 	best := map[string]wifiNetwork{}
 	for _, n := range rows {
 		if old, ok := best[n.SSID]; n.SSID != "" && (!ok || old.Signal < n.Signal) {
 			best[n.SSID] = n
 		}
 	}
-	for name, b := range bandsOf(rows) {
+	bands := bandsOf(rows)
+	for name, b := range bands {
 		if n, ok := best[name]; ok {
 			n.bands = b
 			best[name] = n
@@ -665,7 +671,7 @@ func bestNetworks(rows []wifiNetwork) []wifiNetwork {
 	if len(out) > maxNetworks {
 		out = out[:maxNetworks]
 	}
-	return out
+	return out, bands
 }
 
 // unescape undoes wpa_supplicant's printf_encode of names (\xNN, \\, \",

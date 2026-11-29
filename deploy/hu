@@ -40,26 +40,9 @@ const cp = require('child_process');
 const { tgz, MTIME } = require('../tools/oap_pack.js');
 
 const REPO = path.resolve(__dirname, '..');
-const UNIT_DIR = path.join(__dirname, 'unit');
-/* The installer's files: deploy/unit/, and the linker and packer it builds
- * source packages with (tools/). */
-const UNIT_FILES = [
-    { name: 'mgu-deploy.sh', mode: 0o755 },
-    { name: 'mgu-deploy.js', mode: 0o755 },
-    { name: 'fallback_build.js', mode: 0o755 },
-    { name: 'mgu-app-fallback.service', mode: 0o644 },
-    { name: 'mgu-deploy-apply.service', mode: 0o644 },
-    { name: 'mgu-deploy-verify.service', mode: 0o644 },
-    { name: 'mgu-deploy-cleanup.service', mode: 0o644 },
-    { name: 'mgu-app-fallback-id8.service', mode: 0o644 },
-    { name: 'safe_mode.sh', mode: 0o755 },
-    { name: 'mgu-deploy-safe-mode.service', mode: 0o644 },
-    { name: 'var-opt-ro-safe-mode.conf', mode: 0o644 },
-    { name: 'oap_link.js', mode: 0o644, dir: path.join(__dirname, '..', 'tools') },
-    { name: 'oap_pack.js', mode: 0o644, dir: path.join(__dirname, '..', 'tools') }
-];
 /* deploy/component.json, beside the script in the staging folder: the
- * deploy tool installs itself under that manifest. */
+ * deploy tool installs itself under that manifest, and unitFiles() reads
+ * its file list and modes from it. */
 const SELF_COMPONENT = { name: 'component.json', mode: 0o644, from: path.join(__dirname, 'component.json') };
 /* the updater's sources the installers seed: the Store's own (deploy/mgu-install.js holds the same) */
 const SOURCES = path.join(__dirname, 'sources.json');
@@ -268,10 +251,14 @@ function buildArtifacts(list, dir) {
     });
 }
 
-/* The installer's files: deploy/unit/ and deploy/component.json. */
+/* The installer's files: derived from deploy/component.json, plus itself. */
 function unitFiles() {
-    return UNIT_FILES.map((f) => ({ name: f.name, data: fs.readFileSync(path.join(f.dir || UNIT_DIR, f.name)), mode: f.mode }))
-        .concat([{ name: SELF_COMPONENT.name, data: fs.readFileSync(SELF_COMPONENT.from), mode: SELF_COMPONENT.mode }]);
+    const comp = readJson(SELF_COMPONENT.from);
+    return (comp.files || []).map((f) => ({
+        name: f.path,
+        data: fs.readFileSync(path.join(__dirname, f.from || f.path)),
+        mode: parseInt(f.mode, 8)
+    })).concat([{ name: SELF_COMPONENT.name, data: fs.readFileSync(SELF_COMPONENT.from), mode: SELF_COMPONENT.mode }]);
 }
 
 /* ---- SSH ------------------------------------------------------------------------- */
@@ -375,7 +362,7 @@ function runRemote(job, opts) {
     const args = job.rest.slice();
     artifacts.forEach((a) => args.push('--artifact', `${stage}/artifacts/${a.name}`));
     const q = shQuote(stage);
-    const upload = ssh(opts, `rm -rf ${q} && mkdir -p ${q} && tar -xzf - -C ${q}`, { input: tgz(entries, MTIME) });
+    const upload = ssh(opts, `rm -rf ${q} && mkdir -p ${q} && tar -xzf - -C ${q}`, { input: tgz(entries, MTIME, { level: 1 }) });
     if (upload !== 0) {
         console.error(`hu: could not stage the installer at ${stage} on ${opts.host}:${opts.port} (exit ${upload})`);
         return 1;

@@ -1,5 +1,6 @@
 [Unit]
 Description=mgu-deploy provisioning fallback for our apps
+RequiresMountsFor=/var/opt
 Before=oapcontroller.service app-privacy.service
 
 [Service]

@@ -105,15 +105,23 @@ function sourceAuthor(src) {
  * title and the same author from another source (one owner's two repos'
  * DOOM). '' for a row of no known source. */
 function sourceNames(rows, sources) {
-    const of = (r) => (r && r.source && (sources || []).find((s) => s.id === r.source)) || null;
-    const author = (r) => (of(r) ? sourceAuthor(of(r)) : '');
+    const byId = Object.create(null);
+    const authors = Object.create(null);
+    if (sources) {
+        for (let i = 0; i < sources.length; i++) {
+            const s = sources[i];
+            byId[s.id] = s;
+            authors[s.id] = sourceAuthor(s);
+        }
+    }
     return (r) => {
-        const s = of(r);
+        const s = r && r.source && byId[r.source];
         if (!s) {
             return '';
         }
-        const twin = (rows || []).some((o) => o !== r && o.title === r.title && o.source !== r.source && author(o) === author(r));
-        return twin && !(s.usb || s.type === 'usb') ? String(s.label || s.id).replace(/^https:\/\//, '') : author(r);
+        const a = authors[s.id];
+        const twin = (rows || []).some((o) => o !== r && o.title === r.title && o.source !== r.source && authors[o.source] === a);
+        return twin && !(s.usb || s.type === 'usb') ? String(s.label || s.id).replace(/^https:\/\//, '') : a;
     };
 }
 

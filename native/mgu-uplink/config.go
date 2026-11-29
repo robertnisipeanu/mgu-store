@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -52,7 +51,18 @@ func defaults() config {
 	}
 }
 
-var appNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+func validAppName(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 // loadConfig reads path and then, if they exist, the local_conf and the
 // settings_conf it names. Requests write settings_conf only, a file older
@@ -228,7 +238,7 @@ func (c *config) validate() error {
 		return err
 	}
 	for _, a := range c.Apps {
-		if !appNameRe.MatchString(a) {
+		if !validAppName(a) {
 			return fmt.Errorf("apps: bad app name %q", a)
 		}
 	}
@@ -302,11 +312,7 @@ func setSetting(path, key, val string) error {
 	if !done {
 		out = append(out, key+" = "+val+"\n")
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(strings.Join(out, "")), 0644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeFileDurable(path, []byte(strings.Join(out, "")), 0644)
 }
 
 // Drop-in folders the deploy tool fills per installed component that
@@ -335,7 +341,7 @@ func dropIns(c config) (uids []int, apps []string, bad []string) {
 			names = []string{filepath.Base(f.path)}
 		}
 		for _, s := range names {
-			if !appNameRe.MatchString(s) {
+			if !validAppName(s) {
 				bad = append(bad, fmt.Sprintf("%s: %q", f.path, s))
 				continue
 			}

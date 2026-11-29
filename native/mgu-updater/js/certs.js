@@ -25,11 +25,18 @@
  *       its binary (Node 8 has no API that lists them)
  */
 const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
 
 const MAX_DEPTH = 8;
 // a real chain settles in a few; a crafted one could otherwise try every order of its certificates
 const MAX_SIGNATURES = 64;
+const SCAN_CHUNK = 256 << 10;
+const MAX_PEM = 64 << 10;
+const PEM_BEGIN = '-----BEGIN CERTIFICATE-----';
+const PEM_END = '-----END CERTIFICATE-----';
+const PEM_RE = /^-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----$/;
+const DEFAULT_ROOTS_CACHE = '/run/mgu-updater/node-roots.pem';
 
 const OID = {
     basicConstraints: '2.5.29.19',
@@ -195,15 +202,20 @@ function parse(der) {
     if (!algBytes.equals(der.slice(innerAlg.start, innerAlg.end))) {
         throw new Error('signature algorithms differ');
     }
+    const issuerBuf = der.slice(issuer.start, issuer.end);
+    const subjectBuf = der.slice(subject.start, subject.end);
     return {
         der,
         version,
         tbs: der.slice(tbsE.start, tbsE.end),
         sigAlg: oid(der, children(der, algE)[0]),
         sig: bits(der, sigE, true),
-        issuer: der.slice(issuer.start, issuer.end),
-        subject: der.slice(subject.start, subject.end),
+        issuer: issuerBuf,
+        issuerHex: issuerBuf.toString('hex'),
+        subject: subjectBuf,
+        subjectHex: subjectBuf.toString('hex'),
         spki: der.slice(spki.start, spki.end),
+        spkiPem: null,
         ext,
         bc: basicConstraints(ext[OID.basicConstraints]),
         ku: keyUsage(ext[OID.keyUsage]),
@@ -264,7 +276,10 @@ function signedBy(cert, issuer, budget) {
         return false;
     }
     try {
-        return crypto.createVerify(md).update(cert.tbs).verify(publicKeyPem(issuer.spki), cert.sig);
+        if (!issuer.spkiPem) {
+            issuer.spkiPem = publicKeyPem(issuer.spki);
+        }
+        return crypto.createVerify(md).update(cert.tbs).verify(issuer.spkiPem, cert.sig);
     } catch (e) {
         return false;
     }
@@ -308,20 +323,57 @@ function mayIssue(issuer, depth, anchor) {
     return !unfit(issuer);
 }
 
+const anchorIndexCache = new WeakMap();
+
+/* Parsed self-issued trust anchors indexed by subjectHex (cached per anchors array). */
+function indexAnchors(anchors) {
+    const cached = Array.isArray(anchors) ? anchorIndexCache.get(anchors) : null;
+    if (cached && cached.length === anchors.length) {
+        return cached.bySubject;
+    }
+    const bySubject = new Map();
+    // a trust anchor is a self-issued root, as in OpenSSL's default chain building
+    anchors.forEach((a) => {
+        let p;
+        try {
+            p = parse(a);
+        } catch (e) {
+            return;
+        }
+        if (!p.subject.equals(p.issuer)) {
+            return;
+        }
+        let list = bySubject.get(p.subjectHex);
+        if (!list) {
+            list = [];
+            bySubject.set(p.subjectHex, list);
+        }
+        list.push(p);
+    });
+    if (Array.isArray(anchors)) {
+        anchorIndexCache.set(anchors, { length: anchors.length, bySubject });
+    }
+    return bySubject;
+}
+
 /* Whether a path runs from cert (depth certificates above the server's) to
  * an anchor through the certificates in pool. */
-function reaches(cert, depth, pool, anchors, budget) {
-    if (depth > 0 && anchors.some((a) => a.der.equals(cert.der))) {
-        return true;
+function reaches(cert, depth, pool, bySubject, budget) {
+    if (depth > 0) {
+        const same = bySubject.get(cert.subjectHex);
+        if (same && same.some((a) => a.der.equals(cert.der))) {
+            return true;
+        }
     }
     if (depth >= MAX_DEPTH) {
         return false;
     }
-    if (anchors.some((a) => a.subject.equals(cert.issuer) && mayIssue(a, depth, true) && signedBy(cert, a, budget))) {
+    const issuers = bySubject.get(cert.issuerHex);
+    if (issuers && issuers.some((a) => mayIssue(a, depth, true) && signedBy(cert, a, budget))) {
         return true;
     }
     return pool.some((c, i) => c.subject.equals(cert.issuer) && mayIssue(c, depth, false) && signedBy(cert, c, budget) &&
-        reaches(c, depth + 1, pool.filter((_, j) => j !== i), anchors, budget));
+        reaches(c, depth + 1, pool.filter((_, j) => j !== i), bySubject, budget));
 }
 
 function verifyChain(chain, anchors) {
@@ -334,14 +386,7 @@ function verifyChain(chain, anchors) {
     if (!certs.length) {
         return 'no certificate';
     }
-    // a trust anchor is a self-issued root, as in OpenSSL's default chain building
-    const roots = anchors.map((a) => {
-        try {
-            return parse(a);
-        } catch (e) {
-            return null;
-        }
-    }).filter((a) => a && a.subject.equals(a.issuer));
+    const bySubject = indexAnchors(anchors);
     const leaf = certs[0];
     const why = unfit(leaf);
     if (why) {
@@ -353,7 +398,7 @@ function verifyChain(chain, anchors) {
     if (leaf.ns !== null && !(leaf.ns & NS_SSL_SERVER)) {
         return 'server certificate: Netscape cert type';
     }
-    return reaches(leaf, 0, certs.slice(1), roots, { left: MAX_SIGNATURES }) ? null : 'no trusted chain with valid signatures';
+    return reaches(leaf, 0, certs.slice(1), bySubject, { left: MAX_SIGNATURES }) ? null : 'no trusted chain with valid signatures';
 }
 
 function pemCerts(text) {
@@ -361,11 +406,136 @@ function pemCerts(text) {
         .map((p) => Buffer.from(p.replace(/-----[A-Z ]+-----|\s/g, ''), 'base64'));
 }
 
+/* Scans file in SCAN_CHUNK pieces for PEM certificates without holding the whole binary in RAM. */
+function scanPemCerts(file) {
+    const fd = fs.openSync(file, 'r');
+    const buf = Buffer.allocUnsafe(SCAN_CHUNK);
+    const pems = [];
+    const ders = [];
+    let tail = '';
+    try {
+        for (;;) {
+            const n = fs.readSync(fd, buf, 0, SCAN_CHUNK, null);
+            if (!n) {
+                break;
+            }
+            tail += buf.toString('latin1', 0, n);
+            let off = 0;
+            for (;;) {
+                const start = tail.indexOf(PEM_BEGIN, off);
+                if (start < 0) {
+                    tail = tail.slice(-(PEM_BEGIN.length - 1));
+                    break;
+                }
+                const end = tail.indexOf(PEM_END, start + PEM_BEGIN.length);
+                if (end < 0) {
+                    if (tail.length - start > MAX_PEM) {
+                        off = start + PEM_BEGIN.length;
+                        continue;
+                    }
+                    tail = tail.slice(start);
+                    break;
+                }
+                const pem = tail.slice(start, end + PEM_END.length);
+                if (PEM_RE.test(pem)) {
+                    pems.push(pem);
+                    ders.push(Buffer.from(pem.replace(/-----[A-Z ]+-----|\s/g, ''), 'base64'));
+                    off = end + PEM_END.length;
+                } else {
+                    off = start + PEM_BEGIN.length;
+                }
+            }
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
+    return { pems, ders };
+}
+
+function execStamp(execPath) {
+    const st = fs.statSync(execPath);
+    return `# ${execPath} ${st.size}:${st.mtime.getTime()}:${st.ino}`;
+}
+
+function readCachedRoots(cacheFile, header) {
+    let fd;
+    try {
+        fd = fs.openSync(cacheFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    } catch (e) {
+        return null;
+    }
+    try {
+        const st = fs.fstatSync(fd);
+        if (!st.isFile() || st.size === 0 || st.size > (4 << 20) || (st.uid !== 0 && st.uid !== process.getuid())) {
+            return null;
+        }
+        const buf = Buffer.alloc(st.size);
+        let off = 0;
+        while (off < st.size) {
+            const n = fs.readSync(fd, buf, off, st.size - off, off);
+            if (!n) {
+                break;
+            }
+            off += n;
+        }
+        const text = buf.slice(0, off).toString('latin1');
+        const nl = text.indexOf('\n');
+        if (nl < 0 || text.slice(0, nl) !== header) {
+            return null;
+        }
+        const ders = pemCerts(text.slice(nl + 1));
+        return ders.length ? ders : null;
+    } catch (e) {
+        return null;
+    } finally {
+        fs.closeSync(fd);
+    }
+}
+
+function writeCachedRoots(cacheFile, header, pems) {
+    if (!cacheFile || !pems.length) {
+        return;
+    }
+    const tmp = `${cacheFile}.tmp.${process.pid}`;
+    try {
+        const dir = path.dirname(cacheFile);
+        if (!fs.existsSync(dir)) {
+            return;
+        }
+        const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o644);
+        try {
+            fs.writeSync(fd, `${header}\n${pems.join('\n')}\n`, null, 'latin1');
+        } finally {
+            fs.closeSync(fd);
+        }
+        fs.chmodSync(tmp, 0o644);
+        fs.renameSync(tmp, cacheFile);
+    } catch (e) {
+        try { fs.unlinkSync(tmp); } catch (e2) { /* none */ }
+    }
+}
+
+function loadNodeRoots(cacheFile) {
+    const header = execStamp(process.execPath);
+    if (cacheFile) {
+        const cached = readCachedRoots(cacheFile, header);
+        if (cached) {
+            return cached;
+        }
+    }
+    const { pems, ders } = scanPemCerts(process.execPath);
+    writeCachedRoots(cacheFile, header, pems);
+    return ders;
+}
+
 let builtIn = null;
 
-function nodeRoots() {
+function nodeRoots(cacheFile) {
+    if (cacheFile !== undefined) {
+        return loadNodeRoots(cacheFile);
+    }
     if (!builtIn) {
-        builtIn = pemCerts(fs.readFileSync(process.execPath, 'latin1'));
+        builtIn = loadNodeRoots(process.env.MGU_CERTS_CACHE || DEFAULT_ROOTS_CACHE);
     }
     return builtIn;
 }

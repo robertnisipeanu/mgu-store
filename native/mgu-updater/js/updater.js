@@ -389,8 +389,15 @@ function readAppFile(file, max) {
             throw new Error(`${file}: not a small file`);
         }
         const buf = Buffer.alloc(st.size);
-        fs.readSync(fd, buf, 0, st.size, 0);
-        return buf;
+        let off = 0;
+        while (off < st.size) {
+            const n = fs.readSync(fd, buf, off, st.size - off, off);
+            if (!n) {
+                break;
+            }
+            off += n;
+        }
+        return off === st.size ? buf : buf.slice(0, off);
     } finally {
         fs.closeSync(fd);
     }
@@ -681,7 +688,7 @@ const CACHE_ONE = 256 << 10;
 
 // what the RAM scratch leaves free on its file system; amounts up to SCRATCH_SMALL need no df
 const SCRATCH_RESERVE = 64 << 20;
-const SCRATCH_SMALL = 1 << 20;
+const SCRATCH_SMALL = 4 << 20;
 const SCRATCH_DF_MS = 5000;
 
 function memAvailable() {
@@ -913,6 +920,13 @@ class Fetcher {
         if (!this.datesLogged.has(host)) {
             this.datesLogged.add(host);
             console.log(`fetch: ${host}: ${error} ignored; chain, signatures and host name verified (the clock may be off)`);
+            if (!this.rootsCached && process.getuid() === 0) {
+                this.rootsCached = true;
+                try {
+                    mkdirp('/run/mgu-updater', 0o755);
+                    require('./certs').nodeRoots();
+                } catch (e) { /* worker scans on its own */ }
+            }
         }
     }
 
@@ -1029,10 +1043,10 @@ class Fetcher {
      * token's rate limit) gives the body kept from before. Bodies of at most
      * CACHE_ONE are kept, CACHE_BYTES in all, the least recently used going
      * first. */
-    cached(url, headers, name, maxBytes) {
+    cached(url, headers, name, maxBytes, opts) {
         const have = this.etags.get(url);
         const ask = have ? Object.assign({}, headers, { 'If-None-Match': have.etag }) : headers;
-        return this.request({ url, headers: ask, name, maxBytes, keep: ['etag'] }).then((b) => {
+        return this.request(Object.assign({ url, headers: ask, name, maxBytes, keep: ['etag'] }, opts || {})).then((b) => {
             if (b.notModified && !have) {
                 throw new Error(`${name}: 304 with nothing kept`);
             }
@@ -1172,7 +1186,7 @@ class Fetcher {
             id = w.run({ job: { url, headers, dest, maxBytes, dns: lease.dns, lease: this.conf.lease || undefined, ca: this.ca,
                 method: job.method || 'GET', body: job.body, keep: job.keep || [], proxy: this.conf.proxy || undefined,
                 connectMs: job.connectMs, idleMs: job.idleMs,
-                immutable: !!job.immutable, fresh: !!job.fresh,
+                immutable: !!job.immutable, fresh: !!job.fresh, gunzip: !!job.gunzip,
                 files: files ? files.map((f) => ({ url: f.url, dest: f.dest, maxBytes: f.maxBytes })) : undefined, parallel: job.parallel } },
             onEvent, onEnd);
         }).then((bytes) => {
@@ -1236,8 +1250,22 @@ const UPLINK_OPS = {
 };
 const UPLINK_WAIT_MS = 12000;           // the uplink answers within its own 10 s deadline
 
-/* The phone page (web.js, README.md "Phone page"), when this version has it. */
-let web = fs.existsSync(path.join(HERE, 'web.js')) ? require('./web') : null;
+/* The phone page (web.js, README.md "Phone page"), loaded only when enabled or requested. */
+const hasWebFile = fs.existsSync(path.join(HERE, 'web.js'));
+let webOverride;
+let webMod;
+function hasWeb() {
+    return webOverride !== undefined ? !!webOverride : hasWebFile;
+}
+function loadWeb() {
+    if (webOverride !== undefined) {
+        return webOverride;
+    }
+    if (webMod === undefined) {
+        webMod = hasWebFile ? require('./web') : null;
+    }
+    return webMod;
+}
 
 /* The Store's uid, from MainApp's registry, or null while it is not installed. */
 function storeUid(conf) {
@@ -1457,6 +1485,11 @@ class Updater {
         this.lastVerify = {};
         // the Store update waiting for the new Store to say hello: { version, tileBefore, seenAt, since, auto (a repair's update) } (store-trial.json)
         this.storeTrial = null;
+        this.storeTrialTimer = null;
+        this.running = false;
+        this.lastSentState = null;
+        this.fullSend = false;
+        this.lostCheckedStamp = null;
         this.unit = null;
         this.providers = {};
         // the deploy tool's word on IterioDev's App Manager (status --json appmanager)
@@ -2129,7 +2162,9 @@ class Updater {
     state() {
         this.reads = new Map();
         try {
-            return this.makeState();
+            const st = this.makeState();
+            this.lastSentState = st;
+            return st;
         } finally {
             this.reads = null;
         }
@@ -2237,8 +2272,9 @@ class Updater {
             safeMode: this.safeMode,
             components: rows
         };
-        if (web) {
-            st.web = web.state();
+        if (hasWeb()) {
+            const w = webOverride !== undefined ? webOverride : webMod;
+            st.web = w ? w.state() : { enabled: false, urls: [], error: null };
         }
         return st;
     }
@@ -2254,6 +2290,8 @@ class Updater {
 
     /* Sends the state to every client, at most every 250 ms. */
     changed() {
+        this.fullSend = true;
+        this.lastSentState = null;
         if (this.sendTimer) {
             return;
         }
@@ -2261,7 +2299,36 @@ class Updater {
         clearTimeout(this.progressTimer);
         this.progressTimer = null;
         this.sendTimer = setTimeout(() => {
+            const full = this.fullSend;
+            this.fullSend = false;
             this.sendTimer = null;
+            if (!full && this.lastSentState) {
+                const st = Object.assign({}, this.lastSentState, { uplink: this.uplink, online: readLease(this.conf).online });
+                this.lastSentState = st;
+                this.sendState(Array.from(this.clients), st);
+                return;
+            }
+            this.send(Array.from(this.clients));
+        }, 250);
+    }
+
+    /* Sends updated uplink status without rebuilding installed disk state. */
+    uplinkChanged() {
+        if (this.sendTimer) {
+            return;
+        }
+        clearTimeout(this.progressTimer);
+        this.progressTimer = null;
+        this.sendTimer = setTimeout(() => {
+            const full = this.fullSend;
+            this.fullSend = false;
+            this.sendTimer = null;
+            if (!full && this.lastSentState) {
+                const st = Object.assign({}, this.lastSentState, { uplink: this.uplink, online: readLease(this.conf).online });
+                this.lastSentState = st;
+                this.sendState(Array.from(this.clients), st);
+                return;
+            }
             this.send(Array.from(this.clients));
         }, 250);
     }
@@ -2271,7 +2338,13 @@ class Updater {
         if (!clients.length) {
             return;
         }
-        const st = this.state();
+        this.sendState(clients, this.state());
+    }
+
+    sendState(clients, st) {
+        if (!clients.length) {
+            return;
+        }
         const lines = new Map();
         clients.forEach((s) => {
             const language = (this.said.get(s) || {}).language || null;
@@ -3049,15 +3122,30 @@ class Updater {
 
     /* A new Store version installs: once it is installed, its tile must
      * show if it did before, and the Store must say hello once it runs. */
+    armStoreTrial() {
+        if (this.running && this.storeTrial && !this.storeTrialTimer) {
+            this.storeTrialTimer = setInterval(() => this.watchStoreTrial(), 1000);
+        }
+    }
+
+    disarmStoreTrial() {
+        if (this.storeTrialTimer) {
+            clearInterval(this.storeTrialTimer);
+            this.storeTrialTimer = null;
+        }
+    }
+
     startStoreTrial(version, auto) {
         this.storeTrial = { version, tileBefore: storeTileShows(this.conf), seenAt: 0, since: 0, auto: !!auto };
         mkdirp(this.conf.state_dir, 0o755);
         writeDurable(path.join(this.conf.state_dir, 'store-trial.json'), JSON.stringify(Object.assign({ version, tileBefore: this.storeTrial.tileBefore },
             auto ? { auto: true } : {})));
+        this.armStoreTrial();
     }
 
     endStoreTrial() {
         this.storeTrial = null;
+        this.disarmStoreTrial();
         rmIfThere(path.join(this.conf.state_dir, 'store-trial.json'));
     }
 
@@ -3163,6 +3251,35 @@ class Updater {
         return needer ? `${needer.entry.title} needs a ${cap}: remove it first, or install another ${cap}` : null;
     }
 
+    /* Installed active component dependency index for requiredAlone(). */
+    depGraph(all) {
+        return this.once('depGraph', () => {
+            const requirers = new Map();
+            const capNeeders = new Map();
+            const add = (map, k, v) => {
+                let s = map.get(k);
+                if (!s) {
+                    s = [];
+                    map.set(k, s);
+                }
+                s.push(v);
+            };
+            all.forEach((o) => {
+                if (!this.installedVersion(o.entry.id, o.entry.kind) || this.nextStart[o.entry.installAs || o.entry.id] === 'remove') {
+                    return;
+                }
+                const n = this.needs(o) || {};
+                Object.keys(n).forEach((dep) => {
+                    if (n[dep]) {
+                        add(requirers, dep, o.entry.id);
+                    }
+                });
+                (o.entry.mguNeeds || []).forEach((cap) => add(capNeeders, cap, o.entry.id));
+            });
+            return { requirers, capNeeders };
+        });
+    }
+
     /* The installed tools that only installed app id requires, itself or
      * through them, which its removal may take along: each one its row may
      * remove and nothing else installed keeps, a tool before those it
@@ -3172,19 +3289,51 @@ class Updater {
         if (!app || app.entry.kind !== 'app' || !this.installedVersion(app.entry.installAs || id, 'app')) {
             return [];
         }
-        const set = [id];
+        const firstNeeds = this.needs(app) || {};
+        const seed = Object.keys(firstNeeds).filter((tid) => firstNeeds[tid] && tid !== id);
+        if (!seed.length) {
+            return [];
+        }
+        const { requirers, capNeeders } = this.depGraph(all);
+        const set = new Set([id]);
+        const candidates = new Set(seed);
+        const keptOutside = (tid, t) => {
+            const reqs = requirers.get(tid);
+            if (reqs && reqs.some((rId) => rId !== tid && !set.has(rId))) {
+                return true;
+            }
+            const cap = t.entry.mguProvides;
+            if (cap && !this.providerIds(cap).some((p) => p !== tid && !set.has(p))) {
+                const needers = capNeeders.get(cap);
+                if (needers && needers.some((nId) => nId !== tid && !set.has(nId))) {
+                    return true;
+                }
+            }
+            return false;
+        };
         let grew = true;
         while (grew) {
             grew = false;
-            all.forEach((t, tid) => {
-                if (set.indexOf(tid) < 0 && t.entry.kind === 'tool' && set.some((s) => this.needs(all.get(s))[tid]) &&
-                    this.installedVersion(t.entry.installAs || tid, 'tool') && this.removableRow(tid, t, all) && !this.keptBy(tid, all, set.concat([tid]))) {
-                    set.push(tid);
-                    grew = true;
+            candidates.forEach((tid) => {
+                if (set.has(tid)) {
+                    return;
                 }
+                const t = all.get(tid);
+                if (!t || t.entry.kind !== 'tool' || !this.installedVersion(t.entry.installAs || tid, 'tool') ||
+                    !this.removableRow(tid, t, all) || keptOutside(tid, t)) {
+                    return;
+                }
+                set.add(tid);
+                grew = true;
+                const tn = this.needs(t) || {};
+                Object.keys(tn).forEach((d) => {
+                    if (tn[d] && !set.has(d)) {
+                        candidates.add(d);
+                    }
+                });
             });
         }
-        const left = set.slice(1);
+        const left = Array.from(set).slice(1);
         const out = [];
         while (left.length) {
             const i = left.findIndex((t) => !left.some((o) => this.needs(all.get(o))[t]));
@@ -3604,6 +3753,9 @@ class Updater {
      * its repo's size as its room when that fits, run again in state_dir
      * when it needs more. */
     buildIn(made, donor, to) {
+        if (this.ctx.batch && this.ctx.batch.releaseMem) {
+            this.ctx.batch.releaseMem();
+        }
         const repo = made.files.reduce((n, f) => n + f.data.length, 0);
         const need = Math.min(3 * repo, Number(this.conf.build_max_bytes) || Infinity);
         const room = this.scratch.take(need);
@@ -4016,6 +4168,7 @@ class Updater {
                 this.lastBounceAt = typeof st.last_bounce_at === 'number' ? st.last_bounce_at : null;
                 const apps = (st.components || []).filter((c) => c && c.kind === 'app' && this.own.indexOf(c.id) >= 0);
                 this.ownApps = apps.map((c) => c.id);
+                this.lostCheckedStamp = null;
                 // not one provisioning's own section hides: a restart does not show it
                 this.tilesHidden = apps.filter((c) => c.tile_visible === false && c.tile_withheld !== true).map((c) => c.id);
             }
@@ -4142,7 +4295,17 @@ class Updater {
         const cameUp = ready && this.mainappWasReady === false;
         const waiting = ready && this.lost.some((l) => this.boot.restored.indexOf(l.id) < 0);
         this.mainappWasReady = ready;
-        if (!(cameUp || waiting || this.ownApps.some((id) => !this.installedOf(id, 'app')))) {
+        let missingOwn = false;
+        if (!cameUp && !waiting && this.ownApps.length) {
+            const stamp = this.installedStamp();
+            if (stamp !== this.lostCheckedStamp) {
+                missingOwn = this.ownApps.some((id) => !this.installedOf(id, 'app'));
+                if (!missingOwn) {
+                    this.lostCheckedStamp = stamp;
+                }
+            }
+        }
+        if (!(cameUp || waiting || missingOwn)) {
             return;
         }
         this.watchingLost = true;
@@ -4362,7 +4525,7 @@ class Updater {
         }
         if (roles.indexOf('web') >= 0) {
             this.writeSecrets();
-            if (web && this.webEnabled) {
+            if (hasWeb() && this.webEnabled) {
                 this.applyWeb();
             }
         }
@@ -4496,16 +4659,17 @@ class Updater {
     }
 
     /* The Store has a data folder without the secret in it. */
-    storeSecretGone() {
-        const store = this.storeData();
-        if (!store) {
+    storeSecretGone(givenUid) {
+        const uid = givenUid !== undefined ? givenUid : storeUid(this.conf);
+        if (!uid) {
             return false;
         }
+        const data = path.join(this.conf.oap_root, `oap_${uid}`, 'data');
         try {
-            fs.lstatSync(path.join(store.data, 'updater-secret'));
+            fs.lstatSync(path.join(data, 'updater-secret'));
             return false;
         } catch (e) {
-            return e.code === 'ENOENT';
+            return e.code === 'ENOENT' && fs.existsSync(data);
         }
     }
 
@@ -4536,7 +4700,8 @@ class Updater {
     syncWebUrl(force) {
         // one write at a time, each with the address as it is when it runs
         this.webUrlQueue = (this.webUrlQueue || Promise.resolve()).then(() => {
-            const url = web && this.webEnabled ? web.accessUrls().find((u) => !/^https?:\/\/(127\.|localhost)/.test(u)) || null : null;
+            const w = this.webEnabled ? loadWeb() : null;
+            const url = w ? w.accessUrls().find((u) => !/^https?:\/\/(127\.|localhost)/.test(u)) || null : null;
             if (url === this.webUrl && !force) {
                 return undefined;
             }
@@ -4554,7 +4719,8 @@ class Updater {
 
     /* The phone page on or off (web.js); its changes re-send the state. */
     applyWeb() {
-        return web.setEnabled(this.conf, this.webEnabled, (l) => console.log(l), () => {
+        const w = loadWeb();
+        return w.setEnabled(this.conf, this.webEnabled, (l) => console.log(l), () => {
             this.changed();
             this.syncWebUrl();
         });
@@ -4879,7 +5045,7 @@ class Updater {
     }
 
     setWeb(enabled) {
-        if (!web) {
+        if (!hasWeb()) {
             return 'this updater has no phone page';
         }
         this.webEnabled = enabled;
@@ -4919,13 +5085,14 @@ class Updater {
 
     /* A unit's journal for the phone page: {type:"logs", unit, text}. */
     logs(req, reply) {
-        if (!web) {
+        const w = loadWeb();
+        if (!w) {
             return 'this updater has no phone page';
         }
-        if (web.UNITS.indexOf(req.unit) < 0) {
+        if (w.UNITS.indexOf(req.unit) < 0) {
             return `no journal for ${req.unit}`;
         }
-        web.journal(req.unit, req.lines, (err, text) => reply(err ? { type: 'error', op: 'logs', error: err.message } :
+        w.journal(req.unit, req.lines, (err, text) => reply(err ? { type: 'error', op: 'logs', error: err.message } :
             { type: 'logs', unit: req.unit, text }));
         return undefined;
     }
@@ -5135,6 +5302,7 @@ class Updater {
      * gets {type:"error", op, error}. The direct answer to a request carries
      * its "rid". */
     accept(s) {
+        this.readUplink();
         this.clients.add(s);
         s.on('close', () => this.clients.delete(s));
         s.on('error', () => this.clients.delete(s));
@@ -5164,7 +5332,7 @@ class Updater {
                 const reply = (msg) => {
                     if (!s.destroyed) {
                         const out = msg.type === 'state' ? textsIn(msg, (this.said.get(s) || {}).language || null) : msg;
-                        s.write(JSON.stringify(Object.assign(out, rid)) + '\n');
+                        s.write(JSON.stringify(Object.assign({}, out, rid)) + '\n');
                     }
                 };
                 let error;
@@ -5257,9 +5425,10 @@ class Updater {
             } catch (e) {
                 console.log(`state/verified not removed: ${e.message}; the next start retries`);
             }
+            this.running = true;
             this.writeSecrets();
-            if (web) {
-                // also with false: it removes a firewall rule an earlier run left; writeSecrets wrote web-url
+            if (hasWeb()) {
+                // also with false: removes any firewall rule or stale web-url an earlier run left
                 Promise.resolve(this.applyWeb()).then(() => this.syncWebUrl());
             }
             const trial = path.join(this.conf.tool_root, SELF, 'trial');
@@ -5295,8 +5464,8 @@ class Updater {
                 this.check(true);
             }, Number(this.conf.first_check_s) * 1000);
             setInterval(() => this.check(true, true), Number(this.conf.check_interval_s) * 1000);
-            // a Store update on trial: its process looked for each second
-            setInterval(() => this.watchStoreTrial(), 1000);
+            // a Store update on trial: its process looked for each second while a trial is active
+            this.armStoreTrial();
             // USB media: nothing announces a stick, so the mounts are looked
             // at; the token files too (the deploy tool changes them)
             setInterval(() => {
@@ -5312,10 +5481,20 @@ class Updater {
             // Mac) is taken up on trial too, with this one to return to; it
             // commits without the catalog (trial-local, commitTrial).
             const current = path.join(this.conf.tool_root, SELF, 'current');
+            const here = fs.realpathSync(HERE);
             setInterval(() => {
+                const online = readLease(this.conf).online;
+                if (online !== wasOnline) {
+                    wasOnline = online;
+                    this.changed();
+                    if (online && !firstDue) {
+                        this.check(true);
+                    }
+                }
                 // the Store installed or reinstalled gets the secret: under another
                 // uid, or emptied by MainApp (its crash recovery reinstalls an app)
-                if (storeUid(this.conf) !== this.storeSecretUid || this.storeSecretGone()) {
+                const uid = storeUid(this.conf);
+                if (uid !== this.storeSecretUid || this.storeSecretGone(uid)) {
                     this.writeSecrets();
                 }
                 this.watchLost();
@@ -5325,7 +5504,6 @@ class Updater {
                 } catch (e) {
                     return;
                 }
-                const here = fs.realpathSync(HERE);
                 if (!this.busy && target !== here) {
                     let prev = here;
                     try {
@@ -5339,23 +5517,12 @@ class Updater {
                     this.handover();
                 }
             }, 15000);
-            // the uplink's status.json (its Wi-Fi scans and links), for the Store
+            // the uplink's status.json (its Wi-Fi scans and links), for connected clients
             setInterval(() => {
-                if (this.readUplink()) {
-                    this.changed();
+                if (this.clients.size && this.readUplink()) {
+                    this.uplinkChanged();
                 }
             }, (Number(this.conf.uplink_poll_s) || 2) * 1000);
-            // the uplink coming up is a good moment to look
-            setInterval(() => {
-                const online = readLease(this.conf).online;
-                if (online !== wasOnline) {
-                    wasOnline = online;
-                    this.changed();
-                    if (online && !firstDue) {
-                        this.check(true);
-                    }
-                }
-            }, 15000);
         });
     }
 }
@@ -5449,4 +5616,4 @@ if (require.main === module) {
 
 module.exports = { Updater, repoId, Fetcher, loadConf, installedApp, installedTool, fileLog, mainappProcess,
     // tests: a stand-in phone page
-    _setWeb: (w) => { web = w; } };
+    _setWeb: (w) => { webOverride = w; } };

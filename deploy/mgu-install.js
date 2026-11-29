@@ -168,7 +168,9 @@ function compareVersions(a, b) {
 
 /* ---- tar ------------------------------------------------------------------------- */
 
-/* A gzipped ustar archive of entries { name, data, mode }, owner 0:0. */
+/* A gzipped ustar archive of entries { name, data, mode }, owner 0:0.
+ * Uses fast level 1 compression since uploaded kits mostly carry
+ * already-gzipped .tgz artifacts. */
 function tgz(entries, mtime) {
     const blocks = [];
     entries.forEach((e) => {
@@ -196,7 +198,7 @@ function tgz(entries, mtime) {
         blocks.push(h, e.data, Buffer.alloc((512 - (e.data.length % 512)) % 512));
     });
     blocks.push(Buffer.alloc(1024));
-    return zlib.gzipSync(Buffer.concat(blocks));
+    return zlib.gzipSync(Buffer.concat(blocks), { level: 1 });
 }
 
 /* The regular files of gzipped tar bytes: [{ name, data, mode }] (ustar,

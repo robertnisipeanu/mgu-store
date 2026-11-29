@@ -28,8 +28,6 @@
     "src/kit_vicons.js",
     "src/kit_png.js",
     "src/kit_themes.js",
-    "src/font_regular.js",
-    "src/font_semibold.js",
     "lib/mgu_render_client.js"
   ],
   "sdk": [

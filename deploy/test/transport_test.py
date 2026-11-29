@@ -363,7 +363,33 @@ def test_armed():
         mc.HU_SSH_PORT = saved
 
 
-for t in (test_selection, test_cli_usage, test_banner_relay, test_direct_enet, test_armed):
+def test_netif_ip_fallback():
+    import netif
+    orig = netif.subprocess.check_output
+
+    def fake_out(cmd, text=False):
+        if cmd[0] == "ifconfig":
+            raise FileNotFoundError("ifconfig")
+        if cmd == ["ip", "-o", "-4", "addr", "show"]:
+            return (
+                "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever\n"
+                "2: enp0s31f6@if9    inet 169.254.42.7/16 scope link enp0s31f6\\       valid_lft forever\n"
+            )
+        if cmd == ["ip", "-o", "-4", "addr", "show", "dev", "enp0s31f6"]:
+            return "2: enp0s31f6    inet 169.254.42.7/16 scope link enp0s31f6\\       valid_lft forever\n"
+        raise AssertionError(f"unexpected cmd {cmd}")
+
+    netif.subprocess.check_output = fake_out
+    try:
+        check("netif: detect_enet_iface falls back to ip when ifconfig is absent",
+              netif.detect_enet_iface() == "enp0s31f6")
+        check("netif: iface_ipv4 falls back to ip when ifconfig is absent",
+              netif.iface_ipv4("enp0s31f6") == "169.254.42.7")
+    finally:
+        netif.subprocess.check_output = orig
+
+
+for t in (test_selection, test_cli_usage, test_banner_relay, test_direct_enet, test_armed, test_netif_ip_fallback):
     try:
         t()
     except Exception:

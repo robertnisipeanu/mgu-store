@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
-"""Bakes the glyph atlases the Store draws its renderer screens with
-(src/font_regular.js, src/font_semibold.js) from Inter, SIL Open Font
+"""Bakes the base Inter glyph atlases the Store draws its renderer screens with
+(package/fonts/inter.json, package/fonts/inter.bin) from Inter, SIL Open Font
 License 1.1 (src/LICENSE-Inter.txt). The renderer has no font rasteriser:
 an app uploads each atlas once (8-bit alpha) and draws text as glyph quads.
 
     python3 tools/bake_fonts.py <folder with Inter-Regular.ttf and Inter-SemiBold.ttf>
 
 Inter 4.1 (https://github.com/rsms/inter/releases, extras/ttf/). Needs Pillow.
-Each module: { family, sizes: [{ size, ascent, descent, atlasW, atlasH,
-alpha: base64(zlib(alpha bytes)), glyphs: { code: [x, y, w, h, ox, oy, adv] } }] },
-ox/oy the bitmap's offset from the pen position on the baseline.
+Outputs fonts/inter.json ({ family, faces: { regular, semibold: { sizes:
+[{ size, ascent, descent, atlasW, atlasH, glyphs, offset, length }] } } })
+and fonts/inter.bin (concatenated zlib-compressed alpha slices), ox/oy the
+bitmap's offset from the pen position on the baseline.
 """
 import base64, json, os, sys, zlib
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(HERE, '..', 'src')
+APP = os.path.join(HERE, '..')
+FONT_DIR = os.path.join(APP, json.load(open(os.path.join(APP, 'mgu-app.json')))['tree'], 'fonts')
 TEXT = ''.join(chr(c) for c in range(32, 127)) + '·…→–—°×'
 # Sizes in device px, a 4:3 step (the kit picks the smallest at least the
 # size asked and scales it down): the screens' regular text is 26 to 48
@@ -64,15 +66,27 @@ def bake(path, size, weight=None, width=None, raw=False):
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
+    faces = {}
+    blobs = bytearray()
     for name, (file, sizes) in FACES.items():
         path = os.path.join(sys.argv[1], file)
-        fam = {'family': 'Inter ' + name, 'sizes': [bake(path, s) for s in sizes]}
-        out = os.path.join(SRC, 'font_%s.js' % name)
-        with open(out, 'w') as o:
-            o.write('/* Inter %s glyph atlases, baked by tools/bake_fonts.py from %s (Inter 4.1).\n'
-                    ' * Copyright 2016 The Inter Project Authors. SIL Open Font License 1.1: src/LICENSE-Inter.txt */\n'
-                    "'use strict';\nmodule.exports = %s;\n" % (name, file, json.dumps(fam, separators=(',', ':'))))
-        print('%s: %d bytes' % (os.path.relpath(out), os.path.getsize(out)))
+        faces[name] = {'sizes': []}
+        for s in sizes:
+            a, pixels = bake(path, s, raw=True)
+            packed = zlib.compress(pixels, 9)
+            a['offset'] = len(blobs)
+            a['length'] = len(packed)
+            blobs.extend(packed)
+            faces[name]['sizes'].append(a)
+    out_json = os.path.join(FONT_DIR, 'inter.json')
+    out_bin = os.path.join(FONT_DIR, 'inter.bin')
+    with open(out_json, 'w', encoding='utf-8', newline='\n') as o:
+        json.dump({'family': 'Inter', 'source': 'Inter-Regular.ttf, Inter-SemiBold.ttf (Inter 4.1), tools/bake_fonts.py',
+                   'copyright': 'Copyright 2016 The Inter Project Authors', 'license': 'SIL Open Font License 1.1 (LICENSES.txt)',
+                   'faces': faces}, o, separators=(',', ':'))
+    with open(out_bin, 'wb') as o:
+        o.write(blobs)
+    print('%s: %d + %d bytes' % (os.path.relpath(out_json), os.path.getsize(out_json), os.path.getsize(out_bin)))
 
 
 if __name__ == '__main__':

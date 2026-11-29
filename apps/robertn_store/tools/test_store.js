@@ -34,10 +34,15 @@ fs.mkdirSync(DATA);
 fs.readdirSync(path.join(__dirname, '..', 'src')).forEach((n) =>
     fs.copyFileSync(path.join(__dirname, '..', 'src', n), path.join(SRC, n)));
 fs.copyFileSync(path.join(__dirname, '..', 'lib', 'mgu_render_client.js'), path.join(SRC, 'mgu_render_client.js'));
-const LOCALE_SRC = path.join(__dirname, '..', require('../mgu-app.json').tree, 'locales');
+const TREE_SRC = path.join(__dirname, '..', require('../mgu-app.json').tree);
+const LOCALE_SRC = path.join(TREE_SRC, 'locales');
 const LOCALE_DST = path.join(ROOT, 'app', 'locales');
 fs.mkdirSync(LOCALE_DST);
 fs.readdirSync(LOCALE_SRC).forEach((n) => fs.copyFileSync(path.join(LOCALE_SRC, n), path.join(LOCALE_DST, n)));
+const FONT_SRC = path.join(TREE_SRC, 'fonts');
+const FONT_DST = path.join(ROOT, 'app', 'fonts');
+fs.mkdirSync(FONT_DST);
+fs.readdirSync(FONT_SRC).forEach((n) => fs.copyFileSync(path.join(FONT_SRC, n), path.join(FONT_DST, n)));
 
 const writes = [];                     // cell writes, under iDrive 7's cell names
 const rawWrites = [];                  // as written
@@ -1184,14 +1189,20 @@ function runDrawn() {
         app._client.emit('state', many);
         return tick(400);
     }).then(() => {
-        // the page stayed: its grid's layers made ahead, the first drag frame draws from them
-        const d = drawn.drag, g = drawn.regions.find((r) => r.max > 0), x0 = g.x + 40, y0 = g.y + g.h - 20;
-        eq([!!d, d && d.gen === drawn.gen, d && d.key], [true, true, g.key], 'layers made ahead for the grid');
-        const ahead = [d.baseLayer.layerId, d.rowsLayer.layerId].sort();
+        // dial-only idle does not prebuild drag layers; touch down builds them lazily for the first drag frame
+        const g = drawn.regions.find((r) => r.max > 0), x0 = g.x + 40, y0 = g.y + g.h - 20;
+        eq(drawn.drag, null, 'no drag layers built before touch');
         gpu.emit('touch', 'down', x0, y0);
+        const d = drawn.drag;
+        eq([!!d, d && d.gen === drawn.gen, d && d.key], [true, true, g.key], 'drag layers built lazily on touch down');
+        const ahead = [d.baseLayer.layerId, d.rowsLayer.layerId].sort();
         gpu.emit('touch', 'move', x0, y0 - 40);
         eq([...frames[frames.length - 1].layersUsed].sort(), ahead, 'the first drag frame from them');
         gpu.emit('touch', 'up', x0, y0 - 40);
+        // focus move within view keeps drag layers intact (gen does not bump)
+        const genBefore = drawn.gen, dFocus = dropped.length;
+        app._components[proxy(1, 1)].emit('focus', { value: true });
+        eq([drawn.gen, drawn.drag === d, dropped.length - dFocus], [genBefore, true, 0], 'focus move in view keeps drag layers');
         // the host's cells forgotten (an HMI restore): the same state draws nothing but writes the proxies again
         const n7 = frames.length, w0 = writes.length;
         app._forgetWritten();

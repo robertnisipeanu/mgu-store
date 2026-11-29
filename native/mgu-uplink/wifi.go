@@ -49,17 +49,21 @@ const (
 
 // Replaced by tests.
 var (
-	wifiEvery      = 2 * time.Second  // the provider looks at the supplicant this often
-	joinTimeout    = 40 * time.Second // a connect request that has not joined by then failed
-	scanShown      = 8 * time.Second  // a scan request shows "scanning" this long
-	wifiDropAfter  = 6 * time.Second  // a link ends once the network is gone this long
-	wifiRecheck    = 10 * time.Second // an interface the stock system uses is looked at again after this
-	wifiOwnRecheck = 20 * time.Second // while the provider has the interface, the stock system's use is looked at this often
-	wifiRetry      = 30 * time.Second // after a failure to take the interface or run the supplicant; doubles each time
-	wifiStable     = 2 * time.Minute  // a supplicant running this long ends a run of failures
-	wifiRetake     = 60 * time.Second // after giving the interface back, not taken again before this; doubles each time
-	wifiRetakeMax  = 8 * time.Minute
-	wifiHeld       = 10 * time.Minute // holding the interface this long ends a run of give-backs
+	wifiEvery         = 2 * time.Second  // the provider looks at the supplicant this often
+	joinTimeout       = 40 * time.Second // a connect request that has not joined by then failed
+	scanShown         = 8 * time.Second  // a scan request shows "scanning" this long
+	wifiDropAfter     = 6 * time.Second  // a link ends once the network is gone this long
+	wifiRecheck       = 10 * time.Second // an interface the stock system uses is looked at again after this
+	wifiOwnRecheck    = 20 * time.Second // while the provider has the interface, the stock system's use is looked at this often
+	wifiRetry         = 30 * time.Second // after a failure to take the interface or run the supplicant; doubles each time
+	wifiStable        = 2 * time.Minute  // a supplicant running this long ends a run of failures
+	wifiRetake        = 60 * time.Second // after giving the interface back, not taken again before this; doubles each time
+	wifiRetakeMax     = 8 * time.Minute
+	wifiHeld          = 10 * time.Minute // holding the interface this long ends a run of give-backs
+	groupFreqRetry    = 5 * time.Second  // backoff after a failed P2P groupFreq lookup; doubles up to groupFreqRetryMax
+	groupFreqRetryMax = 60 * time.Second
+	signalHysteresis  = 3                // dBm change required to republish st.Signal before signalRefresh
+	signalRefresh     = 15 * time.Second // periodic st.Signal republish interval for smaller changes
 )
 
 // wifiMaxFails failures in a row stop the provider (link "failed") until
@@ -174,9 +178,11 @@ type wifiProvider struct {
 	connmanConf string
 	proj        *projection
 	groupFreq   func(ifname string) (int, error)
-	freqs       map[string]int // the session's P2P interfaces' frequencies, read once a session (reqMu)
-	sessKind    string         // the session the last tick found (reqMu)
-	joinedOn    string         // the network and frequency last logged (reqMu)
+	freqs       map[string]int           // the session's P2P interfaces' frequencies, read once a session (reqMu)
+	freqTryAt   map[string]time.Time     // next retry time after a failed groupFreq (reqMu)
+	freqWait    map[string]time.Duration // current backoff for failed groupFreq (reqMu)
+	sessKind    string                   // the session the last tick found (reqMu)
+	joinedOn    string                   // the network and frequency last logged (reqMu)
 	// the band joins use (wifiband.go), with reqMu held
 	bands      map[string]int  // each name's bands in the latest scan
 	dropped    map[string]bool // on every band after a join on 2.4 GHz did not work
@@ -205,6 +211,7 @@ type wifiProvider struct {
 	owned     bool // the radio and the interface are ours
 	ownedIdx  int  // the interface's index when taken
 	st        wifiStatus
+	sigAt     time.Time // when st.Signal was last published
 	joining   string
 	joinNew   bool // joining a network that was not saved
 	joinLimit bool // the join keeps to 2.4 GHz
@@ -229,7 +236,9 @@ func newWiFiProvider(c config, bin string) *wifiProvider {
 	car := newCarSupplicant(carIfname, c.wpaConf(), c.wpaCtrl())
 	return &wifiProvider{
 		ownIf: c.WiFiIf, carIf: carIfname, bcmdhd: "/sys/module/bcmdhd",
-		proj: newProjection(), groupFreq: car.groupFreq, freqs: map[string]int{}, bands: map[string]int{}, dropped: map[string]bool{},
+		proj: newProjection(), groupFreq: car.groupFreq, freqs: map[string]int{},
+		freqTryAt: map[string]time.Time{}, freqWait: map[string]time.Duration{},
+		bands: map[string]int{}, dropped: map[string]bool{},
 		auto:  newAutoScan(c.wifiFreqsFile()),
 		iface: c.WiFiIf, sys: sysClassNet, proc: "/proc", record: c.wifiFile(), linkUp: wifiLinkUp,
 		iftype: nl80211Iftype, dbusHas: dbusSupplicantHas, connmanConf: "/etc/connman/main.conf",
@@ -574,24 +583,42 @@ func (p *wifiProvider) session() projSession {
 	}
 	if s.kind == "" {
 		clear(p.freqs)
+		clear(p.freqTryAt)
+		clear(p.freqWait)
 	}
 	return s
 }
 
 // phoneBand is the band of the P2P groups the phone is on (2 or 5), 0 when
 // they are on both or a frequency can't be read. Each group's frequency is
-// read once a session, and again at each tick while it can't be. With
+// read once a session, with exponential backoff when a lookup fails. With
 // reqMu held.
 func (p *wifiProvider) phoneBand(s projSession) int {
 	b := 0
+	now := time.Now()
 	for _, ifname := range s.ifaces {
 		f, ok := p.freqs[ifname]
 		if f == 0 {
+			if next, waiting := p.freqTryAt[ifname]; waiting && now.Before(next) {
+				return 0
+			}
 			var err error
-			if f, err = p.groupFreq(ifname); err != nil && !ok {
-				logf("wifi: the frequency of %s: %v", ifname, err)
-			} else if err == nil {
+			if f, err = p.groupFreq(ifname); err != nil {
+				if !ok {
+					logf("wifi: the frequency of %s: %v", ifname, err)
+				}
+				wait := p.freqWait[ifname]
+				if wait == 0 {
+					wait = groupFreqRetry
+				} else {
+					wait = min(wait*2, groupFreqRetryMax)
+				}
+				p.freqWait[ifname] = wait
+				p.freqTryAt[ifname] = now.Add(wait)
+			} else {
 				logf("wifi: %s on %d MHz", ifname, f)
+				delete(p.freqTryAt, ifname)
+				delete(p.freqWait, ifname)
 			}
 			p.freqs[ifname] = f
 		}
@@ -751,6 +778,23 @@ func (p *wifiProvider) publish(st wifiStatus) {
 		st.Error = &msg
 	}
 	old := p.st
+	if st.Signal != nil && old.Signal != nil && st.SSID == old.SSID &&
+		(st.Link == "connected" || st.Link == "online") && (old.Link == "connected" || old.Link == "online") {
+		diff := *st.Signal - *old.Signal
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff < signalHysteresis && !p.sigAt.IsZero() && time.Since(p.sigAt) < signalRefresh {
+			sig := *old.Signal
+			st.Signal = &sig
+		} else {
+			p.sigAt = time.Now()
+		}
+	} else if st.Signal != nil {
+		p.sigAt = time.Now()
+	} else {
+		p.sigAt = time.Time{}
+	}
 	p.st = st
 	p.mu.Unlock()
 	if reflect.DeepEqual(old, st) {

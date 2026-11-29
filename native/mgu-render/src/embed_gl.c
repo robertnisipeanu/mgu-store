@@ -41,7 +41,7 @@
 #endif
 
 static EGLDisplay dpy;
-static EGLSurface surf;
+static EGLSurface surf, cur_surf = EGL_NO_SURFACE;
 static EGLContext ctx;
 static int want_pbo, want_finish, read_bgra, inited;
 
@@ -67,7 +67,19 @@ static struct {
 static int nbuf, bw, bh;
 static char failed[160];                        /* making the buffers failed: why (not tried again) */
 
-static void current(void) { eglMakeCurrent(dpy, surf, surf, ctx); }
+void embed_gl_make_current(EGLSurface s)
+{
+    if (s == cur_surf) return;
+    if (eglMakeCurrent(dpy, s, s, ctx)) cur_surf = s;
+    else cur_surf = EGL_NO_SURFACE;
+}
+
+void embed_gl_invalidate(EGLSurface s)
+{
+    if (cur_surf == s) cur_surf = EGL_NO_SURFACE;
+}
+
+static void current(void) { embed_gl_make_current(surf); }
 
 static void setup(void)
 {
@@ -85,6 +97,7 @@ static void setup(void)
 void embed_gl_init(EGLDisplay d, EGLSurface s, EGLContext c, int use_pbo, int finish)
 {
     dpy = d; surf = s; ctx = c; want_pbo = use_pbo; want_finish = finish;
+    cur_surf = EGL_NO_SURFACE;
     current();
     setup();
 }
@@ -258,9 +271,11 @@ static void convert(uint8_t *dst, const uint8_t *s, int w, int h, int bgra)
 {
     size_t n = (size_t)w * h;
     if (bgra) { memcpy(dst, s, n * 4); return; }
-    for (size_t i = 0; i < n; i++) {                    /* (dst may be s) */
-        uint8_t r = s[i * 4], g = s[i * 4 + 1], b = s[i * 4 + 2];
-        dst[i * 4] = b; dst[i * 4 + 1] = g; dst[i * 4 + 2] = r; dst[i * 4 + 3] = 255;
+    for (size_t i = 0; i < n; i++, s += 4, dst += 4) {    /* (dst may be s) */
+        uint32_t p;
+        memcpy(&p, s, 4);
+        p = ((p & 0x000000ffu) << 16) | (p & 0x0000ff00u) | ((p & 0x00ff0000u) >> 16) | 0xff000000u;
+        memcpy(dst, &p, 4);
     }
 }
 

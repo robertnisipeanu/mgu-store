@@ -173,6 +173,6 @@ const appManager = {
 const logger = { info: (m) => fake.log(`hook ${m}`) };
 setInterval(() => {}, 1 << 30);
 if (env.FAKE_MGR_PASS_MS) setTimeout(fake.startupPass, Number(env.FAKE_MGR_PASS_MS));
-if (mode === 'deaf') global.setInterval = () => null;
+if (mode === 'deaf') { global.setInterval = () => null; fs.watch = () => ({ on() {}, close() {} }); }
 setTimeout(() => require(path.resolve(process.argv[2])).start(appManager, appRegistry, logger),
     mode === 'late' ? 1500 : 0);

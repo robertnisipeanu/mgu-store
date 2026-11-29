@@ -206,9 +206,10 @@ test('boot exits 0 on a mismatch and leaves the files', () => withBundles((b) =>
 }));
 
 // sha256 of JSON.stringify(PATCH_SETS) and of the earlier entries of
-// EARLIER_PATCH_SETS (1.7.5 through 1.1.0).
-const PATCH_SETS_SHA256 = 'bcb09960503856f066eebc7e1dc651ef38a3e6bfa64e3d1505da8edfb3f4eca9';
+// EARLIER_PATCH_SETS (1.7.6 through 1.1.0).
+const PATCH_SETS_SHA256 = '97429c47310ef4182358b698c76d96650ecd4adda48d675d9664c4eaaefcc95f';
 const EARLIER_SETS_SHA256 = {
+    '1.7.6': 'bcb09960503856f066eebc7e1dc651ef38a3e6bfa64e3d1505da8edfb3f4eca9',
     '1.7.5': '6598d28199d4003fed2494ff6381c777206a85a1f3d7cdcd865196e2f8912ce0',
     '1.4.0': 'a83ed0b557ee2ab52871388768f6e06bad255fbcb08c947e378db2872a310eed',
     '1.2.2': 'd494bf13326a07a6275f762b25d0639efb6eb12258718289000bb05ecbca5d8c',
@@ -219,6 +220,7 @@ const EARLIER_SETS_SHA256 = {
 // the newest of them (1.4.0's main.js edits are 1.7.5's; 1.2.2's
 // AppManagement.js edits are 1.4.0's).
 const PATCHED_BY = {
+    '1.7.6': { main: '1.7.6', appmanagement: '1.7.6' },
     '1.7.5': { main: '1.7.5', appmanagement: '1.7.5' },
     '1.4.0': { main: '1.7.5', appmanagement: '1.4.0' },
     '1.2.2': { main: '1.2.2', appmanagement: '1.4.0' },
@@ -229,6 +231,7 @@ const PATCHED_BY = {
 // 1.2.1's) and 1.1.0's (and 1.0.0's).
 const PATCHED_SHA256 = {
     current: null,
+    '1.7.6': null,
     '1.7.5': {
         main: '51d714ea0cd3e1127924fd1779b3cac82938715ee89c9e89e83351c80f347c8e',
         appmanagement: 'fbd85004e927f2ff28f33bef15540fb677026dda53e85cc4a07a98ab284bbc2a'
@@ -266,7 +269,8 @@ test('the patch set is recorded', () => {
 
 // sha256 of JSON.stringify(PATCH_SETS_21), and of MainApp-21's reference
 // bundles (I-step 036.010.004) as 1.7.5 patched them.
-const PATCH_SETS_21_SHA256 = '45207ee45a05be455f0430bb3b3d6af077f482c8ba34606a84c0bb9e233e11c8';
+const PATCH_SETS_21_SHA256 = '106f2c67e4d5bc0d02f63b07b398c7c660c279c3a94248bb9fc4d7884fb6f623';
+const PATCH_SETS_21_1_7_6_SHA256 = '45207ee45a05be455f0430bb3b3d6af077f482c8ba34606a84c0bb9e233e11c8';
 const PATCH_SETS_21_1_7_5_SHA256 = '44b92e5de169297798163bd2b9a31728027f78b3db793f08de810c9d911b0f5a';
 const PATCHED_21_SHA256 = null;
 const PATCHED_21_1_7_5_SHA256 = {
@@ -279,12 +283,14 @@ test('the MainApp-21 patch set is recorded', () => {
     assert.strictEqual(sha, PATCH_SETS_21_SHA256,
         'PATCH_SETS_21 differs from the released one: keep the released sets as MainApp-21\'s earlier release ' +
         '(UNITS.ID8.mainapps[0].sets.earlier); then record ' + sha + ' here');
-    assert.strictEqual(setsSha(patcher.UNITS.ID8.mainapps[0].sets.earlier[0]), PATCH_SETS_21_1_7_5_SHA256);
+    assert.strictEqual(setsSha(patcher.UNITS.ID8.mainapps[0].sets.earlier[0]), PATCH_SETS_21_1_7_6_SHA256);
+    assert.strictEqual(setsSha(patcher.UNITS.ID8.mainapps[0].sets.earlier[1]), PATCH_SETS_21_1_7_5_SHA256);
 });
 
 // sha256 of JSON.stringify(PATCH_SETS_8_1_1), and of MainApp 8.1.1's
 // bundles (HU software 16.20.4) and 6.5.5's as 1.7.5 patched them.
-const PATCH_SETS_8_1_1_SHA256 = '868bbe7dc2eed0a9c49459cbd8ae8cd968def370dc031944bea6fe7c1b426f9d';
+const PATCH_SETS_8_1_1_SHA256 = '5a6f93d04e09a2e1f5d9394efa2a98e6346be265c89fa95684dc27172f4e88fe';
+const PATCH_SETS_8_1_1_1_7_6_SHA256 = '868bbe7dc2eed0a9c49459cbd8ae8cd968def370dc031944bea6fe7c1b426f9d';
 const PATCH_SETS_8_1_1_1_7_5_SHA256 = '7e7423729624348add147bd7ba7c17782cd8b0561dacd493e10dcac3ad67c18f';
 const PATCHED_8_1_1_SHA256 = null;
 const PATCHED_6_5_5_SHA256 = null;
@@ -294,17 +300,20 @@ test('the MainApp 8.1.1 patch set is recorded', () => {
     assert.strictEqual(sha, PATCH_SETS_8_1_1_SHA256,
         'PATCH_SETS_8_1_1 differs from the released one: keep the released sets as 8.1.1\'s earlier release ' +
         '(its UNITS.ID7.mainapps entry\'s sets.earlier); then record ' + sha + ' here');
-    const e811 = patcher.UNITS.ID7.mainapps.filter((m) => m.version === '8.1.1')[0].sets.earlier[0];
-    assert.strictEqual(setsSha(e811), PATCH_SETS_8_1_1_1_7_5_SHA256);
+    const e811 = patcher.UNITS.ID7.mainapps.filter((m) => m.version === '8.1.1')[0].sets.earlier;
+    assert.strictEqual(setsSha(e811[0]), PATCH_SETS_8_1_1_1_7_6_SHA256);
+    assert.strictEqual(setsSha(e811[1]), PATCH_SETS_8_1_1_1_7_5_SHA256);
 });
 
 // sha256 of JSON.stringify(PATCH_SETS_8_2_10).
-const PATCH_SETS_8_2_10_SHA256 = '071ed8140ae992465ff55d466e236ed717267bd97380d00c28d8fcaf7bbbd470';
+const PATCH_SETS_8_2_10_SHA256 = 'df1d6b2852ebccf8d31ed3c6978ba1afd4991a353e07858c65fb4b4e347bbd7a';
+const PATCH_SETS_8_2_10_1_7_6_SHA256 = '071ed8140ae992465ff55d466e236ed717267bd97380d00c28d8fcaf7bbbd470';
 const PATCH_SETS_8_2_10_1_7_5_SHA256 = '2b4e63cebdc4dbb4c86f1f1330177f51f58de6bfab9f17931ea2c9ce4fd5ec22';
 const PATCHED_8_2_10_SHA256 = null;
 
 // sha256 of JSON.stringify(PATCH_SETS_6_4_8).
-const PATCH_SETS_6_4_8_SHA256 = '402fc35632e2d652c4b1e62045a25ee8b590002ae5a0e017886bfb2869cd5d7d';
+const PATCH_SETS_6_4_8_SHA256 = 'e6157fe335623d738a391f22ccefd8feab8c020bdeb388cdf3041ad627ac5fe1';
+const PATCH_SETS_6_4_8_1_7_6_SHA256 = '402fc35632e2d652c4b1e62045a25ee8b590002ae5a0e017886bfb2869cd5d7d';
 const PATCH_SETS_6_4_8_1_7_5_SHA256 = '7e62e1e555f44d89f4da24c1828ee23e7ea0477af130015aa5368d47f701964a';
 const PATCHED_6_4_8_SHA256 = null;
 
@@ -313,8 +322,9 @@ test('the MainApp 6.4.8 patch set is recorded', () => {
     assert.strictEqual(sha, PATCH_SETS_6_4_8_SHA256,
         'PATCH_SETS_6_4_8 differs from the released one: keep the released sets as 6.4.8\'s earlier release ' +
         '(its UNITS.ID7.mainapps entry\'s sets.earlier); then record ' + sha + ' here');
-    const e648 = patcher.UNITS.ID7.mainapps.filter((m) => m.version === '6.4.8')[0].sets.earlier[0];
-    assert.strictEqual(setsSha(e648), PATCH_SETS_6_4_8_1_7_5_SHA256);
+    const e648 = patcher.UNITS.ID7.mainapps.filter((m) => m.version === '6.4.8')[0].sets.earlier;
+    assert.strictEqual(setsSha(e648[0]), PATCH_SETS_6_4_8_1_7_6_SHA256);
+    assert.strictEqual(setsSha(e648[1]), PATCH_SETS_6_4_8_1_7_5_SHA256);
 });
 
 test('the MainApp 8.2.10 patch set is recorded', () => {
@@ -322,12 +332,14 @@ test('the MainApp 8.2.10 patch set is recorded', () => {
     assert.strictEqual(sha, PATCH_SETS_8_2_10_SHA256,
         'PATCH_SETS_8_2_10 differs from the released one: keep the released sets as 8.2.10\'s earlier release ' +
         '(its UNITS.ID7.mainapps entry\'s sets.earlier); then record ' + sha + ' here');
-    const e8210 = patcher.UNITS.ID7.mainapps.filter((m) => m.version === '8.2.10')[0].sets.earlier[0];
-    assert.strictEqual(setsSha(e8210), PATCH_SETS_8_2_10_1_7_5_SHA256);
+    const e8210 = patcher.UNITS.ID7.mainapps.filter((m) => m.version === '8.2.10')[0].sets.earlier;
+    assert.strictEqual(setsSha(e8210[0]), PATCH_SETS_8_2_10_1_7_6_SHA256);
+    assert.strictEqual(setsSha(e8210[1]), PATCH_SETS_8_2_10_1_7_5_SHA256);
 });
 
 // sha256 of JSON.stringify(PATCH_SETS_8_2_0).
-const PATCH_SETS_8_2_0_SHA256 = 'fadf0e03cde4007c95ab2db87b2aea5c1aa2fc429f7b7475b8e8e8444d21a85b';
+const PATCH_SETS_8_2_0_SHA256 = '2c9b7c40cb184f4110db917eaa1a3985e69f9e1b94635895424d5168170d74cf';
+const PATCH_SETS_8_2_0_1_7_6_SHA256 = 'fadf0e03cde4007c95ab2db87b2aea5c1aa2fc429f7b7475b8e8e8444d21a85b';
 const PATCH_SETS_8_2_0_1_7_5_SHA256 = '060a699c20e2fdd7d95584aad7a547560bc30a2625e2ce22830a1a19e9fc0050';
 const PATCHED_8_2_0_SHA256 = null;
 
@@ -336,12 +348,14 @@ test('the MainApp 8.2.0 patch set is recorded', () => {
     assert.strictEqual(sha, PATCH_SETS_8_2_0_SHA256,
         'PATCH_SETS_8_2_0 differs from the released one: keep the released sets as 8.2.0\'s earlier release ' +
         '(its UNITS.ID7.mainapps entry\'s sets.earlier); then record ' + sha + ' here');
-    const e820 = patcher.UNITS.ID7.mainapps.filter((m) => m.version === '8.2.0')[0].sets.earlier[0];
-    assert.strictEqual(setsSha(e820), PATCH_SETS_8_2_0_1_7_5_SHA256);
+    const e820 = patcher.UNITS.ID7.mainapps.filter((m) => m.version === '8.2.0')[0].sets.earlier;
+    assert.strictEqual(setsSha(e820[0]), PATCH_SETS_8_2_0_1_7_6_SHA256);
+    assert.strictEqual(setsSha(e820[1]), PATCH_SETS_8_2_0_1_7_5_SHA256);
 });
 
 // sha256 of JSON.stringify(PATCH_SETS_21_9_2_15).
-const PATCH_SETS_21_9_2_15_SHA256 = '13194629b6603f40c8210051e6883ea2e1626d1781734a02dfeab26fa996a95f';
+const PATCH_SETS_21_9_2_15_SHA256 = '6c3c101b73ee3ec684d604f96fabf679daa550c4350ee83dc9f808cf49391a5c';
+const PATCH_SETS_21_9_2_15_1_7_6_SHA256 = '13194629b6603f40c8210051e6883ea2e1626d1781734a02dfeab26fa996a95f';
 const PATCH_SETS_21_9_2_15_1_7_5_SHA256 = '9ada4eaecdba9320ee00d699758d84960e59bee09a1b37aca29c0cb1d4cdc03f';
 const PATCHED_21_9_2_15_SHA256 = null;
 const PATCHED_21_9_2_15_1_7_5_SHA256 = {
@@ -354,7 +368,8 @@ test('the MainApp-21 9.2.15 patch set is recorded', () => {
     assert.strictEqual(sha, PATCH_SETS_21_9_2_15_SHA256,
         'PATCH_SETS_21_9_2_15 differs from the released one: keep the released sets as 9.2.15\'s earlier release ' +
         '(its UNITS.ID8.mainapps entry\'s sets.earlier); then record ' + sha + ' here');
-    assert.strictEqual(setsSha(patcher.UNITS.ID8.mainapps[1].sets.earlier[0]), PATCH_SETS_21_9_2_15_1_7_5_SHA256);
+    assert.strictEqual(setsSha(patcher.UNITS.ID8.mainapps[1].sets.earlier[0]), PATCH_SETS_21_9_2_15_1_7_6_SHA256);
+    assert.strictEqual(setsSha(patcher.UNITS.ID8.mainapps[1].sets.earlier[1]), PATCH_SETS_21_9_2_15_1_7_5_SHA256);
 });
 
 /* Synthetic bundles of one release's anchors as the given MainApp release. */
@@ -807,12 +822,13 @@ function evaluateHelper(files, appIds, reads, helper, stats) {
             if (stats && Object.prototype.hasOwnProperty.call(stats, file)) {
                 const s = stats[file];
                 const size = has(file) ? files[file].length : (s.size || 0);
-                return { size, mtimeMs: s.mtimeMs, mtime: new Date(s.mtimeMs), ino: s.ino || 0 };
+                return { size, mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs !== undefined ? s.ctimeMs : s.mtimeMs,
+                    mtime: new Date(s.mtimeMs), ino: s.ino || 0 };
             }
             if (!has(file)) {
                 throw enoent(file);
             }
-            return { size: files[file].length, mtimeMs: 0, mtime: new Date(0), ino: 0 };
+            return { size: files[file].length, mtimeMs: 0, ctimeMs: 0, mtime: new Date(0), ino: 0 };
         }
     };
     const modules = { fs: fakeFs, zlib: zlib };
@@ -1048,9 +1064,13 @@ test('reference firmware bundles patch, upgrade, parse and revert exactly', () =
                 assert.strictEqual(sha256(patcher.applyPatches(stock[kind], patcher.PATCH_SETS[kind])),
                     PATCHED_SHA256.current[kind], kind + ': the edits differ from the released ones');
             }
-            patcher.EARLIER_PATCH_SETS.forEach((earlier) => assert.strictEqual(
-                sha256(patcher.applyPatches(stock[kind], earlier[kind])), PATCHED_SHA256[earlier.version][kind],
-                kind + ': ' + earlier.version + '\'s edits differ from the released ones'));
+            patcher.EARLIER_PATCH_SETS.forEach((earlier) => {
+                if (PATCHED_SHA256[earlier.version]) {
+                    assert.strictEqual(
+                        sha256(patcher.applyPatches(stock[kind], earlier[kind])), PATCHED_SHA256[earlier.version][kind],
+                        kind + ': ' + earlier.version + '\'s edits differ from the released ones');
+                }
+            });
         });
         const args = ['--main', paths.main, '--appmanagement', paths.appmanagement];
         let r = runTool(['check', '--json'].concat(args));
@@ -1518,9 +1538,10 @@ test('MainApp-21: a local-only app stays so through a failed read, and shutdown 
     });
 });
 
-/* Each patched bundle defines the shared global helper exactly once. */
+/* Each patched bundle defines the lazily shared global helper and no legacy inline helper. */
 function singleGlobalHelper(text) {
-    assert.strictEqual(text.split('global.__mguLocalOnly=').length - 1, 1, 'bundle must define global.__mguLocalOnly once');
+    assert.ok(text.indexOf('global.__mguLocalOnly=global.__mguLocalOnly||') >= 0,
+        'bundle must lazily initialize global.__mguLocalOnly');
     assert.strictEqual(text.indexOf('function isLocalOnlyApp('), -1, 'bundle must not contain inline helper copies');
 }
 
@@ -1547,7 +1568,8 @@ test('MainApp-21 reference bundles patch, parse and revert exactly', () => {
             if (expected && expected[kind]) {
                 assert.strictEqual(sha256(patched), expected[kind], kind + ': the edits differ from the released ones');
             }
-            assert.strictEqual(sha256(patcher.applyPatches(stock[kind], release.sets.earlier[0][kind])),
+            const earlier175 = release.sets.earlier.filter((e) => e.version === '1.7.5')[0];
+            assert.strictEqual(sha256(patcher.applyPatches(stock[kind], earlier175[kind])),
                 expected175[kind], kind + ': 1.7.5 edits differ from released');
             singleGlobalHelper(patched);
         });
@@ -2148,58 +2170,142 @@ test('a bundle with all of an earlier release\'s edits is named as patched by it
     assert.strictEqual(b.read('main'), stockWithAll);
 }));
 
-test('each release injects exactly one global.__mguLocalOnly helper per bundle', () => {
+test('each release injects lazily-shared global.__mguLocalOnly per module and reuses one instance regardless of order', () => {
     Object.keys(patcher.UNITS).forEach((unit) => {
         patcher.UNITS[unit].mainapps.forEach((m) => {
             ['main', 'appmanagement'].forEach((kind) => {
                 const stock = syntheticBundle(m.sets.current[kind]);
                 const patched = patcher.applyPatches(stock, m.sets.current[kind]);
-                assert.strictEqual(patched.split('global.__mguLocalOnly=').length - 1, 1,
+                const expectedHelpers = m.sets.current[kind].filter((p) => p[1].indexOf('global.__mguLocalOnly=') === 0).length;
+                assert.strictEqual(patched.split('global.__mguLocalOnly=global.__mguLocalOnly||').length - 1, expectedHelpers,
                     unit + ' ' + m.version + ' ' + kind);
                 assert.strictEqual(patched.indexOf('function isLocalOnlyApp('), -1,
                     unit + ' ' + m.version + ' ' + kind);
                 assert.strictEqual(patcher.removePatches(patched, m.sets.current[kind]), stock);
+                // Buffer round-trip via single-pass Buffer.concat
+                const patchedBuf = patcher.applyPatches(Buffer.from(stock, 'utf8'), m.sets.current[kind]);
+                assert.ok(Buffer.isBuffer(patchedBuf));
+                assert.strictEqual(patchedBuf.toString('utf8'), patched);
+                assert.strictEqual(patcher.removePatches(patchedBuf, m.sets.current[kind]).toString('utf8'), stock);
+            });
+        });
+    });
+    // Running the helper initializer twice in the same global shares the exact same function instance
+    const sandbox = { Buffer, require: (name) => ({ fs, zlib }[name]) };
+    sandbox.global = sandbox;
+    vm.runInNewContext(patcher.HELPER_JS, sandbox);
+    const first = sandbox.global.__mguLocalOnly;
+    vm.runInNewContext(patcher.HELPER_JS, sandbox);
+    assert.strictEqual(sandbox.global.__mguLocalOnly, first);
+});
+
+test('1.7.6 and 1.7.5 bundles upgrade cleanly and revert back to stock on every release', () => {
+    Object.keys(patcher.UNITS).forEach((unit) => {
+        patcher.UNITS[unit].mainapps.forEach((m) => {
+            ['1.7.6', '1.7.5'].forEach((ver) => {
+                const earlierSet = m.sets.earlier.filter((e) => e.version === ver)[0];
+                assert.ok(earlierSet, unit + ' ' + m.version + ' has ' + ver + ' earlier set');
+                // Use full set of anchors from current (which covers all modules)
+                withReleaseBundles(unit, m.sets.current, (b) => {
+                    const stock = { main: b.read('main'), appmanagement: b.read('appmanagement') };
+                    ['main', 'appmanagement'].forEach((kind) => {
+                        fs.writeFileSync(b.paths[kind], patcher.applyPatches(stock[kind], earlierSet[kind]));
+                    });
+                    let r = patcher.run('check', b.paths, quiet, NO_PROC, null, unit);
+                    assert.strictEqual(r.code, 1, unit + ' ' + m.version + ' ' + ver);
+                    assert.strictEqual(r.result.state, 'unpatched');
+                    assert.deepStrictEqual(r.result.files.map((f) => f.patchedBy), [ver, ver]);
+
+                    // Revert directly from earlier version to stock
+                    r = patcher.run('revert', b.paths, quiet, NO_PROC, null, unit);
+                    assert.strictEqual(r.code, 0, unit + ' ' + m.version + ' ' + ver);
+                    assert.strictEqual(b.read('main'), stock.main);
+                    assert.strictEqual(b.read('appmanagement'), stock.appmanagement);
+
+                    // Upgrade from earlier version to current
+                    ['main', 'appmanagement'].forEach((kind) => {
+                        fs.writeFileSync(b.paths[kind], patcher.applyPatches(stock[kind], earlierSet[kind]));
+                    });
+                    r = patcher.run('apply', b.paths, quiet, NO_PROC, null, unit);
+                    assert.strictEqual(r.code, 0, unit + ' ' + m.version + ' ' + ver);
+                    assert.strictEqual(r.result.state, 'patched');
+                    ['main', 'appmanagement'].forEach((kind) => {
+                        assert.strictEqual(b.read(kind), patcher.applyPatches(stock[kind], m.sets.current[kind]));
+                        assert.strictEqual(b.read(kind).indexOf('function isLocalOnlyApp('), -1);
+                    });
+                });
             });
         });
     });
 });
 
-test('inline-helper 1.7.5 bundles upgrade cleanly and revert back to stock on every release', () => {
-    Object.keys(patcher.UNITS).forEach((unit) => {
-        patcher.UNITS[unit].mainapps.forEach((m) => {
-            const set175 = m.sets.earlier.filter((e) => e.version === '1.7.5')[0];
-            assert.ok(set175, unit + ' ' + m.version + ' has 1.7.5 earlier set');
-            withReleaseBundles(unit, { main: set175.main, appmanagement: set175.appmanagement }, (b) => {
-                const stock = { main: b.read('main'), appmanagement: b.read('appmanagement') };
-                ['main', 'appmanagement'].forEach((kind) => {
-                    fs.writeFileSync(b.paths[kind], patcher.applyPatches(stock[kind], set175[kind]));
-                });
-                let r = patcher.run('check', b.paths, quiet, NO_PROC, null, unit);
-                assert.strictEqual(r.code, 1, unit + ' ' + m.version);
-                assert.strictEqual(r.result.state, 'unpatched');
-                assert.deepStrictEqual(r.result.files.map((f) => f.patchedBy), ['1.7.5', '1.7.5']);
+test('global.__mguLocalOnly negative-caches absent OVERRIDE_FILE and registry files by parent directory stat', () => {
+    const dataDir = ROOT + 'oap_12201/data';
+    const regDir = ROOT + 'oap_12201/data/apps';
+    const ov = patcher.OVERRIDE_FILE;
+    const regFile = regDir + '/unregistered.json';
+    const tgzFile = PRE + 'unregistered@1.0.0.tgz';
+    const files = {};
+    files[tgzFile] = tgz({ 'package.json': JSON.stringify({ mguLocalOnly: true }) });
+    const stats = {};
+    stats[dataDir] = { mtimeMs: 100, ctimeMs: 100, ino: 1 };
+    stats[regDir] = { mtimeMs: 200, ctimeMs: 200, ino: 2 };
+    stats[PRE] = { mtimeMs: 300, ctimeMs: 300, ino: 3 };
+    stats[tgzFile] = { mtimeMs: 400, ctimeMs: 400, ino: 4 };
+    const statCalls = [];
+    const enoent = (file) => {
+        const e = new Error('ENOENT: ' + file);
+        e.code = 'ENOENT';
+        return e;
+    };
+    const has = (f) => Object.prototype.hasOwnProperty.call(files, f);
+    const fakeFs = {
+        readFileSync: (f, enc) => {
+            if (!has(f)) throw enoent(f);
+            return Buffer.isBuffer(files[f]) && enc ? files[f].toString(enc) : files[f];
+        },
+        readdirSync: (d) => Object.keys(files).filter((f) => f.indexOf(d) === 0 && f.slice(d.length).indexOf('/') < 0)
+            .map((f) => f.slice(d.length)),
+        statSync: (f) => {
+            statCalls.push(f);
+            if (Object.prototype.hasOwnProperty.call(stats, f)) {
+                const s = stats[f];
+                return { size: has(f) ? files[f].length : 0, mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs,
+                    mtime: new Date(s.mtimeMs), ino: s.ino };
+            }
+            throw enoent(f);
+        }
+    };
+    const sandbox = { Buffer, require: (n) => ({ fs: fakeFs, zlib }[n]) };
+    sandbox.global = sandbox;
+    vm.runInNewContext(patcher.HELPER_JS, sandbox);
+    const check = sandbox.global.__mguLocalOnly;
 
-                // Revert directly from 1.7.5 inline helpers to stock
-                r = patcher.run('revert', b.paths, quiet, NO_PROC, null, unit);
-                assert.strictEqual(r.code, 0, unit + ' ' + m.version);
-                assert.strictEqual(b.read('main'), stock.main);
-                assert.strictEqual(b.read('appmanagement'), stock.appmanagement);
+    assert.strictEqual(check('unregistered'), true);
+    assert.strictEqual(statCalls.filter((p) => p === ov).length, 1);
+    assert.strictEqual(statCalls.filter((p) => p === regFile).length, 1);
 
-                // Upgrade from 1.7.5 inline helpers to single global helper
-                ['main', 'appmanagement'].forEach((kind) => {
-                    fs.writeFileSync(b.paths[kind], patcher.applyPatches(stock[kind], set175[kind]));
-                });
-                r = patcher.run('apply', b.paths, quiet, NO_PROC, null, unit);
-                assert.strictEqual(r.code, 0, unit + ' ' + m.version);
-                assert.strictEqual(r.result.state, 'patched');
-                ['main', 'appmanagement'].forEach((kind) => {
-                    assert.strictEqual(b.read(kind), patcher.applyPatches(stock[kind], m.sets.current[kind]));
-                    assert.strictEqual(b.read(kind).split('global.__mguLocalOnly=').length - 1, 1);
-                    assert.strictEqual(b.read(kind).indexOf('function isLocalOnlyApp('), -1);
-                });
-            });
-        });
-    });
+    // Subsequent calls must not stat absent OVERRIDE_FILE or absent regFile while parent dirs are unchanged
+    assert.strictEqual(check('unregistered'), true);
+    assert.strictEqual(check('unregistered'), true);
+    assert.strictEqual(statCalls.filter((p) => p === ov).length, 1);
+    assert.strictEqual(statCalls.filter((p) => p === regFile).length, 1);
+
+    // Creating OVERRIDE_FILE bumps dataDir mtime/ctime and invalidates the negative cache
+    files[ov] = JSON.stringify(['newly_listed']);
+    stats[ov] = { mtimeMs: 105, ctimeMs: 105, ino: 10 };
+    stats[dataDir] = { mtimeMs: 105, ctimeMs: 105, ino: 1 };
+    assert.strictEqual(check('newly_listed'), true);
+    assert.strictEqual(statCalls.filter((p) => p === ov).length, 2);
+
+    // Registering unregistered.json bumps regDir mtime/ctime and invalidates its negative cache
+    files[regFile] = JSON.stringify({ userId: 12230 });
+    stats[regFile] = { mtimeMs: 205, ctimeMs: 205, ino: 20 };
+    files[ROOT + 'oap_12230/source/package.json'] = JSON.stringify({ name: 'unregistered', mguLocalOnly: false });
+    stats[ROOT + 'oap_12230/source/package.json'] = { mtimeMs: 205, ctimeMs: 205, ino: 21 };
+    stats[regDir] = { mtimeMs: 205, ctimeMs: 205, ino: 2 };
+    assert.strictEqual(check('unregistered'), false);
+    assert.strictEqual(statCalls.filter((p) => p === regFile).length, 2);
 });
 
 test('global.__mguLocalOnly caches OVERRIDE_FILE, registry JSON, installed package.json and preinstalled listings', () => {

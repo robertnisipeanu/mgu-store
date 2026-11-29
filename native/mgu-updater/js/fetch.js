@@ -96,6 +96,7 @@ const path = require('path');
 const dns = require('dns');
 const net = require('net');
 const tls = require('tls');
+const zlib = require('zlib');
 const https = require('https');
 const crypto = require('crypto');
 const { URL } = require('url');
@@ -112,6 +113,9 @@ const RETRY_STATUS = [500, 502, 503, 504];
 const PARALLEL = 4;          // a set's files under way at once
 const NO_SUCH_NAME = ['ENOTFOUND', 'ENODATA'];
 const DATE_ERRORS = ['CERT_NOT_YET_VALID', 'CERT_HAS_EXPIRED'];
+const DNS_TTL_MS = 30000;
+const DNS_CACHE_MAX = 128;
+const RESOLVER_CACHE_MAX = 8;
 
 function emit(obj) {
     process.stdout.write(JSON.stringify(obj) + '\n');
@@ -209,21 +213,48 @@ class AgentPool {
     }
 }
 
+const resolverCache = new Map();
+const dnsCache = new Map();
+
+function resolverFor(serversKey, servers) {
+    let r = resolverCache.get(serversKey);
+    if (!r) {
+        if (resolverCache.size >= RESOLVER_CACHE_MAX) {
+            resolverCache.clear();
+        }
+        r = new dns.Resolver();
+        r.setServers(servers);
+        resolverCache.set(serversKey, r);
+    }
+    return r;
+}
+
 function lookupVia(servers) {
     if (!servers || !servers.length) {
         return undefined;
     }
-    const resolver = new dns.Resolver();
-    resolver.setServers(servers);
+    const serversKey = servers.join(',');
+    const resolver = resolverFor(serversKey, servers);
     return (hostname, options, cb) => {
         if (typeof options === 'function') {
             cb = options;
+        }
+        const key = `${serversKey}\0${hostname}`;
+        const hit = dnsCache.get(key);
+        const now = Date.now();
+        if (hit && now - hit.at < DNS_TTL_MS && now >= hit.at) {
+            process.nextTick(() => cb(null, hit.ip, 4));
+            return;
         }
         resolver.resolve4(hostname, (err, addrs) => {
             if (err || !addrs.length) {
                 cb(err || new Error(`no address for ${hostname}`));
                 return;
             }
+            if (dnsCache.size >= DNS_CACHE_MAX) {
+                dnsCache.clear();
+            }
+            dnsCache.set(key, { ip: addrs[0], at: Date.now() });
             cb(null, addrs[0], 4);
         });
     };
@@ -240,6 +271,9 @@ function kept(job, res) {
     return out;
 }
 
+let cachedCaPem = null;
+let cachedCaDers = null;
+
 /* Why sock's certificate is refused once its dates are left out; null if it is not. */
 function refusedButForDates(sock, host, ca) {
     const peer = sock.getPeerCertificate(true);
@@ -247,7 +281,17 @@ function refusedButForDates(sock, host, ca) {
     for (let c = peer; c && c.raw && !chain.some((d) => d.equals(c.raw)); c = c.issuerCertificate) {
         chain.push(c.raw);
     }
-    const why = certs.verifyChain(chain, ca ? certs.pemCerts(ca) : certs.nodeRoots());
+    let anchors;
+    if (ca) {
+        if (ca !== cachedCaPem) {
+            cachedCaPem = ca;
+            cachedCaDers = certs.pemCerts(ca);
+        }
+        anchors = cachedCaDers;
+    } else {
+        anchors = certs.nodeRoots();
+    }
+    const why = certs.verifyChain(chain, anchors);
     if (why) {
         return why;
     }
@@ -338,7 +382,7 @@ function get(job, url, headers, hops, from, validator, finish) {
  * else (an immutable job's) null; encoding: its Content-Encoding }. null
  * when it cannot go on. */
 function validatorOf(job, res) {
-    if (job.fresh || res.headers['accept-ranges'] !== 'bytes') {
+    if (job.fresh || job.gunzip || res.headers['accept-ranges'] !== 'bytes') {
         return null;
     }
     const etag = res.headers.etag;
@@ -395,7 +439,7 @@ function request(job, url, target, headers, hops, from, validator, settle) {
             // first-host headers stay behind; only a user agent, a conditional request's
             // validators and a resume's range go along (a release asset's ETag is its storage host's)
             const along = {};
-            ['User-Agent', 'If-None-Match', 'If-Modified-Since', 'Range', 'If-Range'].forEach((h) => {
+            ['User-Agent', 'If-None-Match', 'If-Modified-Since', 'Range', 'If-Range', 'Accept-Encoding'].forEach((h) => {
                 if (headers[h] !== undefined) {
                     along[h] = headers[h];
                 }
@@ -426,7 +470,10 @@ function request(job, url, target, headers, hops, from, validator, settle) {
             limited ? { rateLimited: true } : {}));
             return;
         }
-        let total = Number(res.headers['content-length']) || null;
+        const gunzip = !!job.gunzip && !partial && /^gzip$/i.test(res.headers['content-encoding'] || '');
+        const wireTotal = Number(res.headers['content-length']) || null;
+        let total = gunzip ? null : wireTotal;
+        let wireBytes = 0;
         let bytes = 0;
         if (partial) {
             const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers['content-range'] || '');
@@ -440,31 +487,34 @@ function request(job, url, target, headers, hops, from, validator, settle) {
             bytes = from;
             total = Number(range[3]);
         }
-        if (job.maxBytes && total && total > job.maxBytes) {
+        if (job.maxBytes && ((!gunzip && total && total > job.maxBytes) || (gunzip && wireTotal && wireTotal > job.maxBytes + 65536))) {
             res.resume();
-            finish({ error: `${total} bytes is more than the expected ${job.maxBytes}`, tooBig: true });
+            finish({ error: `${wireTotal || total} bytes is more than the expected ${job.maxBytes}`, tooBig: true });
             return;
         }
         // a cut 206 asks again with the validator it was asked with
         const resumeWith = partial ? validator : validatorOf(job, res);
         const out = fs.createWriteStream(job.dest, { mode: 0o600, flags: partial ? 'a' : 'w' });
+        const z = gunzip ? zlib.createGunzip() : null;
         let failure = null;
         let last = 0;
         // what was written stays on disk for the next try to go on from
         stop = (r) => {
             if (!failure) {
                 failure = r;
-                res.unpipe(out);
+                if (z) {
+                    res.unpipe(z);
+                    z.unpipe(out);
+                    z.destroy();
+                } else {
+                    res.unpipe(out);
+                }
                 req.abort();
                 out.end();
             }
         };
-        res.on('data', (chunk) => {
-            if (failure) {
-                return;
-            }
-            wait();
-            bytes += chunk.length;
+        const account = (len) => {
+            bytes += len;
             if (job.maxBytes && bytes > job.maxBytes) {
                 stop({ error: `more than the expected ${job.maxBytes} bytes`, tooBig: true });
                 return;
@@ -473,6 +523,20 @@ function request(job, url, target, headers, hops, from, validator, settle) {
                 last = Date.now();
                 tell(job, { progress: bytes, total });
             }
+        };
+        res.on('data', (chunk) => {
+            if (failure) {
+                return;
+            }
+            wait();
+            wireBytes += chunk.length;
+            if (z) {
+                if (job.maxBytes && wireBytes > job.maxBytes + 65536) {
+                    stop({ error: `more than the expected ${job.maxBytes} bytes`, tooBig: true });
+                }
+                return;
+            }
+            account(chunk.length);
         });
         // Node before 8.10 (the 2019 MGU's 8.9.4) also says aborted when the connection
         // closes after the whole answer while the file has not taken all of it yet
@@ -481,9 +545,22 @@ function request(job, url, target, headers, hops, from, validator, settle) {
                 stop({ error: 'connection closed mid-download', retry: true });
             }
         });
-        res.pipe(out);
+        if (z) {
+            z.on('data', (chunk) => {
+                if (!failure) {
+                    account(chunk.length);
+                }
+            });
+            z.on('error', (err) => {
+                stop(!res.complete ? { error: 'connection closed mid-download', retry: true }
+                    : { error: `not a gzip response (${err.message})` });
+            });
+            res.pipe(z).pipe(out);
+        } else {
+            res.pipe(out);
+        }
         out.on('close', () => {
-            if (!failure && total !== null && bytes !== total) {
+            if (!failure && ((z && wireTotal !== null && wireBytes !== wireTotal) || (!z && total !== null && bytes !== total))) {
                 failure = { error: 'connection closed mid-download', retry: true };
             }
             if (failure) {
@@ -494,7 +571,13 @@ function request(job, url, target, headers, hops, from, validator, settle) {
         });
         out.on('error', (err) => {
             failure = failure || { error: `cannot write ${job.dest}: ${err.message}` };
-            res.unpipe(out);
+            if (z) {
+                res.unpipe(z);
+                z.unpipe(out);
+                z.destroy();
+            } else {
+                res.unpipe(out);
+            }
             req.abort();
             finish(failure);
         });
@@ -553,6 +636,10 @@ function download(job, end) {
                 return;
             }
             settled = true;
+            if (job.halt && job.halt.on) {
+                finishAll({ error: 'stopped' });
+                return;
+            }
             if (!r.retry || job.method === 'POST') {
                 finishAll(r);
                 return;
@@ -576,7 +663,21 @@ function download(job, end) {
             }
             const after = retryMs * Math.pow(2, Math.max(0, misses - 1));
             tell(job, { retry: tries, error: r.error, from, after });
-            setTimeout(next, after);
+            if (job.halt) {
+                let timer = null;
+                const cancelTimer = () => {
+                    clearTimeout(timer);
+                    job.halt.abort.delete(cancelTimer);
+                    finishAll({ error: 'stopped' });
+                };
+                job.halt.abort.add(cancelTimer);
+                timer = setTimeout(() => {
+                    job.halt.abort.delete(cancelTimer);
+                    next();
+                }, after);
+            } else {
+                setTimeout(next, after);
+            }
         };
         // the network's servers now: a network joined since the job started has its own
         const dns = job.lease ? leaseDns(job.lease) : job.dns;
@@ -655,12 +756,26 @@ function downloadAll(job, end) {
     }
 }
 
+const leaseCache = new Map();
+
 /* The dns servers of the lease file at file; null without a lease. */
 function leaseDns(file) {
     try {
+        const st = fs.statSync(file);
+        const stamp = `${st.size}:${st.mtime.getTime()}:${st.ctime.getTime()}:${st.ino}`;
+        const hit = leaseCache.get(file);
+        if (hit && hit.stamp === stamp) {
+            return hit.dns;
+        }
         const lease = JSON.parse(fs.readFileSync(file, 'utf8'));
-        return Array.isArray(lease.dns) ? lease.dns : [];
+        const servers = Array.isArray(lease.dns) ? lease.dns : [];
+        if (leaseCache.size >= 16) {
+            leaseCache.clear();
+        }
+        leaseCache.set(file, { stamp, dns: servers });
+        return servers;
     } catch (e) {
+        leaseCache.delete(file);
         return null;
     }
 }

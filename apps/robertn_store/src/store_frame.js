@@ -23,7 +23,6 @@
  * scroll ({ key: rows scrolled, fractional }) is kept by the caller and
  * follows the focus.
  */
-const SCREENS = require('./am_screens.js');
 const { record } = require('./am_gpu.js');
 const { Recorder } = require('./kit_record.js');
 const { withAlpha } = require('./kit_canvas.js');
@@ -33,6 +32,11 @@ const { tabCells } = require('./am_widgets.js');
 const { gridView, listView, navItems, rightBoxes, keyBoxes, shown } = require('./am_store_widgets.js');
 const { compact } = require('./store_compact.js');
 const { t } = require('./i18n.js');
+
+let defaultScreens = null;
+function screensOf(layout) {
+    return layout || (defaultScreens || (defaultScreens = require('./am_screens.js')));
+}
 
 /* The part of the design the renderer's box shows: the screens' content
  * (the side menu at x 126 to the right edge, the title at y 114 to the
@@ -157,7 +161,7 @@ function translated(opts) {
  * end of that one's text. A shown component with opts.shift ({ name: [dx,
  * dw] }) moves those components right by dx and widens them by dw. */
 function screenOf(v, scroll, layout) {
-    const def = (layout || SCREENS).screens.find((s) => s.name === v.screen);
+    const def = screensOf(layout).screens.find((s) => s.name === v.screen);
     const components = def.components.map((c) => {
         const opts = Object.assign(translated(c.opts), v.values[c.name] || {});
         if (layout) {

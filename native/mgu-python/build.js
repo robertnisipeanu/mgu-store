@@ -21,12 +21,11 @@
  *   ssl/cacert.pem                       certifi's CA bundle, for builds that
  *                                        download (SSL_CERT_FILE)
  *   LICENSES.txt                         the licences of CPython, of every
- *                                        library built into it (from the same
- *                                        release's full distribution, whose
- *                                        python/licenses/ the install_only one
- *                                        lacks) and of certifi
- * The downloads are kept in build/download/ and reused while their sha256
- * matches. Node 10 or newer, the system's tar (with zstd); no other
+ *                                        library built into it (vendored in
+ *                                        licenses/ for this release) and of
+ *                                        certifi
+ * The download is kept in MGU_PYTHON_CACHE (default build/download/) and
+ * reused while its sha256 matches. Node 10 or newer and tar; no other
  * dependency.
  */
 const fs = require('fs');
@@ -39,16 +38,14 @@ const cp = require('child_process');
 const RELEASE = '20261003';
 const NAME = 'cpython-3.12.15+20261003-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz';
 const SHA256 = '731af898886c5f821890dc901eca3c651cca8e51fa7308c159d12a1194aeac91';
-const FULL = 'cpython-3.12.15+20261003-x86_64-unknown-linux-gnu-pgo+lto-full.tar.zst';
-const FULL_SHA256 = 'aaeeeeea4f98a41c7acd7379229a374c201aee45c1954be5788c18af83733d2b';
 const url = (name) => `https://github.com/astral-sh/python-build-standalone/releases/download/${RELEASE}/${encodeURIComponent(name)}`;
+const HTTP_TIMEOUT_MS = 60000;
 const STDLIB = 'python3.12';
 const ZIP = 'python312.zip';
 const LOADER = '/lib/ld-linux-x86-64.so.2';
 
 /* Left out of the zip: the standard library's top-level entries a build
- * script has no use for (GUI, IDE, tests, pip, 2to3, docs), and every test
- * folder. */
+ * script has no use for (GUI, IDE, tests, pip, 2to3), and every test folder. */
 const DROP = ['site-packages', 'idlelib', 'tkinter', 'turtledemo', 'turtle.py', 'ensurepip', 'lib2to3', 'pydoc_data',
     `config-3.12-x86_64-linux-gnu`, 'venv', 'lib-dynload', 'test', '__phello__', 'antigravity.py', 'this.py', 'LICENSE.txt'];
 const DROP_DIRS = ['test', 'tests', 'idle_test'];
@@ -56,9 +53,16 @@ const DROP_DIRS = ['test', 'tests', 'idle_test'];
 const HERE = __dirname;
 const BUILD = path.join(HERE, 'build');
 const OUT = path.join(BUILD, 'python');
+const LICENSES_DIR = path.join(HERE, 'licenses');
 
 function sha256(file) {
-    return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    return new Promise((resolve, reject) => {
+        const hash = crypto.createHash('sha256');
+        const stream = fs.createReadStream(file);
+        stream.on('data', (chunk) => hash.update(chunk));
+        stream.on('end', () => resolve(hash.digest('hex')));
+        stream.on('error', reject);
+    });
 }
 
 function rmrf(p) {
@@ -83,42 +87,77 @@ function mkdirp(dir) {
     }
 }
 
-function get(url, file, redirects) {
+function get(reqUrl, file, redirects) {
     return new Promise((resolve, reject) => {
-        https.get(url, { headers: { 'User-Agent': 'mgu-python-build' } }, (res) => {
+        let done = false;
+        const fail = (err) => {
+            if (done) {
+                return;
+            }
+            done = true;
+            reject(err);
+        };
+        const req = https.get(reqUrl, { headers: { 'User-Agent': 'mgu-python-build' }, timeout: HTTP_TIMEOUT_MS }, (res) => {
             if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects < 5) {
                 res.resume();
-                resolve(get(new (require('url').URL)(res.headers.location, url).toString(), file, redirects + 1));
+                done = true;
+                resolve(get(new (require('url').URL)(res.headers.location, reqUrl).toString(), file, redirects + 1));
                 return;
             }
             if (res.statusCode !== 200) {
                 res.resume();
-                reject(new Error(`${url}: HTTP ${res.statusCode}`));
+                fail(new Error(`${reqUrl}: HTTP ${res.statusCode}`));
                 return;
             }
             const out = fs.createWriteStream(file);
+            res.on('error', (err) => {
+                out.destroy();
+                fail(err);
+            });
+            out.on('error', (err) => {
+                res.destroy();
+                fail(err);
+            });
+            out.on('finish', () => {
+                if (!done) {
+                    done = true;
+                    resolve();
+                }
+            });
             res.pipe(out);
-            out.on('finish', () => resolve());
-            out.on('error', reject);
-        }).on('error', reject);
+        });
+        req.on('timeout', () => {
+            req.destroy(new Error(`${reqUrl}: timed out after ${HTTP_TIMEOUT_MS} ms`));
+        });
+        req.on('error', fail);
     });
 }
 
 function download(name, want) {
-    const dir = path.join(BUILD, 'download');
+    const dir = process.env.MGU_PYTHON_CACHE ? path.resolve(process.env.MGU_PYTHON_CACHE) : path.join(BUILD, 'download');
     const file = path.join(dir, name);
-    if (fs.existsSync(file) && sha256(file) === want) {
-        return Promise.resolve(file);
-    }
-    mkdirp(dir);
-    process.stderr.write(`mgu-python: downloading ${url(name)}\n`);
-    return get(url(name), `${file}.part`, 0).then(() => {
-        const got = sha256(`${file}.part`);
-        if (got !== want) {
-            throw new Error(`${name}: sha256 ${got}, expected ${want}`);
+    const part = `${file}.part`;
+    const check = fs.existsSync(file) ? sha256(file).then((got) => got === want) : Promise.resolve(false);
+    return check.then((ok) => {
+        if (ok) {
+            return file;
         }
-        fs.renameSync(`${file}.part`, file);
-        return file;
+        mkdirp(dir);
+        rmrf(part);
+        process.stderr.write(`mgu-python: downloading ${url(name)}\n`);
+        return get(url(name), part, 0)
+            .then(() => sha256(part))
+            .then((got) => {
+                if (got !== want) {
+                    throw new Error(`${name}: sha256 ${got}, expected ${want}`);
+                }
+                fs.renameSync(part, file);
+                return file;
+            })
+            .catch((err) => {
+                rmrf(part);
+                throw err;
+            });
     });
 }
 
@@ -241,13 +280,12 @@ function stdlibFiles(dir) {
 }
 
 function main() {
-    return Promise.all([download(NAME, SHA256), download(FULL, FULL_SHA256)]).then(([tgz, full]) => {
+    return download(NAME, SHA256).then((tgz) => {
         const stage = path.join(BUILD, 'stage');
         rmrf(stage);
         rmrf(OUT);
         mkdirp(stage);
         cp.execFileSync('tar', ['-xzf', tgz, '-C', stage]);
-        cp.execFileSync('tar', ['-xf', full, '-C', stage, 'python/licenses']);
         const py = path.join(stage, 'python');
         const lib = path.join(py, 'lib', STDLIB);
         const copy = (from, to, mode) => {
@@ -263,8 +301,7 @@ function main() {
         fs.writeFileSync(path.join(OUT, 'lib', STDLIB, 'lib-dynload', '.empty'), '');
         const certifi = `lib/${STDLIB}/site-packages/pip/_vendor/certifi`;
         copy(`${certifi}/cacert.pem`, 'ssl/cacert.pem', 0o644);
-        const licences = path.join(py, 'licenses');
-        const texts = fs.readdirSync(licences).sort().map((n) => [n, fs.readFileSync(path.join(licences, n))])
+        const texts = fs.readdirSync(LICENSES_DIR).sort().map((n) => [n, fs.readFileSync(path.join(LICENSES_DIR, n))])
             .concat([['LICENSE.certifi.txt (ssl/cacert.pem)', fs.readFileSync(path.join(py, certifi, 'LICENSE'))]]);
         fs.writeFileSync(path.join(OUT, 'LICENSES.txt'), Buffer.concat(texts.map(([n, t]) =>
             Buffer.concat([Buffer.from(`==== ${n} ====\n\n`), t, Buffer.from('\n\n')]))));

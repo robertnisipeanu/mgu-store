@@ -423,3 +423,105 @@ func TestReconcileAppStateSkipAndResync(t *testing.T) {
 		t.Fatal("periodic resync did not restore lease.json")
 	}
 }
+
+func TestEnsureUnitAcceptAtomicUpdate(t *testing.T) {
+	defer func(f func(string, ...string) (string, error)) { runNFT = f }(runNFT)
+	c := defaults()
+	var scripts []string
+	var calls [][]string
+	runNFT = func(stdin string, args ...string) (string, error) {
+		calls = append(calls, args)
+		if stdin != "" {
+			scripts = append(scripts, stdin)
+		}
+		if len(args) > 0 && args[0] == "-a" {
+			return "table ip filter {\n\tchain output {\n\t\toifname \"" + Ifname + "\" accept comment \"" + nftComment + "\" # handle 12\n\t}\n}\n", nil
+		}
+		return "", nil
+	}
+	if err := ensureUnitAccept(c, []string{Ifname, "wlan0"}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	// 1 list + 1 atomic -f - transaction (delete old handle + insert both interfaces).
+	if len(calls) != 2 || len(scripts) != 1 {
+		t.Fatalf("calls=%v scripts=%v", calls, scripts)
+	}
+	want := "delete rule ip filter output handle 12\n" +
+		"insert rule ip filter output oifname \"" + Ifname + "\" accept comment \"" + nftComment + "\"\n" +
+		"insert rule ip filter output oifname \"wlan0\" accept comment \"" + nftComment + "\"\n"
+	if scripts[0] != want {
+		t.Fatalf("script:\n%s\nwant:\n%s", scripts[0], want)
+	}
+}
+
+func TestWiFiSignalHysteresis(t *testing.T) {
+	p := newWiFiProvider(defaults(), "")
+	sig := func(v int) *int { return &v }
+	p.publish(wifiStatus{Enabled: true, Link: "connected", SSID: "Home", Signal: sig(-60)})
+	if got := p.status().Signal; got == nil || *got != -60 {
+		t.Fatalf("initial signal: %v", got)
+	}
+	// +/- 2 dBm jitter within signalRefresh is suppressed.
+	p.publish(wifiStatus{Enabled: true, Link: "connected", SSID: "Home", Signal: sig(-58)})
+	if got := p.status().Signal; got == nil || *got != -60 {
+		t.Fatalf("jitter should be suppressed, got %v", *got)
+	}
+	// >= 3 dBm change publishes immediately.
+	p.publish(wifiStatus{Enabled: true, Link: "connected", SSID: "Home", Signal: sig(-57)})
+	if got := p.status().Signal; got == nil || *got != -57 {
+		t.Fatalf("3 dBm change should publish, got %v", *got)
+	}
+}
+
+func TestPhoneBandBackoff(t *testing.T) {
+	defer func(d time.Duration) { groupFreqRetry = d }(groupFreqRetry)
+	groupFreqRetry = 50 * time.Millisecond
+	p := newWiFiProvider(defaults(), "")
+	calls := 0
+	p.groupFreq = func(string) (int, error) {
+		calls++
+		return 0, errors.New("not ready")
+	}
+	sess := projSession{kind: projCarPlay, ifaces: []string{"p2p-wlan0-0"}}
+	if b := p.phoneBand(sess); b != 0 || calls != 1 {
+		t.Fatalf("first call: band=%d calls=%d", b, calls)
+	}
+	// Immediate next tick backs off without querying D-Bus again.
+	if b := p.phoneBand(sess); b != 0 || calls != 1 {
+		t.Fatalf("backed-off call: band=%d calls=%d", b, calls)
+	}
+	time.Sleep(60 * time.Millisecond)
+	p.groupFreq = func(string) (int, error) {
+		calls++
+		return 5745, nil
+	}
+	if b := p.phoneBand(sess); b != 5 || calls != 2 {
+		t.Fatalf("retry after backoff: band=%d calls=%d", b, calls)
+	}
+}
+
+func TestFramerTXBufReuse(t *testing.T) {
+	par := ntbParams{formats: 1, outMax: 2048, outDiv: 4, outRem: 0, outAlign: 4}
+	big := make([]byte, 200)
+	for i := range big {
+		big[i] = 0xee
+	}
+	small := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}
+	// NCM reuse from larger frame to smaller frame preserves zero terminator.
+	buf := buildNTB16Into(nil, 1, big, par)
+	buf = buildNTB16Into(buf, 2, small, par)
+	var got [][]byte
+	if err := parseNTB16(buf, func(f []byte) { got = append(got, append([]byte{}, f...)) }); err != nil {
+		t.Fatalf("parseNTB16: %v", err)
+	}
+	if len(got) != 1 || string(got[0]) != string(small) {
+		t.Fatalf("ncm reuse: got %x want %x", got, small)
+	}
+	// RNDIS reuse clears trailing pad byte after a larger frame.
+	rbuf := rndisPacketInto(nil, make([]byte, 600), 512)
+	rbuf[512] = 0xff
+	rbuf = rndisPacketInto(rbuf, make([]byte, 468), 512)
+	if len(rbuf) != 513 || rbuf[512] != 0 {
+		t.Fatalf("rndis reuse pad byte: len=%d pad=%x", len(rbuf), rbuf[512])
+	}
+}

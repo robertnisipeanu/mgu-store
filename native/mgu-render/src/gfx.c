@@ -34,17 +34,20 @@ static GLuint prog, vbo, ibo;
 static GLint u_view, u_atlas, u_ramp, u_tex, u_tex2, u_tex3;
 static GLuint atlas_tex, ramp_tex;
 #define ATLAS_W 2048
+#define ATLAS_COL_W 1024
 #define ATLAS_H_MIN 1024
+#define ATLAS_H_STEP 64
 #define ATLAS_H_MAX 4096
 #define RAMP_W 256
 #define RAMP_H 256
-/* Glyph atlases share bounded texture pages (two 1024-wide columns, height 1024..4096):
- * an atlas is freed with its last client, a page with its last atlas. */
+#define SCRATCH_KEEP (256u << 10)
+/* Glyph atlases share bounded texture pages: two 1024-wide columns for heights <= 1024, or a single
+ * 1024-wide column rounded up to 64 px for taller atlases. An atlas is freed with its last client, a page with its last atlas. */
 #define GLYPH_TEXTURES 256
 #define GLYPH_BYTES (64u << 20)
 static struct { uint32_t id; int page, x, y, w, h, refs; } glyphs[GLYPH_TEXTURES];
-#define GLYPH_PAGES (GLYPH_BYTES / (ATLAS_W * ATLAS_H_MIN))
-static struct { GLuint tex; int h, entries; } glyph_pages[GLYPH_PAGES];
+#define GLYPH_PAGES (GLYPH_BYTES / (ATLAS_COL_W * ATLAS_H_MIN))
+static struct { GLuint tex; int w, h, entries; } glyph_pages[GLYPH_PAGES];
 static size_t glyph_bytes;
 static uint8_t ramp_used[RAMP_H];
 static char err[256];
@@ -90,24 +93,26 @@ static const char *FS =
     "  else if (k < 3.5) {\n"                                   /* ring sector: a = cx cy r0 r1, b = mid half flags hw, c = caps, d = ramp row, from, span(signed), full */
     "    vec2 dv = p - v_a.xy; float dd = length(dv);\n"
     "    cov = clamp(v_a.w - dd + 0.5, 0.0, 1.0) * (v_a.z > 0.0 ? clamp(dd - v_a.z + 0.5, 0.0, 1.0) : 1.0);\n"
-    "    float ang = atan(dv.x, -dv.y);\n"
-    "    if (v_d.w < 0.5) {\n"
-    "      float rel = ang - v_b.x;\n"
-    "      rel = mod(rel + PI, 2.0 * PI) - PI;\n"
-    "      float outside = (abs(rel) - v_b.y) * max(dd, 1.0);\n"
-    "      float v = cov * clamp(0.5 - outside, 0.0, 1.0);\n"
-    "      if (v_b.z > 0.5 && v < 1.0) {\n"
-    "        v = max(v, clamp(v_b.w - length(p - v_c.xy) + 0.5, 0.0, 1.0));\n"
-    "        v = max(v, clamp(v_b.w - length(p - v_c.zw) + 0.5, 0.0, 1.0));\n"
+    "    if (v_d.w < 0.5 || v_d.x >= 0.0) {\n"
+    "      float ang = atan(dv.x, -dv.y);\n"
+    "      if (v_d.w < 0.5) {\n"
+    "        float rel = ang - v_b.x;\n"
+    "        rel = mod(rel + PI, 2.0 * PI) - PI;\n"
+    "        float outside = (abs(rel) - v_b.y) * max(dd, 1.0);\n"
+    "        float v = cov * clamp(0.5 - outside, 0.0, 1.0);\n"
+    "        if (v_b.z > 0.5 && v < 1.0) {\n"
+    "          v = max(v, clamp(v_b.w - length(p - v_c.xy) + 0.5, 0.0, 1.0));\n"
+    "          v = max(v, clamp(v_b.w - length(p - v_c.zw) + 0.5, 0.0, 1.0));\n"
+    "        }\n"
+    "        cov = v;\n"
     "      }\n"
-    "      cov = v;\n"
-    "    }\n"
-    "    if (v_d.x >= 0.0) {\n"
-    "      float span = abs(v_d.z);\n"
-    "      float da = (ang * 180.0 / PI - v_d.y) * (v_d.z < 0.0 ? -1.0 : 1.0);\n"
-    "      da = mod(da, 360.0);\n"
-    "      if (da > span + (360.0 - span) / 2.0) da -= 360.0;\n"
-    "      vec4 rc = rampcol(v_d.x, da / span); col = vec4(rc.rgb, rc.a * v_col.a);\n"
+    "      if (v_d.x >= 0.0) {\n"
+    "        float span = abs(v_d.z);\n"
+    "        float da = (ang * 180.0 / PI - v_d.y) * (v_d.z < 0.0 ? -1.0 : 1.0);\n"
+    "        da = mod(da, 360.0);\n"
+    "        if (da > span + (360.0 - span) / 2.0) da -= 360.0;\n"
+    "        vec4 rc = rampcol(v_d.x, da / span); col = vec4(rc.rgb, rc.a * v_col.a);\n"
+    "      }\n"
     "    }\n"
     "  }\n"
     "  else if (k < 4.5) {\n"                                   /* capsule a = ends, b.x = half width */
@@ -188,13 +193,6 @@ int gfx_init(void) {
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, IDX_QUADS * 6 * sizeof(GLushort), idx, GL_STATIC_DRAW);
     free(idx);
 
-    glGenTextures(1, &ramp_tex);
-    glBindTexture(GL_TEXTURE_2D, ramp_tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, RAMP_W, RAMP_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     return glGetError() == GL_NO_ERROR ? 0 : -1;
@@ -205,7 +203,7 @@ int gfx_init(void) {
 int gfx_atlas(gfx_client *c, uint32_t id, int w, int h, const uint8_t *alpha) {
     static const uint8_t zero[ATLAS_H_MAX];
     for (int i = 0; i < c->natlas; i++) if (c->atlas[i].id == id) return 0;    /* already have it */
-    if (c->natlas >= 64 || w < 1 || h < 1 || w > ATLAS_W / 2 || h > ATLAS_H_MAX || !alpha) {
+    if (c->natlas >= 64 || w < 1 || h < 1 || w > ATLAS_COL_W || h > ATLAS_H_MAX || !alpha) {
         snprintf(err, sizeof err, "atlas %u: invalid size or too many", id); return -1;
     }
     int slot = -1;
@@ -220,13 +218,14 @@ int gfx_atlas(gfx_client *c, uint32_t id, int w, int h, const uint8_t *alpha) {
         int page = -1, empty = -1, col = 0, y = 0;
         for (unsigned p = 0; p < GLYPH_PAGES && page < 0; p++) {
             if (!glyph_pages[p].tex) { if (empty < 0) empty = (int)p; continue; }
+            int ncols = glyph_pages[p].w / ATLAS_COL_W;
             int rows[2] = {0, 0};
-            for (int cidx = 0; cidx < 2; cidx++) {
+            for (int cidx = 0; cidx < ncols; cidx++) {
                 int moved;
                 do {
                     moved = 0;
                     for (int i = 0; i < GLYPH_TEXTURES; i++) {
-                        if (!glyphs[i].refs || glyphs[i].page != (int)p || glyphs[i].x != cidx * (ATLAS_W / 2)) continue;
+                        if (!glyphs[i].refs || glyphs[i].page != (int)p || glyphs[i].x != cidx * ATLAS_COL_W) continue;
                         if (rows[cidx] < glyphs[i].y + glyphs[i].h + 1 && rows[cidx] + h + 1 > glyphs[i].y) {
                             rows[cidx] = glyphs[i].y + glyphs[i].h + 1;
                             moved = 1;
@@ -234,54 +233,51 @@ int gfx_atlas(gfx_client *c, uint32_t id, int w, int h, const uint8_t *alpha) {
                     }
                 } while (moved);
             }
-            int cbest = rows[0] <= rows[1] ? 0 : 1;
+            int cbest = (ncols > 1 && rows[1] < rows[0]) ? 1 : 0;
             if (rows[cbest] + h <= glyph_pages[p].h) { page = (int)p; col = cbest; y = rows[cbest]; }
         }
-        int ph = 0;
+        int pw = 0, ph = 0;
         if (page < 0) {
-            ph = ATLAS_H_MIN;
-            while (ph < h) ph *= 2;
-            if (empty < 0 || glyph_bytes + (size_t)ATLAS_W * (size_t)ph > GLYPH_BYTES) {
+            pw = h > ATLAS_H_MIN ? ATLAS_COL_W : ATLAS_W;
+            ph = h <= ATLAS_H_MIN ? ATLAS_H_MIN : (h + ATLAS_H_STEP - 1) & ~(ATLAS_H_STEP - 1);
+            if (empty < 0 || glyph_bytes + (size_t)pw * (size_t)ph > GLYPH_BYTES) {
                 snprintf(err, sizeof err, "glyph texture memory limit"); return -1;
             }
             page = empty;
             col = 0;
             y = 0;
         }
-        for (int k = 0; k < 8 && glGetError() != GL_NO_ERROR; k++) {}    /* an older error must not fail this upload */
         if (!glyph_pages[page].tex) {
-            size_t pbytes = (size_t)ATLAS_W * (size_t)ph;
+            for (int k = 0; k < 8 && glGetError() != GL_NO_ERROR; k++) {}    /* an older error must not fail this upload */
+            size_t pbytes = (size_t)pw * (size_t)ph;
             uint8_t *zpage = calloc(1, pbytes);
             if (!zpage) { snprintf(err, sizeof err, "glyph texture allocation failed"); return -1; }
             glGenTextures(1, &glyph_pages[page].tex);
             glBindTexture(GL_TEXTURE_2D, glyph_pages[page].tex);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, ATLAS_W, ph, 0, GL_ALPHA, GL_UNSIGNED_BYTE, zpage);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, pw, ph, 0, GL_ALPHA, GL_UNSIGNED_BYTE, zpage);
             free(zpage);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            if (glGetError() != GL_NO_ERROR) {
+                glDeleteTextures(1, &glyph_pages[page].tex);
+                glyph_pages[page].tex = 0;
+                snprintf(err, sizeof err, "glyph texture allocation failed"); return -1;
+            }
+            glyph_pages[page].w = pw;
             glyph_pages[page].h = ph;
             glyph_bytes += pbytes;
         } else {
             glBindTexture(GL_TEXTURE_2D, glyph_pages[page].tex);
         }
-        int x = col * (ATLAS_W / 2);
+        int x = col * ATLAS_COL_W;
         glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_ALPHA, GL_UNSIGNED_BYTE, alpha);
         /* Zero the 1-texel separator border so linear filtering never samples uninitialized VRAM. */
         if (y + h < glyph_pages[page].h)
-            glTexSubImage2D(GL_TEXTURE_2D, 0, x, y + h, ATLAS_W / 2, 1, GL_ALPHA, GL_UNSIGNED_BYTE, zero);
-        if (w < ATLAS_W / 2)
+            glTexSubImage2D(GL_TEXTURE_2D, 0, x, y + h, ATLAS_COL_W, 1, GL_ALPHA, GL_UNSIGNED_BYTE, zero);
+        if (w < ATLAS_COL_W)
             glTexSubImage2D(GL_TEXTURE_2D, 0, x + w, y, 1, h, GL_ALPHA, GL_UNSIGNED_BYTE, zero);
-        if (glGetError() != GL_NO_ERROR) {
-            if (!glyph_pages[page].entries) {
-                glDeleteTextures(1, &glyph_pages[page].tex);
-                glyph_bytes -= (size_t)ATLAS_W * (size_t)glyph_pages[page].h;
-                glyph_pages[page].tex = 0;
-                glyph_pages[page].h = 0;
-            }
-            snprintf(err, sizeof err, "glyph texture allocation failed"); return -1;
-        }
         glyphs[slot].id = id; glyphs[slot].page = page;
         glyphs[slot].x = x; glyphs[slot].y = y; glyphs[slot].w = w; glyphs[slot].h = h;
         glyph_pages[page].entries++;
@@ -313,7 +309,17 @@ int gfx_ramp(gfx_client *c, uint32_t id, int n, const uint32_t *cols) {
             px[i * 4 + k] = (uint8_t)lrintf(v0 + (v1 - v0) * t);
         }
     }
-    glBindTexture(GL_TEXTURE_2D, ramp_tex);
+    if (!ramp_tex) {
+        glGenTextures(1, &ramp_tex);
+        glBindTexture(GL_TEXTURE_2D, ramp_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, RAMP_W, RAMP_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    } else {
+        glBindTexture(GL_TEXTURE_2D, ramp_tex);
+    }
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, RAMP_W, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
     return 0;
 }
@@ -456,6 +462,13 @@ static uint8_t *scratch_get(size_t need) {
     return p;
 }
 
+static void scratch_trim(void) {
+    if (scratch_cap <= SCRATCH_KEEP) return;
+    uint8_t *p = realloc(scratch_buf, SCRATCH_KEEP);
+    if (p) { scratch_buf = p; scratch_cap = SCRATCH_KEEP; }
+    else { free(scratch_buf); scratch_buf = NULL; scratch_cap = 0; }
+}
+
 /* rect x,y,w,h of an INDEX8 pixmap from its indices and palette, uploaded in one call */
 static int index8_upload(gfx_image *m, int x, int y, int w, int h) {
     uint8_t *buf = scratch_get((size_t)w * (size_t)h * 4);
@@ -470,6 +483,7 @@ static int index8_upload(gfx_image *m, int x, int y, int w, int h) {
     }
     glBindTexture(GL_TEXTURE_2D, m->tex);
     glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+    scratch_trim();
     return 0;
 }
 
@@ -487,6 +501,7 @@ static int pixmap_rect(gfx_image *m, int x, int y, int w, int h, const uint8_t *
         memcpy(o, px, sz);
         for (size_t i = 3; i < sz; i += 4) o[i] = 255;
         glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, o);
+        scratch_trim();
     } else {
         glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
     }
@@ -665,8 +680,9 @@ void gfx_client_free(gfx_client *c) {
             if (--glyph_pages[page].entries == 0) {
                 if (atlas_tex == glyph_pages[page].tex) atlas_tex = 0;
                 glDeleteTextures(1, &glyph_pages[page].tex);
-                glyph_bytes -= (size_t)ATLAS_W * (size_t)glyph_pages[page].h;
+                glyph_bytes -= (size_t)glyph_pages[page].w * (size_t)glyph_pages[page].h;
                 glyph_pages[page].tex = 0;
+                glyph_pages[page].w = 0;
                 glyph_pages[page].h = 0;
             }
             memset(&glyphs[slot], 0, sizeof glyphs[slot]);
@@ -693,7 +709,7 @@ static vert *push4(void) {
 static void begin_draw(void) {
     glUseProgram(prog);
     glUniform3f(u_view, (float)fb_w, (float)fb_h, fb_top_down ? -1.0f : 1.0f);
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, ramp_tex);
+    if (ramp_tex) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, ramp_tex); }
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, atlas_tex);
     bound_atlas = atlas_tex;
     bound_tex = bound_tex2 = bound_tex3 = 0;
@@ -709,9 +725,9 @@ static void begin_draw(void) {
 static void flush(void) {
     if (!nv) return;
     if (atlas_tex != bound_atlas) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, atlas_tex); bound_atlas = atlas_tex; }
-    if (cur_tex != bound_tex) { glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, cur_tex); bound_tex = cur_tex; }
-    if (cur_tex2 != bound_tex2) { glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, cur_tex2); bound_tex2 = cur_tex2; }
-    if (cur_tex3 != bound_tex3) { glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, cur_tex3); bound_tex3 = cur_tex3; }
+    if (cur_tex && cur_tex != bound_tex) { glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, cur_tex); bound_tex = cur_tex; }
+    if (cur_tex2 && cur_tex2 != bound_tex2) { glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, cur_tex2); bound_tex2 = cur_tex2; }
+    if (cur_tex3 && cur_tex3 != bound_tex3) { glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, cur_tex3); bound_tex3 = cur_tex3; }
     size_t nq = nv / 4;
     for (size_t q0 = 0; q0 < nq; q0 += 16384) {
         size_t n = nq - q0 < 16384 ? nq - q0 : 16384;
@@ -719,6 +735,18 @@ static void flush(void) {
         glDrawElements(GL_TRIANGLES, (GLsizei)(n * 6), GL_UNSIGNED_SHORT, 0);
     }
     nv = 0;
+    cur_tex = cur_tex2 = cur_tex3 = 0;
+}
+
+static void use_tex(GLuint t1, GLuint t2, GLuint t3) {
+    if ((t1 && cur_tex && cur_tex != t1) ||
+        (t2 && cur_tex2 && cur_tex2 != t2) ||
+        (t3 && cur_tex3 && cur_tex3 != t3)) {
+        flush();
+    }
+    if (t1) cur_tex = t1;
+    if (t2) cur_tex2 = t2;
+    if (t3) cur_tex3 = t3;
 }
 
 static float unpackc(uint32_t c, int k) { return ((c >> (24 - 8 * k)) & 255) / 255.0f; }
@@ -900,17 +928,15 @@ static void run(gfx_client *c, const gfx_xf *xf, const uint32_t *cmd, size_t n, 
 static void draw_layer(gfx_client *c, uint32_t id, float lx, float ly, const gfx_xf *xf) {
     gfx_layer *l = find_layer(c, id);
     if (!l) return;
-    flush();
+    use_tex(l->tex, 0, 0);
     /* snap to whole device pixels: the layer was rendered at this scale, so it maps 1:1 */
     float x = roundf(lx * xf->s + xf->ox), y = roundf(ly * xf->s + xf->oy);
-    cur_tex = l->tex;
     vert *v = quad(x, y, x + l->w, y + l->h, K_TEX);
     if (!v) return;
     /* FBO textures are stored bottom-up */
     v[0].v[12] = 0; v[0].v[13] = 1; v[1].v[12] = 1; v[1].v[13] = 1;
     v[2].v[12] = 1; v[2].v[13] = 0; v[3].v[12] = 0; v[3].v[13] = 0;
     setcol(v, 0xffffffff);
-    flush();
 }
 
 /* picture over the device rect, corner radius r; the quad reaches 1 px further for the anti-aliased edge (uv
@@ -920,8 +946,7 @@ static void draw_image(gfx_image *m, float x, float y, float w, float h, float r
     if (r > w / 2) r = w / 2;
     if (r > h / 2) r = h / 2;
     if (!(r > 0)) r = 0;
-    flush();
-    cur_tex = m->tex;
+    use_tex(m->tex, 0, 0);
     float x0 = floorf(x) - 1, y0 = floorf(y) - 1, x1 = ceilf(x + w) + 1, y1 = ceilf(y + h) + 1;
     vert *v = quad(x0, y0, x1, y1, K_IMG);
     if (!v) return;
@@ -931,7 +956,6 @@ static void draw_image(gfx_image *m, float x, float y, float w, float h, float r
     v[0].v[12] = u0; v[0].v[13] = v0; v[1].v[12] = u1; v[1].v[13] = v0;
     v[2].v[12] = u1; v[2].v[13] = v1; v[3].v[12] = u0; v[3].v[13] = v1;
     setcol(v, 0xffffffff);
-    flush();
 }
 
 /* the video's newest frame fitted into the device rect (aspect kept, centred), corner radius r */
@@ -942,8 +966,7 @@ static void draw_video(gfx_video *m, float x, float y, float w, float h, float r
     if (r > w / 2) r = w / 2;
     if (r > h / 2) r = h / 2;
     if (!(r > 0)) r = 0;
-    flush();
-    cur_tex = m->tex[0]; cur_tex2 = m->tex[1]; cur_tex3 = m->tex[2];
+    use_tex(m->tex[0], m->tex[1], m->tex[2]);
     float x0 = floorf(x) - 1, y0 = floorf(y) - 1, x1 = ceilf(x + w) + 1, y1 = ceilf(y + h) + 1;
     vert *v = quad(x0, y0, x1, y1, K_YUV);
     if (!v) return;
@@ -953,19 +976,16 @@ static void draw_video(gfx_video *m, float x, float y, float w, float h, float r
     v[0].v[12] = u0; v[0].v[13] = v0; v[1].v[12] = u1; v[1].v[13] = v0;
     v[2].v[12] = u1; v[2].v[13] = v1; v[3].v[12] = u0; v[3].v[13] = v1;
     setcol(v, 0xffffffff);
-    flush();
 }
 
 /* upstream: pixel image into device rect x0,y0..x1,y1 (top row of the image at the top), nearest pixel */
 static void draw_image_upstream(gfx_image *m, float x0, float y0, float x1, float y1) {
-    flush();
-    cur_tex = m->tex;
+    use_tex(m->tex, 0, 0);
     vert *v = quad(roundf(x0), roundf(y0), roundf(x1), roundf(y1), K_TEX);
     if (!v) return;
     v[0].v[12] = 0; v[0].v[13] = 0; v[1].v[12] = 1; v[1].v[13] = 0;
     v[2].v[12] = 1; v[2].v[13] = 1; v[3].v[12] = 0; v[3].v[13] = 1;
     setcol(v, 0xffffffff);
-    flush();
 }
 
 static void run(gfx_client *c, const gfx_xf *xf0, const uint32_t *cmd, size_t n, int depth) {
@@ -1066,7 +1086,7 @@ static void run(gfx_client *c, const gfx_xf *xf0, const uint32_t *cmd, size_t n,
             int slot = glyph_atlas(c, aid);
             if (slot < 0) { i += (size_t)k * 8; break; }
             int page = glyphs[slot].page;
-            float ph = (float)glyph_pages[page].h;
+            float pw = (float)glyph_pages[page].w, ph = (float)glyph_pages[page].h;
             if (atlas_tex != glyph_pages[page].tex) {
                 flush();
                 atlas_tex = glyph_pages[page].tex;
@@ -1075,8 +1095,8 @@ static void run(gfx_client *c, const gfx_xf *xf0, const uint32_t *cmd, size_t n,
                 const uint32_t *p = cmd + i + g * 8;
                 float gx = X(*(const float *)&p[0]), gy = Y(*(const float *)&p[1]);
                 float gw = L(*(const float *)&p[2]), gh = L(*(const float *)&p[3]);
-                float u0 = (glyphs[slot].x + *(const float *)&p[4]) / ATLAS_W, v0 = (glyphs[slot].y + *(const float *)&p[5]) / ph;
-                float u1 = (glyphs[slot].x + *(const float *)&p[6]) / ATLAS_W, v1 = (glyphs[slot].y + *(const float *)&p[7]) / ph;
+                float u0 = (glyphs[slot].x + *(const float *)&p[4]) / pw, v0 = (glyphs[slot].y + *(const float *)&p[5]) / ph;
+                float u1 = (glyphs[slot].x + *(const float *)&p[6]) / pw, v1 = (glyphs[slot].y + *(const float *)&p[7]) / ph;
                 vert *v = quad(gx, gy, gx + gw, gy + gh, K_GLYPH);
                 if (!v) return;
                 v[0].v[12] = u0; v[0].v[13] = v0; v[1].v[12] = u1; v[1].v[13] = v0;
