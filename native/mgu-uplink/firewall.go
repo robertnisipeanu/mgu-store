@@ -5,9 +5,10 @@ package main
 // and the Wi-Fi interface while the Wi-Fi provider has it):
 //
 //  1. table inet mgu_uplink, this tool's own: only the allowed uids may send out
-//     of the interface; nothing may connect in from it; nothing is
-//     forwarded through it. A drop in any base chain is final, so this holds
-//     whatever the unit's own tables say.
+//     of the interface; nothing may connect in from it but the lease's
+//     router, to the phone page's port (pagePort) on the lease address;
+//     nothing is forwarded through it. A drop in any base chain is final, so
+//     this holds whatever the unit's own tables say.
 //  2. One rule per interface at the top of the unit's ip filter output chain
 //     accepting it. That chain otherwise sends uids it does not know to
 //     logblocked, and an accept is needed in every base chain on the hook; the
@@ -17,6 +18,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"os/exec"
 	"sort"
 	"strings"
@@ -25,9 +27,19 @@ import (
 const (
 	nftTable   = "mgu_uplink"
 	nftComment = "mgu-uplink"
+	// pagePort is the port of mgu-updater's phone page (its web_port
+	// default). The lease's router, the phone itself on a phone's hotspot or
+	// USB tethering, may open it on the lease address; status.json says so.
+	pagePort = 8470
 )
 
-func nftRuleset(ifnames []string, uids []int) string {
+// pageAccess is the interface, the router address that may reach pagePort
+// and the lease address it may reach it on; the zero value lets nothing in.
+type pageAccess struct {
+	ifname, from, to string
+}
+
+func nftRuleset(ifnames []string, uids []int, page pageAccess) string {
 	var b strings.Builder
 	// add+delete makes the replacement one atomic transaction whether or not
 	// the table exists.
@@ -51,6 +63,10 @@ func nftRuleset(ifnames []string, uids []int) string {
 		q := fmt.Sprintf("%q", ifname)
 		fmt.Fprintf(&b, "\t\tiifname %s meta nfproto ipv4 ct state established,related accept\n", q)
 		fmt.Fprintf(&b, "\t\tiifname %s udp sport 67 udp dport 68 accept\n", q)
+		from, to := net.ParseIP(page.from).To4(), net.ParseIP(page.to).To4()
+		if from != nil && to != nil && ifname == page.ifname {
+			fmt.Fprintf(&b, "\t\tiifname %s ip saddr %s ip daddr %s tcp dport %d accept\n", q, from, to, pagePort)
+		}
 		fmt.Fprintf(&b, "\t\tiifname %s counter drop\n", q)
 	}
 	b.WriteString("\t}\n\tchain forward {\n\t\ttype filter hook forward priority 0; policy accept;\n")
@@ -85,8 +101,8 @@ func (c config) nft(stdin string, args ...string) (string, error) {
 }
 
 // applyFirewall installs both parts for the given interfaces and uids.
-func applyFirewall(c config, ifnames []string, uids []int) error {
-	if _, err := c.nft(nftRuleset(ifnames, uids), "-f", "-"); err != nil {
+func applyFirewall(c config, ifnames []string, uids []int, page pageAccess) error {
+	if _, err := c.nft(nftRuleset(ifnames, uids, page), "-f", "-"); err != nil {
 		return err
 	}
 	return ensureUnitAccept(c, ifnames)

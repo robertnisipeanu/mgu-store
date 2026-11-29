@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The phone page is also served on the uplink's address to the uplink's router, so a phone whose hotspot or USB tethering is the car's internet opens it there; the Store's QR code points to it while the uplink is a phone or Wi-Fi. Needs mgu-uplink with `pagePort` in its `status.json`; until it is updated, the page stays on the car's Wi-Fi.
+- The phone page does most of what the Store does: install, update, remove and undo apps and tools, check for updates, leave safe mode, the uplink's Wi-Fi (join with a password, forget, scan, 5 GHz), the preferred connection, Phone over USB and usage statistics. Its logs can be copied and downloaded, all of them as one file.
+- Adding a GitHub source on the phone page lists the repo's releases, tags and branches to pick from, and adds nothing when the repo can't be read (with Sign in with GitHub and Add token offered when no account reaches it).
+
 ## 0.8.65
 
 - Uses less memory and idle CPU across downloads, builds, certificate checks and background polling, transfers catalog and repository metadata with gzip compression, and stops aborted multi-file downloads cleanly without lingering retries.

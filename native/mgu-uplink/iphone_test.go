@@ -144,7 +144,7 @@ func TestStatusFile(t *testing.T) {
 	statusInit(p)
 	defer statusInit("")
 	setStatus(nil, stateSearching, "")
-	if b, _ := os.ReadFile(p); string(b) != "{\n  \"device\": null,\n  \"state\": \"searching\",\n  \"error\": null\n}\n" {
+	if b, _ := os.ReadFile(p); string(b) != "{\n  \"device\": null,\n  \"state\": \"searching\",\n  \"error\": null,\n  \"pagePort\": 8470\n}\n" {
 		t.Fatalf("%s", b)
 	}
 	setLinkNote("Personal Hotspot is off")
