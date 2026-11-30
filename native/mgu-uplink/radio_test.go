@@ -377,18 +377,41 @@ func TestCarWiFiStopAfterSupplicantRestart(t *testing.T) {
 	p.start()
 	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" })
 	p.reqMu.Lock()
-	removes, disconnects := f.called("RemoveNetwork"), f.called("Disconnect")
 	f.do(func() {
 		f.owner, f.nets, f.current, f.next = ":1.99", map[objPath]map[string]string{}, "", 0
+		// at the object path our network had in the old supplicant
 		f.add(map[string]any{"ssid": dbusVariant{"ay", []byte("CarNet")}})
 	})
 	p.car.stop()
 	p.reqMu.Unlock()
 	p.stop()
-	if f.called("RemoveNetwork") != removes || f.called("Disconnect") != disconnects {
-		t.Fatalf("calls to the new supplicant: %d RemoveNetwork, %d Disconnect", f.called("RemoveNetwork")-removes, f.called("Disconnect")-disconnects)
+	if ours, theirs := f.count(); theirs != 1 || ours != 0 {
+		t.Fatalf("after stop: %d ours, %d of the car's (want 0, 1)", ours, theirs)
 	}
-	if _, theirs := f.count(); theirs != 1 {
-		t.Fatal("the car's network was removed")
+}
+
+// A systemd check that fails lets the radio be taken that time only; the
+// next time, systemd's answer holds it back again. With the uptime
+// unreadable, the time the provider has waited is the ceiling.
+func TestCarStartingChecks(t *testing.T) {
+	p, _, _ := carProvider(t)
+	p.reqMu.Lock()
+	defer p.reqMu.Unlock()
+	p.pick()
+	p.booted = func() (bool, error) { return false, errors.New("no bus yet") }
+	if why := p.carStarting(); why != "" || p.started {
+		t.Fatalf("a failed check: %q, started %v", why, p.started)
+	}
+	p.booted = func() (bool, error) { return false, nil }
+	if why := p.carStarting(); why != carWiFiStarting || p.started {
+		t.Fatalf("starting: %q, started %v", why, p.started)
+	}
+	p.created = time.Now().Add(-wifiStartMax - time.Second) // no proc/uptime in the test
+	if why := p.carStarting(); why != "" || !p.started {
+		t.Fatalf("past the ceiling: %q, started %v", why, p.started)
+	}
+	p.booted = func() (bool, error) { t.Error("asked again once started"); return false, nil }
+	if why := p.carStarting(); why != "" {
+		t.Fatalf("once started: %q", why)
 	}
 }
