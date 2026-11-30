@@ -587,6 +587,55 @@ function testPendingReboot() {
         !st.pending_reboot.some((p) => p.id === 'fixture-tool'), `${r4.out}\n${JSON.stringify(st.pending_reboot)}`);
     check('pending: and the tool first listed this boot waits for the next one',
         st.pending_reboot.some((p) => p.id === 'app-privacy' && p.reason === PENDING), JSON.stringify(st.pending_reboot));
+
+    // the car's clock goes back: every boot time is before the list's mtime
+    const listAt = Math.floor(fs.statSync(root.p('etc/recmgr-restartlist.conf')).mtimeMs / 1000);
+    root.reboot(listAt - 86400);
+    st = root.status();
+    check('pending: after a reboot with the clock gone back, nothing is pending', st.pending_reboot.length === 0,
+        JSON.stringify(st.pending_reboot));
+
+    // a list from before the record (an older deploy tool): pending until the next start, then not
+    const seen = root.p('var/opt/mgu-deploy/recmgr-seen.json');
+    fs.unlinkSync(seen);
+    root.reboot(listAt - 86000);
+    const ro = root.run(['status', '--read-only', '--json']);
+    check('pending: status --read-only notes nothing', ro.status === 0 && !fs.existsSync(seen), ro.out);
+    st = root.status();
+    check('pending: with no record and the clock gone back, the tools stay pending at this start',
+        st.pending_reboot.some((p) => p.id === 'fixture-tool' && p.reason === PENDING) && fs.existsSync(seen),
+        JSON.stringify(st.pending_reboot));
+    root.reboot(listAt - 85000);
+    st = root.status();
+    check('pending: and not after the next one', st.pending_reboot.length === 0, JSON.stringify(st.pending_reboot));
+
+    // a list changed by someone else since the record: the record does not count
+    const list = root.p('etc/recmgr-restartlist.conf');
+    fs.writeFileSync(list, fs.readFileSync(list, 'utf8').replace('[Other]\n', '[Other]\nother\n'));
+    root.reboot(listAt - 84000);
+    st = root.status();
+    check('pending: a list another writer changed counts by its mtime again', st.pending_reboot.some((p) => p.id === 'fixture-tool'),
+        JSON.stringify(st.pending_reboot));
+
+    // a firmware update puts the stock list back, with the clock behind it (no at-boot copy is taken); status lists the
+    // tool's names again, the same bytes as before
+    const fw = fakeRoot({ btime: now - 1000, active: 'fixture-tool.service' });
+    const stock = fs.readFileSync(fw.p('etc/recmgr-restartlist.conf'));
+    fw.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    const ours = fs.readFileSync(fw.p('etc/recmgr-restartlist.conf'), 'utf8');
+    fw.reboot(now - 500);
+    fw.status();
+    fs.writeFileSync(fw.p('etc/recmgr-restartlist.conf'), stock);
+    fs.utimesSync(fw.p('etc/recmgr-restartlist.conf'), now - 400, now - 400);
+    fw.reboot(now - 450);
+    st = fw.status();
+    check('pending: after a firmware update put the stock list back, the tool waits for the next start',
+        fs.readFileSync(fw.p('etc/recmgr-restartlist.conf'), 'utf8') === ours &&
+        (readJsonOrNull(fw.p('var/opt/mgu-deploy/recmgr-at-boot.json')) || {}).boot !== `boot-${now - 450}` &&
+        st.pending_reboot.some((p) => p.id === 'fixture-tool' && p.reason === PENDING), JSON.stringify(st.pending_reboot));
+    fw.reboot(now - 200);
+    st = fw.status();
+    check('pending: and not after it', !st.pending_reboot.some((p) => p.id === 'fixture-tool'), JSON.stringify(st.pending_reboot));
 }
 
 /* status --json's inputs: what a caller keeps the answer by. */

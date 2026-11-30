@@ -132,6 +132,7 @@ var BACKUPS_DIR = path.join(DEPLOY_DIR, 'backups');
 var KEEP_BACKUPS = 10;
 var LOCK_FILE = path.join(DEPLOY_DIR, 'lock');
 var RECMGR_AT_BOOT = path.join(DEPLOY_DIR, 'recmgr-at-boot.json');
+var RECMGR_SEEN = path.join(DEPLOY_DIR, 'recmgr-seen.json');
 var CRASH_OWNED = path.join(DEPLOY_DIR, 'crash-names.json');
 var RECMGR_OWNED = path.join(DEPLOY_DIR, 'recmgr-names.json');
 var FALLBACK_UNIT = 'mgu-app-fallback.service';
@@ -1227,6 +1228,28 @@ function noteRecmgrAtBoot() {
     if (at && at.boot === bootId()) return;
     writeAtomic(RECMGR_AT_BOOT, JSON.stringify({ boot: bootId(), text: recmgrText() }) + '\n');
 }
+/* The list's sha256 as it stands now and a start of the head unit it stood
+ * so in (RECMGR_SEEN): status notes a list it has not seen, a write of the
+ * list (written) notes this start, also for bytes an earlier start had, as
+ * after a firmware update put the stock list back. */
+function noteRecmgrSeen(written) {
+    var boot = bootId(), at = readJsonOrNull(RECMGR_SEEN);
+    if (!boot || !recmgrPresent() || (recmgrSeenNoted(at) && (!written || at.boot === boot))) return;
+    writeAtomic(RECMGR_SEEN, JSON.stringify({ boot: boot, sha256: recmgrSha() }) + '\n');
+}
+function recmgrSha() { return sha256Buf(Buffer.from(recmgrText())); }
+function recmgrSeenNoted(at) { return !!(at && typeof at.boot === 'string' && at.boot && at.sha256 === recmgrSha()); }
+/* The list stands as it was in an earlier start of the head unit and was
+ * not written in this one (a write notes this start in the record, and
+ * an at-boot copy that names it decides alone), so recmgr loaded it
+ * at this one, whatever the clock says: what status reports pending goes
+ * by this too. A car's clock follows the instrument cluster's and goes
+ * back (set by hand, a battery disconnect), which can leave the list's
+ * mtime after every later boot time. */
+function recmgrSeenBefore() {
+    var boot = bootId(), at = readJsonOrNull(RECMGR_SEEN), copy = readJsonOrNull(RECMGR_AT_BOOT);
+    return !!(boot && recmgrSeenNoted(at) && at.boot !== boot && !(copy && copy.boot === boot));
+}
 function recmgrWith(text, addNames, removeNames) {
     var lines = text.split('\n'), out = [], current = null, seen = {}, eol = /\r\n/.test(text) ? '\r' : '';
     function flushMissing(section) {
@@ -2251,8 +2274,8 @@ function syncDisks() { runOk(CFG.sync, []); }
 /* An op with `data` instead of `src` is staged in RAM (CFG.run) for the
  * window and removed after it. */
 function rootfsWindow(ops) {
-    var staged = [];
-    if (ops.some(function (op) { return op.path === CFG.recmgr; })) noteRecmgrAtBoot();
+    var staged = [], rec = ops.some(function (op) { return op.path === CFG.recmgr; });
+    if (rec) noteRecmgrAtBoot();
     ops.forEach(function (op, i) {
         if (op.data === undefined) return;
         mkdirp(CFG.run);
@@ -2261,7 +2284,10 @@ function rootfsWindow(ops) {
         staged.push(op.src);
     });
     try { rootfsWindowRun(ops); }
-    finally { staged.forEach(function (f) { try { fs.unlinkSync(f); } catch (e) { /* staged */ } }); }
+    finally {
+        staged.forEach(function (f) { try { fs.unlinkSync(f); } catch (e) { /* staged */ } });
+        if (rec) try { noteRecmgrSeen(true); } catch (e) { warn('recmgr-seen.json: ' + e.message); }
+    }
 }
 /* Splits ops into ordered batches separated at boot-list files (recmgr and
  * crash handler) and duplicate paths, so each batch syncs once after staging
@@ -7693,13 +7719,15 @@ function collectStatusNow(state) {
     var tools = installedTools(), names = [];
     tools.forEach(function (t) { names = names.concat(unitNames(t.component)); });
     var enabled = unitStates(names, 'is-enabled'), active = unitStates(names, 'is-active');
+    if (tools.length && recmgrPresent() && !recmgrSeenNoted(readJsonOrNull(RECMGR_SEEN))) statusStep('recmgr-seen.json', function () { noteRecmgrSeen(); });
+    var listLoaded = recmgrSeenBefore();
     tools.forEach(function (t) {
         var units = (t.component.units || []).map(function (u) {
             return { name: u.name, enabled: enabled[u.name],
                 active: active[u.name], journal: journalTail(u.name) };
         });
         if (recmgrPresent()) recmgrNamesOf(t.component).forEach(function (n) {
-            if (recmgrHas(n) && !recmgrLoaded(n)) pend(t.id, PENDING_RECMGR);
+            if (recmgrHas(n) && !listLoaded && !recmgrLoaded(n)) pend(t.id, PENDING_RECMGR);
             else if (!recmgrHas(n) && (t.component.restart || []).length) pend(t.id, 'recmgr entry missing');
         });
         var stale = t.id === 'mgu-deploy' ? null : toolStale(t, state);
