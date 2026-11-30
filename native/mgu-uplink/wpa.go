@@ -51,6 +51,7 @@ type supplicant struct {
 	inSession  bool      // hold's last call had a session
 	joinID     int       // the network a join set up
 	noAnswer   int       // STATUS requests in a row its control socket did not answer
+	killed     bool      // unanswered killed it: its end is no failure
 	noLimit    bool      // it refused a freq_list: networks on every band
 }
 
@@ -166,7 +167,9 @@ func (s *supplicant) ensure(proc string) error {
 		return nil
 	}
 	s.closeConn()
-	if s.cmd != nil {
+	if s.cmd != nil && s.killed {
+		s.cmd, s.killed = nil, false
+	} else if s.cmd != nil {
 		s.cmd = nil
 		if strings.Contains(s.run.out.String(), confUnreadable) && s.setAsideConf() {
 			return fmt.Errorf("the saved networks could not be read and were set aside (%s.bad)", filepath.Base(s.conf))
@@ -201,7 +204,7 @@ func (s *supplicant) ensure(proc string) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start wpa_supplicant: %v", err)
 	}
-	s.cmd, s.run, s.startedAt = cmd, run, time.Now()
+	s.cmd, s.run, s.startedAt, s.noAnswer = cmd, run, time.Now(), 0
 	go func() {
 		run.err = cmd.Wait()
 		logf("wpa_supplicant on %s ended: %v", s.iface, run.err)
@@ -227,7 +230,7 @@ func (s *supplicant) stop() {
 	}
 	s.cmd = nil
 	s.tickStatus = nil
-	s.noAnswer = 0
+	s.noAnswer, s.killed = 0, false
 }
 
 func (s *supplicant) closeConn() {
@@ -320,8 +323,8 @@ func (s *supplicant) status() map[string]string {
 var wpaRequestTimeout = 3 * time.Second
 
 // wpaNoAnswer STATUS requests in a row that its control socket, there,
-// leaves unanswered end the supplicant; the provider's next ensure starts
-// it again (replaced by tests).
+// leaves unanswered end the supplicant; the provider's next ensure after it
+// has ended starts it again (replaced by tests).
 var wpaNoAnswer = 5
 
 // unanswered counts a STATUS that failed while the supplicant runs with
@@ -338,7 +341,15 @@ func (s *supplicant) unanswered() {
 		return
 	}
 	logf("wpa_supplicant on %s does not answer (%d requests in a row): starting it again", s.iface, n)
-	s.stop()
+	// killed without waiting: one stuck in the driver ends only when the
+	// driver lets it, and the next ensure starts the new one once it has
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running() {
+		s.closeConn()
+		s.cmd.Process.Kill()
+		s.killed, s.noAnswer, s.tickStatus = true, 0, nil
+	}
 }
 
 // freq is the frequency (MHz) of the access point it is on (STATUS freq=),

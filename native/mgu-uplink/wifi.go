@@ -65,7 +65,8 @@ var (
 )
 
 // wifiMaxFails failures in a row stop the provider (link "failed") until
-// Wi-Fi is switched on again or the service restarts.
+// Wi-Fi is switched on again, the unit wakes from sleep or the service
+// restarts.
 const wifiMaxFails = 5
 
 type wifiNetwork struct {
@@ -209,9 +210,11 @@ type wifiProvider struct {
 	retakeAt  time.Time
 	givebacks int // give-backs in a row
 	ownedAt   time.Time
-	started   bool // carStarting let the radio be taken (radio.go)
-	startWait bool // carStarting held it back
-	wakeScan  bool // the unit woke: our wpa_supplicant scans once (woke)
+	started   bool      // carStarting let the radio be taken (radio.go)
+	created   time.Time // the provider was made: carStarting's ceiling when the uptime can't be read
+	startWait bool      // carStarting held it back
+	startErr  bool      // carStarting logged that systemd can't be asked
+	wakeScan  bool      // the unit woke: our wpa_supplicant scans once (woke)
 
 	mu        sync.Mutex
 	iface     string // the interface in use
@@ -251,7 +254,7 @@ func newWiFiProvider(c config, bin string) *wifiProvider {
 		booted: systemdBooted,
 		iftype: nl80211Iftype, dbusHas: dbusSupplicantHas, connmanConf: "/etc/connman/main.conf",
 		mgu: mgu, car: car, wpa: mgu,
-		wake: make(chan struct{}, 1), stopc: make(chan struct{}), done: make(chan struct{}),
+		wake: make(chan struct{}, 1), stopc: make(chan struct{}), done: make(chan struct{}), created: time.Now(),
 		enabled: c.WiFi, allow5: c.WiFi5,
 		st: wifiStatus{Enabled: c.WiFi, Allow5: c.WiFi5, Link: "off", Networks: []wifiNetwork{}, Saved: []string{}},
 	}
@@ -693,7 +696,7 @@ func (p *wifiProvider) failed(st *wifiStatus, err error, lockout bool) {
 	msg := err.Error()
 	if fails >= wifiMaxFails {
 		p.release(err, false)
-		logf("wifi: %d failures in a row; not trying again until Wi-Fi is switched on again", fails)
+		logf("wifi: %d failures in a row; not trying again until Wi-Fi is switched on again or the unit wakes", fails)
 	} else {
 		msg += fmt.Sprintf(" (trying again in %s)", humanDuration(wait))
 	}
@@ -914,7 +917,8 @@ func (p *wifiProvider) own() error {
 	return nil
 }
 
-// wifiLinkKeep is wifiLinkUp without bringing the interface up.
+// wifiLinkKeep turns IPv6 off on the interface and returns how it was,
+// leaving it up or down.
 func wifiLinkKeep(iface string) (linkState, error) {
 	link, err := netlink.LinkByName(iface)
 	if err != nil {
@@ -1096,6 +1100,7 @@ func (p *wifiProvider) scan() error {
 		return nil
 	}
 	if why := p.lost(p.wpa.status()); why != "" {
+		p.usedAt = time.Time{}                        // the next tick looks at the car's use first
 		return fmt.Errorf("%s; taking it again", why) // the next tick does
 	}
 	return err

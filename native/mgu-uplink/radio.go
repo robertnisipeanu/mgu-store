@@ -27,7 +27,8 @@ import (
 const carWiFiStarting = "waiting for the car's Wi-Fi to start"
 
 // wifiStartMax: Wi-Fi is not held back by carStarting once the unit has been
-// up this long, even when neither of the car's signs came (replaced by tests).
+// up this long (the service this long, when the uptime can't be read), even
+// when neither of the car's signs came (replaced by tests).
 var wifiStartMax = 4 * time.Minute
 
 // phyOf is the wiphy that the network interface name is on (its resolved
@@ -136,8 +137,8 @@ func uptimeOf(proc string) (time.Duration, error) {
 // carStarting says why the radio is not taken yet ("" when it may be). It
 // holds back only a radio the car shares, and only until the car has a P2P
 // group up on it or the unit's start-up is over; a check that fails holds
-// nothing back. Once it lets the radio be taken it never holds it back
-// again. With reqMu held.
+// nothing back that time. Once the car's group or the end of start-up let
+// the radio be taken, it never holds it back again. With reqMu held.
 func (p *wifiProvider) carStarting() string {
 	if p.started {
 		return ""
@@ -151,11 +152,19 @@ func (p *wifiProvider) carStarting() string {
 	if g := carGroup(p.sys, p.iface); g != "" {
 		why = fmt.Sprintf("%s is up", g)
 	} else if done, err := p.booted(); err != nil {
-		why = fmt.Sprintf("can't ask systemd whether the unit has started: %v", err)
+		// not known (the system bus may not be up yet): this time the radio
+		// may be taken, and the next time it is asked again
+		if !p.startErr {
+			logf("wifi: can't ask systemd whether the unit has started: %v", err)
+			p.startErr = true
+		}
+		return ""
 	} else if done {
 		why = "the unit has started"
 	} else if up, err := uptimeOf(p.proc); err == nil && up >= wifiStartMax {
 		why = fmt.Sprintf("the unit has been up %s", humanDuration(up))
+	} else if err != nil && time.Since(p.created) >= wifiStartMax {
+		why = fmt.Sprintf("Wi-Fi has waited %s (the unit's uptime: %v)", humanDuration(time.Since(p.created)), err)
 	}
 	if why == "" {
 		if !p.startWait {
@@ -164,7 +173,7 @@ func (p *wifiProvider) carStarting() string {
 		}
 		return carWiFiStarting
 	}
-	if p.startWait || strings.HasPrefix(why, "can't") {
+	if p.startWait {
 		logf("wifi: taking %s: %s", p.iface, why)
 	}
 	p.started = true

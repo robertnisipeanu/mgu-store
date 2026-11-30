@@ -158,7 +158,10 @@ func (s *carSupplicant) bssProps(b objPath) (map[string]any, error) {
 }
 
 // call is one method call on the car's supplicant, over a connection kept
-// between calls and opened again after an error. With s.mu held.
+// between calls and opened again after an error. Once ensure knows the
+// supplicant's unique bus name, calls go to that one process: a supplicant
+// started again since gets none of them (they fail), whatever object paths
+// it reuses. With s.mu held.
 func (s *carSupplicant) call(path objPath, iface, member, sig string, args ...any) ([]any, error) {
 	if s.bus == nil {
 		b, err := dialBus(dbusTimeout)
@@ -167,7 +170,11 @@ func (s *carSupplicant) call(path objPath, iface, member, sig string, args ...an
 		}
 		s.bus = b
 	}
-	r, err := s.bus.call(wpaDBus, path, iface, member, sig, args...)
+	dest := wpaDBus
+	if s.owner != "" {
+		dest = s.owner
+	}
+	r, err := s.bus.call(dest, path, iface, member, sig, args...)
 	if err != nil && dbusErrorName(err) == "" {
 		s.bus.close()
 		s.bus = nil
@@ -477,19 +484,19 @@ func (s *carSupplicant) dropOurs() {
 func (s *carSupplicant) stop() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.path == "" {
-		s.owner, s.at, s.restarted = "", time.Time{}, false
-		return
-	}
-	cur := objPath("")
-	if m, err := s.getAll(s.path, wpaDBusIface); err == nil {
-		cur, _ = prop[objPath](m, "CurrentNetwork")
-	}
-	_, onOurs := s.ours[cur]
-	s.dropOurs()
-	// a network the car added stays free to join
-	if car, err := s.carNetwork(); onOurs && !car && err == nil {
-		s.call(s.path, wpaDBusIface, "Disconnect", "")
+	s.checkOwner()
+	if s.path != "" {
+		cur := objPath("")
+		if m, err := s.getAll(s.path, wpaDBusIface); err == nil {
+			cur, _ = prop[objPath](m, "CurrentNetwork")
+		}
+		_, onOurs := s.ours[cur]
+		s.dropOurs()
+		// a network the car added stays free to join
+		if car, err := s.carNetwork(); onOurs && !car && err == nil {
+			s.call(s.path, wpaDBusIface, "Disconnect", "")
+		}
+		logf("wifi: removed our networks from the car's wpa_supplicant on %s", s.iface)
 	}
 	s.path, s.pending, s.quiet, s.scanFreq = "", nil, false, ""
 	s.owner, s.at, s.restarted = "", time.Time{}, false
@@ -498,7 +505,6 @@ func (s *carSupplicant) stop() {
 		s.bus.close()
 		s.bus = nil
 	}
-	logf("wifi: removed our networks from the car's wpa_supplicant on %s", s.iface)
 }
 
 func (s *carSupplicant) isRunning() bool {
@@ -509,8 +515,9 @@ func (s *carSupplicant) isRunning() bool {
 
 func (s *carSupplicant) ready() bool { return s.isRunning() }
 
-// upFor is how long ensure has had our networks in the car's supplicant,
-// kept through one that started again until stop.
+// upFor is how long since ensure last added our networks to the car's
+// supplicant; a supplicant found started again keeps it until stop or the
+// next ensure.
 func (s *carSupplicant) upFor() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -850,6 +857,7 @@ func (s *carSupplicant) limitOff(nets []savedNet) error {
 func (s *carSupplicant) join(ssid, psk string, open, limit24 bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.checkOwner() // a request between ticks: never an old network to a new supplicant
 	if s.path == "" {
 		return errors.New("the car's wpa_supplicant: not in use")
 	}
@@ -1148,6 +1156,7 @@ func (s *carSupplicant) getProp(path objPath, iface, name string) (any, error) {
 func (s *carSupplicant) reload() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.checkOwner()
 	s.pending = nil
 	s.clearTick()
 	if s.path == "" {
@@ -1160,6 +1169,7 @@ func (s *carSupplicant) reload() error {
 func (s *carSupplicant) forget(ssid string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.checkOwner() // a request between ticks: never an old network to a new supplicant
 	nets, err := s.readSaved()
 	if err != nil {
 		return err

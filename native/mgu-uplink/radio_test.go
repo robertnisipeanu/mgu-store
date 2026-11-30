@@ -94,10 +94,9 @@ func TestCarWiFiWaitsForCarGroup(t *testing.T) {
 		t.Fatalf("record %+v (%v)", rec, err)
 	}
 	// once taken, never held back again
-	f.do(func() { f.current = "" })
-	p.mu.Lock()
+	p.reqMu.Lock()
 	started := p.started
-	p.mu.Unlock()
+	p.reqMu.Unlock()
 	if !started {
 		t.Fatal("not marked started")
 	}
@@ -367,4 +366,29 @@ func waitConnect(p *wifiProvider, ssid string) error {
 		}
 	}
 	return err
+}
+
+// Wi-Fi switched off (stop) right after the car's supplicant started again,
+// before a tick saw it: nothing is removed from the new one.
+func TestCarWiFiStopAfterSupplicantRestart(t *testing.T) {
+	p, _, f := carProvider(t)
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	p.start()
+	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" })
+	p.reqMu.Lock()
+	removes, disconnects := f.called("RemoveNetwork"), f.called("Disconnect")
+	f.do(func() {
+		f.owner, f.nets, f.current, f.next = ":1.99", map[objPath]map[string]string{}, "", 0
+		f.add(map[string]any{"ssid": dbusVariant{"ay", []byte("CarNet")}})
+	})
+	p.car.stop()
+	p.reqMu.Unlock()
+	p.stop()
+	if f.called("RemoveNetwork") != removes || f.called("Disconnect") != disconnects {
+		t.Fatalf("calls to the new supplicant: %d RemoveNetwork, %d Disconnect", f.called("RemoveNetwork")-removes, f.called("Disconnect")-disconnects)
+	}
+	if _, theirs := f.count(); theirs != 1 {
+		t.Fatal("the car's network was removed")
+	}
 }
