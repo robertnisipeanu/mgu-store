@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.35
+
 - When the car's clock is behind the time tools were installed (the clock was set back, or reset by a battery disconnect), their "Restart pending" ends with the next start of the head unit instead of showing at every start.
 
 ## 0.8.34
