@@ -307,6 +307,7 @@ mgu-deploy.sh safe-mode [--json] | safe-mode off --yes
 mgu-deploy.sh appmanager [--json] | appmanager adopt [--yes]
 mgu-deploy.sh apply-pending                   # iDrive 8, at boot
 mgu-deploy.sh relist                          # iDrive 8, at boot
+mgu-deploy.sh recover-update                  # iDrive 7, at boot
 mgu-deploy.sh verify                          # at boot
 mgu-deploy.sh remove-unused                   # at boot
 ```
@@ -344,6 +345,25 @@ On iDrive 7, an app's first install frees app uids when the app manager has
 none left: the homes of our apps in `/var/opt/public/oap` that no registry
 entry uses go (not those changed in the last 10 minutes or that a process
 runs from). `status` shows the free app uids and those held by no app.
+
+The app manager's update of an app deletes its registry entry and folders
+and writes them again. When the head unit goes off in between, the app
+manager finds no entry at its next start and installs the app again under
+a new uid, leaving the app's data in the old home and its uid held. On
+iDrive 7 an app update keeps a copy of those folders while it runs, and at
+the next start, before the app manager, the provisioning fallback's unit
+runs `recover-update`: an update cut short whose app has no registry entry
+is put back as it was before (the entry, the app's packages, the app list
+and the folders), so the app keeps its uid and data, and its update can be
+installed again. When the update ended under a new uid, the app's data
+moves to its new home; data that cannot be moved keeps its home. `status`
+(as root) removes the old home of an app the app manager registered under
+another uid, ours or another's, with its data and its copies in the driver
+profiles' folders, which frees its uid; also a
+home holding only an install the app manager never finished of such an
+app. Not a home that keeps data, that of an install under way, one changed
+in the last 10 minutes or one a process runs from, and none while a
+registry entry cannot be read or the app manager is installing.
 
 - **rollback <id>** switches a tool to its other kept version (an update
   keeps the version before), or, on iDrive 7, an app to its kept older

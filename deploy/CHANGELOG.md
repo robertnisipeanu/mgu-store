@@ -5,6 +5,8 @@
 ## 0.8.35
 
 - When the car's clock is behind the time tools were installed (the clock was set back, or reset by a battery disconnect), their "Restart pending" ends with the next start of the head unit instead of showing at every start.
+- iDrive 7: an app update cut short by the head unit going off is put back as it was before at the next start, before the app manager starts, so the app keeps its uid and data instead of being installed again under a new uid; the update can then be installed again from the Store. An update the app manager ended under a new uid takes the app's data along.
+- iDrive 7: `status` removes the homes the app manager left behind when it installed an app again under a new uid, with their copies in the driver profiles' folders, which frees their uids for new apps and updates, the head unit's own included. A home holding data that could not be moved to the app's new home stays.
 
 ## 0.8.34
 
