@@ -49,12 +49,20 @@ jobs:
           # passes the token itself
           persist-credentials: false
 
-      # These steps come from the commit the run was started on and the
-      # scripts from main: stop when main's copy of this file differs.
-      - name: Same workflow as main
+      # Releases only what was on main when the run was started, plus the
+      # release commits of runs before it. These steps also come from that
+      # commit, so this keeps them matching the scripts checked out.
+      - name: Only release commits since the run was started
         run: |
-          if ! git diff --quiet "$GITHUB_SHA" HEAD -- .github/workflows/release.yml; then
-            echo '::error::release.yml changed on main since this run was started: run the release again'
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" HEAD; then
+            echo "::error::main no longer contains $GITHUB_SHA: run the release again"
+            exit 1
+          fi
+          other=$(git log --format='%h%x09%ae%x09%s' "$GITHUB_SHA..HEAD" |
+            awk -F'\t' '$2 != "41898282+github-actions[bot]@users.noreply.github.com" || $3 !~ /^release: /')
+          if [ -n "$other" ]; then
+            echo "$other"
+            echo '::error::main has commits since this run was started: run the release again'
             exit 1
           fi
 
