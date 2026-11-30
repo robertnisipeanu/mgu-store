@@ -1240,7 +1240,8 @@ function noteRecmgrSeen(written) {
 function recmgrSha() { return sha256Buf(Buffer.from(recmgrText())); }
 function recmgrSeenNoted(at) { return !!(at && typeof at.boot === 'string' && at.boot && at.sha256 === recmgrSha()); }
 /* The list stands as it was in an earlier start of the head unit and was
- * not written in this one (no at-boot copy names it), so recmgr loaded it
+ * not written in this one (a write notes this start in the record, and
+ * an at-boot copy that names it decides alone), so recmgr loaded it
  * at this one, whatever the clock says: what status reports pending goes
  * by this too. A car's clock follows the instrument cluster's and goes
  * back (set by hand, a battery disconnect), which can leave the list's
