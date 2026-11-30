@@ -50,6 +50,8 @@ type supplicant struct {
 	heldRun    time.Time // to the supplicant started then
 	inSession  bool      // hold's last call had a session
 	joinID     int       // the network a join set up
+	noAnswer   int       // STATUS requests in a row its control socket did not answer
+	killed     bool      // unanswered killed it: its end is no failure
 	noLimit    bool      // it refused a freq_list: networks on every band
 }
 
@@ -121,9 +123,13 @@ func (s *supplicant) beginTick() func() {
 	}
 }
 
-// ready: running, with its control socket there.
+// ready: running, with its control socket there, and not being ended by
+// unanswered.
 func (s *supplicant) ready() bool {
-	return s.isRunning() && exists(filepath.Join(s.ctrl, s.iface))
+	s.mu.Lock()
+	killed := s.killed
+	s.mu.Unlock()
+	return !killed && s.isRunning() && exists(filepath.Join(s.ctrl, s.iface))
 }
 
 func (s *supplicant) isRunning() bool {
@@ -165,7 +171,9 @@ func (s *supplicant) ensure(proc string) error {
 		return nil
 	}
 	s.closeConn()
-	if s.cmd != nil {
+	if s.cmd != nil && s.killed {
+		s.cmd, s.killed = nil, false
+	} else if s.cmd != nil {
 		s.cmd = nil
 		if strings.Contains(s.run.out.String(), confUnreadable) && s.setAsideConf() {
 			return fmt.Errorf("the saved networks could not be read and were set aside (%s.bad)", filepath.Base(s.conf))
@@ -200,7 +208,7 @@ func (s *supplicant) ensure(proc string) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start wpa_supplicant: %v", err)
 	}
-	s.cmd, s.run, s.startedAt = cmd, run, time.Now()
+	s.cmd, s.run, s.startedAt, s.noAnswer = cmd, run, time.Now(), 0
 	go func() {
 		run.err = cmd.Wait()
 		logf("wpa_supplicant on %s ended: %v", s.iface, run.err)
@@ -226,6 +234,7 @@ func (s *supplicant) stop() {
 	}
 	s.cmd = nil
 	s.tickStatus = nil
+	s.noAnswer, s.killed = 0, false
 }
 
 func (s *supplicant) closeConn() {
@@ -244,6 +253,9 @@ func (s *supplicant) request(cmd string) (string, error) {
 	if !s.running() {
 		return "", fmt.Errorf("wpa_supplicant is not running")
 	}
+	if s.killed {
+		return "", fmt.Errorf("wpa_supplicant is being started again")
+	}
 	if s.conn == nil {
 		os.Remove(s.local)
 		c, err := net.DialUnix("unixgram", &net.UnixAddr{Name: s.local, Net: "unixgram"},
@@ -253,7 +265,7 @@ func (s *supplicant) request(cmd string) (string, error) {
 		}
 		s.conn = c
 	}
-	s.conn.SetDeadline(time.Now().Add(3 * time.Second))
+	s.conn.SetDeadline(time.Now().Add(wpaRequestTimeout))
 	if _, err := s.conn.Write([]byte(cmd)); err != nil {
 		s.closeConn()
 		return "", err
@@ -300,15 +312,51 @@ func (s *supplicant) status() map[string]string {
 	s.mu.Unlock()
 	r, err := s.request("STATUS")
 	if err != nil {
+		s.unanswered()
 		return map[string]string{}
 	}
 	st := parseKV(r)
 	s.mu.Lock()
+	s.noAnswer = 0
 	if s.inTick {
 		s.tickStatus = st
 	}
 	s.mu.Unlock()
 	return st
+}
+
+// wpaRequestTimeout is how long a request waits for its reply (replaced by
+// tests).
+var wpaRequestTimeout = 3 * time.Second
+
+// wpaNoAnswer STATUS requests in a row that its control socket, there,
+// leaves unanswered end the supplicant; the provider's next ensure after it
+// has ended starts it again (replaced by tests).
+var wpaNoAnswer = 5
+
+// unanswered counts a STATUS that failed while the supplicant runs with
+// its control socket there, and ends a supplicant that no longer answers.
+func (s *supplicant) unanswered() {
+	if !s.ready() {
+		return
+	}
+	s.mu.Lock()
+	s.noAnswer++
+	n := s.noAnswer
+	s.mu.Unlock()
+	if n < wpaNoAnswer {
+		return
+	}
+	logf("wpa_supplicant on %s does not answer (%d requests in a row): starting it again", s.iface, n)
+	// killed without waiting: one stuck in the driver ends only when the
+	// driver lets it, and the next ensure starts the new one once it has
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running() {
+		s.closeConn()
+		s.cmd.Process.Kill()
+		s.killed, s.noAnswer, s.tickStatus = true, 0, nil
+	}
 }
 
 // freq is the frequency (MHz) of the access point it is on (STATUS freq=),

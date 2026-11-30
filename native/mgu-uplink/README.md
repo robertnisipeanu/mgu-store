@@ -111,7 +111,20 @@ the unit's driver needs). The uplink takes `wlan1` only while the car does
 not use it (as an access point, for P2P, or through its own supplicant or
 connman), and gives it back when the car starts using it; Wi-Fi is then
 `unavailable`, with the reason. After 5 failures in a row to start, Wi-Fi
-is `failed` until it is switched on again or the service restarts.
+is `failed` until it is switched on again, the unit wakes from sleep or the
+service restarts; `wlan1` lost under our wpa_supplicant (the car blocking
+the radio, the driver reloaded) is taken again after the same waits but
+never counts as the last failure. A wpa_supplicant that stops answering on
+its control socket is started again. After the unit wakes from sleep, a
+wpa_supplicant that is only searching scans once.
+
+While the unit starts, a radio the car also uses (the car's `wlan0` below,
+or `wlan1` on the same radio as an interface of the car's) is taken once
+the car has set its own Wi-Fi up there: one of its P2P groups (its hotspot,
+wireless CarPlay or Android Auto; no phone needs to be connected) is on the
+radio, or systemd's start-up is over. Until then Wi-Fi is `unavailable`
+("waiting for the car's Wi-Fi to start"). A check that fails, or a unit up
+for 4 minutes, holds nothing back, and a radio of its own is taken at once.
 
 Saved networks are in `/var/opt/mgu-uplink/wifi/wpa.conf`, in a folder only
 root can read; a network is saved once it was joined with the password
@@ -127,10 +140,13 @@ iDrive 7 units with the Broadcom chip (`bcmdhd`) have no `wlan1`. On them
 the unit joins on the car's own `wlan0` through the car's wpa_supplicant
 (`wifi.backend` `car-supplicant`), while the car's hotspot and wireless
 CarPlay keep running. Our networks are added to the car's supplicant only
-while Wi-Fi is on and are never written to its configuration. Wi-Fi is
-`unavailable` while the car uses `wlan0` itself, or while the car's Wi-Fi
-is switched off. WPA2 personal and open networks; WPA3-only networks
-can't be joined.
+while Wi-Fi is on and are never written to its configuration. `wlan0`
+stays up or down as the car has it: the uplink turns only its IPv6 off,
+and puts that back. Wi-Fi is `unavailable` while the car uses `wlan0`
+itself, or while the car's Wi-Fi is switched off. When the car's
+supplicant starts again (a new unique bus name), our networks, gone with
+it, are added to the new one. WPA2 personal and open networks; WPA3-only
+networks can't be joined.
 
 The car's supplicant makes no scans of its own while the car's wireless
 CarPlay and Android Auto keep its radio busy, so while Wi-Fi is not joined
@@ -154,12 +170,15 @@ network is joined on either band.
 
 #### During wireless CarPlay and Android Auto
 
-While wireless CarPlay or Android Auto is connected, the scans on `wlan0`
-for the saved networks cover only the band the phone is not on. While
-Wi-Fi is not joined and the phone's band is not known, and on `wlan1`, no
-scans are made on their own (`wifi.paused`: `carplay`, `android-auto`).
-A `wifi-scan` request and a `wifi-connect` still cover every channel, and
-a joined network stays joined.
+While wireless CarPlay or Android Auto is connected on the same radio as
+the Wi-Fi interface, the scans on `wlan0` for the saved networks cover only
+the band the phone is not on. While Wi-Fi is not joined and the phone's
+band is not known, and on `wlan1`, no scans are made on their own
+(`wifi.paused`: `carplay`, `android-auto`). A `wifi-scan` request and a
+`wifi-connect` still cover every channel, and a joined network stays
+joined. A session on another radio (its P2P interface on another wiphy,
+`/sys/class/net/<if>/phy80211`) holds nothing back; one whose radio can't
+be read counts as on the same radio.
 
 ### status.json
 
@@ -186,8 +205,8 @@ taken), and `preferred` while a group is preferred:
 | `wifi.link` | |
 |---|---|
 | `off` | Wi-Fi is switched off |
-| `unavailable` | no Wi-Fi interface, or the car uses it (`error` says which); left alone |
-| `failed` | `wlan1` or wpa_supplicant did not start (`error`); tried again later (`error` says when), after 5 failures in a row not until switched on again |
+| `unavailable` | no Wi-Fi interface, the car uses it, or the car's Wi-Fi is still starting (`error` says which); left alone |
+| `failed` | `wlan1` or wpa_supplicant did not start (`error`); tried again later (`error` says when), after 5 failures in a row not until switched on again or the unit wakes |
 | `idle`, `scanning`, `connecting` | not joined; `ssid` is the network being joined |
 | `connected` | joined `ssid`; the uplink uses another device, or waits for DHCP |
 | `online` | the uplink has a lease through it (`ip`) |

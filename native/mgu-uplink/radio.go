@@ -1,0 +1,181 @@
+package main
+
+// Which radio a network interface is on, and when the car has set up its
+// own Wi-Fi on the radio the provider takes (wifi.go).
+//
+// A radio the car also uses (the car's wlan0 on the Broadcom units, or our
+// interface on the same wiphy as an interface of the car's) is taken, after
+// the unit starts, only once the car has its Wi-Fi up there: one of its P2P
+// groups (its hotspot, wireless CarPlay or Android Auto) is on the radio, or
+// the unit's start-up is over (systemd's boot job queue has emptied). A
+// phone does not have to be connected. Joining and scanning on the radio
+// while the car is still setting its groups up can keep them from coming
+// up. Once taken, the radio is never held back again by this.
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// carWiFiStarting is the reason Wi-Fi shows while the car sets its Wi-Fi up.
+const carWiFiStarting = "waiting for the car's Wi-Fi to start"
+
+// wifiStartMax: Wi-Fi is not held back by carStarting once the unit has been
+// up this long (the service this long, when the uptime can't be read), even
+// when neither of the car's signs came (replaced by tests).
+var wifiStartMax = 4 * time.Minute
+
+// phyOf is the wiphy that the network interface name is on (its resolved
+// sysfs path), "" when it can't be read.
+func phyOf(sys, name string) string {
+	p, err := filepath.EvalSymlinks(filepath.Join(sys, name, "phy80211"))
+	if err != nil {
+		return ""
+	}
+	return p
+}
+
+// sharesRadio: an interface of ifaces is on the radio of iface. A radio
+// that can't be read counts as shared, and so does an empty list.
+func sharesRadio(sys, iface string, ifaces []string) bool {
+	own := phyOf(sys, iface)
+	if own == "" || len(ifaces) == 0 {
+		return true
+	}
+	for _, n := range ifaces {
+		if ph := phyOf(sys, n); ph == "" || ph == own {
+			return true
+		}
+	}
+	return false
+}
+
+// radioMates are the other network interfaces on iface's radio.
+func radioMates(sys, iface string) []string {
+	own := phyOf(sys, iface)
+	if own == "" {
+		return nil
+	}
+	ents, _ := os.ReadDir(sys)
+	var out []string
+	for _, e := range ents {
+		if n := e.Name(); n != iface && phyOf(sys, n) == own {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// carGroup is a P2P group interface of the car's on iface's radio ("" none):
+// p2p-<name>-<n> (not the P2P device, p2p-dev-<name>) on the same radio, or
+// named after iface when its radio can't be read.
+func carGroup(sys, iface string) string {
+	own := phyOf(sys, iface)
+	ents, _ := os.ReadDir(sys)
+	for _, e := range ents {
+		n := e.Name()
+		if n == iface || !strings.HasPrefix(n, "p2p-") || strings.HasPrefix(n, "p2p-dev-") {
+			continue
+		}
+		ph := phyOf(sys, n)
+		if own != "" && ph == own || (own == "" || ph == "") && strings.HasPrefix(n, "p2p-"+iface+"-") {
+			return n
+		}
+	}
+	return ""
+}
+
+// systemdBooted asks systemd whether the unit's start-up is over: its boot
+// job queue has emptied (FinishTimestampMonotonic is set).
+func systemdBooted() (bool, error) {
+	b, err := dialBus(dbusTimeout)
+	if err != nil {
+		return false, err
+	}
+	defer b.close()
+	r, err := b.call("org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.DBus.Properties", "Get", "ss",
+		"org.freedesktop.systemd1.Manager", "FinishTimestampMonotonic")
+	if err != nil {
+		return false, err
+	}
+	if len(r) == 0 {
+		return false, errors.New("systemd: FinishTimestampMonotonic: no reply value")
+	}
+	v, _ := r[0].(dbusVariant)
+	t, ok := v.val.(uint64)
+	if !ok {
+		return false, errors.New("systemd: FinishTimestampMonotonic: not a uint64")
+	}
+	return t != 0, nil
+}
+
+// uptimeOf is how long the unit has been up, from <proc>/uptime.
+func uptimeOf(proc string) (time.Duration, error) {
+	f, err := os.Open(filepath.Join(proc, "uptime"))
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	if !sc.Scan() {
+		return 0, errors.New("uptime: empty")
+	}
+	field, _, _ := strings.Cut(sc.Text(), " ")
+	s, err := strconv.ParseFloat(field, 64)
+	if err != nil {
+		return 0, fmt.Errorf("uptime: %v", err)
+	}
+	return time.Duration(s * float64(time.Second)), nil
+}
+
+// carStarting says why the radio is not taken yet ("" when it may be). It
+// holds back only a radio the car shares, and only until the car has a P2P
+// group up on it or the unit's start-up is over; a check that fails holds
+// nothing back that time. Once the car's group or the end of start-up let
+// the radio be taken, it never holds it back again. With reqMu held.
+func (p *wifiProvider) carStarting() string {
+	if p.started {
+		return ""
+	}
+	if p.wpa != wifiBackend(p.car) {
+		if mates := radioMates(p.sys, p.iface); len(mates) == 0 {
+			return "" // nothing of the car's on this radio now
+		}
+	}
+	why := ""
+	if g := carGroup(p.sys, p.iface); g != "" {
+		why = fmt.Sprintf("%s is up", g)
+	} else if done, err := p.booted(); err != nil {
+		// not known (the system bus may not be up yet): this time the radio
+		// may be taken, and the next time it is asked again
+		if !p.startErr {
+			logf("wifi: can't ask systemd whether the unit has started: %v", err)
+			p.startErr = true
+		}
+		return ""
+	} else if done {
+		why = "the unit has started"
+	} else if up, err := uptimeOf(p.proc); err == nil && up >= wifiStartMax {
+		why = fmt.Sprintf("the unit has been up %s", humanDuration(up))
+	} else if err != nil && time.Since(p.created) >= wifiStartMax {
+		why = fmt.Sprintf("Wi-Fi has waited %s (the unit's uptime: %v)", humanDuration(time.Since(p.created)), err)
+	}
+	if why == "" {
+		if !p.startWait {
+			logf("wifi: %s: waiting for the car's Wi-Fi on %s", carWiFiStarting, p.iface)
+			p.startWait = true
+		}
+		return carWiFiStarting
+	}
+	if p.startWait {
+		logf("wifi: taking %s: %s", p.iface, why)
+	}
+	p.started = true
+	return ""
+}

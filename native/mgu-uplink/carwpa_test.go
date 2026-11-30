@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -40,6 +41,8 @@ type fakeCar struct {
 	autoStart    []string             // calls sent without NO_AUTO_START
 	slowGet      time.Duration        // a BSS's Frequency answers this late
 	bssAge       map[int]uint32       // optional Age property per BSS index
+	owner        string               // the supplicant's unique bus name ("" :1.7)
+	starting     bool                 // systemd: the unit's start-up is not over
 }
 
 // fakeGroup is a P2P group interface of the car's supplicant.
@@ -167,6 +170,23 @@ func (f *fakeCar) reply(m dbusMsg) (string, string, []any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, m.member)
+	// the bus itself and systemd: calls that can't start the supplicant
+	switch {
+	case m.iface == "org.freedesktop.DBus" && m.member == "GetNameOwner":
+		if f.owner == "" {
+			return "", "s", []any{":1.7"}
+		}
+		return "", "s", []any{f.owner}
+	case m.path == "/org/freedesktop/systemd1":
+		if m.member != "Get" || m.body[1] != "FinishTimestampMonotonic" {
+			return "org.freedesktop.DBus.Error.UnknownMethod", "", nil
+		}
+		done := uint64(12345678)
+		if f.starting {
+			done = 0
+		}
+		return "", "v", []any{dbusVariant{"t", done}}
+	}
 	if m.flags&dbusNoAutoStart == 0 {
 		f.autoStart = append(f.autoStart, m.member)
 	}
@@ -451,7 +471,15 @@ func carProvider(t *testing.T) (*wifiProvider, config, *fakeCar) {
 	writeFile(t, filepath.Join(p.proc, "50", "cmdline"), "/usr/sbin/connmand\x00-n\x00")
 	writeFile(t, filepath.Join(p.proc, "51", "cmdline"), "/usr/sbin/wpa_supplicant\x00-u\x00-s\x00")
 	writeFile(t, filepath.Join(p.sys, "wlanc0", "phy80211", "rfkill6", "soft"), "0\n")
+	// the car's wlan0 is never brought up or down by the provider
 	p.linkUp = func(iface string) (linkState, error) {
+		if iface == p.carIf {
+			t.Errorf("brought the car's %s up", iface)
+			return linkState{}, errors.New("not the provider's to bring up")
+		}
+		return linkState{}, nil
+	}
+	p.linkKeep = func(iface string) (linkState, error) {
 		v, _ := readSysctl(filepath.Join(p.sys, iface, "ifindex"))
 		var idx int
 		fmt.Sscan(v, &idx)

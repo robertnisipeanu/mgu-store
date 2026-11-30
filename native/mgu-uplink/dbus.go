@@ -210,9 +210,9 @@ func dbusMessage(serial uint32, dest string, path objPath, iface, member, sig st
 	}
 	m := h.b
 	var flags byte
-	if dest == wpaDBus {
+	if dest == wpaDBus || strings.HasPrefix(dest, ":") {
 		// a call must never start the car's wpa_supplicant (the firmware
-		// has a D-Bus activation file for it)
+		// has a D-Bus activation file for it); a unique name starts nothing
 		flags = dbusNoAutoStart
 	}
 	copy(m, []byte{'l', dbusMethodCall, flags, 1})
@@ -292,6 +292,13 @@ func (e *dbusEnc) value(sig string, v any) error {
 		}
 		e.pad(2)
 		e.b = binary.LittleEndian.AppendUint16(e.b, x)
+	case "t":
+		x, ok := v.(uint64)
+		if !ok {
+			return bad
+		}
+		e.pad(8)
+		e.b = binary.LittleEndian.AppendUint64(e.b, x)
 	case "b":
 		x, ok := v.(bool)
 		if !ok {

@@ -1,0 +1,444 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// onPhy gives the interface name in sys the wiphy phy (a folder under
+// sys/../phys), as the kernel's phy80211 link.
+func onPhy(t *testing.T, sys, name, phy string) {
+	t.Helper()
+	dir := filepath.Join(filepath.Dir(sys), "phys", phy)
+	os.MkdirAll(dir, 0755)
+	os.MkdirAll(filepath.Join(sys, name), 0755)
+	os.Remove(filepath.Join(sys, name, "phy80211"))
+	if err := os.Symlink(dir, filepath.Join(sys, name, "phy80211")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRadioHelpers(t *testing.T) {
+	sys := filepath.Join(t.TempDir(), "net")
+	onPhy(t, sys, "wlan0", "phy0")
+	onPhy(t, sys, "p2p-wlan0-0", "phy0")
+	onPhy(t, sys, "p2p-dev-wlan0", "phy0")
+	onPhy(t, sys, "wlan1", "phy1")
+	onPhy(t, sys, "p2p-wfd0-0", "phy2")
+	os.MkdirAll(filepath.Join(sys, "p2p-x-0"), 0755) // no phy80211
+
+	if !sharesRadio(sys, "wlan0", []string{"p2p-wlan0-0"}) || sharesRadio(sys, "wlan1", []string{"p2p-wfd0-0"}) {
+		t.Fatal("sharesRadio: same and other radio")
+	}
+	if !sharesRadio(sys, "wlan1", []string{"p2p-x-0"}) || !sharesRadio(sys, "gone", []string{"p2p-wfd0-0"}) || !sharesRadio(sys, "wlan1", nil) {
+		t.Fatal("sharesRadio: a radio not known is shared")
+	}
+	if m := radioMates(sys, "wlan0"); strings.Join(m, ",") != "p2p-dev-wlan0,p2p-wlan0-0" {
+		t.Fatalf("radioMates(wlan0) = %v", m)
+	}
+	if m := radioMates(sys, "wlan1"); len(m) != 0 {
+		t.Fatalf("radioMates(wlan1) = %v", m)
+	}
+	if g := carGroup(sys, "wlan0"); g != "p2p-wlan0-0" {
+		t.Fatalf("carGroup(wlan0) = %q", g)
+	}
+	if g := carGroup(sys, "wlan1"); g != "" {
+		t.Fatalf("carGroup(wlan1) = %q", g)
+	}
+	// a radio that can't be read: a group named after the interface
+	os.MkdirAll(filepath.Join(sys, "wlan9"), 0755)
+	os.MkdirAll(filepath.Join(sys, "p2p-wlan9-0"), 0755)
+	if g := carGroup(sys, "wlan9"); g != "p2p-wlan9-0" {
+		t.Fatalf("carGroup(wlan9) = %q", g)
+	}
+
+	proc := t.TempDir()
+	writeFile(t, filepath.Join(proc, "uptime"), "251.37 900.00\n")
+	if up, err := uptimeOf(proc); err != nil || up != 251370*time.Millisecond {
+		t.Fatalf("uptime %v %v", up, err)
+	}
+}
+
+// The car's wlan0, while the unit starts: not taken (nothing added to the
+// car's supplicant) until the car has a P2P group on the radio; then joined,
+// with the car's interface left up or down as the car has it.
+func TestCarWiFiWaitsForCarGroup(t *testing.T) {
+	p, c, f := carProvider(t)
+	f.do(func() { f.starting = true })
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "waiting for the car", func(st wifiStatus) bool {
+		return st.Link == "unavailable" && st.Error != nil && *st.Error == carWiFiStarting
+	})
+	time.Sleep(6 * wifiEvery)
+	if n := f.called("AddNetwork") + f.called("Reassociate") + f.called("Scan"); n != 0 || p.guarding() {
+		t.Fatalf("used the car's radio while it starts: %d calls", n)
+	}
+	// the car's group on the same radio (the sysfs folder is its wiphy)
+	if err := os.Symlink(filepath.Join(p.sys, "wlanc0", "phy80211"), filepath.Join(p.sys, "p2p-wlanc0-0", "phy80211")); err != nil {
+		os.MkdirAll(filepath.Join(p.sys, "p2p-wlanc0-0"), 0755)
+		if err := os.Symlink(filepath.Join(p.sys, "wlanc0", "phy80211"), filepath.Join(p.sys, "p2p-wlanc0-0", "phy80211")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" && st.SSID == "Robert’s iPhone" })
+	var rec wifiRecord
+	if b, err := os.ReadFile(c.wifiFile()); err != nil || json.Unmarshal(b, &rec) != nil || !rec.KeepAdmin || rec.Link.Index != 26 {
+		t.Fatalf("record %+v (%v)", rec, err)
+	}
+	// once taken, never held back again
+	p.reqMu.Lock()
+	started := p.started
+	p.reqMu.Unlock()
+	if !started {
+		t.Fatal("not marked started")
+	}
+}
+
+// No group (wireless CarPlay off in the car): the end of the unit's
+// start-up lets the radio be taken.
+func TestCarWiFiWaitsForBoot(t *testing.T) {
+	p, _, f := carProvider(t)
+	f.do(func() { f.starting = true })
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "waiting for the car", func(st wifiStatus) bool {
+		return st.Link == "unavailable" && st.Error != nil && *st.Error == carWiFiStarting
+	})
+	f.do(func() { f.starting = false })
+	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" })
+}
+
+// A check that fails, or a unit up for wifiStartMax, holds nothing back.
+func TestWiFiStartNeverStuck(t *testing.T) {
+	p, _, f := carProvider(t)
+	f.do(func() { f.starting = true })
+	p.booted = func() (bool, error) { return false, errors.New("no systemd") }
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	p.start()
+	waitWiFi(t, p, "joined though systemd can't be asked", func(st wifiStatus) bool { return st.Link == "connected" })
+	p.stop()
+
+	p2, _, f2 := carProvider(t)
+	f2.do(func() { f2.starting = true })
+	writeFile(t, filepath.Join(p2.proc, "uptime"), "240.5 10.0\n")
+	p2.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p2.setEnabled(true)
+	p2.start()
+	defer p2.stop()
+	waitWiFi(t, p2, "joined after wifiStartMax", func(st wifiStatus) bool { return st.Link == "connected" })
+}
+
+// Our own radio: held back while the unit starts only when an interface of
+// the car's is on the same radio.
+func TestWiFiStartOwnRadio(t *testing.T) {
+	fastWiFi(t)
+	scan := filepath.Join(t.TempDir(), "scan")
+	writeScan(t, scan, "40:d6:3c:68:0c:b7\t2462\t-60\t[ESS]\tCafe\t")
+	p, _, _ := testProvider(t, scan)
+	p.booted = func() (bool, error) { return false, nil }
+	p.setEnabled(true)
+	p.start()
+	waitWiFi(t, p, "taken at once: a radio of its own", func(st wifiStatus) bool { return st.Link == "idle" || st.Link == "scanning" })
+	p.stop()
+
+	p2, _, _ := testProvider(t, scan)
+	p2.booted = func() (bool, error) { return false, nil }
+	// an interface of the car's on wlant0's radio
+	os.MkdirAll(filepath.Join(p2.sys, "uap0"), 0755)
+	if err := os.Symlink(filepath.Join(p2.sys, "wlant0", "phy80211"), filepath.Join(p2.sys, "uap0", "phy80211")); err != nil {
+		t.Fatal(err)
+	}
+	p2.setEnabled(true)
+	p2.start()
+	defer p2.stop()
+	waitWiFi(t, p2, "waiting on a shared radio", func(st wifiStatus) bool {
+		return st.Link == "unavailable" && st.Error != nil && *st.Error == carWiFiStarting
+	})
+	if p2.guarding() {
+		t.Fatal("took a shared radio while the unit starts")
+	}
+	p2.reqMu.Lock()
+	p2.booted = func() (bool, error) { return true, nil }
+	p2.reqMu.Unlock()
+	waitWiFi(t, p2, "taken once started", func(st wifiStatus) bool { return st.Link == "idle" || st.Link == "scanning" })
+}
+
+// The car's supplicant starts again (another unique bus name, the same
+// interface object): our networks, gone with it, are added again and the
+// saved network joined; nothing is sent to the new one for the old ones.
+func TestCarWiFiSupplicantRestarted(t *testing.T) {
+	p, _, f := carProvider(t)
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" })
+	removes := f.called("RemoveNetwork")
+	f.do(func() {
+		f.owner, f.nets, f.current, f.next = ":1.99", map[objPath]map[string]string{}, "", 0
+	})
+	waitWiFi(t, p, "joined again", func(st wifiStatus) bool {
+		ours, _ := f.count()
+		return st.Link == "connected" && ours == 1
+	})
+	if n := f.called("RemoveNetwork"); n != removes {
+		t.Fatalf("%d RemoveNetwork calls to the new supplicant", n-removes)
+	}
+}
+
+// The new supplicant has a network of the car's at the object path one of
+// ours had: it is never removed, and the car's use of wlan0 is seen.
+func TestCarWiFiSupplicantRestartedCarNetwork(t *testing.T) {
+	p, _, f := carProvider(t)
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" })
+	f.do(func() {
+		f.owner, f.nets, f.current, f.next = ":1.99", map[objPath]map[string]string{}, "", 0
+		f.add(map[string]any{"ssid": dbusVariant{"ay", []byte("CarNet")}})
+	})
+	waitWiFi(t, p, "the car's own network", func(st wifiStatus) bool {
+		return st.Link == "unavailable" && st.Error != nil && strings.Contains(*st.Error, "network of its own")
+	})
+	time.Sleep(6 * wifiEvery)
+	if _, theirs := f.count(); theirs != 1 {
+		t.Fatalf("the car's network was removed")
+	}
+}
+
+// Wireless CarPlay or Android Auto on another radio than ours: no scan is
+// held back for it (no DISCONNECT, nothing paused); on the same radio they
+// are.
+func TestWiFiSessionOtherRadio(t *testing.T) {
+	fastWiFi(t)
+	shown := scanShown
+	scanShown = 300 * time.Millisecond
+	t.Cleanup(func() { scanShown = shown })
+	dir := t.TempDir()
+	scan, log := filepath.Join(dir, "scan"), filepath.Join(dir, "log")
+	t.Setenv(fakeLogEnv, log)
+	p, c, _ := testProvider(t, scan)
+	os.MkdirAll(filepath.Dir(c.wpaConf()), 0700)
+	// Home saved, out of range
+	writeScan(t, scan)
+	writeFile(t, c.wpaConf(), "ctrl_interface="+c.wpaCtrl()+"\nupdate_config=1\n\nnetwork={\n\tssid=\"Home\"\n\tpsk=\"homepass1\"\n\tkey_mgmt=WPA-PSK\n\tpriority=5\n}\n")
+	onPhy(t, p.sys, "p2p-wfd0-0", "phy0") // wlant0's radio is its own folder
+	rx := map[string]uint64{"p2p-wfd0-0": 1}
+	fakeProc(t, p.proc, rx)
+	p.groupFreq = func(string) (int, error) { return 5745, nil }
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "scanning for Home", func(st wifiStatus) bool { return st.Link == "scanning" && !st.Scanning })
+	for i := 0; i < 3; i++ {
+		rx["p2p-wfd0-0"] += 100
+		fakeProc(t, p.proc, rx, tcpRow{"192.168.50.1", "192.168.50.3", "01", uidCarPlay})
+		time.Sleep(2 * wifiEvery)
+	}
+	b, _ := os.ReadFile(log)
+	if st := p.status(); st.Paused != "" || st.Link != "scanning" || strings.Contains(string(b), "DISCONNECT") {
+		t.Fatalf("held back for a session on another radio: %+v", st)
+	}
+	// the same session on our radio: held back
+	os.Remove(filepath.Join(p.sys, "p2p-wfd0-0", "phy80211"))
+	if err := os.Symlink(filepath.Join(p.sys, "wlant0", "phy80211"), filepath.Join(p.sys, "p2p-wfd0-0", "phy80211")); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && p.status().Paused == ""; time.Sleep(2 * wifiEvery) {
+		rx["p2p-wfd0-0"] += 100
+		fakeProc(t, p.proc, rx, tcpRow{"192.168.50.1", "192.168.50.3", "01", uidCarPlay})
+	}
+	if st := p.status(); st.Paused != projCarPlay {
+		t.Fatalf("not held back on the same radio: %+v", st)
+	}
+}
+
+// The interface lost under the supplicant, again and again: waits as a
+// failure does, never "failed" for good. A failure to take it does lock
+// out after wifiMaxFails, and a wake ends the lockout.
+func TestWiFiFailuresAndWake(t *testing.T) {
+	fastWiFi(t)
+	p, _, _ := testProvider(t, filepath.Join(t.TempDir(), "scan"))
+	p.reqMu.Lock()
+	defer p.reqMu.Unlock()
+	var st wifiStatus
+	for i := 0; i < 3*wifiMaxFails; i++ {
+		p.failed(&st, errors.New("wlant0 is down or its radio is blocked"), false)
+	}
+	if p.fails != wifiMaxFails-1 || strings.Contains(*st.Error, "not trying again") {
+		t.Fatalf("lost interface: %d fails, %q", p.fails, *st.Error)
+	}
+	p.failed(&st, errors.New("set wlant0 up: busy"), true)
+	if p.fails != wifiMaxFails {
+		t.Fatalf("lockout: %d fails", p.fails)
+	}
+	p.retakeAt, p.usedAt = time.Now().Add(time.Hour), time.Now()
+	p.woke()
+	if p.fails != 0 || !p.retryAt.IsZero() || !p.retakeAt.IsZero() || !p.usedAt.IsZero() || !p.wakeScan {
+		t.Fatalf("after waking: %d fails, retry %v, retake %v", p.fails, p.retryAt, p.retakeAt)
+	}
+}
+
+// After the unit sleeps, our wpa_supplicant, only searching, scans once.
+func TestWiFiWakeScans(t *testing.T) {
+	fastWiFi(t)
+	dir := t.TempDir()
+	scan, log := filepath.Join(dir, "scan"), filepath.Join(dir, "log")
+	writeScan(t, scan)
+	t.Setenv(fakeLogEnv, log)
+	p, _, _ := testProvider(t, scan)
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "started", func(st wifiStatus) bool { return st.Link == "idle" || st.Link == "scanning" })
+	time.Sleep(4 * wifiEvery)
+	scans := func() int {
+		b, _ := os.ReadFile(log)
+		return strings.Count(string(b), "SCAN\n") - strings.Count(string(b), "_SCAN\n")
+	}
+	before := scans()
+	p.reqMu.Lock()
+	p.auto.wall = p.auto.wall.Add(-time.Hour) // the wall clock moved on an hour since the last tick
+	p.reqMu.Unlock()
+	for end := time.Now().Add(3 * time.Second); scans() == before && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+	}
+	if scans() != before+1 {
+		t.Fatalf("scans after waking: %d, want %d", scans(), before+1)
+	}
+}
+
+// A wpa_supplicant whose control socket stops answering is started again.
+func TestSupplicantNoAnswer(t *testing.T) {
+	fastWiFi(t)
+	oldTimeout, oldN := wpaRequestTimeout, wpaNoAnswer
+	wpaRequestTimeout, wpaNoAnswer = 400*time.Millisecond, 3
+	t.Cleanup(func() { wpaRequestTimeout, wpaNoAnswer = oldTimeout, oldN })
+	dir := t.TempDir()
+	scan, mute := filepath.Join(dir, "scan"), filepath.Join(dir, "mute")
+	// an open network's row ends in a tab: not the file's last row
+	writeScan(t, scan, "40:d6:3c:68:0c:b7\t2462\t-60\t[ESS]\tCafe\t", "bb:bb:bb:bb:bb:bb\t2412\t-70\t[WPA2-PSK-CCMP][ESS]\tOther\tx12345678")
+	t.Setenv(fakeMuteEnv, mute)
+	p, _, _ := testProvider(t, scan)
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "Cafe in range", func(st wifiStatus) bool { return len(st.Networks) > 0 })
+	if err := waitConnect(p, "Cafe"); err != nil {
+		t.Fatal(err)
+	}
+	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" })
+	p.mgu.mu.Lock()
+	first := p.mgu.startedAt
+	p.mgu.mu.Unlock()
+	writeFile(t, mute, "")
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		p.mgu.mu.Lock()
+		again := p.mgu.startedAt != first && p.mgu.running()
+		p.mgu.mu.Unlock()
+		if again {
+			os.Remove(mute)
+			waitWiFi(t, p, "answering again", func(st wifiStatus) bool { return st.Link == "idle" || st.Link == "scanning" || st.Link == "connected" })
+			return
+		}
+	}
+	t.Fatal("an unanswering wpa_supplicant was not started again")
+}
+
+// waitConnect asks to join ssid once the supplicant takes requests.
+func waitConnect(p *wifiProvider, ssid string) error {
+	var err error
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if err = p.connect(ssid, ""); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// Wi-Fi switched off (stop) right after the car's supplicant started again,
+// before a tick saw it: nothing is removed from the new one.
+func TestCarWiFiStopAfterSupplicantRestart(t *testing.T) {
+	p, _, f := carProvider(t)
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	p.start()
+	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" })
+	p.reqMu.Lock()
+	f.do(func() {
+		f.owner, f.nets, f.current, f.next = ":1.99", map[objPath]map[string]string{}, "", 0
+		// at the object path our network had in the old supplicant
+		f.add(map[string]any{"ssid": dbusVariant{"ay", []byte("CarNet")}})
+	})
+	p.car.stop()
+	p.reqMu.Unlock()
+	p.stop()
+	if ours, theirs := f.count(); theirs != 1 || ours != 0 {
+		t.Fatalf("after stop: %d ours, %d of the car's (want 0, 1)", ours, theirs)
+	}
+}
+
+// A systemd check that fails lets the radio be taken that time only; the
+// next time, systemd's answer holds it back again. With the uptime
+// unreadable, the time the provider has waited is the ceiling.
+func TestCarStartingChecks(t *testing.T) {
+	p, _, _ := carProvider(t)
+	p.reqMu.Lock()
+	defer p.reqMu.Unlock()
+	p.pick()
+	p.booted = func() (bool, error) { return false, errors.New("no bus yet") }
+	if why := p.carStarting(); why != "" || p.started {
+		t.Fatalf("a failed check: %q, started %v", why, p.started)
+	}
+	p.booted = func() (bool, error) { return false, nil }
+	if why := p.carStarting(); why != carWiFiStarting || p.started {
+		t.Fatalf("starting: %q, started %v", why, p.started)
+	}
+	p.created = time.Now().Add(-wifiStartMax - time.Second) // no proc/uptime in the test
+	if why := p.carStarting(); why != "" || !p.started {
+		t.Fatalf("past the ceiling: %q, started %v", why, p.started)
+	}
+	p.booted = func() (bool, error) { t.Error("asked again once started"); return false, nil }
+	if why := p.carStarting(); why != "" {
+		t.Fatalf("once started: %q", why)
+	}
+}
+
+// A connect request finds the car's supplicant started again, with a
+// network of the car's: none of ours goes in before the car's use is seen.
+func TestCarWiFiRequestFindsRestart(t *testing.T) {
+	p, _, f := carProvider(t)
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" })
+	p.reqMu.Lock()
+	p.usedAt = time.Now() // the car's use was looked at just now
+	p.reqMu.Unlock()
+	f.do(func() {
+		f.owner, f.nets, f.current, f.next = ":1.99", map[objPath]map[string]string{}, "", 0
+		f.add(map[string]any{"ssid": dbusVariant{"ay", []byte("CarNet")}})
+	})
+	p.connect("Cafe", "")
+	for end := time.Now().Add(20 * wifiEvery); time.Now().Before(end); time.Sleep(wifiEvery / 5) {
+		if ours, theirs := f.count(); ours != 0 || theirs != 1 {
+			t.Fatalf("%d of ours beside the car's network (%d)", ours, theirs)
+		}
+	}
+	waitWiFi(t, p, "the car's own network", func(st wifiStatus) bool {
+		return st.Link == "unavailable" && st.Error != nil && strings.Contains(*st.Error, "network of its own")
+	})
+}

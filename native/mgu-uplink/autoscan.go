@@ -89,14 +89,16 @@ func (a *autoScan) restart(key string) {
 }
 
 // tick restarts the search when the wall clock moved on more than the
-// provider's ticks did (the unit slept). Each provider tick, with reqMu
-// held.
-func (a *autoScan) tick() {
+// provider's ticks did (the unit slept), and reports that it did. Each
+// provider tick, with reqMu held.
+func (a *autoScan) tick() bool {
 	wall := time.Now().Round(0)
-	if !a.wall.IsZero() && wall.Sub(a.wall) > wifiEvery+autoScanSlept {
+	slept := !a.wall.IsZero() && wall.Sub(a.wall) > wifiEvery+autoScanSlept
+	if slept {
 		a.restart(a.key)
 	}
 	a.wall = wall
+	return slept
 }
 
 // asked: a scan request is under way; its results are looked at as a

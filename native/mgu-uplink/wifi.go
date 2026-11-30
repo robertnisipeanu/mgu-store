@@ -49,23 +49,24 @@ const (
 
 // Replaced by tests.
 var (
-	wifiEvery         = 2 * time.Second  // the provider looks at the supplicant this often
-	joinTimeout       = 40 * time.Second // a connect request that has not joined by then failed
-	scanShown         = 8 * time.Second  // a scan request shows "scanning" this long
-	wifiDropAfter     = 6 * time.Second  // a link ends once the network is gone this long
-	wifiRecheck       = 10 * time.Second // an interface the stock system uses is looked at again after this
-	wifiOwnRecheck    = 20 * time.Second // while the provider has the interface, the stock system's use is looked at this often
-	wifiRetry         = 30 * time.Second // after a failure to take the interface or run the supplicant; doubles each time
-	wifiStable        = 2 * time.Minute  // a supplicant running this long ends a run of failures
-	wifiRetake        = 60 * time.Second // after giving the interface back, not taken again before this; doubles each time
-	wifiRetakeMax     = 8 * time.Minute
+	wifiEvery        = 2 * time.Second  // the provider looks at the supplicant this often
+	joinTimeout      = 40 * time.Second // a connect request that has not joined by then failed
+	scanShown        = 8 * time.Second  // a scan request shows "scanning" this long
+	wifiDropAfter    = 6 * time.Second  // a link ends once the network is gone this long
+	wifiRecheck      = 10 * time.Second // an interface the stock system uses is looked at again after this
+	wifiOwnRecheck   = 20 * time.Second // while the provider has the interface, the stock system's use is looked at this often
+	wifiRetry        = 30 * time.Second // after a failure to take the interface or run the supplicant; doubles each time
+	wifiStable       = 2 * time.Minute  // a supplicant running this long ends a run of failures
+	wifiRetake       = 60 * time.Second // after giving the interface back, not taken again before this; doubles each time
+	wifiRetakeMax    = 8 * time.Minute
 	wifiHeld         = 10 * time.Minute // holding the interface this long ends a run of give-backs
 	signalHysteresis = 3                // dBm change required to republish st.Signal before signalRefresh
 	signalRefresh    = 15 * time.Second // periodic st.Signal republish interval for smaller changes
 )
 
 // wifiMaxFails failures in a row stop the provider (link "failed") until
-// Wi-Fi is switched on again or the service restarts.
+// Wi-Fi is switched on again, the unit wakes from sleep or the service
+// restarts.
 const wifiMaxFails = 5
 
 type wifiNetwork struct {
@@ -103,6 +104,9 @@ type wifiStatus struct {
 type wifiRecord struct {
 	Link      linkState `json:"link"`
 	GivenBack bool      `json:"givenBack"` // the car has the interface; its IPv6 setting is back
+	// KeepAdmin: the provider left the interface up or down as the car has
+	// it (the car's wlan0), so only its IPv6 setting is put back.
+	KeepAdmin bool `json:"keepAdmin,omitempty"`
 }
 
 // wifiBackend joins networks on the interface: our wpa_supplicant
@@ -161,6 +165,11 @@ type wifiProvider struct {
 	// linkUp turns IPv6 off on the interface and brings it up, and returns
 	// how it was.
 	linkUp func(iface string) (linkState, error)
+	// linkKeep turns IPv6 off on the interface and returns how it was,
+	// leaving it up or down: the car's wlan0 is the car's to set.
+	linkKeep func(iface string) (linkState, error)
+	// booted asks whether the unit's start-up is over (carStarting).
+	booted func() (bool, error)
 	// notify, when set, is called once the provider takes or gives back the
 	// interface (the service's firewall guards it meanwhile).
 	notify func()
@@ -178,6 +187,7 @@ type wifiProvider struct {
 	groupFreq   func(ifname string) (int, error)
 	freqs       map[string]int // the session's P2P interfaces' frequencies, read once a session (reqMu)
 	sessKind    string         // the session the last tick found (reqMu)
+	sessApart   string         // the session found on another radio, logged (reqMu)
 	joinedOn    string         // the network and frequency last logged (reqMu)
 	// the band joins use (wifiband.go), with reqMu held
 	bands      map[string]int  // each name's bands in the latest scan
@@ -200,6 +210,11 @@ type wifiProvider struct {
 	retakeAt  time.Time
 	givebacks int // give-backs in a row
 	ownedAt   time.Time
+	started   bool      // carStarting let the radio be taken (radio.go)
+	created   time.Time // the provider was made: carStarting's ceiling when the uptime can't be read
+	startWait bool      // carStarting held it back
+	startErr  bool      // carStarting logged that systemd can't be asked
+	wakeScan  bool      // the unit woke: our wpa_supplicant scans once (woke)
 
 	mu        sync.Mutex
 	iface     string // the interface in use
@@ -235,10 +250,11 @@ func newWiFiProvider(c config, bin string) *wifiProvider {
 		proj: newProjection(), groupFreq: car.groupFreq, freqs: map[string]int{},
 		bands: map[string]int{}, dropped: map[string]bool{},
 		auto:  newAutoScan(c.wifiFreqsFile()),
-		iface: c.WiFiIf, sys: sysClassNet, proc: "/proc", record: c.wifiFile(), linkUp: wifiLinkUp,
+		iface: c.WiFiIf, sys: sysClassNet, proc: "/proc", record: c.wifiFile(), linkUp: wifiLinkUp, linkKeep: wifiLinkKeep,
+		booted: systemdBooted,
 		iftype: nl80211Iftype, dbusHas: dbusSupplicantHas, connmanConf: "/etc/connman/main.conf",
 		mgu: mgu, car: car, wpa: mgu,
-		wake: make(chan struct{}, 1), stopc: make(chan struct{}), done: make(chan struct{}),
+		wake: make(chan struct{}, 1), stopc: make(chan struct{}), done: make(chan struct{}), created: time.Now(),
 		enabled: c.WiFi, allow5: c.WiFi5,
 		st: wifiStatus{Enabled: c.WiFi, Allow5: c.WiFi5, Link: "off", Networks: []wifiNetwork{}, Saved: []string{}},
 	}
@@ -323,7 +339,9 @@ func (p *wifiProvider) tick() {
 	p.mu.Lock()
 	st := wifiStatus{Enabled: p.enabled, Allow5: p.allow5, Networks: []wifiNetwork{}, Saved: []string{}}
 	p.mu.Unlock()
-	p.auto.tick()
+	if p.auto.tick() {
+		p.woke()
+	}
 	switch {
 	case !st.Enabled:
 		p.release(errors.New("Wi-Fi switched off"), false)
@@ -363,6 +381,12 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		p.unavailable(st, p.used)
 		return
 	}
+	if !owned {
+		if why := p.carStarting(); why != "" {
+			p.unavailable(st, why)
+			return
+		}
+	}
 	switch why, sure := p.stockUse(owned); {
 	case why == "":
 		p.kept = ""
@@ -390,7 +414,7 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		p.mu.Unlock()
 	}
 	if err != nil {
-		p.failed(st, err)
+		p.failed(st, err, true)
 		return
 	}
 	if fails > 0 && p.wpa.upFor() >= wifiStable {
@@ -414,7 +438,7 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		stable := p.wpa.upFor() >= wifiStable
 		p.release(errors.New(why), false)
 		if !stable {
-			p.failed(st, errors.New(why))
+			p.failed(st, errors.New(why), false)
 		}
 		return
 	}
@@ -434,6 +458,17 @@ func (p *wifiProvider) up(st *wifiStatus) {
 	}
 	p.scanOnce()
 	sess := p.session()
+	// a session on another radio leaves this one free: no scan is held back
+	// for it
+	if sess.kind != "" && !sharesRadio(p.sys, p.iface, sess.ifaces) {
+		if p.sessApart != sess.kind {
+			logf("wifi: wireless %s is on another radio than %s", projectionName(sess.kind), p.iface)
+		}
+		p.sessApart = sess.kind
+		sess = projSession{}
+	} else {
+		p.sessApart = ""
+	}
 	now := time.Now()
 	p.mu.Lock()
 	st.Scanning = now.Before(p.scanUntil)
@@ -508,6 +543,11 @@ func (p *wifiProvider) up(st *wifiStatus) {
 			}
 		}
 		held := p.wpa.hold(h)
+		if p.wakeScan && !held && idle && p.wpa == wifiBackend(p.mgu) {
+			if err := p.wpa.scan(); err != nil {
+				logf("wifi: scan after waking: %v", err)
+			}
+		}
 		searching := p.wpa == wifiBackend(p.car) && p.search(st, idle, h)
 		if held && h.session != "" && !searching {
 			st.Paused = h.session
@@ -526,6 +566,19 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		st.FiveOnly = p.fiveOnly(st)
 	}
 	p.logBand(st)
+	p.wakeScan = false
+}
+
+// woke: the unit woke from sleep. The waits before taking the interface or
+// running the supplicant again end, failures before the sleep stop holding
+// Wi-Fi back, the stock system's use is looked at again, and our
+// wpa_supplicant, while it only searches, scans once. With reqMu held.
+func (p *wifiProvider) woke() {
+	logf("wifi: the unit woke")
+	p.mu.Lock()
+	p.fails, p.retryAt = 0, time.Time{}
+	p.mu.Unlock()
+	p.retakeAt, p.usedAt, p.wakeScan = time.Time{}, time.Time{}, true
 }
 
 // scanOnce runs the scan that switching Wi-Fi on asks for, the same as a
@@ -627,10 +680,15 @@ func (p *wifiProvider) lost(ws map[string]string) string {
 
 // failed counts a failure to take the interface or run the supplicant and
 // sets the time of the next try, doubling the wait each time; the last one
-// gives the interface back for good (until setEnabled).
-func (p *wifiProvider) failed(st *wifiStatus, err error) {
+// gives the interface back for good (until setEnabled or a wake). lockout
+// false: the interface was lost under the supplicant (the car blocked the
+// radio or reloaded the driver), which waits as long but never gives the
+// interface back for good.
+func (p *wifiProvider) failed(st *wifiStatus, err error, lockout bool) {
 	p.mu.Lock()
-	p.fails++
+	if lockout || p.fails < wifiMaxFails-1 {
+		p.fails++
+	}
 	fails := p.fails
 	wait := wifiRetry << (fails - 1)
 	p.retryAt = time.Now().Add(wait)
@@ -638,7 +696,7 @@ func (p *wifiProvider) failed(st *wifiStatus, err error) {
 	msg := err.Error()
 	if fails >= wifiMaxFails {
 		p.release(err, false)
-		logf("wifi: %d failures in a row; not trying again until Wi-Fi is switched on again", fails)
+		logf("wifi: %d failures in a row; not trying again until Wi-Fi is switched on again or the unit wakes", fails)
 	} else {
 		msg += fmt.Sprintf(" (trying again in %s)", humanDuration(wait))
 	}
@@ -800,7 +858,8 @@ func (p *wifiProvider) status() wifiStatus {
 // own unblocks the interface's radio when it is soft-blocked (and leaves
 // it so), turns IPv6 off on the interface (a router advertisement must not
 // give the whole unit a route) and brings it up, recording how the
-// interface was.
+// interface was. The car's wlan0 (car-supplicant) keeps its radio and its
+// up or down state as the car has them: only IPv6 is turned off.
 func (p *wifiProvider) own() error {
 	p.mu.Lock()
 	owned := p.owned
@@ -810,7 +869,8 @@ func (p *wifiProvider) own() error {
 	}
 	// the car's radio stays as the car has it (a blocked one is carUse's)
 	rfkill, _ := filepath.Glob(filepath.Join(p.sys, p.iface, "phy80211", "rfkill*"))
-	if p.wpa != wifiBackend(p.mgu) {
+	keep := p.wpa != wifiBackend(p.mgu)
+	if keep {
 		rfkill = nil
 	}
 	for _, r := range rfkill {
@@ -824,10 +884,14 @@ func (p *wifiProvider) own() error {
 			logf("wifi: unblocked %s's radio (%s)", p.iface, filepath.Base(r))
 		}
 	}
-	cur, err := p.linkUp(p.iface)
+	take := p.linkUp
+	if keep {
+		take = p.linkKeep
+	}
+	cur, err := take(p.iface)
 	if err != nil {
 		if cur.Index > 0 {
-			cur.restore()
+			restoreLink(cur, keep)
 		}
 		return err
 	}
@@ -837,9 +901,9 @@ func (p *wifiProvider) own() error {
 	if b, e := os.ReadFile(p.record); e == nil && json.Unmarshal(b, &prev) == nil && prev.Link.Index > 0 && prev.Link.Index == ls.Index {
 		ls = prev.Link
 	}
-	if err := writeJSON(p.record, wifiRecord{Link: ls}, 0644); err != nil {
+	if err := writeJSON(p.record, wifiRecord{Link: ls, KeepAdmin: keep}, 0644); err != nil {
 		if cur.Index > 0 {
-			cur.restore()
+			restoreLink(cur, keep)
 		}
 		return err
 	}
@@ -851,6 +915,31 @@ func (p *wifiProvider) own() error {
 		p.notify()
 	}
 	return nil
+}
+
+// wifiLinkKeep turns IPv6 off on the interface and returns how it was,
+// leaving it up or down.
+func wifiLinkKeep(iface string) (linkState, error) {
+	link, err := netlink.LinkByName(iface)
+	if err != nil {
+		return linkState{}, err
+	}
+	a := link.Attrs()
+	st := linkState{Index: a.Index, Name: iface, OrigName: iface, WasUp: a.Flags&net.FlagUp != 0}
+	st.IPv6, _ = readSysctl(ipv6Sysctl(iface))
+	return st, disableIPv6(iface)
+}
+
+// restoreLink puts the interface back as ls says; keepAdmin: only its IPv6
+// setting.
+func restoreLink(ls linkState, keepAdmin bool) {
+	if !keepAdmin {
+		ls.restore()
+		return
+	}
+	if ls.IPv6 != "" {
+		writeSysctl(ipv6Sysctl(ls.OrigName), ls.IPv6)
+	}
 }
 
 func wifiLinkUp(iface string) (linkState, error) {
@@ -925,7 +1014,7 @@ func restoreWiFi(record string, toCar bool) {
 			return
 		}
 	default:
-		rec.Link.restore()
+		restoreLink(rec.Link, rec.KeepAdmin)
 	}
 	os.Remove(record)
 }
@@ -1011,6 +1100,7 @@ func (p *wifiProvider) scan() error {
 		return nil
 	}
 	if why := p.lost(p.wpa.status()); why != "" {
+		p.usedAt = time.Time{}                        // the next tick looks at the car's use first
 		return fmt.Errorf("%s; taking it again", why) // the next tick does
 	}
 	return err
