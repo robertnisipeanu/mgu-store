@@ -123,9 +123,13 @@ func (s *supplicant) beginTick() func() {
 	}
 }
 
-// ready: running, with its control socket there.
+// ready: running, with its control socket there, and not being ended by
+// unanswered.
 func (s *supplicant) ready() bool {
-	return s.isRunning() && exists(filepath.Join(s.ctrl, s.iface))
+	s.mu.Lock()
+	killed := s.killed
+	s.mu.Unlock()
+	return !killed && s.isRunning() && exists(filepath.Join(s.ctrl, s.iface))
 }
 
 func (s *supplicant) isRunning() bool {
@@ -248,6 +252,9 @@ func (s *supplicant) request(cmd string) (string, error) {
 	defer s.mu.Unlock()
 	if !s.running() {
 		return "", fmt.Errorf("wpa_supplicant is not running")
+	}
+	if s.killed {
+		return "", fmt.Errorf("wpa_supplicant is being started again")
 	}
 	if s.conn == nil {
 		os.Remove(s.local)

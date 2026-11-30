@@ -296,11 +296,13 @@ func (s *carSupplicant) carUse() (string, bool) {
 }
 
 // ensure finds the interface, removes our networks a killed run left in
-// the car's supplicant and adds the saved ones.
+// the car's supplicant and adds the saved ones. After checkOwner found the
+// supplicant started again it adds nothing: status first reports the
+// interface lost, so the car's use of it is looked at before ours go in.
 func (s *carSupplicant) ensure(string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.path != "" {
+	if s.path != "" || s.restarted {
 		return nil
 	}
 	owner, _ := s.nameOwner() // before the interface: a later start is another owner

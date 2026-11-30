@@ -415,3 +415,30 @@ func TestCarStartingChecks(t *testing.T) {
 		t.Fatalf("once started: %q", why)
 	}
 }
+
+// A connect request finds the car's supplicant started again, with a
+// network of the car's: none of ours goes in before the car's use is seen.
+func TestCarWiFiRequestFindsRestart(t *testing.T) {
+	p, _, f := carProvider(t)
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" })
+	p.reqMu.Lock()
+	p.usedAt = time.Now() // the car's use was looked at just now
+	p.reqMu.Unlock()
+	f.do(func() {
+		f.owner, f.nets, f.current, f.next = ":1.99", map[objPath]map[string]string{}, "", 0
+		f.add(map[string]any{"ssid": dbusVariant{"ay", []byte("CarNet")}})
+	})
+	p.connect("Cafe", "")
+	for end := time.Now().Add(20 * wifiEvery); time.Now().Before(end); time.Sleep(wifiEvery / 5) {
+		if ours, theirs := f.count(); ours != 0 || theirs != 1 {
+			t.Fatalf("%d of ours beside the car's network (%d)", ours, theirs)
+		}
+	}
+	waitWiFi(t, p, "the car's own network", func(st wifiStatus) bool {
+		return st.Link == "unavailable" && st.Error != nil && strings.Contains(*st.Error, "network of its own")
+	})
+}
