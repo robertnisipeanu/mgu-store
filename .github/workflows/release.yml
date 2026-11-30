@@ -38,6 +38,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # main as it is when the job starts, not the commit the run was
+          # started on: a run queued behind another builds on that run's
+          # release commit and the catalog it published
+          ref: main
           # SOURCE_DATE_EPOCH comes from each component's last commit, and
           # each component's last release from its <id>@<version> tag
           fetch-depth: 0
@@ -75,7 +79,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]; then
+          if [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
             echo 'no release commit'
             exit 0
           fi
