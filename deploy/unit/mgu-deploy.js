@@ -1228,12 +1228,13 @@ function noteRecmgrAtBoot() {
     if (at && at.boot === bootId()) return;
     writeAtomic(RECMGR_AT_BOOT, JSON.stringify({ boot: bootId(), text: recmgrText() }) + '\n');
 }
-/* The list's sha256 and the start of the head unit it was first seen in,
- * as it stands now (RECMGR_SEEN): noted after every write of the list and
- * by status. */
-function noteRecmgrSeen() {
+/* The list's sha256 as it stands now and a start of the head unit it stood
+ * so in (RECMGR_SEEN): status notes a list it has not seen, a write of the
+ * list (written) notes this start, also for bytes an earlier start had, as
+ * after a firmware update put the stock list back. */
+function noteRecmgrSeen(written) {
     var boot = bootId(), sha = sha256Buf(Buffer.from(recmgrText())), at = readJsonOrNull(RECMGR_SEEN);
-    if (!boot || !recmgrPresent() || (at && at.sha256 === sha)) return;
+    if (!boot || !recmgrPresent() || (at && at.sha256 === sha && (!written || at.boot === boot))) return;
     writeAtomic(RECMGR_SEEN, JSON.stringify({ boot: boot, sha256: sha }) + '\n');
 }
 /* The list stands as it was in an earlier start of the head unit, so
@@ -2282,7 +2283,7 @@ function rootfsWindow(ops) {
     try { rootfsWindowRun(ops); }
     finally {
         staged.forEach(function (f) { try { fs.unlinkSync(f); } catch (e) { /* staged */ } });
-        if (rec) try { noteRecmgrSeen(); } catch (e) { warn('recmgr-seen.json: ' + e.message); }
+        if (rec) try { noteRecmgrSeen(true); } catch (e) { warn('recmgr-seen.json: ' + e.message); }
     }
 }
 /* Splits ops into ordered batches separated at boot-list files (recmgr and
