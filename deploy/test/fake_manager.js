@@ -36,6 +36,8 @@
  * not have) and leaves nothing.
  * With $FAKE_MGR_DROP set to an app id, every update first deletes that
  * app's registry entry, as MainApp drops an app whose start fails.
+ * With $FAKE_MGR_REUSE_UID set to an app id, an uninstall hands the freed
+ * uid straight to that app, as MainApp installing one of its own apps then.
  * With $FAKE_MGR_UID_ONLY set, a fresh install stops after its uids.txt
  * line, with no registry entry.
  * With $FAKE_MGR_NO_KEYCHAIN set, a fresh install writes no keychain. With
@@ -193,6 +195,13 @@ function uninstall(id, how) {
     const uids = path.join(mgr, 'security', 'uids.txt');
     fs.writeFileSync(uids, fs.readFileSync(uids, 'utf8').split('\n').filter((l) => l !== `${e.entry.userId}=${id}`).join('\n'));
     log(`uninstall ${id} uid ${e.entry.userId}${how || ''}`);
+    const other = process.env.FAKE_MGR_REUSE_UID;
+    if (other) {
+        fs.mkdirSync(path.join(home(e.entry.userId), 'source'), { recursive: true });
+        fs.writeFileSync(path.join(home(e.entry.userId), 'source', 'package.json'), JSON.stringify({ name: other, version: '1.0.0' }) + '\n');
+        fs.writeFileSync(path.join(path.dirname(e.file), `${other}.json`), JSON.stringify({ userId: e.entry.userId, installationSource: 'PREINSTALLED' }));
+        log(`install ${other} uid ${e.entry.userId} (reused)`);
+    }
     return true;
 }
 

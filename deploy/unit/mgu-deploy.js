@@ -120,7 +120,10 @@ var CFG = {
     idleMaxS: Number(env('MGU_DEPLOY_IDLE_MAX_S', '180')),
     lockWaitMs: Number(env('MGU_DEPLOY_LOCK_WAIT_MS', '3600000')),
     migrateSettleMs: Number(env('MGU_DEPLOY_MIGRATE_SETTLE_MS', '45000')),
-    leftoverAgeS: Number(env('MGU_DEPLOY_LEFTOVER_AGE_S', '600'))
+    leftoverAgeS: Number(env('MGU_DEPLOY_LEFTOVER_AGE_S', '600')),
+    homeBackupMax: Number(env('MGU_DEPLOY_HOME_BACKUP_MAX', String(32 * 1024 * 1024))),
+    dropCaches: env('MGU_DEPLOY_DROP_CACHES', '/proc/sys/vm/drop_caches'),
+    homesBudgetMs: Number(env('MGU_DEPLOY_HOMES_BUDGET_MS', '20000'))
 };
 var FAKE = process.env.MGU_DEPLOY_FAKE_ROOT === '1';
 /* the owner a folder made by root has (the fake root's tests name their own uid) */
@@ -831,7 +834,27 @@ function forgetApp(state, id) {
     delete state.apps[id];
     if (state.held) delete state.held[id];
     forgetStash(state, id);
+    forgetMoves(state, id);
     rmrf(keptDir(id));
+}
+/* What app id's new installs had set aside (setAside), with the app's
+ * removal: recorded or not (a power cut before the record), by name. */
+function removeDisplaced(state, id) {
+    var prefix = '.mgu-deploy-displaced-' + id + '@';
+    homeParents().forEach(function (d) {
+        fs.readdirSync(d).filter(function (n) { return n.indexOf(prefix) === 0; }).forEach(function (n) { rmrf(path.join(d, n)); });
+    });
+    ((state.displaced || {})[id] || []).forEach(rmrf);
+    if (state.displaced) delete state.displaced[id];
+    if (state.displaced && !Object.keys(state.displaced).length) delete state.displaced;
+}
+/* An app removed for good: no home of it waits for its data to move or
+ * stays for it. */
+function forgetMoves(state, id) {
+    removeDisplaced(state, id);
+    ['homes_moving', 'homes_kept'].forEach(function (key) {
+        Object.keys(state[key] || {}).forEach(function (u) { if (state[key][u] === id) unmarkHome(state, key, u); });
+    });
 }
 function dropAppRecord(id) {
     var s = loadState();
@@ -2046,11 +2069,30 @@ function putBackEntry(dir, e) {
         replaceLink(e.path, e.target);
         return;
     }
-    rmrf(e.path);
-    copyFileFd(path.join(dir, e.stored), e.path, 0o600);
-    fs.chmodSync(e.path, e.mode);
-    chownMaybe(e.path, e.uid, e.gid);
+    /* whole, with its mode and owner, before it takes the path: a power cut
+     * leaves the file as it was or as the snapshot has it, never half */
+    var tmp = e.path + '.tmp-' + process.pid;
+    rmrf(tmp);
+    try {
+        copyFileFd(path.join(dir, e.stored), tmp, 0o600);
+        fs.chmodSync(tmp, e.mode);
+        chownMaybe(tmp, e.uid, e.gid);
+        var fd = fs.openSync(tmp, 'r');
+        try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    } catch (err) { rmrf(tmp); throw err; }
+    if (st && st.isDirectory() && !st.isSymbolicLink()) rmrf(e.path);
+    fs.renameSync(tmp, e.path);
+    fsyncDir(path.dirname(e.path));
 }
+/* For registry entry file about to be put back with entry: the app MainApp
+ * gave entry's uid to meanwhile (uidTakenBy), not one of leaving (entries
+ * the same restore removes), or null. */
+function uidHolder(file, entry, leaving) {
+    return entry && entry.userId ? uidTakenBy(entry.userId, path.basename(file, '.json'), leaving) : null;
+}
+/* The registry entries the last restoreSnapshot left out (uidHolder), which
+ * its check does not hold against it. */
+var restoreSkipped = {};
 function entryMatches(e) {
     var now = snapshotEntry(e.path);
     if (e.kind !== now.kind) return false;
@@ -2098,7 +2140,16 @@ function restoreSnapshot(dir, only) {
     });
     /* the hooks' marks (noteHook) record hooks that ran, which no snapshot undoes */
     var marks = readJsonOrNull(STATE_FILE);
-    plain.forEach(function (e) { putBackEntry(dir, e); });
+    // registry entries this restore removes hold no uid against the ones it puts back
+    var leaving = plain.filter(function (e) { return e.kind === 'absent' && path.dirname(e.path) === appsDir(); })
+        .map(function (e) { return path.basename(e.path, '.json'); });
+    restoreSkipped = {};
+    plain.forEach(function (e) {
+        var holder = e.kind === 'file' && path.dirname(e.path) === appsDir() && uidHolder(e.path, readJsonOrNull(path.join(dir, e.stored)), leaving);
+        if (holder) restoreSkipped[e.path] = true;
+        if (holder) { warn(path.basename(e.path, '.json') + "'s registry entry is not put back: MainApp gave its uid to " + holder + ' meanwhile'); return; }
+        putBackEntry(dir, e);
+    });
     if (marks && typeof marks === 'object' && plain.some(function (e) { return e.path === STATE_FILE; })) persistMarks(marks);
     /* The lists' entries cover every unit on disk at each step: entries the
      * snapshot has go in first (added only), the units, links and drop-ins
@@ -2137,7 +2188,7 @@ function verifySnapshot(dir) {
     data.entries.forEach(function (e) {
         /* rewritten after every restore: the state, and the fallback copy
          * rebuilt from the stock file */
-        if (e.path === STATE_FILE || e.path === FALLBACK_COPY || selfPath(e.path) || updaterStatePath(e.path)) return;
+        if (e.path === STATE_FILE || e.path === FALLBACK_COPY || selfPath(e.path) || updaterStatePath(e.path) || restoreSkipped[e.path]) return;
         if (e.kind === 'file') {
             try { if (sha256File(e.path) !== e.sha256) bad.push(e.path); }
             catch (err) { bad.push(e.path); }
@@ -2218,7 +2269,7 @@ function pidAlive(pid) {
     try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 function cleanStale() {
-    var dirs = [CFG.varOpt, DEPLOY_DIR, INPLACE_DIR, updaterDir(), credentialsDir(), path.dirname(customAppsFile()), CFG.run];
+    var dirs = [CFG.varOpt, DEPLOY_DIR, INPLACE_DIR, updaterDir(), credentialsDir(), path.dirname(customAppsFile()), appsDir(), CFG.run];
     rmrf(INPLACE_REQUEST);
     settleSafeMode(false);
     fs.readdirSync(CFG.varOpt).forEach(function (n) {
@@ -4694,13 +4745,15 @@ function freeAppUids() {
 function freeAppUidsNow() {
     var u = appUids();
     if (!u || u.free) return;
-    var gone = 0;
+    var gone = [];
+    sweepHomeBackups();
     u.held.forEach(function (h) {
-        if (!h.reclaimable) return;
-        try { rmrf(appHome(h.uid)); } catch (e) { warn(appHome(h.uid) + ' stays: ' + e.message); return; }
-        if (!FAKE) run(CFG.setquota, ['-u', String(h.uid), '0', '0', '0', '0', CFG.varOpt], { allowFail: true });
-        gone++;
+        if (!h.reclaimable || !backUpHome(h)) return;
+        try { removeHomeCopies(h.uid); } catch (e) { warn(appHome(h.uid) + ' stays: ' + e.message); return; }
+        gone.push(h.uid);
     });
+    if (gone.length) releaseUids(gone);
+    gone = gone.length;
     if (gone) say('removed ' + gone + ' homes our apps left behind in ' + CFG.oap + ' (no app runs from them), freeing their uids');
     var after = gone ? appUids() : u;
     if (after && !after.free && after.held.length) {
@@ -4718,17 +4771,32 @@ function freeAppUidsNow() {
  * the source MainApp was building) is of an app MainApp has registered
  * under another uid, ours or not. status removes superseded homes, which
  * frees their uids; the app runs from its new home with the data it has
- * there. A home stays while it holds data a move did not take (state.json
- * homes_kept) or an update of this tool may still need it (inflight), when
- * it changed within leftoverAgeS or a process runs from it; none goes while
- * a registry entry cannot be read, the MainApp guard is off or MainApp's
- * install worker runs. The home goes with its copies in the driver
- * profiles' folders (/var/opt/personal/<profile>/oap), which hold the uid
- * too; so does such a copy whose uid has neither a home nor an entry. Each is first renamed out of MainApp's way, so that MainApp cannot
- * give the uid to an install while it is being removed. MainApp writes
- * uids.txt again from its registry, so the old uid's line goes at its next
- * write. */
+ * there. Before a home goes, its data (data, kvs and share folders and the
+ * driver profiles' copies) is archived (backUpHome); a home whose data
+ * cannot be archived stays.
+ *
+ * A home stays while its data waits to move into its app's new install
+ * (state.json homes_moving: from the start of an update of this tool until
+ * the move), while it holds data a move did not take (homes_kept), while
+ * an update may still need it (inflight), when it changed within
+ * leftoverAgeS or a process runs from it; none goes while a registry
+ * entry cannot be read, the MainApp guard is off or MainApp's install
+ * worker runs. The home goes with its copies in the driver profiles'
+ * folders (/var/opt/personal/<profile>/oap), which hold the uid too; so
+ * does such a copy whose uid has neither a home nor an entry. Each is
+ * first renamed out of MainApp's way, so that MainApp cannot give the uid
+ * to an install while it is being removed. MainApp writes uids.txt again
+ * from its registry, so the old uid's line goes at its next write. */
 var GONE_HOME = /^\.mgu-deploy-gone-(\d+)-(\d+)$/;
+/* The encrypted storage of the homes and of the driver profiles is there:
+ * the profiles' folder is mounted when the homes' is (both or neither). */
+function storageReady() {
+    var mounts = '';
+    try { mounts = fs.readFileSync(CFG.procMounts, 'utf8'); } catch (e) { /* none */ }
+    var mounted = function (p) { return mounts.split('\n').some(function (l) { return l.split(' ')[1] === p; }); };
+    var pub = path.dirname(CFG.oap), personal = path.join(CFG.varOpt, 'personal');
+    return fs.existsSync(appsDir()) && (!fs.existsSync(personal) || mounted(pub) === mounted(personal));
+}
 /* The folders holding the app homes: MainApp's and each driver profile's. */
 function homeParents() {
     var personal = path.join(CFG.varOpt, 'personal');
@@ -4738,7 +4806,8 @@ function homeParents() {
 }
 function supersededHomes() {
     var range = appUidRange(), entries = registryEntries(), held = {}, apps = {}, out = [], state = loadState();
-    if (!range || !fs.existsSync(CFG.oap) || entries.some(function (r) { return r.unreadable; })) return out;
+    // nothing while the registry or a driver profiles' folder is not there to judge by (storage not mounted)
+    if (!range || !entries.length || entries.some(function (r) { return r.unreadable; }) || !storageReady()) return out;
     entries.forEach(function (r) { if (r.entry.userId) held[r.entry.userId] = true; });
     Object.keys(keptHomeUids(state)).forEach(function (u) { held[u] = true; });
     installedApps().forEach(function (a) { apps[a.id] = a; });
@@ -4766,15 +4835,28 @@ function supersededHomes() {
  * the one an update of this tool may still put back or move (inflight). */
 function keptHomeUids(state) {
     var out = {};
-    Object.keys(state.homes_kept || {}).forEach(function (u) { out[u] = true; });
+    Object.keys(state.homes_kept || {}).concat(Object.keys(state.homes_moving || {})).forEach(function (u) { out[u] = true; });
     if (state.inflight && state.inflight.uid) out[state.inflight.uid] = true;
     return out;
 }
-/* Kept homes with nothing left to keep: gone, or without a data folder. */
-function staleKeptUids(state) {
-    return Object.keys(state.homes_kept || {}).filter(function (u) {
-        var ds = lstatOrNull(path.join(appHome(u), 'data'));
-        return !ds || !ds.isDirectory();
+/* Marks with nothing left to keep: the home runs its app again, or no data
+ * folder of it is left. */
+function staleMarks(state) {
+    var out = [];
+    ['homes_moving', 'homes_kept'].forEach(function (key) {
+        Object.keys(state[key] || {}).forEach(function (u) {
+            var app = installedApp(state[key][u]);
+            var left = dataFolders(Number(u)).some(function (p) { var st = lstatOrNull(p); return st && st.isDirectory(); });
+            if ((app && app.uid === Number(u)) || !left) out.push({ key: key, uid: u });
+        });
+    });
+    return out;
+}
+/* Homes whose data waits to move into an app's new install that does not run. */
+function movesDue(state) {
+    return Object.keys(state.homes_moving || {}).filter(function (u) {
+        var app = installedApp(state.homes_moving[u]);
+        return app && app.uid !== Number(u) && !appRunning(app.uid) && !appRunning(Number(u));
     });
 }
 /* What a removal of a superseded home left when its run was stopped. */
@@ -4788,45 +4870,132 @@ function goneHomes() {
     });
     return out;
 }
-/* status, as root, on iDrive 7: superseded homes go. */
+/* status, as root, on iDrive 7: data waiting to move goes to the app's new
+ * install, then superseded homes go. */
 function syncAppHomes() {
-    if (isId8() || (!supersededHomes().length && !goneHomes().length && !staleKeptUids(loadState()).length)) return;
+    if (isId8()) return;
+    var state = loadState();
+    // a move waiting for its app to stop: the answer holds only until it runs
+    if (Object.keys(state.homes_moving || {}).some(function (u) {
+        var app = installedApp(state.homes_moving[u]);
+        return app && app.uid !== Number(u);
+    })) answerHoldsUntil(0);
+    if (!supersededHomes().length && !goneHomes().length && !staleMarks(state).length && !movesDue(state).length) return;
     statusStep('homes of apps installed again', function () {
         if (guardWhy() || workerRunning()) { answerHoldsUntil(0); return; }
         psSnapshot = psLines();
-        try { removeSupersededHomes(); } finally { psSnapshot = null; }
+        try { settleHomes(); } finally { psSnapshot = null; }
     });
 }
-function removeSupersededHomes() {
-    var now = Date.now(), gone = [], state = loadState(), kept = state.homes_kept || {};
+function settleHomes() {
+    var now = Date.now(), gone = [], state = loadState(), changed = false;
+    sweepHomeBackups();
     goneHomes().forEach(function (p) {
         try { rmrf(p); } catch (e) { warn(p + ' stays: ' + e.message); }
     });
-    var stale = staleKeptUids(state);
-    if (stale.length) {
-        stale.forEach(function (u) { delete kept[u]; });
-        if (!Object.keys(kept).length) delete state.homes_kept;
-        saveState(state);
-    }
+    staleMarks(state).forEach(function (m) { if (unmarkHome(state, m.key, m.uid)) changed = true; });
+    movesDue(state).forEach(function (u) { if (carryFromUid(state, state.homes_moving[u], Number(u))) changed = true; });
+    if (changed) saveState(state);
+    /* within a time budget, so status answers its caller in time; the rest
+     * at the next status */
+    var stop = false;
     supersededHomes().forEach(function (h) {
-        var name = '.mgu-deploy-gone-' + h.uid + '-' + process.pid;
+        if (stop || Date.now() - now > CFG.homesBudgetMs) { stop = true; answerHoldsUntil(0); return; }
+        // MainApp may start installing as soon as a uid is free
+        psSnapshot = null;
+        psSnapshot = psLines();
+        if (workerRunning()) { stop = true; answerHoldsUntil(0); return; }
         var settled = Math.max.apply(null, homeParents().map(function (d) { return homeSettledAt(path.join(d, 'oap_' + h.uid)); }));
         if (settled > now) { answerHoldsUntil(settled); return; }
         if (appRunning(h.uid)) { answerHoldsUntil(0); return; }
-        try {
-            // the home last: while it is there, a run that stops is taken up again
-            homeParents().reverse().forEach(function (d) {
-                var p = path.join(d, 'oap_' + h.uid), aside = path.join(d, name);
-                if (!lstatOrNull(p)) return;
-                fs.renameSync(p, aside);
-                rmrf(aside);
-            });
-        } catch (e) { warn(h.home + ' stays: ' + e.message); answerHoldsUntil(0); return; }
-        // as an uninstall's: MainApp sets the quota again when it gives the uid out
-        if (!FAKE) run(CFG.setquota, ['-u', String(h.uid), '0', '0', '0', '0', CFG.varOpt], { allowFail: true });
-        gone.push(h.uid + ' (' + (h.id || 'a driver profile\'s copy') + ')');
+        if (!backUpHome(h)) { answerHoldsUntil(0); return; }
+        try { removeHomeCopies(h.uid); } catch (e) { warn(h.home + ' stays: ' + e.message); answerHoldsUntil(0); return; }
+        gone.push(h.uid);
+        say('removed the home MainApp left behind when it installed ' + (h.id || 'its app') + ' again (uid ' + h.uid + ')');
     });
-    if (gone.length) say('removed the homes MainApp left behind when it installed their apps again, freeing their uids: ' + gone.join(', '));
+    if (gone.length) releaseUids(gone);
+}
+/* Uid's home and its copies in the driver profiles' folders, each renamed
+ * out of MainApp's way first, the home last (while it is there, a run that
+ * stops is taken up again); then the uid's quota, as an uninstall's. */
+function removeHomeCopies(uid) {
+    var name = '.mgu-deploy-gone-' + uid + '-' + process.pid;
+    homeParents().reverse().forEach(function (d) {
+        var p = path.join(d, 'oap_' + uid), aside = path.join(d, name);
+        if (!lstatOrNull(p)) return;
+        fs.renameSync(p, aside);
+        rmrf(aside);
+    });
+    if (!FAKE) run(CFG.setquota, ['-u', String(uid), '0', '0', '0', '0', CFG.varOpt], { allowFail: true });
+}
+/* beside the homes, in the same encrypted storage */
+var HOME_BACKUPS = path.join(path.dirname(CFG.oap), 'mgu-deploy-home-backups');
+/* The data of superseded home h (dataFolders), archived before it goes:
+ * <public>/mgu-deploy-home-backups/<time>-<app>-<uid>.tar.gz, as root,
+ * the newest within homeBackupMax in all. True when there is nothing to
+ * keep or the archive holds it; a home whose data is larger than that,
+ * cannot be read or cannot be archived stays. */
+function backUpHome(h) {
+    var parts = dataFolders(h.uid).filter(function (p) { return lstatOrNull(p); }), size = 0;
+    if (!parts.length) return true;
+    try {
+        parts.forEach(function (p) {
+            var st = fs.lstatSync(p);
+            if (!st.isDirectory()) { size += st.size; return; }
+            walk(p, '', []).forEach(function (e) { if (e.stat.isFile()) size += e.stat.size; });
+        });
+    } catch (e) { warn((h.home || appHome(h.uid)) + ' stays: its data could not be read: ' + e.message); return false; }
+    if (size > CFG.homeBackupMax) {
+        warn((h.home || appHome(h.uid)) + ' stays: its data (' + size + ' bytes) is more than its archive may hold (' + CFG.homeBackupMax + ')');
+        return false;
+    }
+    mkdirp(HOME_BACKUPS, 0o700);
+    var file = path.join(HOME_BACKUPS, timestamp() + '-' + (h.id || 'unknown') + '-' + h.uid + '.tar.gz'), tmp = file + '.tmp-' + process.pid;
+    var r = run(CFG.tar, ['-czf', tmp, '-C', '/'].concat(parts.map(function (p) { return p.replace(/^\/+/, ''); })), { allowFail: true, timeout: 60000 });
+    var st = r.status === 0 && lstatOrNull(tmp);
+    if (!st || st.size > CFG.homeBackupMax) {
+        rmrf(tmp);
+        warn((h.home || appHome(h.uid)) + ' stays: its data could not be archived' + (st ? ' within ' + CFG.homeBackupMax + ' bytes' : (r.stderr ? ': ' + r.stderr.trim().split('\n')[0] : '')));
+        return false;
+    }
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, file);
+    var total = 0;
+    fs.readdirSync(HOME_BACKUPS).filter(function (n) { return /\.tar\.gz$/.test(n); }).sort().reverse().forEach(function (n) {
+        var p = path.join(HOME_BACKUPS, n);
+        total += (lstatOrNull(p) || { size: 0 }).size;
+        if (p !== file && total > CFG.homeBackupMax) rmrf(p);
+    });
+    return true;
+}
+/* What an archive a stopped run was writing left. */
+function sweepHomeBackups() {
+    (fs.existsSync(HOME_BACKUPS) ? fs.readdirSync(HOME_BACKUPS) : []).forEach(function (n) {
+        var m = /\.tmp-(\d+)$/.exec(n);
+        if (m && !pidAlive(Number(m[1]))) rmrf(path.join(HOME_BACKUPS, n));
+    });
+}
+/* Uids whose homes went: one still listed only for files the kernel keeps
+ * while unused cache entries refer to them (a folder removed from a driver
+ * profile's encrypted folder, say) is free at the next start. When MainApp
+ * then has no uid to give at all, the unused dentries and inodes are
+ * dropped (drop_caches 2: no data is written or lost; what is dropped is
+ * read again when needed), which frees them now. */
+function releaseUids(uids) {
+    var listed = quotaListed();
+    var held = listed ? uids.filter(function (u) { return listed[u]; }) : [];
+    if (!held.length) return;
+    var u = appUids();
+    if (u && !u.free) {
+        run(CFG.sync, [], { allowFail: true });
+        try { fs.writeFileSync(CFG.dropCaches, '2\n'); } catch (e) { warn('the cache entries holding uids ' + held.join(', ') + ' were not released: ' + e.message); }
+        var now = quotaListed() || {};
+        var freed = held.filter(function (x) { return !now[x]; });
+        if (freed.length) say('MainApp had no free uid: released the cache entries holding ' + freed.join(', '));
+        held = held.filter(function (x) { return now[x]; });
+        if (!held.length) return;
+    }
+    say((held.length > 1 ? 'uids ' + held.join(', ') + ' are' : 'uid ' + held[0] + ' is') + ' free from the next start of the head unit');
 }
 /* <id>@<version>.tgz and <id>-<version>.tgz: every package of this app. */
 function isPackageOf(id, name) {
@@ -5357,76 +5526,167 @@ function unbindCertCopy() {
  * in between, MainApp finds no entry at its next start and installs the
  * app again under a new uid, leaving its data in the old home. An update
  * records in state.json inflight the uid it updates and the snapshot taken
- * before it, and keeps those folders copied aside (app-home-<pid>) while it
- * runs. At the next start, before MainApp (mgu-app-fallback.service),
- * recover-update puts an update whose run is gone and whose app has no
- * registry entry back as it was before: the entry, the app's packages and
- * custom_apps.json from the snapshot and the folders from the copy, so
- * MainApp loads the app as before, under its uid and with its data; the
- * update can then be installed again. When MainApp's update had ended
- * under another uid, the old home's data folder goes to the new one
- * instead. Anything else stays for the next install (cleanInterrupted). */
+ * before it, marks that uid's home as one whose data follows the app
+ * (homes_moving), and keeps those folders copied aside (app-home-<pid>)
+ * while it runs. At the next start, before MainApp
+ * (mgu-app-fallback.service), recover-update puts an update whose run is
+ * gone and whose app has no readable registry entry back as it was before:
+ * the folders from the copy, the app's packages and custom_apps.json from
+ * the snapshot, then the entry, whole, so MainApp loads the app as before,
+ * under its uid and with its data; the update can then be installed again.
+ * Then, while no app runs, the data of every home in homes_moving whose
+ * app MainApp has registered under another uid moves into the new install
+ * (carryFromUid). status moves it too once that install is not running,
+ * and the mark keeps the home whatever happens to inflight meanwhile. */
 function recoverUpdate() {
-    var state = loadState(), fl = state.inflight;
-    if (isId8() || !fl || fl.boot === bootId() || !(fl.uid > 0) || typeof fl.backup !== 'string') return;
+    if (isId8()) return;
+    var state = loadState(), fl = state.inflight, changed = false;
+    /* what a write of a registry entry left when the head unit went off:
+     * before MainApp, under the lock, no write of one is under way */
+    (fs.existsSync(appsDir()) ? fs.readdirSync(appsDir()) : []).forEach(function (n) {
+        if (/\.json\.tmp-\d+$/.test(n)) rmrf(path.join(appsDir(), n));
+    });
+    if (fl && fl.boot !== bootId() && fl.uid > 0 && typeof fl.backup === 'string') changed = putBackUpdate(state, fl);
+    /* the data of homes left by an update, into the app's new install
+     * while no app runs */
+    Object.keys(state.homes_moving || {}).forEach(function (u) {
+        if (settleMove(state, state.homes_moving[u], Number(u))) changed = true;
+    });
+    if (changed) saveState(state);
+}
+/* The cut-short update fl put back as it was before; true when state changed. */
+function putBackUpdate(state, fl) {
     var saved = path.join(DEPLOY_DIR, 'app-home-' + fl.pid), home = appHome(fl.uid);
     var man = readJsonOrNull(path.join(fl.backup, 'manifest.json'));
     var hs = lstatOrNull(home), ss = lstatOrNull(path.join(saved, 'source'));
-    if (!hs || !hs.isDirectory()) return;
-    /* MainApp's update ended under another uid: the data goes along. An
-     * entry that does not read or names no uid (written when the head unit
-     * went off) is none: the snapshot's replaces it. Either way the update
-     * is settled, so the next start does not move the data again. */
+    if (!hs || !hs.isDirectory()) return false;
+    /* An entry that names a uid: MainApp's update ended (under this uid or
+     * another, whose data homes_moving takes there). One that does not read
+     * or names no uid (written when the head unit went off) is none: the
+     * snapshot's replaces it. */
     var cur = readJsonOrNull(appEntryFile(fl.id));
-    if (cur && cur.userId) {
-        // an install MainApp has not finished: the record stays for the next start
-        if (!installedApp(fl.id)) return;
-        carryFromUid(state, fl.id, fl.uid);
-        endAppRecord(state, fl.id);
-        saveState(state);
-        return;
-    }
-    if (!man || !Array.isArray(man.entries) || !ss || !ss.isDirectory() ||
-        !man.entries.some(function (e) { return e.path === appEntryFile(fl.id) && e.kind === 'file'; }) ||
-        registryEntries().some(function (r) { return r.entry && r.entry.userId === fl.uid; })) return;
-    var only = man.entries.filter(function (e) {
-        return e.path === appEntryFile(fl.id) || e.path === customAppsFile() ||
-            (path.dirname(e.path) === preinstalledDir() && isPackageOf(fl.id, path.basename(e.path)));
+    if (cur && cur.userId) { endAppRecord(state, fl.id); return true; }
+    var entry = man && Array.isArray(man.entries) && man.entries.filter(function (e) {
+        return e.path === appEntryFile(fl.id) && e.kind === 'file';
+    })[0];
+    if (!entry || !ss || !ss.isDirectory() || uidTakenBy(fl.uid, fl.id)) return false;
+    var rest = man.entries.filter(function (e) {
+        return e.path === customAppsFile() || (path.dirname(e.path) === preinstalledDir() && isPackageOf(fl.id, path.basename(e.path)));
     }).map(function (e) { return e.path; });
     say('the update of ' + fl.id + ' to ' + fl.version + ' was cut short: putting ' + fl.id + ' back as it was before (uid ' + fl.uid + ')');
-    /* the folders first: until the entry is back, a failure leaves all of it for the next start */
+    /* the folders, the packages and the app list first, the entry last: until
+     * the entry is back, a failure or a power cut leaves all of it for the
+     * next start; the entry goes in whole (putBackEntry) */
     UPDATE_REMOVES.forEach(function (n) {
         var p = path.join(home, n), from = path.join(saved, n);
         rmrf(p);
         if (lstatOrNull(from)) copyTree(from, p);
     });
     if (!FAKE && fs.existsSync(path.join(saved, 'acl.txt'))) runOk(CFG.setfacl, ['--restore=' + path.join(saved, 'acl.txt')]);
-    restoreSnapshot(fl.backup, only);
+    if (rest.length) restoreSnapshot(fl.backup, rest);
+    // on the flash before the entry that makes MainApp load them
+    run(CFG.sync, [], { allowFail: true });
+    restoreSnapshot(fl.backup, [entry.path]);
     endAppRecord(state, fl.id);
-    saveState(state);
     rmrf(saved);
     run(CFG.logger, ['-t', 'mgu-deploy', fl.id + ': its update to ' + fl.version + ' was cut short; put back as it was before'], { allowFail: true });
+    return true;
 }
-/* App id registered under another uid than oldUid, whose home still has its
- * data folder: that folder replaces the one the new install started with.
- * One that cannot be moved keeps its home (state homes_kept); once there
- * is none to move, the home is no longer kept. True when state changed. */
+/* state[key] (homes_moving or homes_kept): {<uid>: <app id>}. */
+function markHome(state, key, uid, id) {
+    state[key] = Object.assign({}, state[key]);
+    state[key][String(uid)] = id;
+}
+function unmarkHome(state, key, uid) {
+    if (!state[key] || !(String(uid) in state[key])) return false;
+    delete state[key][String(uid)];
+    if (!Object.keys(state[key]).length) delete state[key];
+    return true;
+}
+/* The data of app id's home of oldUid (homes_moving), once MainApp has the
+ * app registered: nothing to move while it runs from that home, else into
+ * its new one; with idle, not while the new one runs (it would write over
+ * what comes in), which the next start or status takes up. True when state
+ * changed. */
+function settleMove(state, id, oldUid, idle) {
+    var app = installedApp(id);
+    if (!app) return false;
+    if (app.uid === oldUid) return unmarkHome(state, 'homes_moving', oldUid);
+    if (idle && (appRunning(app.uid) || appRunning(oldUid))) return false;
+    return carryFromUid(state, id, oldUid);
+}
+/* The folders of uid's home that hold its data: its data, kvs (the app's
+ * key-value storage) and share folders and its copies in the driver
+ * profiles' folders. */
+var DATA_FOLDERS = ['data', 'kvs', 'share'];
+function dataFolders(uid) {
+    return DATA_FOLDERS.map(function (n) { return path.join(appHome(uid), n); })
+        .concat(homeParents().slice(1).map(function (d) { return path.join(d, 'oap_' + uid); }));
+}
+/* App id registered under another uid than oldUid: the data folders
+ * (dataFolders) of oldUid's home replace those its new install started
+ * with, which are set aside (state displaced, removed with the
+ * app). Data that cannot be moved keeps its home (homes_kept). True when
+ * state changed. */
 function carryFromUid(state, id, oldUid) {
-    var app = installedApp(id), data = path.join(appHome(oldUid), 'data'), ds = lstatOrNull(data), moved = false;
-    if (!app || app.uid === oldUid) return false;
-    if (ds && ds.isDirectory()) {
-        try { moved = carryData(id, data, oldUid, ds.gid, true); } catch (e) { warn(id + "'s data was not carried over: " + e.message); }
+    var app = installedApp(id), moved = true, hs = app && lstatOrNull(appHome(app.uid));
+    if (!app || app.uid === oldUid || !storageReady()) return false;
+    // a uid MainApp gave to another app holds nothing of this one's any more
+    if (uidTakenBy(oldUid, id)) {
+        var a = unmarkHome(state, 'homes_moving', oldUid), b = unmarkHome(state, 'homes_kept', oldUid);
+        return a || b;
     }
-    // no data folder left to move: nothing to keep either
-    if (moved || !ds || !ds.isDirectory()) {
-        if (!state.homes_kept || !state.homes_kept[String(oldUid)]) return false;
-        delete state.homes_kept[String(oldUid)];
-        if (!Object.keys(state.homes_kept).length) delete state.homes_kept;
-        return true;
-    }
+    if (!hs || !hs.isDirectory()) moved = false;
+    var to = dataFolders(app.uid);
+    dataFolders(oldUid).forEach(function (from, i) {
+        var fs0 = lstatOrNull(from), aside = null, ok = false;
+        if (!moved || !fs0 || !fs0.isDirectory()) return;
+        try {
+            // a home's folder aside beside the homes, out of the app's own
+            aside = setAside(state, id, to[i], i < DATA_FOLDERS.length ? CFG.oap : path.dirname(to[i]));
+            ok = i === 0 ? carryData(id, from, oldUid, fs0.gid, false) : moveFolder(from, to[i], oldUid, app.uid);
+        } catch (e) { warn(id + "'s data was not carried over: " + e.message); }
+        // put back when the move failed; an empty one goes once it succeeded
+        if (aside && (!ok ? !lstatOrNull(to[i]) && tryRename(aside, to[i]) : emptyDir(aside) && tryRmdir(aside))) {
+            state.displaced[id] = state.displaced[id].filter(function (x) { return x !== aside; });
+            if (!state.displaced[id].length) delete state.displaced[id];
+            if (!Object.keys(state.displaced).length) delete state.displaced;
+        }
+        moved = ok;
+    });
+    unmarkHome(state, 'homes_moving', oldUid);
+    if (moved) { unmarkHome(state, 'homes_kept', oldUid); return true; }
     warn(id + ' runs as uid ' + app.uid + ' now; its data stays in ' + appHome(oldUid));
-    state.homes_kept = Object.assign({}, state.homes_kept);
-    state.homes_kept[String(oldUid)] = id;
+    markHome(state, 'homes_kept', oldUid, id);
+    return true;
+}
+function emptyDir(p) { var st = lstatOrNull(p); return !!st && st.isDirectory() && !fs.readdirSync(p).length; }
+function tryRename(a, b) { try { fs.renameSync(a, b); return true; } catch (e) { return false; } }
+function tryRmdir(p) { try { fs.rmdirSync(p); return true; } catch (e) { return false; } }
+/* Folder p of app id's new install out of the way: renamed into folder
+ * into (on p's filesystem) and recorded (state displaced). Returns where
+ * it went, or null. */
+function setAside(state, id, p, into) {
+    var st = lstatOrNull(p);
+    if (!st) return null;
+    var base = path.join(into, '.mgu-deploy-displaced-' + id + '@' + path.basename(p) + '-' + process.pid), aside = base, n = 1;
+    while (lstatOrNull(aside)) aside = base + '-' + n++;
+    fs.renameSync(p, aside);
+    state.displaced = Object.assign({}, state.displaced);
+    state.displaced[id] = (state.displaced[id] || []).concat([aside]);
+    if (!emptyDir(aside)) say(id + ': what its new install had in ' + p + ' is kept in ' + aside);
+    return aside;
+}
+/* A folder of an app's home (kvs, share, a driver profile's copy), from
+ * oldUid's home to newUid's: its entries of oldUid (owner or group) become
+ * newUid's; links are left alone. True when moved. */
+function moveFolder(from, to, oldUid, newUid) {
+    walk(from, '', []).concat([{ path: from, stat: fs.lstatSync(from) }]).forEach(function (e) {
+        if (e.stat.isSymbolicLink()) return;
+        var u = e.stat.uid === oldUid ? newUid : e.stat.uid, g = e.stat.gid === oldUid ? newUid : e.stat.gid;
+        if (u !== e.stat.uid || g !== e.stat.gid) chownMaybe(e.path, u, g);
+    });
+    fs.renameSync(from, to);
     return true;
 }
 /* ---- interrupted installs ---------------------------------------------------- */
@@ -5640,9 +5900,6 @@ function installApp(a, state, decision) {
             !existing && bytecodeStubs() ? installAfterBounce(a) : watchInstall(a);
         if (existing && uid !== existing.uid) {
             say(a.id + ' runs as uid ' + uid + ' now; its data follows once the install stands');
-            state.homes_kept = Object.assign({}, state.homes_kept);
-            state.homes_kept[String(existing.uid)] = a.id;
-            saveState(state);
         }
     }
     clearCodeCache(a.id, uid);
@@ -5912,13 +6169,21 @@ function uninstallApp(id, state, keepPackages) {
         : { why: 'its home is not provably ' + id + "'s" };
     rmrf(appEntryFile(id));
     rmrf(appEntryFile(id) + '.tmp');
-    if (ownDir) rmrf(home);
+    /* MainApp hands a uid out again as soon as no file of it is left, its
+     * own uninstall's removal included: a home that is another app's now
+     * stays, with that uid's quota */
+    // only a home that was the app's can have been given out meanwhile
+    var taken = ownDir && uidTakenBy(uid, id), now = readJsonOrNull(path.join(home, 'source', 'package.json'));
+    if (taken) say('MainApp gave uid ' + uid + ' to ' + taken + ' meanwhile: its home stays');
+    // after MainApp's own uninstall, a home without the app's source may be a new install's
+    else if (ownDir && (!r.done || (now && now.name === id))) rmrf(home);
     else if (fs.existsSync(home)) leftovers.push(home + ' left in place: not provably ' + id + "'s; inspect manually");
+    removeDisplaced(state, id);
     var ops = preinstalledFor(id).map(function (p) { return { type: 'delete', path: p }; });
     if (ops.length) rootfsWindow(ops);
     if (fallbackPresent()) rebuildFallback(!!r.done);
     cleanNpmCache(id);
-    if (!FAKE) {
+    if (!FAKE && !(taken = taken || uidTakenBy(uid, id))) {
         if (which(CFG.setquota)) {
             var q = run(CFG.setquota, ['-u', String(uid), '0', '0', '0', '0', CFG.varOpt], { allowFail: true });
             if (q.status !== 0) leftovers.push('could not clear quota for uid ' + uid);
@@ -5934,10 +6199,26 @@ function uninstallApp(id, state, keepPackages) {
         onGuardStop(function () { if (!keepPackages) dropAppRecord(id); }, bounceManager);
     }
     if (fs.existsSync(appEntryFile(id))) throw fail('registry entry still present');
-    if (ownDir && fs.existsSync(home)) throw fail('app home still present');
+    if (ownDir && !r.done && fs.existsSync(home) && !(taken || uidTakenBy(uid, id))) throw fail('app home still present');
     if (state.apps) delete state.apps[id];
     leftovers.forEach(function (l) { say('leftover: ' + l); });
     say(id + ' uninstalled');
+}
+/* The app MainApp gave uid to after app id's removal: one whose registry
+ * entry holds it (not one of leaving), whose source or install under way
+ * is in its home, or that uids.txt maps it to; else null. */
+function uidTakenBy(uid, id, leaving) {
+    var out = (leaving || []).concat([id]);
+    var r = registryEntries().filter(function (x) { return out.indexOf(x.id) < 0 && x.entry && x.entry.userId === uid; })[0];
+    if (r) return r.id;
+    var pkg = readJsonOrNull(path.join(appHome(uid), 'source', 'package.json')) ||
+        readJsonOrNull(path.join(appHome(uid), 'source_tmp', 'package.json'));
+    if (pkg && typeof pkg.name === 'string' && out.indexOf(pkg.name) < 0) return pkg.name;
+    var line = (fs.existsSync(uidsFile()) ? fs.readFileSync(uidsFile(), 'utf8').split('\n') : []).filter(function (l) {
+        var f = l.split('=');
+        return Number(f[0]) === uid && f[1] && out.indexOf(f[1].trim()) < 0;
+    })[0];
+    return line ? line.split('=')[1].trim() : null;
 }
 /* What tool component c and every other version kept beside it
  * (root/versions/<v>/component.json) install: their units, enablement
@@ -8665,7 +8946,10 @@ function installRun(args, afresh) {
                 beginAppTx(tx, a, decisions[a.id].existing);
                 state.inflight = { id: a.id, version: a.version, pid: process.pid, boot: bootId() };
                 /* an update: what recover-update puts back when the head unit goes off during it */
-                if (tx.saved) Object.assign(state.inflight, { uid: tx.saved.uid, backup: backup });
+                if (tx.saved) {
+                    Object.assign(state.inflight, { uid: tx.saved.uid, backup: backup });
+                    markHome(state, 'homes_moving', tx.saved.uid, a.id);
+                }
                 state.placed = Object.assign({}, state.placed);
                 state.placed[a.id] = { version: a.version, sha256: sha256File(a.file) };
                 saveState(state);
@@ -8695,7 +8979,7 @@ function installRun(args, afresh) {
                 if (tx.legacy) rmrf(tx.legacy);
                 if (tx.saved) {
                     rmrf(tx.saved.dir);
-                    carryFromUid(state, a.id, tx.saved.uid);
+                    settleMove(state, a.id, tx.saved.uid, true);
                 }
                 endAppRecord(state, a.id);
                 done.push(a.id + ' ' + a.version);
@@ -8713,7 +8997,10 @@ function installRun(args, afresh) {
                         warn(a.id + ' ' + decisions[a.id].existing.version + ' is not registered after the rollback; ' +
                             'the updater installs it again from its kept package');
                     }
-                    if (tx.saved) rmrf(tx.saved.dir);
+                    if (tx.saved) {
+                        rmrf(tx.saved.dir);
+                        settleMove(state, a.id, tx.saved.uid, true);
+                    }
                 } catch (e2) { process.stderr.write('rollback failed: ' + e2.message + '\n'); }
                 /* a tool laid again from its copy: the rest goes on */
                 if (a.repair && (args.setup || []).indexOf(a.id) < 0) {
@@ -8803,6 +9090,8 @@ function saveAppFolders(tx, a, existing) {
 }
 /* The saved folders that changed go back; true when any did. */
 function restoreAppFolders(saved) {
+    var taken = uidTakenBy(saved.uid, saved.id);
+    if (taken) { warn(saved.id + "'s folders are not put back: MainApp gave uid " + saved.uid + ' to ' + taken + ' meanwhile'); return false; }
     var home = appHome(saved.uid), changed = UPDATE_REMOVES.filter(function (n) {
         return folderDigest(path.join(home, n)) !== saved.digests[n];
     });
@@ -8984,7 +9273,7 @@ function cmdUninstall(args) {
     try {
         if (isTool) { uninstallTool(id, state); dropVerify(id); } else uninstallApp(id, state, args.keepPackages);
         onGuardStop(function () { saveState(state); }, function () { keepOthers(others, 'the removal of ' + id); });
-        if (!args.keepPackages) { rmrf(keptDir(id)); forgetStash(state, id); }
+        if (!args.keepPackages) { rmrf(keptDir(id)); forgetStash(state, id); forgetMoves(state, id); }
         if (isTool && state.tools) delete state.tools[id];
         if (isTool && state.deactivated) delete state.deactivated[id];
         if (isTool && state.deactivate_owed) delete state.deactivate_owed[id];

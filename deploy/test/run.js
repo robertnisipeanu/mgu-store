@@ -865,6 +865,13 @@ function testAppHomes() {
         fs.utimesSync(personal(pr, u), Date.now() / 1000 - 7200, Date.now() / 1000 - 7200);
     });
 
+    // the registry not there (its storage not mounted, say): nothing is judged
+    const apps = path.dirname(root.entry('ours_app'));
+    fs.renameSync(apps, `${apps}.away`);
+    const away = root.run(['status']);
+    fs.renameSync(`${apps}.away`, apps);
+    check('app homes: without the registry, no home or profile copy goes',
+        away.status === 0 && kept.every((u) => fs.existsSync(root.home(u))) && fs.existsSync(personal('guest', 13010)), away.out);
     const ro = root.run(['status', '--read-only']);
     check('app homes: status --read-only removes nothing', ro.status === 0 && kept.every((u) => fs.existsSync(root.home(u))), ro.out);
     const busy = root.run(['status'], { FAKE_WORKER_UNTIL: String(Math.floor(Date.now() / 1000) + 60) });
@@ -879,10 +886,16 @@ function testAppHomes() {
     const r = root.run(['status'], { FAKE_PS_EXTRA: ' 5000 13006     1000 S    node /var/opt/public/oap/oap_13006/source/index.js' });
     check('app homes: status removes the homes of apps registered under another uid, ours and stock',
         r.status === 0 && !fs.existsSync(root.home(13001)) && !fs.existsSync(root.home(13002)) &&
-        r.out.includes('freeing their uids: 13001 (stock_app), 13002 (ours_app)'), r.out);
+        r.out.includes('installed stock_app again (uid 13001)') && r.out.includes('installed ours_app again (uid 13002)'), r.out);
+    const archives = fs.readdirSync(root.p('var/opt/public/mgu-deploy-home-backups')).sort();
+    const listing = (n) => cp.execFileSync('tar', ['-tzf', root.p(`var/opt/public/mgu-deploy-home-backups/${n}`)], { encoding: 'utf8' });
+    check("app homes: each removed home's data and profile copies are archived first",
+        archives.length === 3 && /-stock_app-13001\.tar\.gz$/.test(archives.find((n) => n.includes('stock_app'))) &&
+        /oap_13001\/data\/app\.log/.test(listing(archives.find((n) => n.includes('stock_app')))) &&
+        /personal\/guest\/oap\/oap_13001\/settings\.json/.test(listing(archives.find((n) => n.includes('stock_app')))), JSON.stringify(archives));
     check("app homes: their copies in the driver profiles' folders go with them, and a copy with no home or entry",
         !fs.existsSync(personal('guest', 13001)) && !fs.existsSync(personal('driver1', 13002)) && !fs.existsSync(personal('guest', 13010)) &&
-        r.out.includes("13010 (a driver profile's copy)"), r.out);
+        r.out.includes('installed its app again (uid 13010)'), r.out);
     check("app homes: the registered apps' homes, data and profile copies stay",
         fs.readFileSync(path.join(root.home(13003), 'data/app.log'), 'utf8') === '13003\n' &&
         fs.existsSync(path.join(personal('guest', 13003), 'settings.json')) &&
@@ -902,6 +915,7 @@ function testAppHomes() {
     home(13009, 'ours_app', 7200, true);
     const st = root.state();
     st.homes_kept = { 13008: 'ours_app', 13010: 'ours_app' };
+    st.homes_moving = { 13004: 'gone_app' };
     st.inflight = { id: 'ours_app', version: '1.1.0', pid: 999999, boot: 'boot-0', uid: 13009, backup: '/nowhere' };
     write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
     // what a stopped removal left
@@ -909,11 +923,35 @@ function testAppHomes() {
     write(path.join(root.p('var/opt/personal/guest/oap'), '.mgu-deploy-gone-13002-999999', 'settings.json'), '{}\n');
     const more = root.run(['status']);
     check('app homes: a home with only the source of an unfinished install of a registered app goes',
-        more.status === 0 && !fs.existsSync(root.home(13007)) && more.out.includes('13007 (stock_app)'), more.out);
+        more.status === 0 && !fs.existsSync(root.home(13007)) && more.out.includes('installed stock_app again (uid 13007)'), more.out);
     check('app homes: a home kept for its data and the home of an update under way stay',
         fs.existsSync(path.join(root.home(13008), 'data/app.log')) && fs.existsSync(path.join(root.home(13009), 'data/app.log')));
     check('app homes: a kept home no longer there is forgotten, one still there is kept',
         JSON.stringify(root.state().homes_kept) === '{"13008":"ours_app"}', JSON.stringify(root.state().homes_kept));
+    // a move whose old uid MainApp gave to another app meanwhile: that app's data is not touched
+    write(path.join(root.home(13000), 'data/stock.txt'), 'stock data\n');
+    const st6 = root.state();
+    st6.homes_moving = Object.assign({}, st6.homes_moving, { 13000: 'ours_app' });
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st6, null, 2) + '\n');
+    const other = root.run(['status']);
+    check("app homes: a move never takes a uid's home that another app holds now",
+        other.status === 0 && fs.readFileSync(path.join(root.home(13000), 'data/stock.txt'), 'utf8') === 'stock data\n' &&
+        !('13000' in (root.state().homes_moving || {})), other.out);
+    check('app homes: a home whose data waits to move stays, after the update record is gone',
+        fs.existsSync(path.join(root.home(13004), 'data/app.log')) && JSON.stringify(root.state().homes_moving) === '{"13004":"gone_app"}');
+    // a backup that cannot be made keeps the home
+    home(13002, 'ours_app', 7200, true);
+    const nobackup = root.run(['status'], { MGU_DEPLOY_HOME_BACKUP_MAX: '10' });
+    check('app homes: a home whose data cannot be archived within the limit stays',
+        nobackup.status === 0 && fs.existsSync(path.join(root.home(13002), 'data/app.log')) && nobackup.out.includes('oap_13002 stays: its data'), nobackup.out);
+    // what a stopped archive left, and a status out of time
+    write(root.p('var/opt/public/mgu-deploy-home-backups/x.tar.gz.tmp-999999'), 'half\n');
+    const late = root.run(['status'], { MGU_DEPLOY_HOMES_BUDGET_MS: '-1' });
+    check('app homes: past its time budget, status leaves the rest for the next one, and sweeps a stopped archive',
+        late.status === 0 && fs.existsSync(path.join(root.home(13002), 'data/app.log')) &&
+        !fs.existsSync(root.p('var/opt/public/mgu-deploy-home-backups/x.tar.gz.tmp-999999')), late.out);
+    const next = root.run(['status']);
+    check('app homes: the next status takes it up', next.status === 0 && !fs.existsSync(root.home(13002)), next.out);
     check('app homes: what a stopped removal left goes',
         !fs.existsSync(path.join(root.p('var/opt/public/oap'), '.mgu-deploy-gone-13002-999999')) &&
         !fs.existsSync(path.join(root.p('var/opt/personal/guest/oap'), '.mgu-deploy-gone-13002-999999')));
@@ -948,7 +986,7 @@ function testRecoverUpdate() {
     write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
     const unit = fs.readFileSync(path.join(path.dirname(UNIT_JS), 'mgu-app-fallback.service'), 'utf8');
     check('recover: the boot unit runs recover-update before MainApp while an install is under way',
-        /^ExecStartPre=-\/bin\/sh -c 'grep -qs inflight \/var\/opt\/mgu-deploy\/state\.json \|\| exit 0; \/bin\/sh \/var\/opt\/mgu-deploy\/mgu-deploy\.sh recover-update'$/m.test(unit) &&
+        /^ExecStartPre=-\/bin\/sh -c 'grep -qs -e inflight -e homes_moving \/var\/opt\/mgu-deploy\/state\.json \|\| exit 0; \/bin\/sh \/var\/opt\/mgu-deploy\/mgu-deploy\.sh recover-update'$/m.test(unit) &&
         /^Before=oapcontroller\.service/m.test(unit));
 
     // the head unit went off while MainApp wrote the entry again: half of it
@@ -978,20 +1016,32 @@ function testRecoverUpdate() {
 
     // MainApp's update ended under another uid before the head unit went off: the data goes along
     const v = 13002, entry2 = readJson(root.entry('fixture_app'));
+    const personal = (u) => root.p(`var/opt/personal/guest/oap/oap_${u}`);
     fs.cpSync(path.join(root.home(uid), 'source'), path.join(root.home(v), 'source'), { recursive: true });
     write(path.join(root.home(v), 'data/fresh.txt'), 'new install\n');
+    write(path.join(personal(uid), 'prefs.json'), 'old prefs\n');
+    write(path.join(root.home(uid), 'kvs/store.json'), 'old kvs\n');
+    write(path.join(personal(v), 'prefs.json'), 'new prefs\n');
     write(root.entry('fixture_app'), JSON.stringify(Object.assign(entry2, { userId: v })), 0o660);
-    st.inflight = { id: 'fixture_app', version: '1.1.0', pid: 999999, boot: 'boot-0', uid, backup };
-    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+    const moving = () => {
+        const s3 = root.state();
+        delete s3.homes_kept;
+        s3.inflight = { id: 'fixture_app', version: '1.1.0', pid: 999999, boot: 'boot-0', uid, backup };
+        s3.homes_moving = { [uid]: 'fixture_app' };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s3, null, 2) + '\n');
+    };
+    moving();
     // a new home the move refuses (a link, not a folder), root or not
     fs.renameSync(root.home(v), `${root.home(v)}.real`);
     fs.symlinkSync(`${root.home(v)}.real`, root.home(v));
     const stuck = root.run(['recover-update']);
     fs.unlinkSync(root.home(v));
     fs.renameSync(`${root.home(v)}.real`, root.home(v));
-    check('recover: data that cannot be moved keeps its home, and the update is settled',
+    check('recover: data that cannot be moved keeps its home, the new install keeps its own, and the update is settled',
         stuck.status === 0 && fs.readFileSync(path.join(root.home(uid), 'data/note.txt'), 'utf8') === 'saved\n' &&
-        JSON.stringify(root.state().homes_kept) === `{"${uid}":"fixture_app"}` && !('inflight' in root.state()), stuck.out);
+        fs.readFileSync(path.join(root.home(v), 'data/fresh.txt'), 'utf8') === 'new install\n' &&
+        JSON.stringify(root.state().homes_kept) === `{"${uid}":"fixture_app"}` && !('homes_moving' in root.state()) &&
+        !('inflight' in root.state()), stuck.out);
     fs.utimesSync(root.home(uid), Date.now() / 1000 - 7200, Date.now() / 1000 - 7200);
     ['data', 'source'].forEach((n) => fs.utimesSync(path.join(root.home(uid), n), Date.now() / 1000 - 7200, Date.now() / 1000 - 7200));
     const kept = root.run(['status']);
@@ -1000,15 +1050,110 @@ function testRecoverUpdate() {
     const again = root.run(['recover-update']);
     check('recover: a later start moves nothing over the data the new install has since',
         again.status === 0 && fs.readFileSync(path.join(root.home(v), 'data/fresh.txt'), 'utf8') === 'new install\n', again.out);
-    const st2 = root.state();
-    delete st2.homes_kept;
-    st2.inflight = { id: 'fixture_app', version: '1.1.0', pid: 999999, boot: 'boot-0', uid, backup };
-    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st2, null, 2) + '\n');
-    const moved = root.run(['recover-update']);
-    check('recover: an update MainApp ended under another uid takes the data to the new home',
-        moved.status === 0 && fs.readFileSync(path.join(root.home(v), 'data/note.txt'), 'utf8') === 'saved\n' &&
-        !fs.existsSync(path.join(root.home(v), 'data/fresh.txt')) && !fs.existsSync(path.join(root.home(uid), 'data')) &&
-        !('inflight' in root.state()), moved.out);
+
+    // the update record gone (an install ran before the next start): the move still waits, and status does it once the app is idle
+    moving();
+    const s4 = root.state();
+    delete s4.inflight;
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s4, null, 2) + '\n');
+    const busy = root.run(['status'], { FAKE_PS_EXTRA: ` 5000 ${v}     1000 S    node /var/opt/public/oap/oap_${v}/source/index.js` });
+    check('recover: while the new install runs, status neither moves the data nor removes the old home',
+        busy.status === 0 && fs.readFileSync(path.join(root.home(uid), 'data/note.txt'), 'utf8') === 'saved\n' &&
+        fs.readFileSync(path.join(root.home(v), 'data/fresh.txt'), 'utf8') === 'new install\n', busy.out);
+    const idle = root.run(['status']);
+    const st5 = root.state(), displaced = (st5.displaced || {}).fixture_app || [];
+    check('recover: once it is idle, the data and the profile copies move to the new install',
+        idle.status === 0 && fs.readFileSync(path.join(root.home(v), 'data/note.txt'), 'utf8') === 'saved\n' &&
+        fs.readFileSync(path.join(personal(v), 'prefs.json'), 'utf8') === 'old prefs\n' && !fs.existsSync(personal(uid)) &&
+        fs.readFileSync(path.join(root.home(v), 'kvs/store.json'), 'utf8') === 'old kvs\n' &&
+        !('homes_moving' in st5), idle.out);
+    check("recover: what the new install had is set aside, not lost",
+        displaced.length === 2 && displaced.some((d) => fs.existsSync(path.join(d, 'fresh.txt'))) &&
+        displaced.some((d) => fs.existsSync(path.join(d, 'prefs.json')) && fs.readFileSync(path.join(d, 'prefs.json'), 'utf8') === 'new prefs\n'),
+        JSON.stringify(displaced));
+    [root.home(uid), path.join(root.home(uid), 'source')].forEach((d) => fs.utimesSync(d, Date.now() / 1000 - 7200, Date.now() / 1000 - 7200));
+    const after = root.run(['status']);
+    check('recover: the old home, its data moved, then goes', after.status === 0 && !fs.existsSync(root.home(uid)), after.out);
+    const un = root.run(['uninstall', 'fixture_app', '--yes']);
+    check('recover: an uninstall removes what was set aside', un.status === 0 && displaced.every((d) => !fs.existsSync(d)), un.out);
+}
+
+/* The registry entry goes in whole: what a write cut short left (a
+ * temporary file beside it) goes at the next start, and MainApp never sees
+ * half an entry. */
+function testRecoverEntryWrite() {
+    const root = fakeRoot();
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    const uid = readJson(root.entry('fixture_app')).userId, saved = root.p('var/opt/mgu-deploy/app-home-999999'), aside = `${root.R}.app-home`;
+    fs.cpSync(path.join(root.home(uid), 'source'), path.join(aside, 'source'), { recursive: true });
+    const before = fs.readFileSync(root.entry('fixture_app'), 'utf8');
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+    const backups = root.p('var/opt/mgu-deploy/backups');
+    const backup = path.join(backups, fs.readdirSync(backups).filter((n) => /-install$/.test(n)).sort().pop());
+    fs.unlinkSync(root.entry('fixture_app'));
+    // a write of the entry cut short: half of it in the temporary file
+    write(`${root.entry('fixture_app')}.tmp-999998`, before.slice(0, 5));
+    fs.renameSync(aside, saved);
+    const st = root.state();
+    st.inflight = { id: 'fixture_app', version: '1.1.0', pid: 999999, boot: 'boot-0', uid, backup };
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+    const r = root.run(['recover-update']);
+    const apps = fs.readdirSync(path.dirname(root.entry('fixture_app')));
+    check('entry write: the entry is back whole, and no temporary file is left',
+        r.status === 0 && fs.readFileSync(root.entry('fixture_app'), 'utf8') === before && !apps.some((n) => /\.tmp-/.test(n)), `${r.out}\n${apps}`);
+}
+
+/* MainApp hands a uid out again as soon as its files are gone: an
+ * uninstall whose uid MainApp gave to another app meanwhile leaves that
+ * app alone, and no snapshot puts back an entry whose uid another app
+ * holds. */
+function testUninstallUidReused() {
+    const root = fakeRoot();
+    // the in-place child the installs start keeps their environment
+    const env = { FAKE_MGR_HOOK: '1', FAKE_MGR_REUSE_UID: 'bmw_app' };
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes'], env);
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes'], env);
+    const uid = readJson(root.entry('fixture_app')).userId;
+    const r = root.run(['uninstall', 'fixture_app', '--yes'], env);
+    const bmw = readJsonOrNull(root.entry('bmw_app')) || {};
+    check('uid reuse: the uninstall succeeds and says the uid went to the other app',
+        r.status === 0 && r.out.includes(`MainApp gave uid ${uid} to bmw_app meanwhile`), r.out);
+    check("uid reuse: the other app's entry and home stay, and no entry is put back",
+        bmw.userId === uid && readJson(path.join(root.home(uid), 'source/package.json')).name === 'bmw_app' &&
+        !fs.existsSync(root.entry('fixture_app')), JSON.stringify(bmw));
+    const backups = root.p('var/opt/mgu-deploy/backups');
+    const update = fs.readdirSync(backups).filter((n) => /-install$/.test(n)).sort().pop();
+    // MainApp installing into the uid, its entry not written yet
+    fs.unlinkSync(root.entry('bmw_app'));
+    fs.renameSync(path.join(root.home(uid), 'source'), path.join(root.home(uid), 'source_tmp'));
+    const rs = root.run(['restore', update, '--yes']);
+    check("uid reuse: a restore does not put back an entry whose uid another app holds, and succeeds",
+        rs.status === 0 && !fs.existsSync(root.entry('fixture_app')) &&
+        rs.out.includes("fixture_app's registry entry is not put back: MainApp gave its uid to bmw_app meanwhile"), rs.out);
+}
+
+/* A removed home whose uid stays listed only for cache entries the kernel
+ * keeps: freed now when MainApp has no other uid, else at the next start. */
+function testReleaseUids() {
+    const root = fakeRoot();
+    const repq = `${root.R}.repquota.sh`, drop = `${root.R}.drop_caches`;
+    // repquota listing every uid of the range, none free; 13001 until the cache entries holding it go
+    fs.writeFileSync(repq, `#!/bin/sh\nfor u in $(seq 13000 13010); do [ $u = 13001 ] && [ -f ${drop} ] && continue; echo "#$u -- 4 0 0 1 0 0"; done\n`, { mode: 0o755 });
+    write(path.join(root.home(13001), 'source/package.json'), JSON.stringify({ name: 'stock_app', version: '1.0.0' }) + '\n');
+    write(path.join(root.home(13001), 'data/app.log'), 'x\n');
+    const t = Date.now() / 1000 - 7200;
+    [root.home(13001), path.join(root.home(13001), 'data'), path.join(root.home(13001), 'source')].forEach((d) => fs.utimesSync(d, t, t));
+    const r = root.run(['status'], { MGU_DEPLOY_REPQUOTA: repq, MGU_DEPLOY_DROP_CACHES: drop });
+    check('release: with no uid free, the cache entries holding a freed uid are released',
+        r.status === 0 && !fs.existsSync(root.home(13001)) && fs.existsSync(drop) && fs.readFileSync(drop, 'utf8') === '2\n' &&
+        r.out.includes('MainApp had no free uid: released the cache entries holding 13001'), r.out);
+    write(path.join(root.home(13002), 'source/package.json'), JSON.stringify({ name: 'stock_app', version: '1.0.0' }) + '\n');
+    [root.home(13002), path.join(root.home(13002), 'source')].forEach((d) => fs.utimesSync(d, t, t));
+    fs.writeFileSync(repq, '#!/bin/sh\necho "#13002 -- 4 0 0 1 0 0"\n', { mode: 0o755 });
+    fs.unlinkSync(drop);
+    const r2 = root.run(['status'], { MGU_DEPLOY_REPQUOTA: repq, MGU_DEPLOY_DROP_CACHES: drop });
+    check('release: with uids free, nothing is dropped and the uid is free from the next start',
+        r2.status === 0 && !fs.existsSync(drop) && r2.out.includes('uid 13002 is free from the next start'), r2.out);
 }
 
 /* Every bounce waits until the running manager has been up the minimum
@@ -11419,6 +11564,9 @@ const SUITES = [
     testAppUids,
     testAppHomes,
     testRecoverUpdate,
+    testRecoverEntryWrite,
+    testUninstallUidReused,
+    testReleaseUids,
     testBounceGuard,
     testIdleWait,
     testMainAppGuard,
