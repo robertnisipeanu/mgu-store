@@ -253,21 +253,23 @@ asks for.
 ## Phone page
 
 A page the car serves to a phone (`js/web.js`), with most of what the
-Store does, for typing on a phone instead of the car:
+Store does, for typing on a phone instead of the car. It has the Store's
+tabs, each component with its icon (`/api/icon`), and the phone's Back
+goes back a page:
 
-- **Apps**: the apps and head-unit tools with their state, Install,
-  Update, Retry, Set up, Undo update and Remove (with the tools only it
-  uses, when asked), and Check for updates.
-- **Sources**: add a GitHub repo (`owner/repo` or its address; the page
-  lists Releases, Tags and the branches the repo has to pick from) or a
-  catalog URL, and remove one; the accounts, added by pasting a token or by
-  Sign in with GitHub, and removed.
-- **Settings**: the uplink's Wi-Fi (Use Wi-Fi, Allow 5 GHz, Scan, join a
-  network with its password, Forget), the preferred connection, Phone over
-  USB, the proxy and usage statistics.
-- **Logs**: the updater's log and the components' journals, each shown,
-  copied or downloaded, and Download all logs (with the updater's state)
-  as one file.
+- **Store** and **Installed**: the apps and head-unit tools with their
+  state and the running install's progress around their icons; a
+  component's page has Install, Update, Retry, Set up, Undo update and
+  Remove (with the tools only it uses, when asked), its description and
+  details. Check for updates, and Update all on Installed.
+- **Settings**: Sources (add a GitHub repo, `owner/repo` or its address,
+  picking Releases, Tags or a branch from what the repo has, or a catalog
+  URL; remove one), GitHub accounts (a pasted token, or Sign in with
+  GitHub), the uplink's Wi-Fi (Use Wi-Fi, Allow 5 GHz, Scan, join a network
+  with its password, Forget), the connection tried first and Phone over
+  USB, the proxy, usage statistics, and Logs: the updater's log and the
+  components' journals, each shown, copied or downloaded, and Download all
+  logs (with the updater's state) as one file.
 
 Safe mode, the running install and GitHub sign-in show above them.
 Restart head unit and Phone access itself are only in the Store. Off by

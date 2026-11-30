@@ -1,12 +1,14 @@
 'use strict';
 /**
  * The phone page's script (js/web.js PAGE_SCRIPT) against a fake DOM and
- * API: Add source asks about a repository on leaving the box or on the
- * first Add, never per keystroke; Add waits for the answer and adds the
- * repository on the one thing it has, or lists what it has to pick from (a
- * tap adds it on that), and adds nothing it could not ask about; a /tree/
- * address and a catalog URL are added at once. The rows' buttons send
- * their requests. Node 8+.
+ * API: the tabs and the pages pushed on them; Add source asks about a
+ * repository on leaving the box or on the first Add, never per keystroke,
+ * waits for the answer and adds the repository on the one thing it has,
+ * or lists what it has to pick from (a tap adds it on that), adds nothing
+ * it could not ask about and asks again after a failure; a /tree/ address
+ * and a catalog URL are added at once; an app's page sends its actions,
+ * Remove through its confirm step; a switch shows what was asked until the
+ * state says so; an icon is fetched once. Node 8+.
  *
  *   node test/test_page.js
  */
@@ -17,44 +19,68 @@ const src = fs.readFileSync(path.join(__dirname, '..', 'js', 'web.js'), 'utf8');
 const m = /const PAGE_SCRIPT = `([\s\S]*?)`;\n/.exec(src);
 const js = eval('`' + m[1] + '`');
 
+const els = {};
 class Node {
     constructor(tag) {
-        this.tagName = tag;
+        this.tagName = String(tag).toUpperCase();
         this.children = [];
+        this.parentNode = null;
         this.value = '';
         this.hidden = false;
         this.disabled = false;
         this.checked = false;
         this.className = '';
         this.attrs = {};
+        this.style = {};
         this.options = [];
         this._text = '';
+        this._id = '';
     }
+    get id() { return this._id; }
+    set id(v) { this._id = v; els[v] = this; }
     get textContent() { return this._text + this.children.map((c) => c.textContent).join(''); }
-    set textContent(v) { this._text = String(v); this.children = []; }
+    set textContent(v) { this._text = String(v); this.children.forEach((c) => { c.parentNode = null; }); this.children = []; }
     get firstChild() { return this.children[0] || null; }
-    appendChild(c) { this.children.push(c); return c; }
-    removeChild(c) { this.children = this.children.filter((x) => x !== c); }
-    setAttribute(k, v) { this.attrs[k] = v; }
+    get lastChild() { return this.children[this.children.length - 1] || null; }
+    appendChild(c) {
+        if (c.parentNode) { c.parentNode.removeChild(c); }
+        c.parentNode = this;
+        this.children.push(c);
+        return c;
+    }
+    removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return this.attrs[k] === undefined ? null : this.attrs[k]; }
     removeAttribute(k) { delete this.attrs[k]; }
     focus() {}
     select() {}
-    click() { if (this.onclick && !this.disabled) { this.onclick(); } }
+    click() { if (this.onclick && !this.disabled) { this.onclick({ stopPropagation() {}, preventDefault() {} }); } }
 }
-const els = {};
-const byId = (id) => els[id] || (els[id] = new Node('div'));
-global.document = { getElementById: byId, createElement: (t) => new Node(t), body: new Node('body'), execCommand: () => true };
-global.location = { hash: '#t=abc', pathname: '/', reload() {} };
-global.history = { replaceState() {} };
+const byId = (id) => els[id] || (() => { const n = new Node('div'); n.id = id; return n; })();
+global.document = { getElementById: byId, createElement: (t) => new Node(t), createElementNS: (ns, t) => new Node(t), body: new Node('body'),
+    execCommand: () => true };
+global.location = { hash: '', pathname: '/', reload() {} };
+const pushedStates = [];
+global.history = { replaceState() {}, pushState(s) { pushedStates.push(s); }, back() {} };
 global.sessionStorage = { setItem() {}, getItem: (k) => (k === 'mgu-web-token' ? 'abc' : null), removeItem() {} };
-global.window = { addEventListener() {} };
-global.setInterval = () => 0;
-byId('dlg').hidden = true;
+const listeners = {};
+global.window = { addEventListener(k, fn) { listeners[k] = fn; }, scrollTo() {} };
+let ticker = null;
+global.setInterval = (fn) => { ticker = fn; return 0; };
+global.URL = { createObjectURL: () => 'blob:x', revokeObjectURL() {} };
+byId('sheet').hidden = true;
+byId('logSrc').options = [{ value: 'updater' }];
+['back', 'logPick', 'logForm'].forEach(byId);
 
 const sent = [];
 const pending = [];
+let iconFetches = 0;
 let state = { updater: { version: 'x' }, online: true, catalog: {}, sources: [], tokens: [], components: [] };
 global.fetch = (p, o) => {
+    if (/^\/api\/icon/.test(p)) {
+        iconFetches++;
+        return Promise.resolve({ ok: true, status: 200, blob: () => Promise.resolve({}) });
+    }
     const body = o && o.body ? JSON.parse(o.body) : null;
     if (body) { sent.push(body); }
     const reply = body && body.op === 'source-probe' ? new Promise((r, j) => pending.push({ r, j })) :
@@ -63,16 +89,40 @@ global.fetch = (p, o) => {
         (e) => ({ status: 502, ok: false, json: () => Promise.resolve({ error: e.message }) }));
 };
 new Function(js)();
+
 const tick = () => new Promise((r) => setTimeout(r, 5));
+const settle = () => tick().then(tick).then(tick);
+const all = (n) => [n].concat(...n.children.map(all));
+const byText = (text, root) => all(root || els.view).filter((n) => n.onclick && n.textContent.indexOf(text) >= 0)
+    .sort((a, b) => a.textContent.length - b.textContent.length)[0];
+const tap = (text, root) => {
+    const n = byText(text, root);
+    assert(n, `nothing to tap with "${text}"`);
+    n.click();
+};
+// the page's poll, as its timer runs it
+const pollNow = () => { ticker(); return settle(); };
 const submit = () => els.addForm.onsubmit({ preventDefault() {} });
 const type = (v) => { els.addValue.value = v; els.addValue.oninput(); };
 const adds = () => sent.filter((b) => b.op === 'source-add');
-const picks = () => els.pickList.children.map((b) => b.textContent);
-const tap = (box, label) => box.children.find((b) => b.textContent === label).click();
+const picks = () => els.pickList.children.map((r) => r.textContent);
 
 (async () => {
-    await tick();
+    await settle();
+    // the first page: the Store tab
+    assert.strictEqual(els['tab-store'].className, 'tab on');
+    assert.strictEqual(els.bar.hidden, true);
+    // Settings, then Sources, pushed on it
+    els['tab-settings'].onclick();
+    await settle();
+    tap('Sources');
+    await settle();
+    assert.deepStrictEqual(pushedStates.map((s) => s.name), ['sources']);
+    assert.strictEqual(els.bar.hidden, false);
+    assert.strictEqual(els.barTitle.textContent, 'Sources');
+
     // pasted and Add tapped at once: asks first, adds nothing yet
+    sent.length = 0;
     type('O/R');
     submit();
     await tick();
@@ -88,7 +138,7 @@ const tap = (box, label) => box.children.find((b) => b.textContent === label).cl
     assert.strictEqual(els.pick.hidden, false);
     assert.deepStrictEqual(picks(), ['Tags', 'main (default branch)', 'dev']);
     assert.strictEqual(adds().length, 0, 'nothing added until picked');
-    tap(els.pickList, 'dev');
+    tap('dev', els.pickList);
     await tick();
     assert.deepStrictEqual(adds(), [{ op: 'source-add', type: 'github', repo: 'o/r', channel: 'branch:dev' }]);
     assert.strictEqual(els.addValue.value, '', 'cleared once added');
@@ -121,8 +171,9 @@ const tap = (box, label) => box.children.find((b) => b.textContent === label).cl
     await tick();
     assert.deepStrictEqual(adds(), [{ op: 'source-add', type: 'github', repo: 'K/one', channel: 'releases' }]);
 
-    // not reachable: why, Sign in and Add token offered, nothing added; a new account asks again
+    // not reachable: why, Sign in and Add a token offered, nothing added; a new account asks again
     sent.length = 0;
+    state = Object.assign({}, state, { signin: true });
     type('p/private');
     submit();
     await tick();
@@ -133,11 +184,15 @@ const tap = (box, label) => box.children.find((b) => b.textContent === label).cl
     submit();
     await tick();
     assert.strictEqual(adds().length, 0, 'not added while no account reaches it');
+    // Add a token, from right there: the repository is asked about again with it
+    tap('Add a token', els.pickAuth);
+    assert.strictEqual(els.sheet.hidden, false);
+    els.sheetInput.value = ' ghp_new ';
     state = Object.assign({}, state, { tokens: [{ id: 't1', label: 'me', usedBy: [] }] });
-    await new Promise((r) => { global.setTimeout(r, 5); });
-    els.check.onclick(); // a request: the state is read again
-    await tick();
-    await tick();
+    tap('Add', els.sheetBtns);
+    await settle();
+    assert.deepStrictEqual(sent.filter((b) => b.op === 'token-add'), [{ op: 'token-add', token: 'ghp_new' }]);
+    assert.strictEqual(els.sheet.hidden, true);
     assert.deepStrictEqual(sent.filter((b) => b.op === 'source-probe').map((b) => b.repo), ['p/private', 'p/private'], 'asked again');
     pending.shift().r({ repo: 'p/private', status: 'ok', releases: false, tags: false, defaultBranch: 'main', branches: ['main'] });
     await tick();
@@ -146,7 +201,7 @@ const tap = (box, label) => box.children.find((b) => b.textContent === label).cl
     await tick();
     assert.deepStrictEqual(adds(), [{ op: 'source-add', type: 'github', repo: 'p/private', channel: 'branch:main' }]);
 
-    // the updater not answering: why, and nothing added
+    // the updater not answering: why, nothing added; Add asks again
     sent.length = 0;
     type('s/slow');
     submit();
@@ -156,7 +211,6 @@ const tap = (box, label) => box.children.find((b) => b.textContent === label).cl
     assert.strictEqual(els.addNote.textContent, 'the updater did not answer');
     assert.strictEqual(els.addSubmit.disabled, false);
     assert.strictEqual(adds().length, 0);
-    // Add asks again, and adds once answered
     submit();
     await tick();
     assert.deepStrictEqual(sent.filter((b) => b.op === 'source-probe').map((b) => b.repo), ['s/slow', 's/slow'], 'asked again');
@@ -187,43 +241,46 @@ const tap = (box, label) => box.children.find((b) => b.textContent === label).cl
     assert.strictEqual(sent.length, 0);
     assert.strictEqual(els.addNote.textContent, 'Not owner/repo or https://host/path');
 
-    // apps: Update, and Remove through its confirm step with the tools only it uses
+    // Installed: an app's row opens its page; Update, and Remove through its confirm step with the tools only it uses
     sent.length = 0;
     state = Object.assign({}, state, { components: [
-        { id: 'doom', kind: 'app', title: 'DOOM', installed: '1.0.0', version: '1.0.1', status: 'update', uninstallable: true, requiredAlone: ['r'] },
+        { id: 'doom', kind: 'app', title: 'DOOM', installed: '1.0.0', version: '1.0.1', status: 'update', uninstallable: true, requiredAlone: ['r'],
+            icon: '/x/doom.png' },
         { id: 'r', kind: 'tool', title: 'Renderer', installed: '0.1.0', version: '0.1.0', status: 'installed', uninstallable: true }] });
-    els.check.onclick();
-    await tick();
-    await tick();
-    const doom = els.apps.children[0];
-    const acts = doom.children[1];
-    assert.deepStrictEqual(acts.children.map((b) => b.textContent), ['Update', 'Remove']);
-    tap(acts, 'Update');
-    tap(acts, 'Remove');
-    assert.strictEqual(els.dlg.hidden, false);
-    assert.strictEqual(els.dlgTitle.textContent, 'Remove DOOM 1.0.0?');
-    assert.strictEqual(els.dlgText.textContent, 'Tools only it uses: Renderer 0.1.0');
-    tap(els.dlgBtns, 'Remove all');
-    await tick();
-    assert.strictEqual(els.dlg.hidden, true, 'closed once sent');
-    assert.deepStrictEqual(sent.filter((b) => b.op !== 'check'), [{ op: 'install', id: 'doom' }, { op: 'uninstall', id: 'doom', tools: ['r'] }]);
+    await pollNow();
+    els['tab-installed'].onclick();
+    await settle();
+    assert.strictEqual(els.badge.textContent, '1', 'the tab counts the updates');
+    tap('DOOM1.0.0');
+    await settle();
+    assert.deepStrictEqual(pushedStates[pushedStates.length - 1], { name: 'app', id: 'doom', from: 'installed' });
+    tap('Update 1.0.1');
+    tap('Remove');
+    assert.strictEqual(els.sheet.hidden, false);
+    assert.strictEqual(els.sheetTitle.textContent, 'Remove DOOM 1.0.0?');
+    assert.strictEqual(els.sheetText.textContent, 'Tools only it uses: Renderer 0.1.0');
+    tap('Remove all', els.sheetBtns);
+    await settle();
+    assert.strictEqual(els.sheet.hidden, true, 'closed once sent');
+    assert.deepStrictEqual(sent.filter((b) => b.op === 'install' || b.op === 'uninstall'), [{ op: 'install', id: 'doom' }, { op: 'uninstall', id: 'doom', tools: ['r'] }]);
+    assert.strictEqual(iconFetches, 1, 'the icon is fetched once, however often it is drawn');
+
     // a switch shows what was asked until the state says so
     sent.length = 0;
     state = Object.assign({}, state, { stats: { on: true } });
-    els.check.onclick();
-    await tick();
-    await tick();
+    await pollNow();
+    els['tab-settings'].onclick();
+    await settle();
     assert.strictEqual(els.stats.checked, true);
     els.stats.checked = false;
     els.stats.onchange();
-    await tick();
-    await tick();
+    await settle();
     assert.deepStrictEqual(sent.filter((b) => b.op === 'stats'), [{ op: 'stats', on: false }]);
     assert.strictEqual(els.stats.checked, false, 'not back to the state from before');
+    await pollNow();
+    assert.strictEqual(els.stats.checked, false, 'nor after a poll from before');
     state = Object.assign({}, state, { stats: { on: false } });
-    els.check.onclick();
-    await tick();
-    await tick();
+    await pollNow();
     assert.strictEqual(els.stats.checked, false);
     console.log('page: all pass');
 })().catch((e) => { console.error(e); process.exit(1); });
