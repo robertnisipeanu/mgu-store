@@ -326,7 +326,6 @@ func (s *carSupplicant) ensure(string) error {
 		s.path, s.at, s.owner = "", time.Time{}, ""
 		return err
 	}
-	s.restarted = false
 	logf("wifi: using the car's wpa_supplicant on %s", s.iface)
 	return nil
 }
