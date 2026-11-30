@@ -7719,7 +7719,7 @@ function collectStatusNow(state) {
     var tools = installedTools(), names = [];
     tools.forEach(function (t) { names = names.concat(unitNames(t.component)); });
     var enabled = unitStates(names, 'is-enabled'), active = unitStates(names, 'is-active');
-    if (recmgrPresent() && !recmgrSeenNoted(readJsonOrNull(RECMGR_SEEN))) statusStep('recmgr-seen.json', function () { noteRecmgrSeen(); });
+    if (tools.length && recmgrPresent() && !recmgrSeenNoted(readJsonOrNull(RECMGR_SEEN))) statusStep('recmgr-seen.json', function () { noteRecmgrSeen(); });
     var listLoaded = recmgrSeenBefore();
     tools.forEach(function (t) {
         var units = (t.component.units || []).map(function (u) {
