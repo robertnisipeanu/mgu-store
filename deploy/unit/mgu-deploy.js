@@ -1233,19 +1233,21 @@ function noteRecmgrAtBoot() {
  * list (written) notes this start, also for bytes an earlier start had, as
  * after a firmware update put the stock list back. */
 function noteRecmgrSeen(written) {
-    var boot = bootId(), sha = sha256Buf(Buffer.from(recmgrText())), at = readJsonOrNull(RECMGR_SEEN);
-    if (!boot || !recmgrPresent() || (at && at.sha256 === sha && (!written || at.boot === boot))) return;
-    writeAtomic(RECMGR_SEEN, JSON.stringify({ boot: boot, sha256: sha }) + '\n');
-}
-/* The list stands as it was in an earlier start of the head unit, so
- * recmgr loaded it at this one, whatever the clock says: what status
- * reports pending goes by this too. A car's clock follows the instrument
- * cluster's and goes back (set by hand, a battery disconnect), which can
- * leave the list's mtime after every later boot time. */
-function recmgrSeenBefore() {
     var boot = bootId(), at = readJsonOrNull(RECMGR_SEEN);
-    return !!(boot && at && typeof at.boot === 'string' && at.boot !== boot &&
-        at.sha256 === sha256Buf(Buffer.from(recmgrText())));
+    if (!boot || !recmgrPresent() || (recmgrSeenNoted(at) && (!written || at.boot === boot))) return;
+    writeAtomic(RECMGR_SEEN, JSON.stringify({ boot: boot, sha256: recmgrSha() }) + '\n');
+}
+function recmgrSha() { return sha256Buf(Buffer.from(recmgrText())); }
+function recmgrSeenNoted(at) { return !!(at && typeof at.boot === 'string' && at.boot && at.sha256 === recmgrSha()); }
+/* The list stands as it was in an earlier start of the head unit and was
+ * not written in this one (no at-boot copy names it), so recmgr loaded it
+ * at this one, whatever the clock says: what status reports pending goes
+ * by this too. A car's clock follows the instrument cluster's and goes
+ * back (set by hand, a battery disconnect), which can leave the list's
+ * mtime after every later boot time. */
+function recmgrSeenBefore() {
+    var boot = bootId(), at = readJsonOrNull(RECMGR_SEEN), copy = readJsonOrNull(RECMGR_AT_BOOT);
+    return !!(boot && recmgrSeenNoted(at) && at.boot !== boot && !(copy && copy.boot === boot));
 }
 function recmgrWith(text, addNames, removeNames) {
     var lines = text.split('\n'), out = [], current = null, seen = {}, eol = /\r\n/.test(text) ? '\r' : '';
@@ -7716,7 +7718,7 @@ function collectStatusNow(state) {
     var tools = installedTools(), names = [];
     tools.forEach(function (t) { names = names.concat(unitNames(t.component)); });
     var enabled = unitStates(names, 'is-enabled'), active = unitStates(names, 'is-active');
-    if (!statusReadOnly) try { noteRecmgrSeen(); } catch (e) { process.stderr.write('mgu-deploy: recmgr-seen.json: ' + e.message + '\n'); }
+    if (recmgrPresent() && !recmgrSeenNoted(readJsonOrNull(RECMGR_SEEN))) statusStep('recmgr-seen.json', function () { noteRecmgrSeen(); });
     var listLoaded = recmgrSeenBefore();
     tools.forEach(function (t) {
         var units = (t.component.units || []).map(function (u) {
