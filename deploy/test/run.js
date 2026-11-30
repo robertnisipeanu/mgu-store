@@ -10329,6 +10329,75 @@ function testId8RejectedUpdate() {
         JSON.stringify(root.status().last_apply.results.map((r) => r.action)) === '["restore","remove"]', e.out);
 }
 
+/* Under the backend's provisioning MainApp-21 installs no placed package at
+ * its start: an update queued while the in-place hook did not run leaves
+ * the installed version as it is at the start, and is the updater's to
+ * install in place (lost_apps) once the hook runs, with the app's uid and
+ * data kept. */
+function testId8UpdateWaitsForHook() {
+    const { root, mgr } = id8LiveRoot();
+    const art = (v) => rhmiApp('live8', v, ['ID8'], { npm: true, acl: ACL, marked: true });
+    const queued = root.p('var/opt/mgu-deploy/id8/queue/live8@1.1.0.tgz');
+    const pending = () => readJsonOrNull(root.p('var/opt/mgu-deploy/id8/pending.json')) || {};
+    const lost = () => root.status().lost_apps.filter((l) => l.id === 'live8');
+    root.run(['install', '--artifact', art('1.0.0'), '--yes']);
+    const uid = readJson(root.entry('live8')).userId;
+    write(path.join(root.home(uid), 'data/x'), 'data\n');
+    write(root.p('var/opt/public/tm/tm_12000/data/prov/ProvSigned.xml'), '<bmwprov><x_call enabled="true" allowed="true"/></bmwprov>\n');
+    mgr.kill('SIGKILL');
+    root.noManager();
+    const q = root.run(['install', '--artifact', art('1.1.0'), '--yes']);
+    check('id8 waits for hook: an update not made in place is queued, the installed version said to stay', q.status === 0 &&
+        q.out.includes('live8 1.1.0 installs once MainApp-21 can update it in place') && q.out.includes('1.0.0 stays until then') &&
+        fs.existsSync(queued) && root.status().pending_reboot.some((p) => p.id === 'live8'), q.out);
+    const a = root.run(['apply-pending']);
+    check('id8 waits for hook: the start leaves the installed version, its data and package as they are; the update stays queued',
+        a.status === 0 && a.out.includes('live8 1.1.0: waits for MainApp-21 to update it in place; 1.0.0 stays until then') &&
+        readJson(root.entry('live8')).userId === uid && fs.existsSync(path.join(root.home(uid), 'data/x')) &&
+        fs.existsSync(root.pre21('live8', '1.0.0')) && !fs.existsSync(root.pre21('live8', '1.1.0')) && fs.existsSync(queued) &&
+        JSON.stringify((pending().changes || []).filter((c) => c.id === 'live8').map((c) => c.version)) === '["1.1.0"]' &&
+        !(pending().unconfirmed || []).some((u) => u.id === 'live8') &&
+        !((root.status().last_apply || {}).results || []).some((r) => r.id === 'live8'), a.out);
+    const b = root.run(['apply-pending']);
+    check('id8 waits for hook: so does every later start, nothing put back', b.status === 0 && readJson(root.entry('live8')).userId === uid &&
+        fs.existsSync(queued) && !b.out.includes('is back'), b.out);
+    check('id8 waits for hook: not the updater\'s while no manager runs the hook', lost().length === 0, JSON.stringify(lost()));
+    // the next start: MainApp-21's guard counts from it
+    fs.unlinkSync(root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-guard.json`));
+    startInplace(root);
+    check('id8 waits for hook: the updater\'s once the hook runs, with its queued package',
+        JSON.stringify(lost()) === JSON.stringify([{ id: 'live8', version: '1.1.0', package: queued }]), JSON.stringify(lost()));
+    const copy = path.join(fs.mkdtempSync(path.join(T, 'wait-')), 'live8@1.1.0.tgz');
+    fs.copyFileSync(queued, copy);
+    const r = root.run(['install', '--artifact', copy, '--yes', '--repair', '--keep-safe-mode']);
+    check('id8 waits for hook: the repair updates it in place, uid and data kept, the queued update gone', r.status === 0 &&
+        r.out.includes('updated in place') && readJson(root.entry('live8')).userId === uid &&
+        root.managerLog().includes(`update live8 1.1.0 uid ${uid} in place`) && fs.existsSync(path.join(root.home(uid), 'data/x')) &&
+        fs.existsSync(root.pre21('live8', '1.1.0')) && !fs.existsSync(root.pre21('live8', '1.0.0')) && !fs.existsSync(queued) &&
+        !(pending().changes || []).some((c) => c.id === 'live8') && lost().length === 0 &&
+        !root.status().pending_reboot.some((p) => p.id === 'live8'), `${r.out}\n${root.managerLog().join('\n')}`);
+    // a waiting update whose queued package is gone fails at the start, and is dropped
+    write(root.p('var/opt/mgu-deploy/id8/pending.json'), JSON.stringify({ changes: [{ action: 'install', id: 'live8', version: '1.2.0',
+        file: root.p('var/opt/mgu-deploy/id8/queue/live8@1.2.0.tgz'), sha256: 'x' }] }));
+    root.noManager();
+    const g = root.run(['apply-pending']);
+    check('id8 waits for hook: one whose queued package is gone fails at the start and is dropped, the app left as it is', g.status === 1 &&
+        g.out.includes('the queued package is missing or changed') && !(pending().changes || []).some((c) => c.id === 'live8') &&
+        readJson(root.entry('live8')).userId === uid && fs.existsSync(root.pre21('live8', '1.1.0')), g.out);
+    // with the das files served, MainApp-21 installs the placed package at its start: the update goes in there
+    const das = id8LiveRoot();
+    das.root.run(['install', '--artifact', art('1.0.0'), '--yes']);
+    das.mgr.kill('SIGKILL');
+    das.root.noManager();
+    const dq = das.root.run(['install', '--artifact', art('1.1.0'), '--yes']);
+    const da = das.root.run(['apply-pending']);
+    check('id8 waits for hook: with the das files served the start applies the update', dq.status === 0 &&
+        dq.out.includes('live8 1.1.0 installs at the next start') && da.status === 0 && fs.existsSync(das.root.pre21('live8', '1.1.0')) &&
+        !fs.existsSync(das.root.entry('live8')) &&
+        !((readJsonOrNull(das.root.p('var/opt/mgu-deploy/id8/pending.json')) || {}).changes || []).some((c) => c.id === 'live8'),
+    `${dq.out}\n${da.out}`);
+}
+
 /* IterioDev's App Manager as his install.sh and his service leave it on an
  * iDrive 8 (appmanager-service: install.sh, oap.js, services.js, store.js):
  * the service in /var/opt/appmanager/code/<v>/ with its links, state.json,
@@ -11224,6 +11293,7 @@ const SUITES = [
     testPostInstall,
     testId8Apps,
     testId8RejectedUpdate,
+    testId8UpdateWaitsForHook,
     testId8Inplace,
     testId8Guard,
     testId8Listing,
