@@ -23,6 +23,10 @@ const donor = require('../../tools/test/synthetic_donor.js');
 const HERE = __dirname;
 const HU = path.join(HERE, '..', 'hu');
 const UNIT_JS = path.join(HERE, '..', 'unit', 'mgu-deploy.js');
+/* The fake app manager's pid: far above any the suite's own processes get, so
+ * that the deploy tool, which never takes its own pid for the manager's,
+ * never runs as it. */
+const FAKE_MGR_PID = 3900000;
 // the Node the unit's code runs under (deploy/test/run.sh: the unit's 8.16.2)
 const UNIT_NODE = process.env.MGU_TEST_UNIT_NODE || process.execPath;
 const DEPLOY = path.join(HERE, '..');
@@ -311,8 +315,8 @@ function fakeRoot(opts) {
     fs.mkdirSync(p('dev/shm'), { recursive: true });
     // the app manager's node child, up since boot unless told otherwise
     const pidFile = `${R}.mgr.pid`;
-    fs.writeFileSync(pidFile, opts.noManager ? '' : '4000');
-    write(p('proc/4000/stat'), `4000 (node) S 1 4000 4000 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${opts.managerTicks || 0} 0 0\n`);
+    fs.writeFileSync(pidFile, opts.noManager ? '' : String(FAKE_MGR_PID));
+    write(p(`proc/${FAKE_MGR_PID}/stat`), `${FAKE_MGR_PID} (node) S 1 ${FAKE_MGR_PID} ${FAKE_MGR_PID} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${opts.managerTicks || 0} 0 0\n`);
     const log = p('systemctl.log');
     const units = `${R}.units`;
     fs.mkdirSync(units);
@@ -8150,7 +8154,7 @@ function testMguInstallCoding() {
         // a running app manager (node running MainApp's main.js): the coding check lets it go on
         for (const dir of ['oap-mainapp', 'oap-mainapp21']) {
             const m = unit(0x0a, {});
-            write(m.root.p('proc/4000/cmdline'), `/usr/bin/node\0--max-old-space-size=200\0/usr/lib/${dir}/src/main.js\0`);
+            write(m.root.p(`proc/${FAKE_MGR_PID}/cmdline`), `/usr/bin/node\0--max-old-space-size=200\0/usr/lib/${dir}/src/main.js\0`);
             r = mguInstall(['first-install', '--host', '10.0.0.9', '--no-uplink', '--no-renderer'], m.opts);
             check(`mgu-install first-install, default coding with ${dir} running: installs`, r.status === 0 &&
                 !r.out.includes('coding is missing'), r.out.slice(-2000));
@@ -8809,7 +8813,7 @@ function testRemoveAllId8Kept() {
     root.run(['apply-pending']);
     write(root.entry('oap-cardash'), JSON.stringify({ userId: 13001, installationSource: 'PREINSTALLED' }));
     write(root.p('var/opt/public/oap/oap_13001/source/package.json'), JSON.stringify({ name: 'oap-cardash', version: '1.1.4', mguLocalOnly: true }));
-    fs.writeFileSync(`${root.R}.mgr.pid`, '4000');
+    fs.writeFileSync(`${root.R}.mgr.pid`, String(FAKE_MGR_PID));
     root.run(['remove-all', '--yes']);
     root.run(['install', '--artifact', namedTool('mgu-updater', '0.2.0'), '--yes']);
     root.noManager();
@@ -10221,7 +10225,7 @@ function testId8Listing() {
         JSON.stringify(custom()['oap-cardash']) === JSON.stringify({ '-enabled': 'true', '-allowed': 'true', '-appStartType': 'autostart',
             '-userLoginRequired': 'false', '-updateMechanism': 'PLATFORM' }), a.out);
     // MainApp-21 installs it at its start
-    fs.writeFileSync(`${root.R}.mgr.pid`, '4000');
+    fs.writeFileSync(`${root.R}.mgr.pid`, String(FAKE_MGR_PID));
     write(root.entry('oap-cardash'), JSON.stringify({ userId: 13001, installationSource: 'PREINSTALLED',
         provisioningCache: { '-enabled': 'true', '-allowed': 'true', '-appStartType': 'autostart' } }));
     write(root.p('var/opt/public/oap/oap_13001/source/package.json'), JSON.stringify({ name: 'oap-cardash', version: '1.1.4' }));
@@ -10236,7 +10240,7 @@ function testId8Listing() {
     check('id8 listing: under backend provisioning without its section the tile is hidden until the running MainApp-21 fills it',
         !c.tile_visible && !c.tile_provisioned && !c.tile_fallback, JSON.stringify(c));
     const record = root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-listed.json`);
-    write(record, JSON.stringify({ pid: 4000, apps: ['oap-cardash'] }));
+    write(record, JSON.stringify({ pid: FAKE_MGR_PID, apps: ['oap-cardash'] }));
     c = root.status().components.find((x) => x.id === 'oap-cardash');
     check('id8 listing: a section the running MainApp-21 filled shows the tile via the fallback',
         c.tile_visible && c.tile_fallback && !c.tile_provisioned, JSON.stringify(c));
@@ -10327,8 +10331,8 @@ function testId8Unprovisioned() {
     const signed = root.p('var/opt/public/tm/tm_12000/data/prov/ProvSigned.xml');
     const lost = () => JSON.stringify(root.status().lost_apps);
     const start = Math.floor(Date.now() / 1000) + 1;
-    const hook = (o) => write(hookFile, JSON.stringify(Object.assign({ pid: 4000, start: start * 1000, at: start * 1000, state: 'ready' }, o)));
-    fs.writeFileSync(`${root.R}.mgr.pid`, '4000');
+    const hook = (o) => write(hookFile, JSON.stringify(Object.assign({ pid: FAKE_MGR_PID, start: start * 1000, at: start * 1000, state: 'ready' }, o)));
+    fs.writeFileSync(`${root.R}.mgr.pid`, String(FAKE_MGR_PID));
     root.setManagerStart(start);
     hook();
     check('id8 unprovisioned: with the das files served MainApp-21 installs it; not lost', fs.existsSync(placed) && lost() === '[]', lost());
@@ -11442,7 +11446,7 @@ function testMguInstallTiles() {
         check('mgu-install tiles: the manager on the fallback copy: setup is done',
             r.status === 0 && r.stdout.endsWith('Setup is done: the Store installs and updates everything from here on.\n'), r.out.slice(-1500));
         mgr.kill('SIGKILL');
-        fs.writeFileSync(`${root.R}.mgr.pid`, '4000');
+        fs.writeFileSync(`${root.R}.mgr.pid`, String(FAKE_MGR_PID));
         fs.unlinkSync(root.p('etc/systemd/system/mgu-app-fallback.service'));
         fs.unlinkSync(root.p('etc/systemd/system/multi-user.target.wants/mgu-app-fallback.service'));
         write(root.p('usr/lib/oap-mainapp/src/main.js'), stockMain().replace(HOOK_ANCHOR, 'isMainapp&&(newProvisioning.'));
