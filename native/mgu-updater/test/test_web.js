@@ -65,10 +65,20 @@ const logFile = path.join(tmp, 'mgu-updater.log');
 fs.writeFileSync(`${logFile}.1`, 'older line\n', { mode: 0o644 });
 fs.writeFileSync(logFile, 'newest line\n', { mode: 0o644 });
 
+/* Icons: a PNG, a file that is no PNG; the web uid reads both. */
+const PNG_ICON = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest of a png')]);
+const pngFile = path.join(tmp, 'doom.png');
+const notPng = path.join(tmp, 'bad.png');
+fs.writeFileSync(pngFile, PNG_ICON, { mode: 0o644 });
+fs.writeFileSync(notPng, 'GIF89a not a png', { mode: 0o644 });
+
 const STATE = {
     type: 'state', updater: { version: '9.9.9' }, online: true, busy: null,
     sources: [{ id: 'mgu-store', type: 'github', label: 'o/r', builtin: true, status: 'ok', channel: 'releases' }],
-    components: [{ id: 'doom', title: 'DOOM <b>', version: '1.0.1', installed: '1.0.0', status: 'update', revision: 'abc1234' }]
+    components: [{ id: 'doom', title: 'DOOM <b>', version: '1.0.1', installed: '1.0.0', status: 'update', revision: 'abc1234', icon: pngFile },
+        { id: 'bad', title: 'Bad', version: '1.0.0', installed: null, status: 'available', icon: notPng },
+        { id: 'gone', title: 'Gone', version: '1.0.0', installed: null, status: 'available', icon: path.join(tmp, 'gone.png') },
+        { id: 'rel', title: 'Relative', version: '1.0.0', installed: null, status: 'available', icon: 'doom.png' }]
 };
 const received = [];
 let clients = [];
@@ -237,14 +247,28 @@ test('the inline script matches its CSP hash and parses', () => get('/').then((r
     new Function(m[1]); // eslint-disable-line no-new-func
 }));
 
-test('the page: accounts are a section of their own; adding a source asks for no token', () => get('/').then((r) => {
-    assert(/<h2>Accounts<\/h2>\s*<div id="tokens"><\/div>/.test(r.text));
-    assert(/<form id="tokenForm"><input id="tokenValue" type="password"[^>]*>/.test(r.text));
-    assert(/id="loginStart"[^>]*>Sign in with GitHub</.test(r.text));
-    const add = /<form id="addForm">[\s\S]*?<\/form>/.exec(r.text)[0];
-    assert(!/token/i.test(add), add);
+test('the page: its tabs, the logs it offers, pictures only from blob: URLs', () => get('/').then((r) => {
+    ['tab-store', 'tab-installed', 'tab-settings', 'sheet', 'locked'].forEach((id) => assert(r.text.indexOf(`id="${id}"`) >= 0, id));
+    assert(/<select id="logSrc"[^>]*><option value="updater">mgu-updater\.log<\/option><option value="mgu-updater">/.test(r.text));
+    assert(/img-src blob:;/.test(r.headers['content-security-policy']));
     assert(r.text.indexOf('tokenSource') < 0);
 }));
+
+test('icons: a component\'s PNG with the token; nothing else', () => get('/api/icon?id=doom').then((r) => {
+    assert.strictEqual(r.status, 401);
+    return new Promise((resolve, reject) => {
+        http.get({ host: '127.0.0.1', port: PORT, path: '/api/icon?id=doom', headers: { Authorization: `Bearer ${token}` }, agent: false }, (res) => {
+            const parts = [];
+            res.on('data', (d) => parts.push(d));
+            res.on('end', () => resolve({ status: res.statusCode, type: res.headers['content-type'], body: Buffer.concat(parts) }));
+        }).on('error', reject);
+    });
+}).then((r) => {
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.type, 'image/png');
+    assert(r.body.equals(PNG_ICON));
+    return Promise.all(['bad', 'gone', 'rel', 'nope', ''].map((id) => get(`/api/icon?id=${id}`, { token })));
+}).then((rs) => rs.forEach((r) => assert.strictEqual(r.status, 404, r.text))));
 
 test('api without, or with a wrong, token: 401', () => get('/api/state').then((r) => {
     assert.strictEqual(r.status, 401);
