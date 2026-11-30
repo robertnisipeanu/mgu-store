@@ -576,7 +576,10 @@ at the next one.
 
 After the car's first **Update apps and services** with BMW's backend, the
 backend's provisioning lists none of our apps; the deploy tool keeps their
-tiles listed through the provisioning fallback.
+tiles listed through the provisioning fallback. MainApp-21 then installs
+no app at its start, so a queued update leaves the installed version as it
+is, and the updater has MainApp-21 update the app in place once it can,
+after the next start.
 
 ### IterioDev's App Manager
 

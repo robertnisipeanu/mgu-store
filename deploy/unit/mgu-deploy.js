@@ -6175,7 +6175,13 @@ function installAppId8(a, state, decision, backup) {
     ensureApplyUnit(state);
     mkdirp(ID8_QUEUE, 0o700);
     copyFileMode(a.file, file, 0o600);
-    queueId8({ action: 'install', id: a.id, version: a.version, file: file, sha256: sha256File(file) });
+    var change = { action: 'install', id: a.id, version: a.version, file: file, sha256: sha256File(file) };
+    queueId8(change);
+    if (existing && updateWaitsForHook(change)) {
+        say(a.id + ' ' + a.version + ' installs once MainApp-21 can update it in place, after the next start of the head unit; ' +
+            existing.version + ' stays until then');
+        return;
+    }
     say(a.id + ' ' + a.version + ' ' + ID8_INSTALLS + ' of the head unit' +
         (existing ? '; ' + existing.version + ' is uninstalled first and comes back, with its data, if MainApp-21 does not install ' +
             a.version : ''));
@@ -6250,6 +6256,17 @@ function provisioningNames(id) {
     if (provSignedText === false) return null;
     if (provSignedText === null) return !!dasFlags(id);
     return new RegExp('<' + reEscape(id) + '[\\s/>]').test(provSignedText);
+}
+/* A queued update of an app MainApp-21 has registered, under the backend's
+ * provisioning without the app's section: MainApp-21 installs no placed
+ * package at its start then, so the update is not applied at the start
+ * (apply-pending). The installed version stays, and the updater has the
+ * running MainApp-21 update it in place, with its data, once the hook
+ * runs (unprovisionedId8). */
+function updateWaitsForHook(c) {
+    /* provisioningNames reads provSignedText: a string is the backend's */
+    return c.action === 'install' && !!c.file && fs.existsSync(c.file) && !!lstatOrNull(appEntryFile(c.id)) &&
+        provisioningNames(c.id) === false && typeof provSignedText === 'string';
 }
 /* The apps whose missing section the running MainApp-21's copy filled. */
 function filledByManager() {
@@ -6702,7 +6719,12 @@ function cmdApplyPending() {
     /* each update is looked at once: its record goes before anything moves */
     if (unconfirmed.length) writePending(changes, []);
     unconfirmed.forEach(function (u) { var r = confirmId8(u, bin); if (r) results.push(r); });
-    changes.forEach(function (c) {
+    var waiting = changes.filter(updateWaitsForHook);
+    waiting.forEach(function (c) {
+        say(c.id + ' ' + c.version + ': waits for MainApp-21 to update it in place; ' +
+            ((installedApp(c.id) || {}).version || 'the installed version') + ' stays until then');
+    });
+    changes.filter(function (c) { return waiting.indexOf(c) < 0; }).forEach(function (c) {
         var res = { id: c.id, action: c.action, version: c.version || null, ok: false, log: [] };
         try {
             var k = applyId8(c, bin, function (l) { res.log.push(l); });
@@ -6723,8 +6745,8 @@ function cmdApplyPending() {
         } catch (e) { process.stderr.write('listing for the provisioning fallback failed: ' + e.message + '\n'); }
     }
     if (results.length) writeAtomic(ID8_LAST, JSON.stringify({ at: new Date().toISOString(), results: results }, null, 2) + '\n', 0o644);
-    changes.forEach(function (c) { if (c.file) rmrf(c.file); });
-    writePending([], kept);
+    changes.forEach(function (c) { if (c.file && waiting.indexOf(c) < 0) rmrf(c.file); });
+    writePending(waiting, kept);
     if (fs.existsSync(ID8_TRASH)) {
         var keep = kept.map(function (k) { return path.basename(k.bin); });
         var old = fs.readdirSync(ID8_TRASH).sort().filter(function (n) { return keep.indexOf(n) < 0; });
@@ -9194,18 +9216,21 @@ function holdApp(state, id, version, why) {
  * its package, for the updater to install in place once the running
  * manager runs the hook (as inplaceManager has it). None with a change
  * queued for it, nor an update applied at the start: confirmId8 puts the
- * version before back, with its data, at the next one. Not IterioDev's
- * App Manager, which the Store replaces. */
+ * version before back, with its data, at the next one. With them, each
+ * queued update that waits for the hook (updateWaitsForHook), with its
+ * queued package. Not IterioDev's App Manager, which the Store replaces. */
 function unprovisionedId8() {
     var hook = readJsonOrNull(inplaceStatusFile()), m = managerStart(), skip = [AM.app];
     if (!m || m.started === null || !hook || hook.pid !== m.pid || typeof hook.start !== 'number' ||
         Math.abs(hook.start / 1000 - m.started) >= 5 || bundlesWritten() > m.started || hook.state === 'off') return [];
+    var waiting = readPending().filter(function (c) { return c.id !== AM.app && updateWaitsForHook(c); })
+        .map(function (c) { return { id: c.id, version: c.version, package: c.file }; });
     readPending().concat(readUnconfirmed()).forEach(function (c) { skip.push(c.id); });
     return dasApps().map(function (id) {
         var pkgs = preinstalledFor(id), v = pkgs.length === 1 && /@(\d+\.\d+\.\d+)\.tgz$/.exec(pkgs[0]);
         if (!v || skip.indexOf(id) >= 0 || lstatOrNull(appEntryFile(id)) || provisioningNames(id) !== false) return null;
         return { id: id, version: v[1], package: pkgs[0] };
-    }).filter(Boolean);
+    }).filter(Boolean).concat(waiting);
 }
 /* The manager takes no older package for an installed app, so an app goes
  * back by uninstall and install. The packages for that are kept here, the

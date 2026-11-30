@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iDrive 8 after the car's sync with BMW's backend, an app update that could not be installed at once keeps the installed version, with its data, and installs after the next start, instead of going back to the installed version at every second start.
+
 ## 0.8.33
 
 - Uses less background CPU, memory, and flash wear during normal driving, boot, shutdown, and installs, and uploads kits faster when installing from a computer (including Linux systems without `ifconfig`).
