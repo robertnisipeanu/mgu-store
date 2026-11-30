@@ -50,6 +50,7 @@ type supplicant struct {
 	heldRun    time.Time // to the supplicant started then
 	inSession  bool      // hold's last call had a session
 	joinID     int       // the network a join set up
+	noAnswer   int       // STATUS requests in a row its control socket did not answer
 	noLimit    bool      // it refused a freq_list: networks on every band
 }
 
@@ -226,6 +227,7 @@ func (s *supplicant) stop() {
 	}
 	s.cmd = nil
 	s.tickStatus = nil
+	s.noAnswer = 0
 }
 
 func (s *supplicant) closeConn() {
@@ -253,7 +255,7 @@ func (s *supplicant) request(cmd string) (string, error) {
 		}
 		s.conn = c
 	}
-	s.conn.SetDeadline(time.Now().Add(3 * time.Second))
+	s.conn.SetDeadline(time.Now().Add(wpaRequestTimeout))
 	if _, err := s.conn.Write([]byte(cmd)); err != nil {
 		s.closeConn()
 		return "", err
@@ -300,15 +302,43 @@ func (s *supplicant) status() map[string]string {
 	s.mu.Unlock()
 	r, err := s.request("STATUS")
 	if err != nil {
+		s.unanswered()
 		return map[string]string{}
 	}
 	st := parseKV(r)
 	s.mu.Lock()
+	s.noAnswer = 0
 	if s.inTick {
 		s.tickStatus = st
 	}
 	s.mu.Unlock()
 	return st
+}
+
+// wpaRequestTimeout is how long a request waits for its reply (replaced by
+// tests).
+var wpaRequestTimeout = 3 * time.Second
+
+// wpaNoAnswer STATUS requests in a row that its control socket, there,
+// leaves unanswered end the supplicant; the provider's next ensure starts
+// it again (replaced by tests).
+var wpaNoAnswer = 5
+
+// unanswered counts a STATUS that failed while the supplicant runs with
+// its control socket there, and ends a supplicant that no longer answers.
+func (s *supplicant) unanswered() {
+	if !s.ready() {
+		return
+	}
+	s.mu.Lock()
+	s.noAnswer++
+	n := s.noAnswer
+	s.mu.Unlock()
+	if n < wpaNoAnswer {
+		return
+	}
+	logf("wpa_supplicant on %s does not answer (%d requests in a row): starting it again", s.iface, n)
+	s.stop()
 }
 
 // freq is the frequency (MHz) of the access point it is on (STATUS freq=),

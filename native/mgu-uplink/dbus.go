@@ -292,6 +292,13 @@ func (e *dbusEnc) value(sig string, v any) error {
 		}
 		e.pad(2)
 		e.b = binary.LittleEndian.AppendUint16(e.b, x)
+	case "t":
+		x, ok := v.(uint64)
+		if !ok {
+			return bad
+		}
+		e.pad(8)
+		e.b = binary.LittleEndian.AppendUint64(e.b, x)
 	case "b":
 		x, ok := v.(bool)
 		if !ok {

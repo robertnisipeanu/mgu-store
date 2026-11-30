@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- While the head unit starts, Wi-Fi on a radio the car also uses waits until the car has set its own Wi-Fi up there (its hotspot, wireless CarPlay or Android Auto group, or the end of start-up), so joining does not get in the way of the car's Wi-Fi coming up.
+- On units without `wlan1`, the car's `wlan0` stays up or down as the car has it: the uplink only turns its IPv6 off and back on.
+- When the car's wpa_supplicant starts again, our saved networks are added to the new one, so Wi-Fi rejoins without a restart.
+- Wireless CarPlay or Android Auto on another radio than the Wi-Fi interface leaves the search for saved networks running.
+- After the unit wakes from sleep, earlier failures stop holding Wi-Fi back and a searching `wlan1` scans at once; `wlan1` lost under our wpa_supplicant never leaves Wi-Fi failed for good, and a wpa_supplicant that stops answering is started again.
+
 ## 0.7.19
 
 - Builds `mgu-wpa` with the standard head-unit compiler/linker flags and reads fresh D-Bus BSS properties on each tick for the car's `wlan0` backend.

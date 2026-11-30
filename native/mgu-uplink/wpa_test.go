@@ -24,6 +24,14 @@ const fakeRfkillEnv = "MGU_UPLINK_FAKE_RFKILL"
 // fakeNoFreqEnv: set, the fake wpa_supplicant refuses a freq_list.
 const fakeNoFreqEnv = "MGU_UPLINK_FAKE_NOFREQ"
 
+// fakeLogEnv: a file the fake wpa_supplicant appends each request's
+// command to, one a line.
+const fakeLogEnv = "MGU_UPLINK_FAKE_LOG"
+
+// fakeMuteEnv: a file; while it exists the fake wpa_supplicant leaves
+// STATUS unanswered.
+const fakeMuteEnv = "MGU_UPLINK_FAKE_MUTE"
+
 func TestMain(m *testing.M) {
 	if scan := os.Getenv(fakeWPAEnv); scan != "" && len(os.Args) > 1 && os.Args[1] == "-i" {
 		os.Exit(fakeWPA(scan, os.Args[1:]))
@@ -445,6 +453,17 @@ func fakeWPA(scanFile string, args []string) int {
 		if len(f) > 1 {
 			if id, err = strconv.Atoi(f[1]); err != nil {
 				id = -1
+			}
+		}
+		if lf := os.Getenv(fakeLogEnv); lf != "" {
+			if fl, err := os.OpenFile(lf, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); err == nil {
+				fmt.Fprintln(fl, f[0])
+				fl.Close()
+			}
+		}
+		if mute := os.Getenv(fakeMuteEnv); mute != "" && f[0] == "STATUS" {
+			if _, err := os.Stat(mute); err == nil {
+				continue
 			}
 		}
 		reply := "OK\n"
