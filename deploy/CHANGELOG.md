@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- First install seeds Paget96/Paget96-Garage (Paget96 Garage, iDrive 7) as a source on its releases, like the other default sources.
+
 ## 0.8.42
 
 - `install --older` installs an app older than the installed one, its data carried over, as a rollback does; the updater uses it when the app's source wants that version.

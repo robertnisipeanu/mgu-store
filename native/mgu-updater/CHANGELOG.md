@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Default source: Paget96/Paget96-Garage (Paget96 Garage, iDrive 7 apps and their renderer) on its releases, where its `catalog` release lists every package with its size and sha256. Added once at the first start of this version (and seeded by the installers, `deploy/sources.json`), unless a source of that repo is there already; like any source it can be removed, and once removed it is not added again.
+
 ## 0.8.70
 
 - A version above what its source lists is offered the source's version as an update, even a lower one, when the source's repository never published it (above its `highest` and every version its listings hold): a renderer, tool or app another repository published under the same id, a local build, or one the builtin installed while it named another repository. A version the source published, a source without `highest`, and a component another source installed stay as they are. Needs the deploy tool that installs an older app with its data.
