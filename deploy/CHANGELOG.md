@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- First install seeds Paget96/Paget96-Garage (Paget96 Garage, iDrive 7) as a source on its releases, like the other default sources.
+
 ## 0.8.36
 
 - iDrive 7: an app update cut short by the head unit going off is put back as it was before at the next start, before the app manager starts, so the app keeps its uid and data instead of being installed again under a new uid; the update can then be installed again from the Store. The registry entry is written whole, so a power cut never leaves half of it.
