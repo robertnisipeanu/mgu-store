@@ -24,11 +24,12 @@ echo stock > "$T/widget/stock.pbw"
 # node: records each run, then does what $T/mode says
 cat > "$T/bin/node" <<EOF
 #!/bin/sh
-echo run >> "$T/gen.log"
+echo "run \$*" >> "$T/gen.log"
 while [ \$# -gt 1 ]; do [ "\$1" = --out ] && out=\$2; shift; done
 case \$(cat "$T/mode") in
 ok) echo template > "\$out/LT_State_A4A_WelcomeApp.pbw" ;;
 fail) echo 'no eGfxIdParameter_titlebarH_ID7 in HmiMain3D' >&2; exit 1 ;;
+usage) echo 'area 1,2,3,4: x,y,w,h on the 1920x720 screen, ending at its bottom edge (y + h = 720)' >&2; exit 2 ;;
 sleep) sleep 30 ;;
 kill) kill -9 \$\$ ;;
 disk) echo 'ENOSPC: no space left on device, write' >&2; exit 3 ;;
@@ -39,7 +40,7 @@ cat > "$T/bin/mount" <<EOF
 echo "mount \$*" >> "$T/mount.log"
 EOF
 chmod +x "$T/bin/node" "$T/bin/mount"
-export MGU_RENDER_HMI=$T/HmiMain3D MGU_RENDER_WIDGETS=$T/widget MGU_RENDER_RUN=$T/run/hmi-widget \
+export MGU_RENDER_LOCAL_CONF=$ROOT/mgu-render.local.conf MGU_RENDER_HMI=$T/HmiMain3D MGU_RENDER_WIDGETS=$T/widget MGU_RENDER_RUN=$T/run/hmi-widget \
 	MGU_RENDER_MARKER=$T/run/hmi-template MGU_RENDER_NODE=$T/bin/node MGU_RENDER_BOOT=$T/run/boot MGU_RENDER_WAIT_S=0 \
 	MGU_RENDER_SIN=$T/sin PATH=$T/bin:$PATH
 runs() { cat "$T/gen.log" 2>/dev/null | wc -l | tr -d ' '; }
@@ -138,6 +139,49 @@ ok 'build: no HmiMain3D, no template and no status' '[ "$(runs)" = 9 ] && [ ! -e
 boot
 ok 'boot: no HmiMain3D, nothing mounted' '[ "$(runs)" = 9 ]'
 
+# the box and the page kind: from mgu-render.conf, then this unit's local file (the later wins), to the generator
+# and into the stamp; an install without them passes and records neither
+head -c 4096 /dev/zero > "$T/HmiMain3D"
+echo ok > "$T/mode"
+echo 'generator 5' > "$CUR/hmi_template.js"
+echo 'embed_surface_id = 0x500' > "$CUR/mgu-render.conf"
+build
+ok 'build: no box and no page kind: the generator is given neither, the stamp has neither' \
+	'[ "$(runs)" = 10 ] && ! tail -n 1 "$T/gen.log" | grep -q -e --area -e --page &&
+	 [ "$(field stamp)" = "4096 $(stat -c %Y "$T/HmiMain3D") $(md5sum < "$CUR/hmi_template.js" | cut -d" " -f1) 0x500" ]'
+printf 'embed_surface_id = 0x500\nembed_area = 0,88,1920,632 # the full width\nembed_page = fullscreen\n' > "$CUR/mgu-render.conf"
+build
+ok 'build: the conf box and page kind reach the generator and the stamp' \
+	'[ "$(runs)" = 11 ] && tail -n 1 "$T/gen.log" | grep -q -e "--area 0,88,1920,632 --page fullscreen" &&
+	 [ "$(field stamp)" = "4096 $(stat -c %Y "$T/HmiMain3D") $(md5sum < "$CUR/hmi_template.js" | cut -d" " -f1) 0x500 area=0,88,1920,632 page=fullscreen" ]'
+printf 'embed_area = 0, 76, 1920, 644\n' > "$ROOT/mgu-render.local.conf"
+build
+ok 'build: the unit local file wins, whitespace dropped; the page kind stays the conf one' \
+	'[ "$(runs)" = 12 ] && tail -n 1 "$T/gen.log" | grep -q -e "--area 0,76,1920,644 --page fullscreen"'
+build
+ok 'build: the same values: not made again' '[ "$(runs)" = 12 ]'
+rm -f "$T/mount.log" "$T/run/hmi-template"
+boot
+ok 'boot: the template made for these values is mounted' '[ "$(runs)" = 12 ] && [ -e "$T/run/hmi-template" ]'
+printf 'embed_area = 0,70,1920,650\n' > "$ROOT/mgu-render.local.conf"
+rm -f "$T/mount.log" "$T/run/hmi-template"
+boot
+ok 'boot: the local file changed the box after the template was made: not mounted, nothing generated' \
+	'[ "$(runs)" = 12 ] && [ ! -e "$T/mount.log" ] && [ ! -e "$T/run/hmi-template" ]'
+build
+ok 'build: the other box makes the template again' '[ "$(runs)" = 13 ] && [ "$(field template)" = ok ]'
+# a value the generator does not take (exit status 2): recorded with its message, not tried again until a value changes
+printf 'embed_area = 1,2,3,4\n' > "$ROOT/mgu-render.local.conf"
+echo usage > "$T/mode"
+build
+ok 'build: a value the generator does not take is recorded with its message, no retry' \
+	'[ "$(runs)" = 14 ] && [ "$(field template)" = failed ] && [ "$(field retry)" = false ] &&
+	 [ "$(field reason)" = "area 1,2,3,4: x,y,w,h on the 1920x720 screen, ending at its bottom edge (y + h = 720)" ]'
+build
+ok 'build: the same value is not tried again' '[ "$(runs)" = 14 ]'
+rm -f "$ROOT/mgu-render.local.conf"
+echo ok > "$T/mode"
+
 # the generator's error is one line: exit status 1 for HmiMain3D lacking identifiers, 3 for anything else
 if PATH=${PATH#$T/bin:} command -v node >/dev/null 2>&1; then
 	head -c 4096 /dev/zero > "$T/zero"
@@ -147,5 +191,12 @@ if PATH=${PATH#$T/bin:} command -v node >/dev/null 2>&1; then
 	rc=0
 	msg=$(PATH=${PATH#$T/bin:} node "$HERE/../js/hmi_template.js" --hmi "$T/missing" --out "$T" 2>&1) || rc=$?
 	ok 'generator: any other error is one line, exit status 3' '[ $rc = 3 ] && [ "$(echo "$msg" | wc -l)" = 1 ]'
+	rc=0
+	msg=$(PATH=${PATH#$T/bin:} node "$HERE/../js/hmi_template.js" --hmi "$T/zero" --area 0,76,1920,640 --out "$T" 2>&1) || rc=$?
+	ok 'generator: a box that does not end at the screen bottom is one line, exit status 2' \
+		'[ $rc = 2 ] && [ "$(echo "$msg" | wc -l)" = 1 ] && echo "$msg" | grep -q "y + h = 720"'
+	rc=0
+	msg=$(PATH=${PATH#$T/bin:} node "$HERE/../js/hmi_template.js" --hmi "$T/zero" --page wide --out "$T" 2>&1) || rc=$?
+	ok 'generator: an unknown page kind is one line, exit status 2' '[ $rc = 2 ] && [ "$msg" = "page wide: player or fullscreen expected" ]'
 fi
 echo "test_hmi: $pass checks pass"
