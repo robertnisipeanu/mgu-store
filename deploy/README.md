@@ -307,6 +307,7 @@ mgu-deploy.sh safe-mode [--json] | safe-mode off --yes
 mgu-deploy.sh appmanager [--json] | appmanager adopt [--yes]
 mgu-deploy.sh apply-pending                   # iDrive 8, at boot
 mgu-deploy.sh relist                          # iDrive 8, at boot
+mgu-deploy.sh recover-update                  # iDrive 7, at boot
 mgu-deploy.sh verify                          # at boot
 mgu-deploy.sh remove-unused                   # at boot
 ```
@@ -341,9 +342,54 @@ from the Store. While safe mode is on, every lost app but the Store
 0.8.47.
 
 On iDrive 7, an app's first install frees app uids when the app manager has
-none left: the homes of our apps in `/var/opt/public/oap` that no registry
-entry uses go (not those changed in the last 10 minutes or that a process
-runs from). `status` shows the free app uids and those held by no app.
+none left: the old homes of Store apps, as `status` judges them (below),
+go, with their copies in the driver profiles' folders, their data archived
+first; not those changed in the last 10 minutes or that a process runs
+from. `status` shows the free app uids and those held by no app.
+
+The app manager's update of an app deletes its registry entry and folders
+and writes them again. When the head unit goes off in between, the app
+manager finds no entry at its next start and installs the app again under
+a new uid, leaving the app's data in the old home and its uid held. On
+iDrive 7 an app update keeps a copy of those folders while it runs and
+marks the old home as one whose data follows the app. At the next start,
+before the app manager, the provisioning fallback's unit runs
+`recover-update`: an update cut short whose app has no readable registry
+entry is put back as it was before (the folders, the app's packages, the
+app list, then the entry, written whole), so the app keeps its uid and
+data, and its update can be installed again. When the app runs under a new
+uid anyway, its data, kvs and share folders and its copies in the driver
+profiles' folders move to its new home at the next start, or at a `status`
+while it does not run; what the new install had there is kept beside, and
+goes when the app is removed. Data that cannot be moved keeps its home, and
+nothing moves from a uid the app manager has given to another app.
+
+`status` (as root) removes the old home of a Store app the app manager
+registered under another uid, with its copies in the driver profiles'
+folders, which frees its uid; also a home holding only an install the app
+manager never finished of such an app. A Store app is one beyond doubt:
+the old home's source and the app's install both carry the
+`"mguLocalOnly"` mark this tool puts in every app package it installs and
+name the app, this tool's record has the app, and BMW's provisioning,
+read in full, does not name it (one that cannot be read counts as naming
+it). The homes of every other app, BMW's own included, are left exactly as
+they are. The home's data (its data, kvs and share folders and
+the profile copies) is archived first, as root, in
+`/var/opt/public/mgu-deploy-home-backups/` in the same encrypted storage
+(32 MB in all, the newest kept); a home whose data is larger or cannot be
+archived stays. Not a home whose data waits to move or was kept, one
+changed in the last 10 minutes or one a process runs from, and none while
+a registry entry cannot be read, the registry or a driver profiles'
+storage is not there, or the app manager is installing; a `status` stops
+after 20 seconds of this and the next one goes on. A uid can stay held
+after its home went, for a folder the driver profiles' encrypted storage
+keeps until its cache entry goes; it is free from the next start, and at
+once when the app manager has no uid left to give (the kernel's unused
+dentries and inodes are then dropped).
+
+On iDrive 7, an uninstall whose uid the app manager has meanwhile given to another app
+leaves that app's home and quota alone, and no restore or rollback puts
+back a registry entry whose uid another app holds.
 
 - **rollback <id>** switches a tool to its other kept version (an update
   keeps the version before), or, on iDrive 7, an app to its kept older
