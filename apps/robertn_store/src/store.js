@@ -827,6 +827,10 @@ class Store extends OnlineApp {
         case 'back': this._back(); break;
         case 'check': this._send({ op: 'check' }); break;
         case 'open':
+            // a code's line is the page's own: one opened afresh starts without it (an add under way keeps it)
+            if ((act.page.name === 'source' || act.page.name === 'offer') && !this._codeAdding) {
+                this._codeNote = null;
+            }
             if (act.page.name === 'source') {
                 this._sourceId = act.page.id;
                 this._removingSource = null;
@@ -1110,7 +1114,9 @@ class Store extends OnlineApp {
         if (typeof key === 'string' && key.indexOf(OFFER_ROW) === 0) {
             const [source, id] = key.slice(OFFER_ROW.length).split('\0');
             this._offer = { source, id };
-            this._codeNote = null;
+            if (!this._codeAdding) {
+                this._codeNote = null;
+            }
             this._openState(S.offer);
             return;
         }
@@ -1169,6 +1175,9 @@ class Store extends OnlineApp {
 
     _onSource(i) {
         const src = this._source(this._rows.source[i]);
+        if (src && !this._codeAdding) {
+            this._codeNote = null;
+        }
         if (src) {
             this._sourceId = src.id;
             this._removingSource = null;
