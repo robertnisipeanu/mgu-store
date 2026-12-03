@@ -211,6 +211,7 @@
     "Checking licence code": "Sjekker lisenskode",
     "Licence code added": "Lisenskode lagt til",
     "A licence code is 4 to 64 letters, digits or -": "En lisenskode er 4 til 64 bokstaver, sifre eller -",
-    "Add licence code failed: {0}": "Kunne ikke legge til lisenskode: {0}"
+    "Add licence code failed: {0}": "Kunne ikke legge til lisenskode: {0}",
+    "Pending": "Venter"
   }
 }

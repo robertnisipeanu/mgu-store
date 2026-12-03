@@ -211,6 +211,7 @@
     "Checking licence code": "جارٍ التحقق من رمز الترخيص",
     "Licence code added": "تمت إضافة رمز الترخيص",
     "A licence code is 4 to 64 letters, digits or -": "يتكون رمز الترخيص من 4 إلى 64 حرفًا أو رقمًا أو -",
-    "Add licence code failed: {0}": "تعذرت إضافة رمز الترخيص: {0}"
+    "Add licence code failed: {0}": "تعذرت إضافة رمز الترخيص: {0}",
+    "Pending": "قيد الانتظار"
   }
 }

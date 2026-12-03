@@ -211,6 +211,7 @@
     "Checking licence code": "Se verifică codul de licență",
     "Licence code added": "Cod de licență adăugat",
     "A licence code is 4 to 64 letters, digits or -": "Un cod de licență are între 4 și 64 de litere, cifre sau -",
-    "Add licence code failed: {0}": "Adăugarea codului de licență a eșuat: {0}"
+    "Add licence code failed: {0}": "Adăugarea codului de licență a eșuat: {0}",
+    "Pending": "În așteptare"
   }
 }

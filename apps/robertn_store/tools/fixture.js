@@ -168,11 +168,11 @@ function screens() {
         // an error of about 200 characters: on a component's page, a source's page
         ['app-failed', { stack: main.concat([{ name: 'app', id: 'vehicle_control' }]) }, failedSt(st, 'vehicle_control', { error: LONG_ERROR })],
         ['source-failed', { tab: 'settings', stack: main.concat([{ name: 'source', id: 'car-apps' }]) }, sourceFailed(st)],
-        // offers: Not owned on Store, an offer's page (its buyUrl's QR code; a status), an https source's codes, a code's Remove
+        // offers: Not owned on Store, an offer's page (its buyUrl's QR code and Enter licence code; a status in its place), an https
+        // source's codes, a code's Remove
         ['store-offers', { tab: 'store', filter: 'app', stack: main }, offersSt(st)],
         ['offer', { stack: main.concat([{ name: 'offer', source: 'shop', id: 'radar' }]) }, offersSt(st)],
-        ['offer-status', { stack: main.concat([{ name: 'offer', source: 'shop', id: 'lap_timer' }]),
-            codeNote: { source: 'shop', text: 'Add licence code failed: Unknown code', error: true } }, offersSt(st)],
+        ['offer-status', { stack: main.concat([{ name: 'offer', source: 'shop', id: 'lap_timer' }]) }, offersSt(st)],
         ['source-codes', { tab: 'settings', stack: main.concat([{ name: 'source', id: 'shop' }]) }, offersSt(st)],
         ['confirm-code', { tab: 'settings', stack: main.concat([{ name: 'source', id: 'shop' },
             { name: 'confirm', kind: 'code-remove', source: 'shop', id: 'c2' }]), focus: 0 }, offersSt(st)]

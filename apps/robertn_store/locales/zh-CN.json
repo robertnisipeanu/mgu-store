@@ -213,6 +213,7 @@
     "Checking licence code": "正在检查许可证代码",
     "Licence code added": "已添加许可证代码",
     "A licence code is 4 to 64 letters, digits or -": "许可证代码为 4 到 64 个字母、数字或 -",
-    "Add licence code failed: {0}": "添加许可证代码失败：{0}"
+    "Add licence code failed: {0}": "添加许可证代码失败：{0}",
+    "Pending": "待处理"
   }
 }

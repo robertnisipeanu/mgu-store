@@ -33,8 +33,9 @@
  *  36  ST_OnlineApps_StoreCodeRemove   the confirm step of a code's Remove: the
  *                                      code, Cancel, Remove
  *  35  ST_OnlineApps_StoreOffer        an offer (an app a source lists without
- *                                      a download): its name | Not owned, its
- *                                      status, Enter licence code (the speller) and
+ *                                      a download): its name | its status, else
+ *                                      Not owned, Enter licence code (the speller;
+ *                                      none while it has a status) and
  *                                      the code's status, the QR code (Scan to buy) of its
  *                                      buyUrl, the description
  *  34  ST_OnlineApps_StoreSourcePick   a GitHub repo being added: a status line
@@ -213,7 +214,6 @@ const WIDGET_STATES = [
     ]),
     Object.assign(state(35, 'ST_OnlineApps_StoreOffer', 44, '', MAIN.id, [
         row(157, 'storeOfferName', ''),
-        text(182, 'storeOfferStatus'),
         button(158, 'storeOfferCode', 'Enter licence code'),
         label(159, 'storeOfferNote'),
         label(183, 'storeOfferQrLabel', 'Scan to buy'),

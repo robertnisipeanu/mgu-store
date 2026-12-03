@@ -211,6 +211,7 @@
     "Checking licence code": "Preverjanje licenčne kode",
     "Licence code added": "Licenčna koda dodana",
     "A licence code is 4 to 64 letters, digits or -": "Licenčna koda ima od 4 do 64 črk, številk ali -",
-    "Add licence code failed: {0}": "Dodajanje licenčne kode ni uspelo: {0}"
+    "Add licence code failed: {0}": "Dodajanje licenčne kode ni uspelo: {0}",
+    "Pending": "V teku"
   }
 }

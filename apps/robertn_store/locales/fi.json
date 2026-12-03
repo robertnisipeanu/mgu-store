@@ -211,6 +211,7 @@
     "Checking licence code": "Tarkistetaan lisenssikoodia",
     "Licence code added": "Lisenssikoodi lisätty",
     "A licence code is 4 to 64 letters, digits or -": "Lisenssikoodissa on 4–64 kirjainta, numeroa tai -",
-    "Add licence code failed: {0}": "Lisenssikoodin lisäys epäonnistui: {0}"
+    "Add licence code failed: {0}": "Lisenssikoodin lisäys epäonnistui: {0}",
+    "Pending": "Odottaa"
   }
 }

@@ -211,6 +211,7 @@
     "Checking licence code": "Lizenzcode wird geprüft",
     "Licence code added": "Lizenzcode hinzugefügt",
     "A licence code is 4 to 64 letters, digits or -": "Ein Lizenzcode hat 4 bis 64 Buchstaben, Ziffern oder -",
-    "Add licence code failed: {0}": "Lizenzcode hinzufügen fehlgeschlagen: {0}"
+    "Add licence code failed: {0}": "Lizenzcode hinzufügen fehlgeschlagen: {0}",
+    "Pending": "Ausstehend"
   }
 }

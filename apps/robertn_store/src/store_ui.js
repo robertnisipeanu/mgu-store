@@ -35,8 +35,9 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * { do: 'stats-toggle' }, { do: 'code-add', source }, { do: 'code-remove', source, id }.
  *
  * Offers (state.offers: apps a source lists without a download) are tiles
- * on Store tagged Not owned, each opening its page (offer: { source, id }):
- * Scan to buy over its buyUrl's QR code, and Enter licence code, which adds a code to its source. A
+ * on Store tagged Not owned (Pending while it has a status), each opening its page (offer: { source, id }):
+ * Scan to buy over its buyUrl's QR code, and Enter licence code, which adds a code to its source;
+ * an offer with a status shows it in that button's place instead. A
  * code that unlocks it turns the page into the component's. An https
  * source's page lists its codes (state.sources[].codes), each opening its
  * Remove confirm step, and Add licence code. model.codeNote: { source, text, error }, the last code's
@@ -287,10 +288,13 @@ function storeView(m) {
     };
 }
 
-/* An offer's tile: its picture or letter, its source's name, Not owned. */
+/* An offer's tag on its tile and page: Pending while it has a status (shown in full on its page), else Not owned. */
+const offerTag = (o) => (o.status ? tr("Pending") : tr("Not owned"));
+
+/* An offer's tile: its picture or letter, its source's name, its tag. */
 function offerTile(m, o) {
     return Object.assign(iconOf(o), { id: `offer:${o.source}:${o.id}`, title: o.title, src: sourceNames([o], sources(m))(o),
-        act: { do: 'open', page: { name: 'offer', source: o.source, id: o.id } }, sub: tr("Not owned"), subColor: AMBER });
+        act: { do: 'open', page: { name: 'offer', source: o.source, id: o.id } }, sub: offerTag(o), subColor: AMBER });
 }
 
 function installedView(m) {
@@ -575,7 +579,7 @@ function sourceView(m, id) {
 function offerView(m, page) {
     const o = offerOf(m, page);
     if (!o) {
-        return { name: { text: tr("Not listed") }, author: { text: '' }, facts: { items: [] }, desc: { text: '' }, status: { text: '' },
+        return { name: { text: tr("Not listed") }, author: { text: '' }, facts: { items: [] }, desc: { text: '' }, status: hidden,
             icon: { letter: '?' }, panel: hidden, qrLabel: { text: '' }, qr: { text: '' }, note: { text: '' }, code: hidden };
     }
     const src = find(sources(m), o.source);
@@ -584,16 +588,17 @@ function offerView(m, page) {
         icon: iconOf(o),
         name: { text: o.title },
         author: { text: [o.author && tr("by {0}", o.author), tr("from {0}", src ? sourceLabel(src) : o.from || o.source)].filter(Boolean).join(' · ') },
-        facts: { items: [{ text: tr("Not owned"), color: AMBER }, { text: isTool(o) ? tr("Tool") : tr("App"), color: isTool(o) ? TEAL : BLUE },
+        facts: { items: [{ text: offerTag(o), color: AMBER }, { text: isTool(o) ? tr("Tool") : tr("App"), color: isTool(o) ? TEAL : BLUE },
             o.mguHmi && o.mguHmi.length && { text: hmiNames(o.mguHmi) }].filter(Boolean) },
         desc: { text: o.description || '' },
-        status: { text: o.status || '' },
+        // where an app page shows its install's progress; an offer with a status is one its owner has a code for
+        status: o.status ? { hidden: false, label: o.status, right: '', sub: '', value: 0 } : hidden,
         panel: { hidden: false },
         qrLabel: { text: o.buyUrl ? tr("Scan to buy") : '' },
         qr: { text: o.buyUrl || '' },
         note: { text: note ? note.text : '', color: note && !note.error ? DIM : AMBER },
         // codes go to an https source; an updater before codes has none to add to
-        code: src && Array.isArray(src.codes) && m.connected ? button(tr("Enter licence code"), { do: 'code-add', source: o.source },
+        code: !o.status && src && Array.isArray(src.codes) && m.connected ? button(tr("Enter licence code"), { do: 'code-add', source: o.source },
             { vicon: 'plus', style: 'primary', color: BLUE }) : hidden
     };
 }

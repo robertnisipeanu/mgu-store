@@ -211,6 +211,7 @@
     "Checking licence code": "ライセンスコードを確認中",
     "Licence code added": "ライセンスコードを追加しました",
     "A licence code is 4 to 64 letters, digits or -": "ライセンスコードは4〜64文字の英字、数字、-です",
-    "Add licence code failed: {0}": "ライセンスコードを追加できません：{0}"
+    "Add licence code failed: {0}": "ライセンスコードを追加できません：{0}",
+    "Pending": "保留中"
   }
 }

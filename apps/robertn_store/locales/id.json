@@ -211,6 +211,7 @@
     "Checking licence code": "Memeriksa kode lisensi",
     "Licence code added": "Kode lisensi ditambahkan",
     "A licence code is 4 to 64 letters, digits or -": "Kode lisensi terdiri dari 4 hingga 64 huruf, angka, atau -",
-    "Add licence code failed: {0}": "Gagal menambah kode lisensi: {0}"
+    "Add licence code failed: {0}": "Gagal menambah kode lisensi: {0}",
+    "Pending": "Tertunda"
   }
 }

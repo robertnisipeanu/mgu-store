@@ -211,6 +211,7 @@
     "Checking licence code": "Overuje sa licenčný kód",
     "Licence code added": "Licenčný kód pridaný",
     "A licence code is 4 to 64 letters, digits or -": "Licenčný kód má 4 až 64 písmen, číslic alebo -",
-    "Add licence code failed: {0}": "Pridanie licenčného kódu zlyhalo: {0}"
+    "Add licence code failed: {0}": "Pridanie licenčného kódu zlyhalo: {0}",
+    "Pending": "Čaká sa"
   }
 }

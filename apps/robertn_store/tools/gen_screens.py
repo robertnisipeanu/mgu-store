@@ -102,12 +102,14 @@ st['components'] += [copy.deepcopy(BACK),
     text('author', 1004, 272, 1060, 50, '', 40, 'label', 'dim'),
     comp('facts', 'chips', 1000, 352, 1060, 68, {'items': []}),
     text('desc', 480, 470, 1560, 250, '', 40, 'label', 'text', wrap=True),
-    text('status', 480, 730, 1560, 90, '', 36, 'label', '#ffb020', wrap=True),
     comp('panel', 'rect', 2100, 136, 740, 700, {'color': 'panelTop', 'radius': 28}),
     text('qrLabel', 2140, 152, 660, 48, '', 36, 'bold', align='center'),
     comp('qr', 'qr', 2260, 210, 420, 420, {'text': ''}),
     text('note', 2140, 646, 660, 60, '', 30, 'label', '#ffb020', wrap=True),
     comp('code', 'vbutton', 2140, 714, 660, 106, {'text': 'Enter licence code', 'vicon': 'plus', 'style': 'primary', 'color': '#3d9bff'}, 'event:code'),
+    # its status in Enter licence code's place, as an app page's install progress label, without the bar
+    comp('status', 'progress', 2140, 700, 660, 124, {'label': '', 'right': '', 'sub': '', 'value': 0, 'percent': False, 'size': 34,
+        'bar': False, 'hidden': True}),
 ]
 screens.append(st)
 # accounts

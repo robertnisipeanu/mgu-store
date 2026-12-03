@@ -57,9 +57,10 @@
  * too.
  *
  * Offers (apps a source lists without a download) are listed with the apps
- * and tools as Not owned; an offer's page shows its status, the QR code of
- * its buyUrl (Scan to buy), and Enter licence code, which takes a code in the speller and sends
- * it to the offer's source ("code-add"). An https source's page lists its
+ * and tools as Not owned, or Pending while they have a status; an offer's
+ * page shows the QR code of its buyUrl (Scan to buy) and Enter licence
+ * code, which takes a code in the speller and sends it to the offer's
+ * source ("code-add"), or, with a status, that status in the button's place. An https source's page lists its
  * codes (the last 4 characters and the source's answer), each removed
  * after a confirm step ("code-remove"), and Add licence code.
  *
@@ -133,8 +134,7 @@ const ID8_CELLS = { Text: 'PrimaryText', Text1stCol: 'PrimaryText', Text2ndCol: 
     TextRight: 'FrequencyText' };
 const ID8_LABELS = new Set(['storeStatus', 'storeSourcesStatus', 'storeSrcError', 'storeAccountsStatus', 'storeAccountName',
     'storeAccountSources', 'storeLoginCode', 'storeLoginUrl', 'storeLoginStatus', 'storeRemoveName', 'storeRemoveTools', 'storePhoneUrl',
-    'storePhoneError', 'storeSrcAppLabel', 'storeSrcAppUrl', 'storePickStatus', 'storeSrcCodeNote', 'storeCodeName', 'storeOfferStatus',
-    'storeOfferNote', 'storeOfferDesc']);
+    'storePhoneError', 'storeSrcAppLabel', 'storeSrcAppUrl', 'storePickStatus', 'storeSrcCodeNote', 'storeCodeName', 'storeOfferNote', 'storeOfferDesc']);
 
 /* tools/gen_rhmi.js */
 const S = {
@@ -179,7 +179,7 @@ const C = { status: 'storeStatus', safeModeOff: 'storeSafeModeOff', check: 'stor
     phoneError: 'storePhoneError',
     srcCodeList: 'storeSrcCodeList', srcCodeNote: 'storeSrcCodeNote', srcAddCode: 'storeSrcAddCode',
     codeName: 'storeCodeName', codeRemoveCancel: 'storeCodeRemoveCancel', codeRemoveConfirm: 'storeCodeRemoveConfirm',
-    offerName: 'storeOfferName', offerStatus: 'storeOfferStatus', offerCode: 'storeOfferCode', offerNote: 'storeOfferNote',
+    offerName: 'storeOfferName', offerCode: 'storeOfferCode', offerNote: 'storeOfferNote',
     offerQr: 'storeOfferQr', offerQrLabel: 'storeOfferQrLabel', offerDesc: 'storeOfferDesc' };
 /* RHMI event values arrive as booleans, or as 1/0 on some HMIs. */
 function isTrue(raw) {
@@ -1812,7 +1812,8 @@ class Store extends OnlineApp {
             const offered = connected ? withSources(offersOf(st), st.sources).filter((o) => o.kind === kind) : [];
             this._set(LISTS[kind].nav, 'Text2ndCol', groupState(rows, busy), 'Text');
             this._show(LISTS[kind].nav, connected);
-            this._renderList(LISTS[kind].list, rows.map((r) => [r.title, rowState(r, busy)]).concat(offered.map((o) => [o.title, tr("Not owned")])));
+            this._renderList(LISTS[kind].list, rows.map((r) => [r.title, rowState(r, busy)])
+                .concat(offered.map((o) => [o.title, o.status ? tr("Pending") : tr("Not owned")])));
             this._rows[kind] = rows.map((r) => r.id).concat(offered.map((o) => `${OFFER_ROW}${o.source}\0${o.id}`));
         });
         const removingComponent = this._component(this._removeId);
@@ -1905,11 +1906,11 @@ class Store extends OnlineApp {
         const src = o && this._source(o.source);
         if (o) {
             this._set(C.offerName, 'Text1stCol', o.title, 'Text');
-            this._set(C.offerName, 'Text2ndCol', tr("Not owned"), 'Text');
+            // its status where a row shows its install's progress; Not owned without one
+            this._set(C.offerName, 'Text2ndCol', o.status || tr("Not owned"), 'Text');
         }
         this._show(C.offerName, !!o);
-        this._text(C.offerStatus, o && o.status ? o.status : '');
-        this._show(C.offerCode, !!(src && Array.isArray(src.codes)));
+        this._show(C.offerCode, !!(src && !o.status && Array.isArray(src.codes)));
         this._show(C.offerQrLabel, !!(o && o.buyUrl));
         this._text(C.offerNote, o && this._codeNote && this._codeNote.source === o.source ? this._codeNote.text : '');
         this._showQr('offer', C.offerQr, o && o.buyUrl ? o.buyUrl : '', '');

@@ -211,6 +211,7 @@
     "Checking licence code": "Licenckód ellenőrzése…",
     "Licence code added": "Licenckód hozzáadva",
     "A licence code is 4 to 64 letters, digits or -": "A licenckód 4–64 betű, számjegy vagy -",
-    "Add licence code failed: {0}": "Sikertelen licenckód-hozzáadás: {0}"
+    "Add licence code failed: {0}": "Sikertelen licenckód-hozzáadás: {0}",
+    "Pending": "Függőben"
   }
 }

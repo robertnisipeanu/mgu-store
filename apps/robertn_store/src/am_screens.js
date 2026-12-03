@@ -1373,23 +1373,6 @@ module.exports = {
      }
     },
     {
-     "name": "status",
-     "rtype": "gpu",
-     "gpu": "text",
-     "x": 480,
-     "y": 730,
-     "w": 1560,
-     "h": 90,
-     "opts": {
-      "text": "",
-      "size": 36,
-      "font": "label",
-      "align": "left",
-      "color": "#ffb020",
-      "wrap": true
-     }
-    },
-    {
      "name": "panel",
      "rtype": "gpu",
      "gpu": "rect",
@@ -1462,6 +1445,25 @@ module.exports = {
       "color": "#3d9bff"
      },
      "onTap": "event:code"
+    },
+    {
+     "name": "status",
+     "rtype": "gpu",
+     "gpu": "progress",
+     "x": 2140,
+     "y": 700,
+     "w": 660,
+     "h": 124,
+     "opts": {
+      "label": "",
+      "right": "",
+      "sub": "",
+      "value": 0,
+      "percent": false,
+      "size": 34,
+      "bar": false,
+      "hidden": true
+     }
     }
    ]
   },

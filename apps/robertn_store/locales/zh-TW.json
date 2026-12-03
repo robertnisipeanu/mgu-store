@@ -213,6 +213,7 @@
     "Checking licence code": "正在檢查授權碼",
     "Licence code added": "已新增授權碼",
     "A licence code is 4 to 64 letters, digits or -": "授權碼為 4 到 64 個字母、數字或 -",
-    "Add licence code failed: {0}": "新增授權碼失敗：{0}"
+    "Add licence code failed: {0}": "新增授權碼失敗：{0}",
+    "Pending": "待處理"
   }
 }

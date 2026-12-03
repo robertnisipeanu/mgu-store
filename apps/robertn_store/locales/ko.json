@@ -211,6 +211,7 @@
     "Checking licence code": "라이선스 코드 확인 중",
     "Licence code added": "라이선스 코드 추가됨",
     "A licence code is 4 to 64 letters, digits or -": "라이선스 코드는 4~64자의 문자, 숫자 또는 -입니다",
-    "Add licence code failed: {0}": "라이선스 코드 추가 실패: {0}"
+    "Add licence code failed: {0}": "라이선스 코드 추가 실패: {0}",
+    "Pending": "대기 중"
   }
 }

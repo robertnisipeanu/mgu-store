@@ -211,6 +211,7 @@
     "Checking licence code": "Перевірка ліцензійного коду",
     "Licence code added": "Ліцензійний код додано",
     "A licence code is 4 to 64 letters, digits or -": "Ліцензійний код складається з 4–64 літер, цифр або -",
-    "Add licence code failed: {0}": "Не вдалося додати ліцензійний код: {0}"
+    "Add licence code failed: {0}": "Не вдалося додати ліцензійний код: {0}",
+    "Pending": "Очікується"
   }
 }

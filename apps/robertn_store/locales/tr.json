@@ -211,6 +211,7 @@
     "Checking licence code": "Lisans kodu denetleniyor",
     "Licence code added": "Lisans kodu eklendi",
     "A licence code is 4 to 64 letters, digits or -": "Bir lisans kodu 4 ila 64 harf, rakam veya - içerir",
-    "Add licence code failed: {0}": "Lisans kodu eklenemedi: {0}"
+    "Add licence code failed: {0}": "Lisans kodu eklenemedi: {0}",
+    "Pending": "Beklemede"
   }
 }

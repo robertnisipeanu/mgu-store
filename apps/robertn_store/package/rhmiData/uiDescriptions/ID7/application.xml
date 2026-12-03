@@ -279,10 +279,6 @@
                 <property id="2" value="1"/>
                 <property id="3" value="3"/>
             </component>
-            <component id="182" type="label" widget="LT_Label_4Row_1TextDyn">
-                <property id="2" value="1"/>
-                <property id="3" value="0"/>
-            </component>
             <component id="158" type="button" widget="LT_Button_1Row">
                 <property id="2" value="1"/>
                 <property id="3" value="3"/>

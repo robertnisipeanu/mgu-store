@@ -182,12 +182,14 @@ function compact(W, H) {
         text('author', ix, M + 76, sw, 32, '', 27, 'label', DIM),
         el('facts', 'chips', ix, M + 114, sw, 44, { items: [] }),
         text('desc', X, M + 176, qx - X - 24, B - M - 176 - 84, '', 27, 'label', TEXT, { wrap: true }),
-        text('status', X, B - 76, qx - X - 24, 76, '', 27, 'label', AMBER, { wrap: true }),
         el('panel', 'rect', qx, M, QR_PW, H - 2 * M, { color: 'panelTop', radius: 20 }),
         text('qrLabel', qx + 20, M + 12, QR_PW - 40, 32, '', 25, 'bold', TEXT, { align: 'center' }),
         el('qr', 'qr', qx + 50, M + 50, QR_PW - 100, QR_PW - 100, { text: '' }),
         text('note', qx + 20, codeNoteY, QR_PW - 40, 56, '', 21, 'label', AMBER, { wrap: true }),
-        button('code', qx + 20, B - BTN_H - 14, QR_PW - 40, BTN_H, 'Enter licence code', 'primary', 28, { vicon: 'plus', color: BLUE })
+        button('code', qx + 20, B - BTN_H - 14, QR_PW - 40, BTN_H, 'Enter licence code', 'primary', 28, { vicon: 'plus', color: BLUE }),
+        // its status in Enter licence code's place, as an app page's install progress label, without the bar
+        el('status', 'progress', qx + 20, B - BTN_H - 14, QR_PW - 40, 90, { label: '', right: '', sub: '', value: 0, percent: false,
+            size: 24, bar: false, hidden: true })
     ]);
 
     const titleX = X + 84;

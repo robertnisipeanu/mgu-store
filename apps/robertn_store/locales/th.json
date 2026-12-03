@@ -211,6 +211,7 @@
     "Checking licence code": "กำลังตรวจสอบรหัสใบอนุญาต",
     "Licence code added": "เพิ่มรหัสใบอนุญาตแล้ว",
     "A licence code is 4 to 64 letters, digits or -": "รหัสใบอนุญาตมี 4 ถึง 64 ตัวอักษร ตัวเลข หรือ -",
-    "Add licence code failed: {0}": "เพิ่มรหัสใบอนุญาตไม่สำเร็จ: {0}"
+    "Add licence code failed: {0}": "เพิ่มรหัสใบอนุญาตไม่สำเร็จ: {0}",
+    "Pending": "รอดำเนินการ"
   }
 }

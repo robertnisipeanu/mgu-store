@@ -178,8 +178,10 @@ offer, sends the codes, and installs what your catalog then lists.
   "offers": [
     { "id": "acme_radar", "kind": "app", "title": "Radar", "description": "…", "author": "Acme",
       "icon": "acme_radar.png", "iconSha256": "…", "mguHmi": ["ID7"],
-      "buyUrl": "https://example.com/buy/acme_radar", "status": "Preparing build",
-      "texts": { "de": { "title": "Radar", "description": "…", "status": "Build wird vorbereitet" } } } ],
+      "buyUrl": "https://example.com/buy/acme_radar",
+      "texts": { "de": { "title": "Radar", "description": "…" } } },
+    { "id": "acme_laps", "kind": "app", "title": "Lap timer", "status": "Preparing build",
+      "texts": { "de": { "status": "Build wird vorbereitet" } } } ],
   "codes": [ { "code": "K7QF-3MXR-9TDA", "ok": true, "status": "Gauges" },
              { "code": "WXYZ-0000", "ok": false, "status": "Unknown code" } ] }
 ```
@@ -190,7 +192,7 @@ offer, sends the codes, and installs what your catalog then lists.
 | `offers[].id`, `kind`, `title` | required (as in `components`) |
 | `description`, `author`, `icon`, `iconSha256`, `mguHmi`, `texts` | optional, as in `components`; `texts` may also translate `status` |
 | `buyUrl` | optional `https` address, shown as a QR code: a shop, a contact page, whatever you choose |
-| `status` | optional one-line text shown on the offer's page (`Preparing build`) |
+| `status` | optional one-line text, shown on the offer's page where an install's progress shows (`Preparing build`). An offer with a `status` has no code entry: it is for an offer the owner already has a code for, until you list it in `components`. The Store's list tags it *Pending*; its page shows the full `status` |
 | `codes` | optional: your answer for each code the request carried: `ok` (true or false) and a one-line `status` shown beside the code |
 
 - An offer that is malformed is left out on its own; the rest of the
