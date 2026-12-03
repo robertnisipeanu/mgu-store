@@ -36,10 +36,10 @@ const { gridView, listView } = require('./am_store_widgets.js');
  *
  * Offers (state.offers: apps a source lists without a download) are tiles
  * on Store tagged Not owned, each opening its page (offer: { source, id }):
- * its buyUrl's QR code and Enter code, which adds a code to its source. A
+ * Scan to buy over its buyUrl's QR code, and Enter licence code, which adds a code to its source. A
  * code that unlocks it turns the page into the component's. An https
  * source's page lists its codes (state.sources[].codes), each opening its
- * Remove confirm step, and Add code. model.codeNote: { source, text, error }, the last code's
+ * Remove confirm step, and Add licence code. model.codeNote: { source, text, error }, the last code's
  * progress or refusal, shown on that source's and its offers' pages.
  *
  * The type page ({ name: 'type', title, text, shift, sym, layout, symbols,
@@ -526,7 +526,7 @@ function confirmView(m, page) {
     } else if (page.kind === 'code-remove') {
         const s = find(sources(m), page.source);
         const code = s && (s.codes || []).find((c) => c.id === page.id);
-        title = tr("Remove code?");
+        title = tr("Remove licence code?");
         line = [code ? codeLabel(code) : '', s ? sourceLabel(s) : ''].filter(Boolean).join(' · ');
         now = button(tr("Remove"), { do: 'code-remove', source: page.source, id: page.id }, { vicon: 'trash', style: 'primary', color: RED });
     } else if (page.kind === 'wifi-forget') {
@@ -548,7 +548,7 @@ function sourceView(m, id) {
     const app = m.st && m.st.signinApp;
     const signedIn = (tokens(m) || []).some((t) => !t.rejected);
     const installUrl = s.status === 'auth-needed' && app && app.installUrl && signedIn ? String(app.installUrl) : '';
-    // an https source's codes (an updater that has them)
+    // an updater before codes has none
     const codes = Array.isArray(s.codes) ? s.codes : null;
     const note = m.codeNote && m.codeNote.source === s.id ? m.codeNote : null;
     return {
@@ -562,12 +562,11 @@ function sourceView(m, id) {
         appLabel: { text: installUrl ? tr("Install on GitHub") : '' },
         appQr: { text: installUrl },
         appUrl: { text: installUrl },
-        // a press on a code opens its Remove confirm step
         codes: { items: (codes || []).map((c) => ({ id: c.id, title: codeLabel(c), sub: codeState(c), subColor: c.ok === false ? AMBER : DIM, plain: true,
             vicon: 'lock', iconColor: c.ok === false ? AMBER : 'text', right: 'chevron',
             act: { do: 'open', page: { name: 'confirm', kind: 'code-remove', source: s.id, id: c.id } } })), empty: '' },
         codeNote: { text: note ? note.text : '', color: note && !note.error ? DIM : AMBER },
-        addCode: codes && m.connected ? button(tr("Add code"), { do: 'code-add', source: s.id }, { vicon: 'plus', style: 'outline' }) : hidden,
+        addCode: codes && m.connected ? button(tr("Add licence code"), { do: 'code-add', source: s.id }, { vicon: 'plus', style: 'outline' }) : hidden,
         remove: sourceActions(s).remove ? button(tr("Remove"), { do: 'open', page: { name: 'confirm', kind: 'source-remove', id: s.id } },
             { vicon: 'trash', style: 'outline' }) : hidden
     };
@@ -577,7 +576,7 @@ function offerView(m, page) {
     const o = offerOf(m, page);
     if (!o) {
         return { name: { text: tr("Not listed") }, author: { text: '' }, facts: { items: [] }, desc: { text: '' }, status: { text: '' },
-            icon: { letter: '?' }, panel: hidden, qr: { text: '' }, note: { text: '' }, code: hidden };
+            icon: { letter: '?' }, panel: hidden, qrLabel: { text: '' }, qr: { text: '' }, note: { text: '' }, code: hidden };
     }
     const src = find(sources(m), o.source);
     const note = m.codeNote && m.codeNote.source === o.source ? m.codeNote : null;
@@ -590,10 +589,11 @@ function offerView(m, page) {
         desc: { text: o.description || '' },
         status: { text: o.status || '' },
         panel: { hidden: false },
+        qrLabel: { text: o.buyUrl ? tr("Scan to buy") : '' },
         qr: { text: o.buyUrl || '' },
         note: { text: note ? note.text : '', color: note && !note.error ? DIM : AMBER },
         // codes go to an https source; an updater before codes has none to add to
-        code: src && Array.isArray(src.codes) && m.connected ? button(tr("Enter code"), { do: 'code-add', source: o.source },
+        code: src && Array.isArray(src.codes) && m.connected ? button(tr("Enter licence code"), { do: 'code-add', source: o.source },
             { vicon: 'plus', style: 'primary', color: BLUE }) : hidden
     };
 }

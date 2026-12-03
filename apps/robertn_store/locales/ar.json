@@ -202,14 +202,15 @@
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "يرسل Store إحصاءات استخدام مجهولة الهوية مرة واحدة يوميًا، مثل التطبيقات والمصادر العامة المستخدمة وإصدار برنامج الوحدة الرئيسية، للمساعدة في تحسينه. لا يتم جمع أي شيء يحدد هويتك أو هوية سيارتك.",
     "You can turn this off here. Questions: {0}": "يمكنك إيقاف ذلك من هنا. للاستفسارات: {0}",
     "Not owned": "غير مملوك",
-    "Enter code": "إدخال رمز",
-    "Add code": "إضافة رمز",
-    "Remove code?": "إزالة الرمز؟",
     "Accepted": "مقبول",
     "Not accepted": "غير مقبول",
-    "Checking code": "جارٍ التحقق من الرمز",
-    "Code added": "تمت إضافة الرمز",
-    "A code is 4 to 64 letters, digits or -": "يتكون الرمز من 4 إلى 64 حرفًا أو رقمًا أو -",
-    "Add code failed: {0}": "تعذرت إضافة الرمز: {0}"
+    "Scan to buy": "امسح للشراء",
+    "Enter licence code": "إدخال رمز الترخيص",
+    "Add licence code": "إضافة رمز ترخيص",
+    "Remove licence code?": "إزالة رمز الترخيص؟",
+    "Checking licence code": "جارٍ التحقق من رمز الترخيص",
+    "Licence code added": "تمت إضافة رمز الترخيص",
+    "A licence code is 4 to 64 letters, digits or -": "يتكون رمز الترخيص من 4 إلى 64 حرفًا أو رقمًا أو -",
+    "Add licence code failed: {0}": "تعذرت إضافة رمز الترخيص: {0}"
   }
 }

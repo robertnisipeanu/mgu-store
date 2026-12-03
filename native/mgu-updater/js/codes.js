@@ -34,7 +34,7 @@ class Codes {
         Object.keys(doc && typeof doc === 'object' && !Array.isArray(doc) ? doc : {}).forEach((source) => {
             const seen = new Set();
             const codes = (Array.isArray(doc[source]) ? doc[source] : []).filter((c) => c && CODE_ID.test(c.id) && CODE.test(c.code || '') &&
-                !seen.has(c.code) && seen.add(c.code)).slice(0, MAX).map((c) => ({ id: c.id, code: c.code, addedAt: Number(c.addedAt) || null }));
+                !seen.has(c.code.toLowerCase()) && seen.add(c.code.toLowerCase())).slice(0, MAX).map((c) => ({ id: c.id, code: c.code, addedAt: Number(c.addedAt) || null }));
             if (codes.length) {
                 out[source] = codes;
             }
@@ -59,7 +59,7 @@ class Codes {
             throw new Error('a code is 4 to 64 letters, digits or -');
         }
         const have = this.of(source);
-        if (have.some((c) => c.code === code)) {
+        if (have.some((c) => c.code.toLowerCase() === code.toLowerCase())) {
             throw new Error('this code is already added');
         }
         if (have.length >= MAX) {

@@ -142,15 +142,11 @@ function oneLine(v, max) {
 /* One offer (docs/PUBLISHING.md): an app or tool a source lists without a
  * download. Throws with the reason it is unusable. */
 function offerOf(o) {
-    if (!o || typeof o !== 'object' || !ID.test(o.id) || KINDS.indexOf(o.kind) < 0 || typeof o.title !== 'string' || !o.title.trim()) {
+    if (!o || typeof o !== 'object' || typeof o.id !== 'string' || !ID.test(o.id) || KINDS.indexOf(o.kind) < 0 ||
+        typeof o.title !== 'string' || !o.title.trim()) {
         throw new Error('needs an id, a kind app or tool and a title');
     }
-    let hmi;
-    try {
-        hmi = hmiList(o.mguHmi);
-    } catch (e) {
-        throw new Error(e.message);
-    }
+    const hmi = hmiList(o.mguHmi);
     if (o.buyUrl !== undefined && o.buyUrl !== null && !(typeof o.buyUrl === 'string' && /^https:\/\/[^/\s]+\S*$/.test(o.buyUrl) && o.buyUrl.length <= 500)) {
         throw new Error('buyUrl must be an https URL');
     }
@@ -171,19 +167,30 @@ function offerOf(o) {
     };
 }
 
-/* A source's answer to the codes it was sent: { "<code>": { ok, status } },
- * or null when it sent none (it takes every code). */
+/* A source's answer to the codes it was sent, by the code in lower case
+ * (codes match whatever their case): { "<code>": { ok, status } }, or null
+ * when it sent none (it takes every code). */
 function codesOf(list) {
     if (!Array.isArray(list)) {
         return null;
     }
     const out = {};
     list.slice(0, 64).forEach((a) => {
-        if (a && typeof a.code === 'string' && CODE.test(a.code) && typeof a.ok === 'boolean' && !Object.prototype.hasOwnProperty.call(out, a.code)) {
-            out[a.code] = { ok: a.ok, status: typeof a.status === 'string' && a.status.trim() ? oneLine(a.status, 120) : null };
+        const key = a && typeof a.code === 'string' && CODE.test(a.code) ? a.code.toLowerCase() : null;
+        if (key && typeof a.ok === 'boolean' && !Object.prototype.hasOwnProperty.call(out, key)) {
+            out[key] = { ok: a.ok, status: typeof a.status === 'string' && a.status.trim() ? oneLine(a.status, 120) : null };
         }
     });
     return out;
+}
+
+/* The source's answer (codesOf) for code: its own, else, from a source that
+ * answers codes, not accepted; from one that does not, accepted. */
+function codeAnswer(codes, code) {
+    if (!codes) {
+        return { ok: true, status: null };
+    }
+    return codes[code.toLowerCase()] || { ok: false, status: null };
 }
 
 /* Parses catalog text; throws with a reason when it is unusable. Its offers
@@ -268,4 +275,4 @@ function plan(entries, installed) {
     });
 }
 
-module.exports = { parse, plan, checkExtras, textsOf, compareVersions, hmiList, compat, SEMVER, ID, SHA256, HMIS, CODE };
+module.exports = { parse, plan, checkExtras, textsOf, compareVersions, hmiList, compat, codeAnswer, SEMVER, ID, SHA256, HMIS, CODE };

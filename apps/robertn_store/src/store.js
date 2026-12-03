@@ -58,10 +58,10 @@
  *
  * Offers (apps a source lists without a download) are listed with the apps
  * and tools as Not owned; an offer's page shows its status, the QR code of
- * its buyUrl, and Enter code, which takes a code in the speller and sends
+ * its buyUrl (Scan to buy), and Enter licence code, which takes a code in the speller and sends
  * it to the offer's source ("code-add"). An https source's page lists its
  * codes (the last 4 characters and the source's answer), each removed
- * after a confirm step ("code-remove"), and Add code.
+ * after a confirm step ("code-remove"), and Add licence code.
  *
  * An app install runs in place, or else restarts MainApp's app processes,
  * this one included; the updater carries on, and the Store shows the result
@@ -110,7 +110,7 @@ const RENDERER_WAIT_MS = 1500;          // at start, how long the renderer may t
 const TOKEN_ADD_MS = 30000;             // how long Add token says "Checking token" without an answer
 const FOCUS_BACK_MS = 2000;             // how long a page waits for the HMI to give the focus back from the speller
 const PROBE_MS = 30000;                 // how long a repo being added waits for the updater's answer
-const CODE_ADD_MS = 60000;              // how long Enter code / Add code says "Checking code" without an answer
+const CODE_ADD_MS = 60000;              // how long a code being added shows its checking line without an answer
 const CODE = /^[A-Za-z0-9-]{4,64}$/;
 const OFFER_ROW = 'offer\0';           // a list row that is an offer: OFFER_ROW + source + '\0' + id
 const IF_FRONTCCU = 'de.bmw.infotainment.controlelements.FrontCCU';
@@ -180,7 +180,7 @@ const C = { status: 'storeStatus', safeModeOff: 'storeSafeModeOff', check: 'stor
     srcCodeList: 'storeSrcCodeList', srcCodeNote: 'storeSrcCodeNote', srcAddCode: 'storeSrcAddCode',
     codeName: 'storeCodeName', codeRemoveCancel: 'storeCodeRemoveCancel', codeRemoveConfirm: 'storeCodeRemoveConfirm',
     offerName: 'storeOfferName', offerStatus: 'storeOfferStatus', offerCode: 'storeOfferCode', offerNote: 'storeOfferNote',
-    offerQr: 'storeOfferQr', offerDesc: 'storeOfferDesc' };
+    offerQr: 'storeOfferQr', offerQrLabel: 'storeOfferQrLabel', offerDesc: 'storeOfferDesc' };
 /* RHMI event values arrive as booleans, or as 1/0 on some HMIs. */
 function isTrue(raw) {
     return raw === true || raw === 'true' || raw === 1 || raw === '1';
@@ -291,6 +291,7 @@ class Store extends OnlineApp {
         this._codeId = null;            // the code the Remove code confirm step names (of _sourceId)
         this._codeNote = null;          // the last code's progress or refusal: { source, text, error }
         this._codeAdding = null;        // a code-add sent: { source, before (the code ids then), timer }
+        this._codeRemoving = null;      // the source of the last code-remove sent
         this._qr = { login: { key: null, file: null, chain: Promise.resolve() },
             phone: { key: null, file: null, chain: Promise.resolve() }, app: { key: null, file: null, chain: Promise.resolve() },
             offer: { key: null, file: null, chain: Promise.resolve() } };
@@ -412,7 +413,7 @@ class Store extends OnlineApp {
             } else if (forOp === 'code-add' && this._codeAdding) {
                 this._endCodeAdd({ kind: 'refused', error: String(msg) });
             } else if (forOp === 'code-remove') {
-                this._note({ kind: 'refused', op: 'source-remove', error: String(msg) });
+                this._codeMsg(this._codeRemoving, { kind: 'remove-refused', error: String(msg) });
             } else if (forOp === 'source-add' || forOp === 'source-remove') {
                 // a refused removal goes back to Sources, which shows why
                 if (forOp === 'source-remove') {
@@ -827,9 +828,8 @@ class Store extends OnlineApp {
         case 'back': this._back(); break;
         case 'check': this._send({ op: 'check' }); break;
         case 'open':
-            // a code's line is the page's own: one opened afresh starts without it (an add under way keeps it)
-            if ((act.page.name === 'source' || act.page.name === 'offer') && !this._codeAdding) {
-                this._codeNote = null;
+            if (act.page.name === 'source' || act.page.name === 'offer') {
+                this._freshCodeNote();
             }
             if (act.page.name === 'source') {
                 this._sourceId = act.page.id;
@@ -1114,9 +1114,7 @@ class Store extends OnlineApp {
         if (typeof key === 'string' && key.indexOf(OFFER_ROW) === 0) {
             const [source, id] = key.slice(OFFER_ROW.length).split('\0');
             this._offer = { source, id };
-            if (!this._codeAdding) {
-                this._codeNote = null;
-            }
+            this._freshCodeNote();
             this._openState(S.offer);
             return;
         }
@@ -1175,10 +1173,8 @@ class Store extends OnlineApp {
 
     _onSource(i) {
         const src = this._source(this._rows.source[i]);
-        if (src && !this._codeAdding) {
-            this._codeNote = null;
-        }
         if (src) {
+            this._freshCodeNote();
             this._sourceId = src.id;
             this._removingSource = null;
             this._removalRefused = false;
@@ -1196,7 +1192,7 @@ class Store extends OnlineApp {
         }
     }
 
-    /* Enter code / Add code: the speller's text goes to the updater, which
+    /* Enter licence code / Add licence code: the speller's text goes to the updater, which
      * reads the source with it and keeps it unless the source refuses it;
      * the line under the button says what came of it. */
     _addCode(sourceId) {
@@ -1206,7 +1202,7 @@ class Store extends OnlineApp {
         }
         this._endCodeAdd(null);
         const note = (m) => this._codeMsg(sourceId, m);
-        this._spell(tr("Enter code"), note, { secret: true, max: 64 }).then((text) => {
+        this._spell(tr("Enter licence code"), note, { secret: true, max: 64 }).then((text) => {
             const code = (text || '').trim();
             if (!code) {
                 return;
@@ -1252,11 +1248,19 @@ class Store extends OnlineApp {
         this._render();
     }
 
+    /* A page opened afresh starts without the last code's line, unless a code is being added. */
+    _freshCodeNote() {
+        if (!this._codeAdding) {
+            this._codeNote = null;
+        }
+    }
+
     _removeCode(sourceId, id) {
         const src = this._source(sourceId);
         if (src && (src.codes || []).some((c) => c.id === id)) {
             logger.info(`remove a code of ${sourceId}`);
             this._codeNote = null;
+            this._codeRemoving = sourceId;
             this._privileged({ op: 'code-remove', source: sourceId, id });
         }
     }
@@ -1805,7 +1809,6 @@ class Store extends OnlineApp {
 
         KINDS.forEach((kind) => {
             const rows = connected ? withSources(st.components.filter(listed), st.sources).filter((c) => c.kind === kind) : [];
-            // the offers after them, Not owned
             const offered = connected ? withSources(offersOf(st), st.sources).filter((o) => o.kind === kind) : [];
             this._set(LISTS[kind].nav, 'Text2ndCol', groupState(rows, busy), 'Text');
             this._show(LISTS[kind].nav, connected);
@@ -1882,7 +1885,6 @@ class Store extends OnlineApp {
         this._show(C.srcAppLabel, !!installUrl);
         this._text(C.srcAppUrl, installUrl);
         this._showQr('app', C.srcAppQr, installUrl, '');
-        // an https source's codes
         const codes = src && Array.isArray(src.codes) ? src.codes : null;
         this._renderList(C.srcCodeList, (codes || []).map((c) => [codeLabel(c), codeState(c)]));
         this._rows.code = (codes || []).map((c) => c.id);
@@ -1908,6 +1910,7 @@ class Store extends OnlineApp {
         this._show(C.offerName, !!o);
         this._text(C.offerStatus, o && o.status ? o.status : '');
         this._show(C.offerCode, !!(src && Array.isArray(src.codes)));
+        this._show(C.offerQrLabel, !!(o && o.buyUrl));
         this._text(C.offerNote, o && this._codeNote && this._codeNote.source === o.source ? this._codeNote.text : '');
         this._showQr('offer', C.offerQr, o && o.buyUrl ? o.buyUrl : '', '');
         this._text(C.offerDesc, o && o.description ? o.description : '');

@@ -365,6 +365,15 @@ function textsIn(st, language) {
     return Object.assign({}, st, { components: st.components.map(cut) }, st.offers ? { offers: st.offers.map(cut) } : {});
 }
 
+/* A listing's kept answers to its source's codes: by code id, nothing else. */
+function answersKept(a) {
+    if (!a || typeof a !== 'object' || Array.isArray(a)) {
+        return null;
+    }
+    return Object.keys(a).filter((id) => /^[0-9a-f]{8}$/.test(id) && a[id] && typeof a[id].ok === 'boolean')
+        .reduce((o, id) => Object.assign(o, { [id]: { ok: a[id].ok, status: typeof a[id].status === 'string' ? a[id].status : null } }), {});
+}
+
 function sha256(buf) {
     return crypto.createHash('sha256').update(buf).digest('hex');
 }
@@ -1448,7 +1457,6 @@ class Updater {
             this.fetcher.notBefore = Date.now() + UPLINK_RESCAN_MS;
         }
         this.tokens = new Tokens(conf.credentials_dir || path.join(conf.state_dir, 'credentials'));
-        // the codes typed for https sources (README.md, "Codes")
         this.codes = new Codes(conf.credentials_dir || path.join(conf.state_dir, 'credentials'));
         this.ctx = {
             net: this.fetcher,
@@ -1457,7 +1465,6 @@ class Updater {
                 const rt = this.src.get(id);
                 return rt && rt.tokenId ? this.tokens.text(rt.tokenId) : '';
             },
-            // an https source's codes, sent to its catalog's host
             codesFor: (id) => {
                 const rt = this.src.get(id);
                 return rt && rt.def.type === 'https' ? this.codes.of(id).map((c) => c.code) : [];
@@ -1747,7 +1754,7 @@ class Updater {
                     checked = Number(fs.readFileSync(this.checkedFile(def.id), 'utf8')) || 0;
                 } catch (e) { /* none yet */ }
                 Object.assign(rt, { mode: c.mode, channel: c.channel || rt.channel, commit: c.commit, components: c.components,
-                    offers: Array.isArray(c.offers) ? c.offers : [], codeAnswers: c.codes || null,
+                    offers: Array.isArray(c.offers) ? c.offers : [], codeAnswers: answersKept(c.codes),
                     checkedAt: Math.max(c.checkedAt || 0, checked) || null, tokenId: c.token || null, public: c.public === true });
                 if (c.memo && typeof c.memo.key === 'string' && c.memo.version === this.version) {
                     rt.memo = { key: c.memo.key, cat: { mode: c.mode, commit: c.commit, components: c.components, offers: rt.offers,
@@ -2166,10 +2173,10 @@ class Updater {
             auth: token ? { kind: 'github', token: token.id, login: token.login || null } : null,
             checkedAt: rt.checkedAt,
             components: rt.components.length,
-            // an https source's codes: never the code, only its last 4 characters and the source's answer
+            // never a code itself: its last 4 characters and the source's answer
             codes: def.type === 'https' ? this.codes.of(def.id).map((c) => {
-                const a = rt.codeAnswers ? rt.codeAnswers[c.code] : { ok: true, status: null };
-                return { id: c.id, last4: c.code.slice(-4), ok: a ? a.ok : null, status: (a && a.status) || null };
+                const a = rt.codeAnswers ? rt.codeAnswers[c.id] : { ok: true, status: null };
+                return { id: c.id, last4: c.code.slice(-4), ok: a ? a.ok : true, status: (a && a.status) || null };
             }) : null
         };
     }
@@ -2486,7 +2493,15 @@ class Updater {
     /* Reads one source: ok, auth-needed (a GitHub repo no stored token
      * reaches: it answers 401/404), offline (no uplink), or error. A source
      * that cannot be read keeps the components it listed last. */
-    /* read: the listing already read (a code being added), else it is read here. */
+    /* The codes an https source is read with, as one text (in memory only). */
+    codesKey(def) {
+        return def.type === 'https' ? this.codes.of(def.id).map((c) => c.code).join('\n') : '';
+    }
+
+    /* read: { cat, codes }, a listing already read with those codes (a code
+     * being added), used while they are still the source's; else it is read
+     * here. A read whose codes changed while it ran (a code added or removed)
+     * is followed by another. */
     checkSource(id, read) {
         const rt = this.src.get(id);
         if (!rt) {
@@ -2503,11 +2518,15 @@ class Updater {
         }
         rt.status = 'checking';
         this.changed();
+        let used = null;
         rt.checking = this.freshTokens()
-            .then(() => read || this.readSource(rt))
+            .then(() => {
+                used = this.codesKey(rt.def);
+                return read && read.codes === used ? read.cat : this.readSource(rt);
+            })
             .then((cat) => {
                 Object.assign(rt, { components: cat.components, mode: cat.mode, channel: cat.channel || rt.channel, commit: cat.commit || null,
-                    offers: cat.offers || [], codeAnswers: cat.codes || null,
+                    offers: cat.offers || [], codeAnswers: this.answersById(rt.def, cat.codes),
                     copyOf: typeof cat.copyOf === 'string' ? cat.copyOf : null,
                     memo: cat.memoKey ? { key: cat.memoKey, cat: JSON.parse(JSON.stringify(cat)) } : null,
                     status: 'ok', error: cat.skipped && cat.skipped.length ? `left out: ${cat.skipped.join('; ')}` : null,
@@ -2554,8 +2573,21 @@ class Updater {
                         this.checkSource(id);
                     }
                 }
+                if (this.src.get(id) === rt && this.codesKey(rt.def) !== used) {
+                    return this.checkSource(id);
+                }
+                return undefined;
             });
         return rt.checking;
+    }
+
+    /* A source's answers to its codes, by code id (codes.json alone holds a
+     * code), or null when it answers none (catalogLib.codeAnswer). */
+    answersById(def, codes) {
+        if (def.type !== 'https' || !codes) {
+            return null;
+        }
+        return this.codes.of(def.id).reduce((o, c) => Object.assign(o, { [c.id]: catalogLib.codeAnswer(codes, c.code) }), {});
     }
 
     /* What each component installed from this source requires, recorded in
@@ -5004,7 +5036,7 @@ class Updater {
             return 'a code is 4 to 64 letters, digits or -';
         }
         const have = this.codes.of(def.id);
-        if (have.some((c) => c.code === code)) {
+        if (have.some((c) => c.code.toLowerCase() === code.toLowerCase())) {
             return 'this code is already added';
         }
         if (have.length >= CODES_MAX) {
@@ -5017,8 +5049,8 @@ class Updater {
         const fail = (error) => reply({ type: 'error', op: 'code-add', source: def.id, error });
         console.log(`source ${def.id}: adding a code`);
         rt.reader.catalog({ codes: have.map((c) => c.code).concat([code]) }).then((cat) => {
-            const answer = cat.codes && cat.codes[code];
-            if (answer && answer.ok === false) {
+            const answer = catalogLib.codeAnswer(cat.codes, code);
+            if (!answer.ok) {
                 console.log(`source ${def.id}: the code was not accepted`);
                 fail(answer.status || 'Not accepted');
                 return;
@@ -5035,7 +5067,8 @@ class Updater {
                 return;
             }
             console.log(`source ${def.id}: code added`);
-            this.checkSource(def.id, Promise.resolve(cat)).then(() => reply(this.state()));
+            // the listing read applies while the codes are still those it was read with (catalog() sent them in this order)
+            this.checkSource(def.id, { cat, codes: have.map((c) => c.code).concat([code]).join('\n') }).then(() => reply(this.state()));
         }, (err) => {
             console.log(`source ${def.id}: adding a code: ${err.message}`);
             fail(err.message);
@@ -5053,6 +5086,11 @@ class Updater {
             return `no code ${req.id}`;
         }
         console.log(`source ${def.id}: code removed`);
+        const rt = this.src.get(def.id);
+        if (rt && rt.codeAnswers) {
+            delete rt.codeAnswers[req.id];
+        }
+        // a read under way with the code is followed by one without it (checkSource)
         this.checkSource(def.id);
         return null;
     }

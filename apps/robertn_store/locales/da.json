@@ -202,14 +202,15 @@
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Store sender én gang om dagen anonym brugsstatistik, f.eks. hvilke apps og offentlige kilder der bruges og enhedens softwareversion, så den kan blive bedre. Intet, der identificerer dig eller din bil, indsamles.",
     "You can turn this off here. Questions: {0}": "Du kan slå det fra her. Spørgsmål: {0}",
     "Not owned": "Ikke ejet",
-    "Enter code": "Indtast kode",
-    "Add code": "Tilføj kode",
-    "Remove code?": "Fjern kode?",
     "Accepted": "Accepteret",
     "Not accepted": "Ikke accepteret",
-    "Checking code": "Kontrollerer kode",
-    "Code added": "Kode tilføjet",
-    "A code is 4 to 64 letters, digits or -": "En kode er 4 til 64 bogstaver, tal eller -",
-    "Add code failed: {0}": "Kunne ikke tilføje kode: {0}"
+    "Scan to buy": "Scan for at købe",
+    "Enter licence code": "Indtast licenskode",
+    "Add licence code": "Tilføj licenskode",
+    "Remove licence code?": "Fjern licenskode?",
+    "Checking licence code": "Kontrollerer licenskode",
+    "Licence code added": "Licenskode tilføjet",
+    "A licence code is 4 to 64 letters, digits or -": "En licenskode er 4 til 64 bogstaver, tal eller -",
+    "Add licence code failed: {0}": "Kunne ikke tilføje licenskode: {0}"
   }
 }

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Lists apps a source offers without a download as Not owned, each with its page, a QR code to buy it and Enter code; an https source's page lists its codes, with Add code and Remove.
+- Lists apps a source offers without a download as Not owned, each with its page, a QR code to buy it and Enter licence code; an https source's page lists its licence codes, with Add licence code and Remove.
 
 ## 0.9.48
 

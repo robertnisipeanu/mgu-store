@@ -286,6 +286,10 @@
                 <property id="2" value="1"/>
                 <property id="3" value="0"/>
             </component>
+            <component id="183" type="label" widget="LT_ScrollLabel">
+                <property id="2" value="1"/>
+                <property id="3" value="0"/>
+            </component>
             <component id="180" type="label">
                 <property id="2" value="1"/>
                 <property id="3" value="0"/>

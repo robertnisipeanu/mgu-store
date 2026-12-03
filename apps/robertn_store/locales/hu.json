@@ -202,14 +202,15 @@
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "A Store naponta egyszer névtelen használati statisztikát küld, például hogy mely alkalmazásokat és nyilvános forrásokat használják, valamint az egység szoftververzióját, a fejlesztés érdekében. Semmi olyat nem gyűjt, ami Önt vagy az autóját azonosítaná.",
     "You can turn this off here. Questions: {0}": "Itt kikapcsolhatja. Kérdések: {0}",
     "Not owned": "Nincs megvásárolva",
-    "Enter code": "Kód megadása",
-    "Add code": "Kód hozzáadása",
-    "Remove code?": "Eltávolítja a kódot?",
     "Accepted": "Elfogadva",
     "Not accepted": "Nincs elfogadva",
-    "Checking code": "Kód ellenőrzése…",
-    "Code added": "Kód hozzáadva",
-    "A code is 4 to 64 letters, digits or -": "A kód 4–64 betű, számjegy vagy -",
-    "Add code failed: {0}": "Sikertelen kódhozzáadás: {0}"
+    "Scan to buy": "Szkennelje a vásárláshoz",
+    "Enter licence code": "Licenckód megadása",
+    "Add licence code": "Licenckód hozzáadása",
+    "Remove licence code?": "Eltávolítja a licenckódot?",
+    "Checking licence code": "Licenckód ellenőrzése…",
+    "Licence code added": "Licenckód hozzáadva",
+    "A licence code is 4 to 64 letters, digits or -": "A licenckód 4–64 betű, számjegy vagy -",
+    "Add licence code failed: {0}": "Sikertelen licenckód-hozzáadás: {0}"
   }
 }

@@ -1239,7 +1239,7 @@ module.exports = {
      "w": 660,
      "h": 96,
      "opts": {
-      "text": "Add code",
+      "text": "Add licence code",
       "vicon": "plus",
       "style": "outline",
       "hidden": true
@@ -1403,13 +1403,29 @@ module.exports = {
      }
     },
     {
+     "name": "qrLabel",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 2140,
+     "y": 152,
+     "w": 660,
+     "h": 48,
+     "opts": {
+      "text": "",
+      "size": 36,
+      "font": "bold",
+      "align": "center",
+      "color": "text"
+     }
+    },
+    {
      "name": "qr",
      "rtype": "gpu",
      "gpu": "qr",
-     "x": 2240,
-     "y": 170,
-     "w": 460,
-     "h": 460,
+     "x": 2260,
+     "y": 210,
+     "w": 420,
+     "h": 420,
      "opts": {
       "text": ""
      }
@@ -1440,7 +1456,7 @@ module.exports = {
      "w": 660,
      "h": 106,
      "opts": {
-      "text": "Enter code",
+      "text": "Enter licence code",
       "vicon": "plus",
       "style": "primary",
       "color": "#3d9bff"

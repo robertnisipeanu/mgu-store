@@ -168,13 +168,13 @@ function compact(W, H) {
         text('appLabel', qx + 20, M + 14, QR_PW - 40, 34, '', 26, 'bold'),
         el('appQr', 'qr', qx + 30, M + 58, QR_PW - 60, QR_PW - 60, { text: '' }),
         text('appUrl', qx + 20, B - 40, QR_PW - 40, 26, '', 17, 'label', DIM),
-        // an https source's codes in the panel, Add code at its foot
+        // an https source's codes in the panel, Add licence code at its foot
         list('codes', qx + 12, M + 12, QR_PW - 24, codeNoteY - 8 - M - 12, { empty: '' }),
         text('codeNote', qx + 20, codeNoteY, QR_PW - 40, 56, '', 21, 'label', AMBER, { wrap: true }),
-        button('addCode', qx + 20, B - BTN_H - 14, QR_PW - 40, BTN_H, 'Add code', 'outline', 28, { vicon: 'plus', hidden: true }),
+        button('addCode', qx + 20, B - BTN_H - 14, QR_PW - 40, BTN_H, 'Add licence code', 'outline', 28, { vicon: 'plus', hidden: true }),
         button('remove', X, B - BTN_H, 420, BTN_H, 'Remove', 'outline', 29, { vicon: 'trash' })
     ]);
-    // an offer: what it is on the left, its buyUrl's QR code and Enter code in the panel on the right
+    // an offer: what it is on the left, Scan to buy over its buyUrl's QR code, and Enter licence code, in the panel on the right
     const offer = screen('offer', 0, [
         back(),
         el('icon', 'appIcon', X + 84, M, 120, 120, { vicon: '', colors: '#3a4352,#232a35' }),
@@ -184,9 +184,10 @@ function compact(W, H) {
         text('desc', X, M + 176, qx - X - 24, B - M - 176 - 84, '', 27, 'label', TEXT, { wrap: true }),
         text('status', X, B - 76, qx - X - 24, 76, '', 27, 'label', AMBER, { wrap: true }),
         el('panel', 'rect', qx, M, QR_PW, H - 2 * M, { color: 'panelTop', radius: 20 }),
-        el('qr', 'qr', qx + 30, M + 20, QR_PW - 60, QR_PW - 60, { text: '' }),
+        text('qrLabel', qx + 20, M + 12, QR_PW - 40, 32, '', 25, 'bold', TEXT, { align: 'center' }),
+        el('qr', 'qr', qx + 50, M + 50, QR_PW - 100, QR_PW - 100, { text: '' }),
         text('note', qx + 20, codeNoteY, QR_PW - 40, 56, '', 21, 'label', AMBER, { wrap: true }),
-        button('code', qx + 20, B - BTN_H - 14, QR_PW - 40, BTN_H, 'Enter code', 'primary', 28, { vicon: 'plus', color: BLUE })
+        button('code', qx + 20, B - BTN_H - 14, QR_PW - 40, BTN_H, 'Enter licence code', 'primary', 28, { vicon: 'plus', color: BLUE })
     ]);
 
     const titleX = X + 84;

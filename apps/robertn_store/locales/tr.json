@@ -202,14 +202,15 @@
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Store, geliştirilmesine yardımcı olmak için günde bir kez anonim kullanım istatistikleri gönderir; örneğin hangi uygulamaların ve herkese açık kaynakların kullanıldığı ve ünitenin yazılım sürümü. Sizi veya aracınızı tanımlayan hiçbir şey toplanmaz.",
     "You can turn this off here. Questions: {0}": "Bunu buradan kapatabilirsiniz. Sorular: {0}",
     "Not owned": "Sahip olunmuyor",
-    "Enter code": "Kod gir",
-    "Add code": "Kod ekle",
-    "Remove code?": "Kod kaldırılsın mı?",
     "Accepted": "Kabul edildi",
     "Not accepted": "Kabul edilmedi",
-    "Checking code": "Kod denetleniyor",
-    "Code added": "Kod eklendi",
-    "A code is 4 to 64 letters, digits or -": "Bir kod 4 ila 64 harf, rakam veya - içerir",
-    "Add code failed: {0}": "Kod eklenemedi: {0}"
+    "Scan to buy": "Satın almak için tarayın",
+    "Enter licence code": "Lisans kodu gir",
+    "Add licence code": "Lisans kodu ekle",
+    "Remove licence code?": "Lisans kodu kaldırılsın mı?",
+    "Checking licence code": "Lisans kodu denetleniyor",
+    "Licence code added": "Lisans kodu eklendi",
+    "A licence code is 4 to 64 letters, digits or -": "Bir lisans kodu 4 ila 64 harf, rakam veya - içerir",
+    "Add licence code failed: {0}": "Lisans kodu eklenemedi: {0}"
   }
 }

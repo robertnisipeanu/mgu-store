@@ -202,14 +202,15 @@
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Store は改善のため、アプリや公開ソース、ソフトウェアのバージョンなどの匿名の使用統計を1日1回送ります。あなたや車を特定する情報は集めません。",
     "You can turn this off here. Questions: {0}": "ここでオフにできます。質問: {0}",
     "Not owned": "未所有",
-    "Enter code": "コードを入力",
-    "Add code": "コードを追加",
-    "Remove code?": "コードを削除しますか？",
     "Accepted": "承認済み",
     "Not accepted": "未承認",
-    "Checking code": "コードを確認中",
-    "Code added": "コードを追加しました",
-    "A code is 4 to 64 letters, digits or -": "コードは4〜64文字の英字、数字、-です",
-    "Add code failed: {0}": "コードを追加できません：{0}"
+    "Scan to buy": "スキャンして購入",
+    "Enter licence code": "ライセンスコードを入力",
+    "Add licence code": "ライセンスコードを追加",
+    "Remove licence code?": "ライセンスコードを削除しますか？",
+    "Checking licence code": "ライセンスコードを確認中",
+    "Licence code added": "ライセンスコードを追加しました",
+    "A licence code is 4 to 64 letters, digits or -": "ライセンスコードは4〜64文字の英字、数字、-です",
+    "Add licence code failed: {0}": "ライセンスコードを追加できません：{0}"
   }
 }

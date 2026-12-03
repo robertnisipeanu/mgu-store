@@ -87,14 +87,14 @@ st['components'] += [copy.deepcopy(BACK),
     text('appLabel', 2140, 180, 660, 48, 'Install on GitHub', 38, 'bold'),
     comp('appQr', 'qr', 2240, 250, 460, 460, {'text': ''}),
     text('appUrl', 2140, 730, 660, 36, '', 26, 'label', 'dim'),
-    # an https source's codes, in the panel; Add code under them
+    # an https source's codes, in the panel; Add licence code under them
     comp('codes', 'appList', 2120, 160, 700, 480, {'items': [], 'rowH': 120, 'empty': ''}),
     text('codeNote', 2140, 652, 660, 60, '', 30, 'label', '#ffb020', wrap=True),
-    comp('addCode', 'vbutton', 2140, 724, 660, 96, {'text': 'Add code', 'vicon': 'plus', 'style': 'outline', 'hidden': True}, 'event:addCode'),
+    comp('addCode', 'vbutton', 2140, 724, 660, 96, {'text': 'Add licence code', 'vicon': 'plus', 'style': 'outline', 'hidden': True}, 'event:addCode'),
     comp('remove', 'vbutton', 480, 720, 520, 106, {'text': 'Remove', 'vicon': 'trash', 'style': 'outline'}, 'event:remove'),
 ]
 screens.append(st)
-# an offer: an app a source lists without a download; its buyUrl's QR code and Enter code in the panel
+# an offer: an app a source lists without a download; Scan to buy over its buyUrl's QR code, and Enter licence code, in the panel
 st = base('offer')
 st['components'] += [copy.deepcopy(BACK),
     comp('icon', 'appIcon', 630, 150, 300, 300, {'vicon': '', 'colors': '#3a4352,#232a35'}),
@@ -104,9 +104,10 @@ st['components'] += [copy.deepcopy(BACK),
     text('desc', 480, 470, 1560, 250, '', 40, 'label', 'text', wrap=True),
     text('status', 480, 730, 1560, 90, '', 36, 'label', '#ffb020', wrap=True),
     comp('panel', 'rect', 2100, 136, 740, 700, {'color': 'panelTop', 'radius': 28}),
-    comp('qr', 'qr', 2240, 170, 460, 460, {'text': ''}),
+    text('qrLabel', 2140, 152, 660, 48, '', 36, 'bold', align='center'),
+    comp('qr', 'qr', 2260, 210, 420, 420, {'text': ''}),
     text('note', 2140, 646, 660, 60, '', 30, 'label', '#ffb020', wrap=True),
-    comp('code', 'vbutton', 2140, 714, 660, 106, {'text': 'Enter code', 'vicon': 'plus', 'style': 'primary', 'color': '#3d9bff'}, 'event:code'),
+    comp('code', 'vbutton', 2140, 714, 660, 106, {'text': 'Enter licence code', 'vicon': 'plus', 'style': 'primary', 'color': '#3d9bff'}, 'event:code'),
 ]
 screens.append(st)
 # accounts

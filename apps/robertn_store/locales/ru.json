@@ -202,14 +202,15 @@
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Store раз в день отправляет анонимную статистику использования, например какие приложения и публичные источники используются и версию ПО устройства, чтобы его улучшать. Ничего, что идентифицирует вас или ваш автомобиль, не собирается.",
     "You can turn this off here. Questions: {0}": "Это можно отключить здесь. Вопросы: {0}",
     "Not owned": "Не приобретено",
-    "Enter code": "Ввести код",
-    "Add code": "Добавить код",
-    "Remove code?": "Удалить код?",
     "Accepted": "Принят",
     "Not accepted": "Не принят",
-    "Checking code": "Проверка кода",
-    "Code added": "Код добавлен",
-    "A code is 4 to 64 letters, digits or -": "Код состоит из 4–64 букв, цифр или -",
-    "Add code failed: {0}": "Не удалось добавить код: {0}"
+    "Scan to buy": "Сканируйте для покупки",
+    "Enter licence code": "Ввести лицензионный код",
+    "Add licence code": "Добавить код лицензии",
+    "Remove licence code?": "Удалить лицензионный код?",
+    "Checking licence code": "Проверка лицензионного кода",
+    "Licence code added": "Лицензионный код добавлен",
+    "A licence code is 4 to 64 letters, digits or -": "Лицензионный код состоит из 4–64 букв, цифр или -",
+    "Add licence code failed: {0}": "Не удалось добавить лицензионный код: {0}"
   }
 }

@@ -202,14 +202,15 @@
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "ה-Store שולח פעם ביום סטטיסטיקות שימוש אנונימיות, כגון אילו אפליקציות ומקורות ציבוריים נמצאים בשימוש וגרסת התוכנה של היחידה, כדי לעזור לשפר אותו. לא נאסף שום מידע שמזהה אותך או את הרכב שלך.",
     "You can turn this off here. Questions: {0}": "אפשר לכבות את זה כאן. שאלות: {0}",
     "Not owned": "לא בבעלותך",
-    "Enter code": "הזנת קוד",
-    "Add code": "הוספת קוד",
-    "Remove code?": "להסיר את הקוד?",
     "Accepted": "התקבל",
     "Not accepted": "לא התקבל",
-    "Checking code": "בודק את הקוד",
-    "Code added": "הקוד נוסף",
-    "A code is 4 to 64 letters, digits or -": "קוד הוא 4 עד 64 אותיות, ספרות או -",
-    "Add code failed: {0}": "הוספת הקוד נכשלה: {0}"
+    "Scan to buy": "סרקו לרכישה",
+    "Enter licence code": "הזנת קוד רישיון",
+    "Add licence code": "הוספת קוד רישיון",
+    "Remove licence code?": "להסיר את קוד הרישיון?",
+    "Checking licence code": "בודק את קוד הרישיון",
+    "Licence code added": "קוד הרישיון נוסף",
+    "A licence code is 4 to 64 letters, digits or -": "קוד רישיון הוא 4 עד 64 אותיות, ספרות או -",
+    "Add licence code failed: {0}": "הוספת קוד הרישיון נכשלה: {0}"
   }
 }

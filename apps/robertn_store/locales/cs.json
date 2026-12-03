@@ -202,14 +202,15 @@
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Store jednou denně odesílá anonymní statistiky používání, například které aplikace a veřejné zdroje se používají a verzi softwaru jednotky, aby se mohl zlepšovat. Neshromažďuje se nic, co by identifikovalo vás nebo vaše auto.",
     "You can turn this off here. Questions: {0}": "Zde to můžete vypnout. Dotazy: {0}",
     "Not owned": "Nevlastníte",
-    "Enter code": "Zadat kód",
-    "Add code": "Přidat kód",
-    "Remove code?": "Odebrat kód?",
     "Accepted": "Přijato",
     "Not accepted": "Nepřijato",
-    "Checking code": "Kontrola kódu",
-    "Code added": "Kód přidán",
-    "A code is 4 to 64 letters, digits or -": "Kód má 4 až 64 písmen, číslic nebo -",
-    "Add code failed: {0}": "Kód se nepodařilo přidat: {0}"
+    "Scan to buy": "Naskenujte a kupte",
+    "Enter licence code": "Zadat licenční kód",
+    "Add licence code": "Přidat licenční kód",
+    "Remove licence code?": "Odebrat licenční kód?",
+    "Checking licence code": "Kontrola licenčního kódu",
+    "Licence code added": "Licenční kód přidán",
+    "A licence code is 4 to 64 letters, digits or -": "Licenční kód má 4 až 64 písmen, číslic nebo -",
+    "Add licence code failed: {0}": "Licenční kód se nepodařilo přidat: {0}"
   }
 }

@@ -141,12 +141,17 @@ Store (docs/PUBLISHING.md, "Offers and codes").
   (`MGU-Codes: <code>, <code>`), only over https; never on a redirect and
   never to another host (downloads, icons). GitHub, folder and USB sources
   have no codes.
+- Codes match whatever their case: one already kept in another case is
+  refused, and the source's answers count for a code in any case.
 - Adding a code reads the catalog with it first. A source that answers
-  `ok: false` for it has it refused (the error is the source's `status`);
-  otherwise it is kept and that answer is the source's listing. Removing
-  one reads the source again.
+  `ok: false` for it, or answers `codes` without it, has it refused (the
+  error is the source's `status`, else `Not accepted`); a source that
+  answers no `codes` takes it. A kept code's listing is the source's
+  while its codes are still the ones it was read with. Removing one reads
+  the source again, after a read under way with it.
 - The Store and the phone page get only each code's last 4 characters and
-  the source's answer for it, never the code.
+  the source's answer for it, never the code; the source's kept listing
+  (`state/sources/<id>.json`) holds the answers by code id.
 
 **Signing in to GitHub.** Sign in with GitHub runs GitHub's device flow for
 the GitHub App [mgu-store](https://github.com/apps/mgu-store)
@@ -448,8 +453,8 @@ on connect, after each request, and whenever it changes (at most every
   source's channel in use; `auth` the token that reads it (null: none);
   `error` of an `ok` source names the components and offers it left out;
   `codes` an https source's codes (`[{ "id", "last4", "ok", "status" }]`:
-  `ok` the source's last answer for it, true, false or null when it said
-  nothing of it), null for other sources.
+  `ok` the source's last answer for it: true, or false when it refused it
+  or answered `codes` without it), null for other sources.
 - `offers`: what each source lists without a download (docs/PUBLISHING.md,
   "Offers and codes"), with its `source`, `from` and kept `icon` as a
   component's; one whose id its source installed is left out.

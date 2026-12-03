@@ -202,14 +202,15 @@
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Store envía una vez al día estadísticas de uso anónimas, como qué apps y fuentes públicas se usan y la versión de software de la unidad, para ayudar a mejorarlo. No se recopila nada que te identifique a ti o a tu auto.",
     "You can turn this off here. Questions: {0}": "Puedes desactivarlo aquí. Preguntas: {0}",
     "Not owned": "No adquirida",
-    "Enter code": "Ingresar código",
-    "Add code": "Agregar código",
-    "Remove code?": "¿Eliminar código?",
     "Accepted": "Aceptado",
     "Not accepted": "No aceptado",
-    "Checking code": "Verificando código",
-    "Code added": "Código agregado",
-    "A code is 4 to 64 letters, digits or -": "Un código tiene de 4 a 64 letras, dígitos o -",
-    "Add code failed: {0}": "Error al agregar código: {0}"
+    "Scan to buy": "Escanea para comprar",
+    "Enter licence code": "Ingresar código de licencia",
+    "Add licence code": "Agregar código de licencia",
+    "Remove licence code?": "¿Eliminar código de licencia?",
+    "Checking licence code": "Verificando código de licencia",
+    "Licence code added": "Código de licencia agregado",
+    "A licence code is 4 to 64 letters, digits or -": "Un código de licencia tiene de 4 a 64 letras, dígitos o -",
+    "Add licence code failed: {0}": "Error al agregar código de licencia: {0}"
   }
 }

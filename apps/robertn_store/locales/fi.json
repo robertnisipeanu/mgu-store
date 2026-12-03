@@ -202,14 +202,15 @@
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Store lähettää kerran päivässä anonyymejä käyttötilastoja, kuten mitä sovelluksia ja julkisia lähteitä käytetään ja yksikön ohjelmistoversion, kehittämisen tueksi. Mitään sinut tai autosi tunnistavaa ei kerätä.",
     "You can turn this off here. Questions: {0}": "Voit poistaa tämän käytöstä täällä. Kysymykset: {0}",
     "Not owned": "Ei omistettu",
-    "Enter code": "Syötä koodi",
-    "Add code": "Lisää koodi",
-    "Remove code?": "Poistetaanko koodi?",
     "Accepted": "Hyväksytty",
     "Not accepted": "Ei hyväksytty",
-    "Checking code": "Tarkistetaan koodia",
-    "Code added": "Koodi lisätty",
-    "A code is 4 to 64 letters, digits or -": "Koodissa on 4–64 kirjainta, numeroa tai -",
-    "Add code failed: {0}": "Koodin lisäys epäonnistui: {0}"
+    "Scan to buy": "Skannaa ja osta",
+    "Enter licence code": "Syötä lisenssikoodi",
+    "Add licence code": "Lisää lisenssikoodi",
+    "Remove licence code?": "Poistetaanko lisenssikoodi?",
+    "Checking licence code": "Tarkistetaan lisenssikoodia",
+    "Licence code added": "Lisenssikoodi lisätty",
+    "A licence code is 4 to 64 letters, digits or -": "Lisenssikoodissa on 4–64 kirjainta, numeroa tai -",
+    "Add licence code failed: {0}": "Lisenssikoodin lisäys epäonnistui: {0}"
   }
 }

@@ -160,14 +160,15 @@ function codeState(code) {
     return code.status || (code.ok ? tr("Accepted") : '');
 }
 
-/* A code's progress or refusal, beside Enter code and Add code. */
+/* A code's progress or refusal, above Enter licence code and Add licence code. */
 function codeMessage(m) {
     switch (m.kind) {
-    case 'checking': return tr("Checking code");
-    case 'added': return tr("Code added");
-    case 'invalid': return tr("A code is 4 to 64 letters, digits or -");
+    case 'checking': return tr("Checking licence code");
+    case 'added': return tr("Licence code added");
+    case 'invalid': return tr("A licence code is 4 to 64 letters, digits or -");
     case 'speller': return tr("Text entry failed: {0}", m.error);
-    case 'refused': return tr("Add code failed: {0}", m.error);
+    case 'refused': return tr("Add licence code failed: {0}", m.error);
+    case 'remove-refused': return tr("{0} failed: {1}", tr("Remove"), m.error);
     default: return '';
     }
 }

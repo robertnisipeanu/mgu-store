@@ -204,11 +204,14 @@ offer, sends the codes, and installs what your catalog then lists.
   - Codes are 4 to 64 characters `A–Z a–z 0–9 -`, at most 16 per source.
 - Answer with the components those codes unlock in `components` (with
   artifacts as usual), and the rest as `offers`.
+- Codes match whatever their case: `k7qf-3mxr-9tda` is the code
+  `K7QF-3MXR-9TDA`, saved once, and your answer for either is its answer.
 - When the owner adds a code, the head unit asks for the catalog with it
-  first. `"ok": false` for that code: the code is not saved and the Store
-  shows your `status`. Without a `codes` list, every code is taken. A code
-  you refuse later stays saved, shown as *Not accepted*, until the owner
-  removes it.
+  first. `"ok": false` for that code, or a `codes` list without it: the
+  code is not saved and the Store shows your `status` (else *Not
+  accepted*). Without a `codes` list, every code is taken. A saved code
+  you later refuse, or leave out of a `codes` list, stays saved, shown as
+  *Not accepted*, until the owner removes it.
 - Adding or removing a code reads the catalog again at once.
 - Codes are for HTTPS sources only; GitHub, folder and USB sources send
   none. An updater that does not know `offers` or `codes` ignores them.

@@ -1477,16 +1477,19 @@ function keptBytes(dir) {
  * id>/index.json keeps by its sha256. */
 function httpsReader(s, ctx) {
     const cache = ctx.cacheDir ? path.join(ctx.cacheDir, s.id) : null;
-    const own = new URL(s.url);
+    // the host a URL names, or null when it names none (a URL Node does not take: its request fails as a source error)
+    const hostOf = (url) => {
+        try {
+            return new URL(url).host;
+        } catch (e) {
+            return null;
+        }
+    };
     // the request headers for url: the source's codes (or, while one is being added, those) on the catalog's own host
     const headersFor = (url, codes) => {
         const list = codes || (ctx.codesFor ? ctx.codesFor(s.id) : []);
-        let u = null;
-        try {
-            u = new URL(url);
-        } catch (e) { /* no codes */ }
-        return u && list.length && u.protocol === 'https:' && u.host === own.host
-            ? Object.assign(ua(ctx.version), { 'MGU-Codes': list.join(', ') }) : ua(ctx.version);
+        const host = list.length && /^https:\/\//.test(url) ? hostOf(url) : null;
+        return host && host === hostOf(s.url) ? Object.assign(ua(ctx.version), { 'MGU-Codes': list.join(', ') }) : ua(ctx.version);
     };
     const cached = (sha) => (cache ? path.join(cache, `${sha}.tgz`) : null);
     const memoFile = cache ? path.join(cache, 'index.json') : null;
