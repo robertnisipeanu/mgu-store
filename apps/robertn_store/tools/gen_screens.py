@@ -5,7 +5,8 @@ restart (as confirm), installed, usb and settings screens with the Store's
 labels, and the Store's own pages in the same frame (type: his Add
 repository page's text box and keyboard under a title; wifi: his App
 Manager 2.0.6's Wi-Fi page; prefer: the uplink's preferred connection;
-proxy: the proxy downloads go through; stats: the usage statistics switch).
+proxy: the proxy downloads go through; stats: the usage statistics switch;
+offer: an app a source lists without a download).
 
     python3 tools/gen_screens.py <screens.json> src/am_screens.js <mgu-app-store commit>
 """
@@ -86,7 +87,28 @@ st['components'] += [copy.deepcopy(BACK),
     text('appLabel', 2140, 180, 660, 48, 'Install on GitHub', 38, 'bold'),
     comp('appQr', 'qr', 2240, 250, 460, 460, {'text': ''}),
     text('appUrl', 2140, 730, 660, 36, '', 26, 'label', 'dim'),
+    # an https source's codes, in the panel; Add licence code under them
+    comp('codes', 'appList', 2120, 160, 700, 480, {'items': [], 'rowH': 120, 'empty': ''}),
+    text('codeNote', 2140, 652, 660, 60, '', 30, 'label', '#ffb020', wrap=True),
+    comp('addCode', 'vbutton', 2140, 724, 660, 96, {'text': 'Add licence code', 'vicon': 'plus', 'style': 'outline', 'hidden': True}, 'event:addCode'),
     comp('remove', 'vbutton', 480, 720, 520, 106, {'text': 'Remove', 'vicon': 'trash', 'style': 'outline'}, 'event:remove'),
+]
+screens.append(st)
+# an offer: an app a source lists without a download; Scan to buy over its buyUrl's QR code, and Enter licence code, in the panel
+st = base('offer')
+st['components'] += [copy.deepcopy(BACK),
+    comp('icon', 'appIcon', 630, 150, 300, 300, {'vicon': '', 'colors': '#3a4352,#232a35'}),
+    text('name', 1000, 161, 1060, 120, '', 96, 'bold'),
+    text('author', 1004, 272, 1060, 50, '', 40, 'label', 'dim'),
+    comp('facts', 'chips', 1000, 352, 1060, 68, {'items': []}),
+    text('desc', 480, 470, 1560, 250, '', 40, 'label', 'text', wrap=True),
+    comp('panel', 'rect', 2100, 136, 740, 700, {'color': 'panelTop', 'radius': 28}),
+    text('qrLabel', 2140, 152, 660, 48, '', 36, 'bold', align='center'),
+    comp('qr', 'qr', 2260, 210, 420, 420, {'text': ''}),
+    text('note', 2140, 646, 660, 60, '', 30, 'label', '#ffb020', wrap=True),
+    comp('code', 'vbutton', 2140, 714, 660, 106, {'text': 'Enter licence code', 'vicon': 'plus', 'style': 'primary', 'color': '#3d9bff'}, 'event:code'),
+    # its status where an app page shows its install's progress label, up to three lines
+    text('status', 2140, 560, 660, 128, '', 34, 'label', 'text', wrap=True),
 ]
 screens.append(st)
 # accounts
@@ -186,7 +208,7 @@ open(out, 'w').write("""'use strict';
  * screens out for iDrive 7's). store,
  * app, confirm (the sheet), installed, usb and settings are IterioDev's App
  * Manager 2 screens (mgu-app-store apps/oap-appmanager/renderer/screens.json
- * @ %s, the HMI UI builder's export of projects/app-manager.json) with the Store's labels; source, pick, accounts, login, phone,
+ * @ %s, the HMI UI builder's export of projects/app-manager.json) with the Store's labels; source, offer, pick, accounts, login, phone,
  * type (his Add repository page's text box and keyboard), wifi (his App Manager 2.0.6's Wi-Fi page), prefer, proxy and stats are the Store's
  * own in the same frame. Each element is drawn by am_gpu.js; src/store_ui.js gives their values.
  */

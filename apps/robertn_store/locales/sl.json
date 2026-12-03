@@ -200,6 +200,18 @@
     "Share usage statistics": "Deli statistiko uporabe",
     "Share anonymous usage statistics": "Deli anonimno statistiko uporabe",
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Store enkrat na dan pošlje anonimno statistiko uporabe, na primer katere aplikacije in javni viri se uporabljajo ter različico programske opreme enote, da se lahko izboljšuje. Nič, kar bi identificiralo vas ali vaš avto, se ne zbira.",
-    "You can turn this off here. Questions: {0}": "To lahko izklopite tukaj. Vprašanja: {0}"
+    "You can turn this off here. Questions: {0}": "To lahko izklopite tukaj. Vprašanja: {0}",
+    "Not owned": "Ni v lasti",
+    "Accepted": "Sprejeto",
+    "Not accepted": "Ni sprejeto",
+    "Scan to buy": "Skenirajte za nakup",
+    "Enter licence code": "Vnesi licenčno kodo",
+    "Add licence code": "Dodaj licenčno kodo",
+    "Remove licence code?": "Odstrani licenčno kodo?",
+    "Checking licence code": "Preverjanje licenčne kode",
+    "Licence code added": "Licenčna koda dodana",
+    "A licence code is 4 to 64 letters, digits or -": "Licenčna koda ima od 4 do 64 črk, številk ali -",
+    "Add licence code failed: {0}": "Dodajanje licenčne kode ni uspelo: {0}",
+    "Pending": "V teku"
   }
 }

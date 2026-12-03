@@ -535,7 +535,8 @@ function startHttps(certs, dir) {
             const host = String(req.headers.host).replace(/:\d+$/, '');
             const auth = req.headers.authorization || null;
             // conn: which TLS connection the request came on
-            seen.push({ host: req.headers.host, url: req.url, auth, method: req.method, conn: req.socket.seenId || (req.socket.seenId = ++connections) });
+            seen.push({ host: req.headers.host, url: req.url, auth, codes: req.headers['mgu-codes'] || null, method: req.method,
+                conn: req.socket.seenId || (req.socket.seenId = ++connections) });
             if (host === 'api.github.com') {
                 // a repo's delayMs holds its answers back: a read stays under way
                 const m = /^\/repos\/([^/]+\/[^/?]+)/.exec(req.url);
@@ -575,6 +576,10 @@ function startHttps(certs, dir) {
                 }
                 res.writeHead(stats.answer);
                 res.end();
+                return;
+            }
+            if (host === 'updates.test' && req.url === '/codes/catalog.json') {
+                codesCatalog(req, res);
                 return;
             }
             if (req.url === '/redirect') {
@@ -770,6 +775,323 @@ function testCatalog() {
     ok('plan: same version is installed', catalogLib.plan(good.components.map(r), [{ id: 'doom', version: '1.0.1' }])[0].status === 'installed');
     ok('plan: a local build ahead of the catalog is newer', catalogLib.plan(good.components.map(r), [{ id: 'doom', version: '1.2.0' }])[0].status === 'newer');
     ok('versions compare numerically', catalogLib.compareVersions('1.10.0', '1.9.9') === 1);
+
+    const offered = parses((c) => {
+        c.schema = 2;
+        c.offers = [
+            { id: 'gauges', kind: 'app', title: ' Gauges\n', description: 'Dials', buyUrl: 'https://example.com/buy/gauges', status: 'Preparing  build',
+                texts: { de: { title: 'Anzeigen', status: 'Build wird vorbereitet' } }, icon: 'gauges.png', iconSha256: 'c'.repeat(64), mguHmi: ['ID7'] },
+            { id: 'doom', kind: 'app', title: 'DOOM offer' },
+            { id: 'nokind', title: 'No kind' },
+            { id: 'plainbuy', kind: 'app', title: 'Plain', buyUrl: 'http://example.com/buy' },
+            { id: 'badhmi', kind: 'app', title: 'Bad', mguHmi: ['ID9'] },
+            { id: 123, kind: 'app', title: 'Numbered' },
+            { id: null, kind: 'app', title: 'Null' },
+            'not an offer',
+            { id: 'bare', kind: 'tool', title: 'Bare' }];
+        c.codes = [{ code: 'K7QF-3MXR-9TDA', ok: true, status: 'Gauges' }, { code: 'NOPE-0000', ok: false, status: 'Unknown code' },
+            { code: 'x', ok: true }, { code: 'NOOK-1111', status: 'no ok' }];
+    });
+    ok('catalog: offers parse beside the components', offered && offered.components.length === 2 &&
+        offered.offers.map((o) => o.id).join() === 'gauges,bare', JSON.stringify(offered && offered.offers));
+    const g = offered && offered.offers[0];
+    ok('catalog: an offer keeps its fields, title and status on one line, its status translatable', g && g.title === 'Gauges' &&
+        g.status === 'Preparing build' && g.buyUrl === 'https://example.com/buy/gauges' && g.description === 'Dials' &&
+        g.texts.de.status === 'Build wird vorbereitet' && g.icon.ref === 'gauges.png' && g.icon.sha256 === 'c'.repeat(64) &&
+        JSON.stringify(g.mguHmi) === '["ID7"]', JSON.stringify(g));
+    ok('catalog: a malformed offer is left out alone and named; one whose id components lists is left out', offered &&
+        offered.skipped.length === 6 && offered.skipped.every((x) => /^offer /.test(x)) && !offered.offers.some((o) => o.id === 'doom'),
+        JSON.stringify(offered && offered.skipped));
+    ok('catalog: the source\'s answer per code; malformed answers left out', offered &&
+        JSON.stringify(offered.codes) === JSON.stringify({ 'k7qf-3mxr-9tda': { ok: true, status: 'Gauges' }, 'nope-0000': { ok: false, status: 'Unknown code' } }),
+        JSON.stringify(offered && offered.codes));
+    const none = parses(() => {});
+    ok('catalog: without offers or codes: none, and every code taken', none && none.offers.length === 0 && none.codes === null &&
+        catalogLib.codeAnswer(null, 'ANY-1').ok === true);
+    ok('catalog: a code is matched whatever its case; one a source answering codes says nothing of is not accepted', offered &&
+        catalogLib.codeAnswer(offered.codes, 'k7QF-3mxr-9tda').status === 'Gauges' && catalogLib.codeAnswer(offered.codes, 'OTHER-1').ok === false);
+    ok('catalog: offers that are not a list do not fail the catalog', !!parses((c) => { c.offers = { id: 'x' }; }));
+}
+
+/* The codes kept for https sources (codes.js): root-only, checked, at most
+ * 16 per source, removed with their source. */
+function testCodesStore() {
+    const { Codes, MAX } = require('../js/codes');
+    const dir = path.join(T, 'codes-cred');
+    const c = new Codes(dir);
+    const refused = (fn) => {
+        try {
+            fn();
+            return false;
+        } catch (e) {
+            return true;
+        }
+    };
+    ok('codes: a code that is too short, too long or has other characters is refused',
+        refused(() => c.add('s1', 'abc')) && refused(() => c.add('s1', 'A'.repeat(65))) && refused(() => c.add('s1', 'AB CD')) &&
+        refused(() => c.add('s1', 'AB_CD')) && !fs.existsSync(path.join(dir, 'codes.json')));
+    const id = c.add('s1', 'K7QF-3MXR-9TDA');
+    const file = path.join(dir, 'codes.json');
+    ok('codes: kept root-only (0600, in a 0700 folder)', (fs.statSync(file).mode & 0o777) === 0o600 && (fs.statSync(dir).mode & 0o777) === 0o700 &&
+        fs.statSync(file).uid === 0);
+    ok('codes: the same code twice, in any case, is refused', refused(() => c.add('s1', 'K7QF-3MXR-9TDA')) && refused(() => c.add('s1', 'k7qf-3mxr-9tda')));
+    for (let i = 1; i < MAX; i += 1) {
+        c.add('s1', `CODE-${i}`);
+    }
+    ok(`codes: at most ${MAX} per source; another source has its own`, MAX === 16 && c.of('s1').length === 16 && refused(() => c.add('s1', 'ONE-MORE')) &&
+        !!c.add('s2', 'ONE-MORE'));
+    ok('codes: read back as stored', new Codes(dir).of('s1').length === 16 && new Codes(dir).of('s1')[0].code === 'K7QF-3MXR-9TDA');
+    ok('codes: removed by id; an unknown id removes nothing', c.remove('s1', id) && !c.remove('s1', id) && c.of('s1').length === 15);
+    c.removeSource('s1');
+    ok('codes: a source\'s codes go with it', new Codes(dir).of('s1').length === 0 && new Codes(dir).of('s2').length === 1);
+}
+
+/* Which offer shows when several sources list one id (offersState): for
+ * this head unit, with a status, from a source that read, from an https
+ * source, then source order; none for an id a listed row or an installed
+ * component has. */
+function testOfferChoice() {
+    const { Updater } = require('../js/updater');
+    const dir = fs.mkdtempSync(path.join(T, 'offer-choice-'));
+    const toolRoot = path.join(dir, 'opt');
+    mkdirp(path.join(toolRoot, 'acme-tool', 'current'));
+    fs.writeFileSync(path.join(toolRoot, 'acme-tool', 'current', 'component.json'), JSON.stringify({ id: 'acme-tool', kind: 'tool', version: '1.0.0' }));
+    const u = new Updater({ state_dir: path.join(dir, 'state'), credentials_dir: path.join(dir, 'cred'), tool_root: toolRoot,
+        oap_root: path.join(dir, 'oap'), mainapp_uid: '12201', lease: path.join(dir, 'lease.json'), log_file: '' });
+    u.unit = { hmi: 'ID7' };
+    const offer = (id, extra) => Object.assign({ id, kind: 'app', title: id, description: '', texts: null, author: '', icon: null,
+        mguHmi: null, buyUrl: null, status: null }, extra);
+    // sources in order, each { def, status, failed (its last finished read), offers }
+    const list = (sources, rows) => {
+        u.stored = sources.map((x) => x.def);
+        u.usb = [];
+        u.src = new Map();
+        sources.forEach((x) => Object.assign(u.addRuntime(x.def), { status: x.status || 'ok', failed: !!x.failed, offers: x.offers }));
+        return u.offersState(rows || []).map((o) => `${o.id}@${o.source}`);
+    };
+    const run = (sources, rows) => list(sources, rows).sort().join(' ');
+    const https = (id) => ({ id, type: 'https', url: `https://example.com/${id}` });
+    const file = (id) => ({ id, type: 'file', path: path.join(dir, id) });
+    ok('offers: one with a status beats an earlier plain one of the same id',
+        run([{ def: https('old'), offers: [offer('radar', { buyUrl: 'https://example.com/buy' })] },
+            { def: https('plain'), offers: [offer('radar', { status: 'Preparing build' })] }]) === 'radar@plain');
+    ok('offers: the same in the other source order',
+        run([{ def: https('plain'), offers: [offer('radar', { status: 'Preparing build' })] },
+            { def: https('old'), offers: [offer('radar', { buyUrl: 'https://example.com/buy' })] }]) === 'radar@plain');
+    ok('offers: an earlier one for the other head unit does not hide one for this head unit',
+        run([{ def: https('a'), offers: [offer('radar', { mguHmi: ['ID8'], status: 'Preparing build' })] },
+            { def: https('b'), offers: [offer('radar', { mguHmi: ['ID7'] })] }]) === 'radar@b');
+    ok('offers: a component row for the other head unit, not installed, does not hide an offer',
+        run([{ def: https('a'), offers: [offer('radar')] }], [{ id: 'radar', listedId: null, installed: null, compat: 'no' }]) === 'radar@a');
+    ok('offers: a listed component row hides it, also one under another id (its listedId)',
+        run([{ def: https('a'), offers: [offer('radar'), offer('laps')] }],
+            [{ id: 'radar', installed: null, compat: 'yes' }, { id: 'laps2', listedId: 'laps', installed: '1.0.0', compat: 'yes' }]) === '');
+    ok('offers: one from a source whose read failed loses to one that read',
+        run([{ def: https('a'), status: 'error', failed: true, offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@b');
+    ok('offers: it keeps losing while that source is read again',
+        run([{ def: https('a'), status: 'checking', failed: true, offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@b');
+    ok('offers: no internet is no failure: an https source\'s still beats a folder\'s',
+        run([{ def: file('stick'), offers: [offer('radar')] }, { def: https('b'), status: 'offline', offers: [offer('radar')] }]) === 'radar@b');
+    const many = Array.from({ length: 14 }, (x, i) => offer(`app${String.fromCharCode(110 - i)}`));
+    ok('offers: in the sources\' order, each in its catalog\'s order',
+        list([{ def: https('a'), offers: many }, { def: https('b'), offers: [offer('first')] }]).join(' ') ===
+            many.map((o) => `${o.id}@a`).concat(['first@b']).join(' '));
+    ok('offers: an https source\'s beats an earlier folder\'s',
+        run([{ def: file('stick'), offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@b');
+    ok('offers: otherwise the first source\'s',
+        run([{ def: https('a'), offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@a');
+    ok('offers: an installed tool hides a tool offer of its id',
+        run([{ def: https('a'), offers: [offer('acme-tool', { kind: 'tool' }), offer('radar')] }]) === 'radar@a');
+}
+
+/* An https source that answers codes (codesCatalog): what it says for each
+ * code it was sent (in capitals), and which components that unlocks.
+ * accept: the codes it takes (in capitals), with their status; silent: the
+ * codes it says nothing of; delayMs: how long it takes to answer. */
+const codesSrc = { accept: { 'GOOD-1234': 'Gauges' }, silent: [], delayMs: 0, entry: null };
+function codesCatalog(req, res) {
+    const sent = String(req.headers['mgu-codes'] || '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
+    const unlocked = sent.some((c) => codesSrc.accept[c]);
+    const doc = { schema: 2, components: unlocked && codesSrc.entry ? [codesSrc.entry] : [],
+        offers: [
+            { id: 'gauges', kind: 'app', title: 'Gauges', description: 'Dials', buyUrl: 'https://example.com/buy/gauges',
+                icon: `https://other.test:${HTTPS_PORT}/offer-gauges.png` },
+            { id: 'later', kind: 'app', title: 'Later', status: 'Preparing build', texts: { de: { status: 'Build wird vorbereitet' } } },
+            { id: 'broken', title: 'No kind' }],
+        codes: sent.filter((c) => codesSrc.silent.indexOf(c) < 0)
+            .map((c) => (codesSrc.accept[c] ? { code: c, ok: true, status: codesSrc.accept[c] } : { code: c, ok: false, status: 'Unknown code' })) };
+    const body = Buffer.from(JSON.stringify(doc));
+    setTimeout(() => {
+        res.writeHead(200, { 'Content-Length': body.length });
+        res.end(body);
+    }, codesSrc.delayMs);
+}
+
+/* Codes end to end: offers in the state, a code the source refuses (or
+ * answers nothing of) not kept, one it takes kept (whatever its case) and
+ * sent to the catalog's host alone, refetched on add and remove (a remove
+ * during a read too), never written outside codes.json, gone with the
+ * source; a stored source whose URL Node cannot read is a source error. */
+function testCodes(certs, pubDir) {
+    const { Updater } = require('../js/updater');
+    const M = path.join(T, 'codes');
+    const empty = path.join(M, 'empty');
+    [M, path.join(M, 'state'), path.join(M, 'shm'), empty].forEach(mkdirp);
+    publish(empty, []);
+    fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
+    fs.writeFileSync(path.join(M, 'ca.pem'), certs.ca);
+    const art = appTgz(pubDir, 'gauges', '1.0.0');
+    const data = fs.readFileSync(art);
+    codesSrc.entry = { id: 'gauges', kind: 'app', title: 'Gauges', version: '1.0.0',
+        artifact: { name: 'gauges@1.0.0.tgz', size: data.length, sha256: sha256(data), url: `https://other.test:${HTTPS_PORT}/gauges@1.0.0.tgz` } };
+    fs.writeFileSync(path.join(pubDir, 'offer-gauges.png'), Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(40, 3)]));
+    const sources = path.join(M, 'sources.json');
+    const url = `https://updates.test:${HTTPS_PORT}/codes/catalog.json`;
+    fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [
+        { id: 'mgu-store', type: 'file', path: empty, builtin: true },
+        { id: 'shop', type: 'https', url },
+        { id: 'badport', type: 'https', url: 'https://updates.test:443000/catalog.json' }] }));
+    const cred = path.join(M, 'cred');
+    const conf = {
+        sources, credentials_dir: cred, state_dir: path.join(M, 'state'), tool_root: path.join(M, 'opt'), oap_root: path.join(M, 'oap'),
+        mainapp_uid: '12201', store_app: 'robertn_store', deploy: path.join(M, 'none.sh'), lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
+        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
+        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'),
+        socket: path.join(M, 'shm', 'updater.sock'), deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink', privacy_tool: '', reboot: ''
+    };
+    fs.writeFileSync(conf.mounts, '');
+    let u = null;
+    try {
+        u = new Updater(conf);
+        u.state();
+    } catch (e) {
+        ok('codes: an updater with a stored https source whose URL Node cannot read starts', false, e.stack);
+        throw e;
+    }
+    const ask2 = (req) => new Promise((resolve) => {
+        const out = u.handle(Object.assign({ secret: u.secret }, req), resolve);
+        if (out !== undefined) {
+            resolve(out ? { type: 'error', error: out } : u.state());
+        }
+    });
+    const src = () => u.state().sources.find((x) => x.id === 'shop');
+    const catalogAsks = () => seen.filter((x) => x.url === '/codes/catalog.json');
+    const from = seen.length;
+    return u.check()
+        .then(() => until(() => u.src.get('shop').icons, (x) => !x, 10000, 'icons'))
+        .then(() => {
+            const st = u.state();
+            const offers = st.offers.filter((o) => o.source === 'shop');
+            ok('codes: offers are in the state with their source, buyUrl and status; a bad one left out alone',
+                offers.map((o) => o.id).join() === 'gauges,later' && offers[0].buyUrl === 'https://example.com/buy/gauges' &&
+                offers[1].status === 'Preparing build' && offers[0].from === url && /offer broken/.test(src().error || ''),
+                JSON.stringify(offers) + src().error);
+            ok('codes: an offer\'s icon is kept as a component\'s', offers[0].icon && fs.existsSync(offers[0].icon), offers[0].icon);
+            ok('codes: an https source without codes sends none and lists its codes as none', catalogAsks().every((x) => x.codes === null) &&
+                JSON.stringify(src().codes) === '[]' && u.state().sources.find((x) => x.id === 'mgu-store').codes === null);
+            const bad = u.state().sources.find((x) => x.id === 'badport');
+            ok('codes: a stored source whose URL Node cannot read starts the updater and is a source error', bad && bad.status === 'error' &&
+                Array.isArray(bad.codes), JSON.stringify(bad));
+            codesSrc.silent = ['SILENT-1'];
+            return ask2({ op: 'code-add', source: 'shop', code: 'SILENT-1' });
+        })
+        .then((r) => {
+            ok('codes: a code a source answering codes says nothing of is not kept', r.type === 'error' && r.error === 'Not accepted' &&
+                !fs.existsSync(path.join(cred, 'codes.json')), JSON.stringify(r));
+            return ask2({ op: 'code-add', source: 'shop', code: 'BAD-0000' });
+        })
+        .then((r) => {
+            ok('codes: a code the source refuses is not kept; its status is the answer', r.type === 'error' && r.error === 'Unknown code' &&
+                !fs.existsSync(path.join(cred, 'codes.json')) && src().codes.length === 0, JSON.stringify(r));
+            ok('codes: the code being added was sent', catalogAsks().some((x) => x.codes === 'BAD-0000'));
+            return ask2({ op: 'code-add', source: 'mgu-store', code: 'GOOD-1234' });
+        })
+        .then((r) => {
+            ok('codes: only an https source takes codes', r.type === 'error' && /https/.test(r.error), JSON.stringify(r));
+            return ask2({ op: 'code-add', source: 'shop', code: 'good-1234' });
+        })
+        .then((r) => {
+            const c = src().codes;
+            ok('codes: a code the source takes (its answer in another case) is kept, its listing read with it', r.type === 'state' &&
+                c.length === 1 && c[0].last4 === '1234' && c[0].ok === true && c[0].status === 'Gauges' &&
+                u.state().components.some((x) => x.id === 'gauges' && x.source === 'shop') && !u.state().offers.some((o) => o.id === 'gauges'),
+                JSON.stringify(r).slice(0, 400));
+            ok('codes: the state never carries a code', !/good-1234/i.test(JSON.stringify(u.state())));
+            ok('codes: kept in credentials/codes.json, root-only', (fs.statSync(path.join(cred, 'codes.json')).mode & 0o777) === 0o600);
+            ok('codes: the source\'s kept listing never carries a code', !/good-1234/i.test(fs.readFileSync(u.cacheFile('shop'), 'utf8')));
+            return ask2({ op: 'code-add', source: 'shop', code: 'GOOD-1234' });
+        })
+        .then((r) => {
+            ok('codes: the same code in another case is refused', r.type === 'error' && /already/.test(r.error), JSON.stringify(r));
+            return u.check();
+        })
+        .then(() => u.src.get('shop').reader.artifact(u.src.get('shop').components[0]))
+        .then((b) => {
+            const own = seen.slice(from).filter((x) => /^updates\.test/.test(x.host));
+            const other = seen.slice(from).filter((x) => /^other\.test/.test(x.host));
+            ok('codes: sent to the catalog\'s host with every read, as typed', own.slice(-1)[0].codes === 'good-1234', JSON.stringify(own.slice(-1)));
+            ok('codes: never sent to another host (an icon, a download)', b.length === data.length && other.length >= 2 &&
+                other.every((x) => x.codes === null), JSON.stringify(other));
+            codesSrc.accept = {};
+            return u.check();
+        })
+        .then(() => {
+            const c = src().codes;
+            ok('codes: a kept code the source later refuses stays, marked', c.length === 1 && c[0].ok === false && c[0].status === 'Unknown code',
+                JSON.stringify(c));
+            const n = catalogAsks().length;
+            return ask2({ op: 'code-remove', source: 'shop', id: c[0].id }).then((r) => until(() => catalogAsks().length, (k) => k > n, 10000, 'refetch')
+                .then(() => r));
+        })
+        .then((r) => {
+            ok('codes: removed, and the source read again without it', r.type === 'state' && src().codes.length === 0 &&
+                catalogAsks().slice(-1)[0].codes === null, JSON.stringify(src()));
+            codesSrc.accept = { 'GOOD-1234': 'Gauges' };
+            return ask2({ op: 'code-add', source: 'shop', code: 'GOOD-1234' });
+        })
+        .then(() => {
+            // a read under way with the code when it is removed: another follows, without it
+            codesSrc.delayMs = 1500;
+            const n = catalogAsks().length;
+            const reading = u.checkSource('shop');
+            return until(() => catalogAsks().length, (k) => k > n, 10000, 'read under way').then(() => {
+                const id = src().codes[0].id;
+                codesSrc.delayMs = 0;
+                return ask2({ op: 'code-remove', source: 'shop', id });
+            }).then(() => reading).then(() => until(() => u.src.get('shop'), (rt) => !rt.checking, 10000, 'reads done'));
+        })
+        .then(() => {
+            ok('codes: a code removed during a read: the source is read again without it, its app gone', src().codes.length === 0 &&
+                catalogAsks().slice(-1)[0].codes === null && !u.state().components.some((x) => x.id === 'gauges' && x.source === 'shop') &&
+                u.state().offers.some((o) => o.id === 'gauges'), JSON.stringify(catalogAsks().slice(-2)));
+            return ask2({ op: 'code-add', source: 'shop', code: 'GOOD-1234' });
+        })
+        .then(() => {
+            // an offer's id installed from another source: not offered
+            const reg = path.join(conf.oap_root, `oap_${conf.mainapp_uid}`, 'data', 'apps');
+            mkdirp(reg);
+            mkdirp(path.join(conf.oap_root, 'oap_13990', 'source'));
+            fs.writeFileSync(path.join(conf.oap_root, 'oap_13990', 'source', 'package.json'), JSON.stringify({ name: 'later', version: '1.0.0' }));
+            const before = u.state().offers.some((o) => o.id === 'later');
+            fs.writeFileSync(path.join(reg, 'later.json'), JSON.stringify({ userId: 13990 }));
+            ok('codes: an offer whose id is installed from any source is not offered', before && !u.state().offers.some((o) => o.id === 'later'),
+                JSON.stringify(u.state().offers.map((o) => o.id)));
+            fs.unlinkSync(path.join(reg, 'later.json'));
+            // the same offer from a second source, and an offer another source lists as a component: once, and not at all
+            const shop = u.src.get('shop');
+            u.addRuntime({ id: 'shop2', type: 'https', url: 'https://updates.test:1/x.json' });
+            u.stored.push({ id: 'shop2', type: 'https', url: 'https://updates.test:1/x.json' });
+            Object.assign(u.src.get('shop2'), { offers: shop.offers.concat([{ id: 'gauges', kind: 'app', title: 'Gauges' }]), components: [] });
+            const ids = u.state().offers.map((o) => `${o.id}@${o.source}`);
+            ok('codes: an offer listed by two sources shows once, the first source\'s; none for an id a source lists as a component',
+                ids.filter((x) => /^later@/.test(x)).join() === 'later@shop' && !ids.some((x) => /^gauges@/.test(x)), JSON.stringify(ids));
+            u.stored = u.stored.filter((d) => d.id !== 'shop2');
+            u.src.delete('shop2');
+            return ask2({ op: 'source-remove', id: 'shop' });
+        })
+        .then(() => {
+            ok('codes: removing the source removes its codes', JSON.stringify(JSON.parse(fs.readFileSync(path.join(cred, 'codes.json'), 'utf8'))) === '{}');
+        });
 }
 
 /* The tools an app's removal may take along: those it requires itself or
@@ -1123,7 +1445,7 @@ function testFetch(certs, pubDir) {
             ok('fetch: reports progress', r.events.some((e) => e.progress !== undefined));
             seen.length = 0;
             return runFetch(Object.assign({}, base, { url: `https://updates.test:${HTTPS_PORT}/redirect`,
-                headers: { 'User-Agent': 't', Authorization: 'Bearer secret' }, dest: path.join(dl, 'b.bin') }), FETCH_UID);
+                headers: { 'User-Agent': 't', Authorization: 'Bearer secret', 'MGU-Codes': 'ABCD-1234' }, dest: path.join(dl, 'b.bin') }), FETCH_UID);
         })
         .then((r) => {
             const first = seen.find((s) => s.url === '/redirect');
@@ -1131,6 +1453,8 @@ function testFetch(certs, pubDir) {
             ok('fetch: follows a redirect to another host', r.events.some((e) => e.done));
             ok('fetch: the token goes to the first host', first && first.auth === 'Bearer secret');
             ok('fetch: the token does not follow the redirect', second && second.auth === null, JSON.stringify(second));
+            ok('fetch: the codes go to the first host and do not follow the redirect', first && first.codes === 'ABCD-1234' &&
+                second && second.codes === null, JSON.stringify([first, second]));
             return runFetch(Object.assign({}, base, { url: `https://updates.test:${HTTPS_PORT}/payload.bin`,
                 headers: {}, dest: path.join(dl, 'c.bin'), maxBytes: 1000 }), FETCH_UID);
         })
@@ -7684,6 +8008,8 @@ function main() {
     mkdirp(pubDir);
     testShipped();
     testCatalog();
+    testCodesStore();
+    testOfferChoice();
     testCollect();
     testFileLog();
     testBlobCap();
@@ -7712,6 +8038,7 @@ function main() {
             .then(() => testProxySetting(certs).catch((e) => ok('proxy setting scenario', false, e.stack)))
             .then(() => testUnitServices(certs, pubDir).catch((e) => ok('unit and services scenario', false, e.stack)))
             .then(() => testIndexV2(certs, pubDir).catch((e) => ok('index v2 scenario', false, e.stack)))
+            .then(() => testCodes(certs, pubDir).catch((e) => ok('codes scenario', false, e.stack)))
             .then(() => testCrossSource(certs).catch((e) => ok('cross-source requirements scenario', false, e.stack)))
             .then(() => testAppManager(certs, pubDir).catch((e) => ok('App Manager scenario', false, e.stack)))
             .then(() => testIdrive7(certs).catch((e) => ok('idrive7-apps installer scenario', false, e.stack)))

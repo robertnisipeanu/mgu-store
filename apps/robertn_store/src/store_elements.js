@@ -25,6 +25,8 @@ function qr(cv, t, b, o) {
     // whole device pixels per module: no seams between neighbouring rectangles
     const ts = cv.textScale || 1;
     const m = Math.max(1, Math.floor((s * ts) / n)) / ts;
+    // what the whole modules leave of the card, split evenly on both sides
+    const pad = Math.floor(((s - n * m) * ts) / 2) / ts;
     cv.roundRect(b.x, b.y, s, s, Math.round(s * 0.04), '#ffffff');
     for (let r = 0; r < q.size; r++) {
         let run = -1;
@@ -33,7 +35,7 @@ function qr(cv, t, b, o) {
             if (dark && run < 0) {
                 run = c;
             } else if (!dark && run >= 0) {
-                cv.fillRect(b.x + (4 + run) * m, b.y + (4 + r) * m, (c - run) * m, m, '#000000');
+                cv.fillRect(b.x + pad + (4 + run) * m, b.y + pad + (4 + r) * m, (c - run) * m, m, '#000000');
                 run = -1;
             }
         }

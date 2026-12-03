@@ -1344,8 +1344,8 @@ function runDrawn() {
         });
     }).then(() => {
         // focus moves with the HMI's
-        app._components[proxy(1, 9)].emit('focus', { value: true });
-        eq(drawn.focus, 9);
+        app._components[proxy(1, 8)].emit('focus', { value: true });
+        eq(drawn.focus, 8);
         // a tile press opens its page at depth 2
         reset();
         app._components[proxy(1, 7)].emit('action', {});
@@ -1361,6 +1361,12 @@ function runDrawn() {
     }).then(() => {
         const labels = drawn.items.map((i) => i.label);
         eq(labels.indexOf('Update to 1.0.1') >= 0 && labels.indexOf('Remove') >= 0, true, 'Update and Remove on the page');
+        // a focus past the page's items (a button hidden under it): on its last item, so the ring and tilt carry on
+        const was = drawn.focus;
+        drawn.focus = drawn.items.length + 3;
+        drawn.render();
+        eq(drawn.focus, drawn.items.length - 1, 'a focus past the page\'s items lands on its last one');
+        drawn.focus = was;
         eq(lastText(proxy(2, labels.indexOf('Update to 1.0.1'))), 'Update to 1.0.1');
         reset();
         app._components[proxy(2, labels.indexOf('Update to 1.0.1'))].emit('action', {});

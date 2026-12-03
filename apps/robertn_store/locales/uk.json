@@ -200,6 +200,18 @@
     "Share usage statistics": "Надсилати статистику використання",
     "Share anonymous usage statistics": "Надсилати анонімну статистику використання",
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Store раз на день надсилає анонімну статистику використання, наприклад які застосунки та публічні джерела використовуються і версію ПЗ пристрою, щоб його покращувати. Нічого, що ідентифікує вас або ваш автомобіль, не збирається.",
-    "You can turn this off here. Questions: {0}": "Це можна вимкнути тут. Питання: {0}"
+    "You can turn this off here. Questions: {0}": "Це можна вимкнути тут. Питання: {0}",
+    "Not owned": "Не придбано",
+    "Accepted": "Прийнято",
+    "Not accepted": "Не прийнято",
+    "Scan to buy": "Скануйте, щоб купити",
+    "Enter licence code": "Ввести ліцензійний код",
+    "Add licence code": "Додати ліцензійний код",
+    "Remove licence code?": "Видалити ліцензійний код?",
+    "Checking licence code": "Перевірка ліцензійного коду",
+    "Licence code added": "Ліцензійний код додано",
+    "A licence code is 4 to 64 letters, digits or -": "Ліцензійний код складається з 4–64 літер, цифр або -",
+    "Add licence code failed: {0}": "Не вдалося додати ліцензійний код: {0}",
+    "Pending": "Очікується"
   }
 }

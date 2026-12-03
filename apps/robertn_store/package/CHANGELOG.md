@@ -4,6 +4,9 @@
 
 - Opens faster: the first screen comes before anything else the Store sends the head unit, each of its other screens gets ready when it first opens, and the check for updates it starts on opening stays light.
 - Opens sooner and uses less memory once the deploy tool builds it with a fast start: a smaller bundle, the QR code, speller and iDrive 8 screen code loaded when first used, and its first steps run side by side.
+## 0.9.49
+
+- Lists apps a source offers without a download as Not owned, each with its page, a QR code to buy it and Enter licence code, or as Pending with the source's status; an https source's page lists its licence codes, with Add licence code and Remove.
 
 ## 0.9.48
 
