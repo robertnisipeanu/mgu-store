@@ -72,7 +72,7 @@ USB, Settings) beside:
   `buyUrl` and Enter licence code show once the status is gone. A code that unlocks the app turns the page into the
   component's, with Install. An open offer page whose offer another
   source now gives shows that one, and one whose app a source lists turns
-  into that app's page (on the widget screens: its list).
+  into that app's page (the widget screens close it, back to its list).
 - **USB**: the components of the sticks' sources.
 - **Settings**: the sources (each opens its page: channel, account,
   components, error, Remove with a confirm step, and while a sign-in does

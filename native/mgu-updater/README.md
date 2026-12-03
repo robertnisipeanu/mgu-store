@@ -460,7 +460,8 @@ on connect, after each request, and whenever it changes (at most every
   component's; none whose id is installed, or a component the Store lists
   (for this head unit, or installed) has. Each id once: of several sources'
   offers, one for this head unit, then one with a `status`, then one from a
-  source whose last read did not fail, then an https source's, then the
+  source whose last finished read did not fail (no internet is no
+  failure), then an https source's, then the
   first source's.
 - `tokens`: the stored tokens, never their text; `usedBy` the sources each
   one reads, `rejected` when GitHub refuses it.

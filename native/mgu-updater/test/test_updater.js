@@ -861,14 +861,15 @@ function testOfferChoice() {
     u.unit = { hmi: 'ID7' };
     const offer = (id, extra) => Object.assign({ id, kind: 'app', title: id, description: '', texts: null, author: '', icon: null,
         mguHmi: null, buyUrl: null, status: null }, extra);
-    // sources in order, each { def, status, offers }
-    const run = (list, rows) => {
-        u.stored = list.map((x) => x.def);
+    // sources in order, each { def, status, failed (its last finished read), offers }
+    const list = (sources, rows) => {
+        u.stored = sources.map((x) => x.def);
         u.usb = [];
         u.src = new Map();
-        list.forEach((x) => Object.assign(u.addRuntime(x.def), { status: x.status || 'ok', offers: x.offers }));
-        return u.offersState(rows || []).map((o) => `${o.id}@${o.source}`).sort().join(' ');
+        sources.forEach((x) => Object.assign(u.addRuntime(x.def), { status: x.status || 'ok', failed: !!x.failed, offers: x.offers }));
+        return u.offersState(rows || []).map((o) => `${o.id}@${o.source}`);
     };
+    const run = (sources, rows) => list(sources, rows).sort().join(' ');
     const https = (id) => ({ id, type: 'https', url: `https://example.com/${id}` });
     const file = (id) => ({ id, type: 'file', path: path.join(dir, id) });
     ok('offers: one with a status beats an earlier plain one of the same id',
@@ -886,7 +887,15 @@ function testOfferChoice() {
         run([{ def: https('a'), offers: [offer('radar'), offer('laps')] }],
             [{ id: 'radar', installed: null, compat: 'yes' }, { id: 'laps2', listedId: 'laps', installed: '1.0.0', compat: 'yes' }]) === '');
     ok('offers: one from a source whose read failed loses to one that read',
-        run([{ def: https('a'), status: 'error', offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@b');
+        run([{ def: https('a'), status: 'error', failed: true, offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@b');
+    ok('offers: it keeps losing while that source is read again',
+        run([{ def: https('a'), status: 'checking', failed: true, offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@b');
+    ok('offers: no internet is no failure: an https source\'s still beats a folder\'s',
+        run([{ def: file('stick'), offers: [offer('radar')] }, { def: https('b'), status: 'offline', offers: [offer('radar')] }]) === 'radar@b');
+    const many = Array.from({ length: 14 }, (x, i) => offer(`app${String.fromCharCode(110 - i)}`));
+    ok('offers: in the sources\' order, each in its catalog\'s order',
+        list([{ def: https('a'), offers: many }, { def: https('b'), offers: [offer('first')] }]).join(' ') ===
+            many.map((o) => `${o.id}@a`).concat(['first@b']).join(' '));
     ok('offers: an https source\'s beats an earlier folder\'s',
         run([{ def: file('stick'), offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@b');
     ok('offers: otherwise the first source\'s',

@@ -376,11 +376,11 @@ function answersKept(a) {
 
 /* Which of several sources' offers of one id shows (smaller first): one
  * for this head unit, one with a status (its owner has a code for it), one
- * from a source whose last read did not fail, one from an https source (codes can be
- * added there), then the sources' order. */
+ * from a source whose last finished read did not fail (no internet is no
+ * failure), one from an https source (codes can be added there), then the
+ * sources' order. */
 function offerRank(o, def, rt, unitHmi, order) {
-    return [catalogLib.compat(o.mguHmi, unitHmi) === 'no' ? 1 : 0, o.status ? 0 : 1, ['error', 'auth-needed', 'offline'].indexOf(rt.status) < 0 ? 0 : 1,
-        def.type === 'https' ? 0 : 1, order];
+    return [catalogLib.compat(o.mguHmi, unitHmi) === 'no' ? 1 : 0, o.status ? 0 : 1, rt.failed ? 1 : 0, def.type === 'https' ? 0 : 1, order];
 }
 
 function compareRank(a, b) {
@@ -1762,7 +1762,7 @@ class Updater {
      * not read again; one an earlier updater version made is not used. */
     addRuntime(def) {
         const rt = { def, reader: sourcesLib.reader(def, this.ctx), status: 'ok', error: null, checkedAt: null,
-            channel: def.channel || null, mode: null, commit: null, components: [], offers: [], codeAnswers: null, checking: null, answered: false,
+            channel: def.channel || null, mode: null, commit: null, components: [], offers: [], codeAnswers: null, checking: null, answered: false, failed: false,
             tokenId: null, public: false, memo: null };
         if (def.type !== 'usb') {
             try {
@@ -2209,18 +2209,18 @@ class Updater {
         const best = new Map();
         this.defs().forEach((def, order) => {
             const rt = this.src.get(def.id);
-            (rt ? rt.offers || [] : []).forEach((o) => {
+            (rt ? rt.offers || [] : []).forEach((o, i) => {
                 if (taken.has(o.id) || this.installedOf(o.id, o.kind)) {
                     return;
                 }
-                const c = { o, def, compat: catalogLib.compat(o.mguHmi, unitHmi), rank: offerRank(o, def, rt, unitHmi, order) };
+                const c = { o, def, compat: catalogLib.compat(o.mguHmi, unitHmi), rank: offerRank(o, def, rt, unitHmi, order), at: [order, i] };
                 const have = best.get(o.id);
                 if (!have || compareRank(c.rank, have.rank) < 0) {
                     best.set(o.id, c);
                 }
             });
         });
-        return Array.from(best.values()).sort((a, b) => a.rank[a.rank.length - 1] - b.rank[b.rank.length - 1]).map(({ o, def, compat }) => {
+        return Array.from(best.values()).sort((a, b) => compareRank(a.at, b.at)).map(({ o, def, compat }) => {
             const icon = o.icon ? this.iconFile(def.id, o) : null;
             return { id: o.id, kind: o.kind, title: o.title, description: o.description, texts: o.texts, author: o.author,
                 icon: icon && this.once(`icon\0${icon}`, () => fs.existsSync(icon)) ? icon : null,
@@ -2556,7 +2556,7 @@ class Updater {
                     copyOf: typeof cat.copyOf === 'string' ? cat.copyOf : null,
                     memo: cat.memoKey ? { key: cat.memoKey, cat: JSON.parse(JSON.stringify(cat)) } : null,
                     status: 'ok', error: cat.skipped && cat.skipped.length ? `left out: ${cat.skipped.join('; ')}` : null,
-                    checkedAt: Date.now(), answered: true });
+                    checkedAt: Date.now(), answered: true, failed: false });
                 if (rt.def.type !== 'usb') {
                     // the listing is written when what it lists changed; the time of each check, small, beside it
                     const listing = (at) => JSON.stringify({ mode: rt.mode, channel: rt.channel, commit: rt.commit,
@@ -2584,6 +2584,7 @@ class Updater {
                 return this.recordContents(id, rt);
             }, (err) => {
                 rt.status = err.auth ? 'auth-needed' : 'error';
+                rt.failed = true;
                 rt.error = err.message;
                 rt.answered = err.status !== undefined || !!err.auth;
                 console.log(`source ${id}: ${rt.status}: ${err.message}` +

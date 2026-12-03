@@ -85,7 +85,7 @@ const { PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState,
     loginStatus, loginCode, phoneState, phoneAddress, parseSource, pickOptions, probeStatus, neededBy, sourcesMessage, tokenMessage,
     removable, requiredAlone, undoable, withSources, listed, localized, proxyUrlError, setClusterTime,
-    offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage } = require('./store_view.js');
+    offersOf, offerFor, codeLabel, codeState, codeMessage } = require('./store_view.js');
 
 const logger = logging.getSDKLogger();
 const tr = i18n.t;
@@ -1896,17 +1896,16 @@ class Store extends OnlineApp {
     }
 
     /* The offer's widget page: its source's offer, else another source's of
-     * its id. With none left it closes, and the list of the component of its
-     * id opens (a code unlocked it: the app to install is there). */
+     * its id (the page then belongs to that one). With none left it closes
+     * back to the list it was opened from, where a component of its id is. */
     _renderOffer(offers) {
         const o = offers && this._offer && offerFor(offers, this._offer);
+        if (o && o.source !== this._offer.source) {
+            this._offer = { source: o.source, id: o.id };
+        }
         if (offers && this._offer && !o && this._visibleStates.has(S.offer)) {
-            const c = componentFor(this._st.components, this._offer);
             this._visibleStates.delete(S.offer);
             this._closeState(S.offer);
-            if (c && LISTS[c.kind]) {
-                this._openState(LISTS[c.kind].state);
-            }
         }
         const src = o && this._source(o.source);
         if (o) {

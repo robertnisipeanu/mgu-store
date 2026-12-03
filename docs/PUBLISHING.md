@@ -198,7 +198,7 @@ offer, sends the codes, and installs what your catalog then lists.
 - An offer that is malformed is left out on its own; the rest of the
   catalog still reads. An id in both `components` and `offers` is a
   component, and an offer shows for no app that is installed or that a
-  source lists as a component. When several sources offer one id, the
+  source lists as a component for this head unit. When several sources offer one id, the
   Store shows one: for this head unit, then with a `status`, then from a
   source that reads, then from an HTTPS source, then the first.
 - The head unit sends an HTTPS source's saved codes with every request
