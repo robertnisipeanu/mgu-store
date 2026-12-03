@@ -171,6 +171,18 @@
                 <property id="2" value="1"/>
                 <property id="3" value="0"/>
             </component>
+            <component id="151" type="button" widget="LT_Button_1Row_2Col7030_2Text">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+            <component id="152" type="label" widget="LT_Label_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="0"/>
+            </component>
+            <component id="153" type="button" widget="LT_Button_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
         </layoutGroup>
     </container>
     <container id="34" type="state" widget="LT_State_Wide">
@@ -228,6 +240,64 @@
             <component id="142" type="button" widget="LT_Button_1Row">
                 <property id="2" value="1"/>
                 <property id="3" value="3"/>
+            </component>
+        </layoutGroup>
+    </container>
+    <container id="36" type="state" widget="LT_State_Wide">
+        <property id="9" value="6"/>
+        <layoutGroup id="172" name="Titlebar">
+            <component id="45" type="title">
+                <property id="2" value="1"/>
+            </component>
+        </layoutGroup>
+        <layoutGroup id="173" name="List">
+            <property id="3" value="1"/>
+            <component id="154" type="label" widget="LT_Label_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="0"/>
+            </component>
+            <component id="155" type="button" widget="LT_Button_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+            <component id="156" type="button" widget="LT_Button_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+        </layoutGroup>
+    </container>
+    <container id="35" type="state" widget="LT_State_Wide">
+        <property id="9" value="1"/>
+        <layoutGroup id="170" name="Titlebar">
+            <component id="44" type="title">
+                <property id="2" value="1"/>
+            </component>
+        </layoutGroup>
+        <layoutGroup id="171" name="List">
+            <property id="3" value="1"/>
+            <component id="157" type="button" widget="LT_Button_1Row_2Col7030_2Text">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+            <component id="182" type="label" widget="LT_Label_4Row_1TextDyn">
+                <property id="2" value="1"/>
+                <property id="3" value="0"/>
+            </component>
+            <component id="158" type="button" widget="LT_Button_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+            <component id="159" type="label" widget="LT_Label_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="0"/>
+            </component>
+            <component id="180" type="label" widget="LT_Label_1Graphic_Scalable">
+                <property id="2" value="1"/>
+                <property id="3" value="0"/>
+            </component>
+            <component id="181" type="label" widget="LT_Label_4Row_1TextDyn">
+                <property id="2" value="1"/>
+                <property id="3" value="0"/>
             </component>
         </layoutGroup>
     </container>

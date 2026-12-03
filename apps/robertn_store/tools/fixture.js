@@ -4,7 +4,7 @@
  * download, an update, a branch's new commit, a queued install, a failure,
  * a restart pending, a component for the other head unit, a second
  * renderer, a USB stick, a source that needs a sign-in, accounts, the phone
- * page, the uplink's Wi-Fi), and the Store's drawn screens over it (the keyboard's and Wi-Fi's pages too), for tools/test_screens.js
+ * page, the uplink's Wi-Fi; offers and an https source's codes over it), and the Store's drawn screens over it (the keyboard's and Wi-Fi's pages too), for tools/test_screens.js
  * and tools/shots.js.
  */
 
@@ -167,8 +167,33 @@ function screens() {
         ['offline', { tab: 'store', stack: main, connected: false, st: null, secret: false }],
         // an error of about 200 characters: on a component's page, a source's page
         ['app-failed', { stack: main.concat([{ name: 'app', id: 'vehicle_control' }]) }, failedSt(st, 'vehicle_control', { error: LONG_ERROR })],
-        ['source-failed', { tab: 'settings', stack: main.concat([{ name: 'source', id: 'car-apps' }]) }, sourceFailed(st)]
+        ['source-failed', { tab: 'settings', stack: main.concat([{ name: 'source', id: 'car-apps' }]) }, sourceFailed(st)],
+        // offers: Not owned on Store, an offer's page (its buyUrl's QR code; a status), an https source's codes, a code's Remove
+        ['store-offers', { tab: 'store', filter: 'app', stack: main }, offersSt(st)],
+        ['offer', { stack: main.concat([{ name: 'offer', source: 'shop', id: 'radar' }]) }, offersSt(st)],
+        ['offer-status', { stack: main.concat([{ name: 'offer', source: 'shop', id: 'lap_timer' }]),
+            codeNote: { source: 'shop', text: 'Add code failed: Unknown code', error: true } }, offersSt(st)],
+        ['source-codes', { tab: 'settings', stack: main.concat([{ name: 'source', id: 'shop' }]) }, offersSt(st)],
+        ['confirm-code', { tab: 'settings', stack: main.concat([{ name: 'source', id: 'shop' },
+            { name: 'confirm', kind: 'code-remove', source: 'shop', id: 'c2' }]), focus: 0 }, offersSt(st)]
     ];
+}
+
+/* State overrides: an https source with two codes (one it takes, one it
+ * refuses) and its offers. */
+function offersSt(st) {
+    return {
+        sources: st.sources.concat([{ id: 'shop', type: 'https', label: 'https://apps.example.com/catalog.json', builtin: false, usb: false,
+            channel: null, status: 'ok', error: null, auth: null, checkedAt: 1, components: 1,
+            codes: [{ id: 'c1', last4: '9TDA', ok: true, status: 'Radar' }, { id: 'c2', last4: '0000', ok: false, status: 'Unknown code' }] }]),
+        offers: [
+            { id: 'radar', kind: 'app', title: 'Radar', description: 'Speed camera and traffic alerts on the map and the cluster.',
+                texts: null, author: 'Example Apps', icon: null, mguHmi: ['ID7'], compat: 'yes', buyUrl: 'https://example.com/buy/radar',
+                status: null, source: 'shop', from: 'https://apps.example.com/catalog.json' },
+            { id: 'lap_timer', kind: 'app', title: 'Lap timer', description: 'Lap and sector times from the car\'s own sensors.',
+                texts: null, author: 'Example Apps', icon: null, mguHmi: ['ID7', 'ID8'], compat: 'yes', buyUrl: null,
+                status: 'Preparing build', source: 'shop', from: 'https://apps.example.com/catalog.json' }]
+    };
 }
 
 /* State overrides: nothing installing or waiting. */

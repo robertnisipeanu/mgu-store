@@ -200,6 +200,16 @@
     "Share usage statistics": "Надсилати статистику використання",
     "Share anonymous usage statistics": "Надсилати анонімну статистику використання",
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Store раз на день надсилає анонімну статистику використання, наприклад які застосунки та публічні джерела використовуються і версію ПЗ пристрою, щоб його покращувати. Нічого, що ідентифікує вас або ваш автомобіль, не збирається.",
-    "You can turn this off here. Questions: {0}": "Це можна вимкнути тут. Питання: {0}"
+    "You can turn this off here. Questions: {0}": "Це можна вимкнути тут. Питання: {0}",
+    "Not owned": "Не придбано",
+    "Enter code": "Ввести код",
+    "Add code": "Додати код",
+    "Remove code?": "Видалити код?",
+    "Accepted": "Прийнято",
+    "Not accepted": "Не прийнято",
+    "Checking code": "Перевірка коду",
+    "Code added": "Код додано",
+    "A code is 4 to 64 letters, digits or -": "Код складається з 4–64 літер, цифр або -",
+    "Add code failed: {0}": "Не вдалося додати код: {0}"
   }
 }

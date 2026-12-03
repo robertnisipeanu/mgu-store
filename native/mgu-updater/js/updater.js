@@ -29,6 +29,7 @@ const catalogLib = require('./catalog');
 const sourcesLib = require('./sources');
 const { DeviceLogin } = require('./login');
 const { Tokens, TOKEN } = require('./tokens');
+const { Codes, MAX: CODES_MAX } = require('./codes');
 const { runBuild, cleanBuilds } = require('./build');
 const { ServiceUids, retireOld } = require('./uids');
 const { UpdaterClient } = require('./client');
@@ -353,14 +354,15 @@ function textsIn(st, language) {
         return st;
     }
     const keys = [language, language.split('-')[0]];
-    return Object.assign({}, st, { components: st.components.map((c) => {
+    const cut = (c) => {
         if (!c.texts) {
             return c;
         }
         const texts = keys.filter((k) => Object.prototype.hasOwnProperty.call(c.texts, k))
             .reduce((o, k) => Object.assign(o, { [k]: c.texts[k] }), {});
         return Object.assign({}, c, { texts: Object.keys(texts).length ? texts : null });
-    }) });
+    };
+    return Object.assign({}, st, { components: st.components.map(cut) }, st.offers ? { offers: st.offers.map(cut) } : {});
 }
 
 function sha256(buf) {
@@ -1226,6 +1228,7 @@ function under(entry, id) {
 // Requests only the Store and the phone page may make (they hold the secret);
 // the phone page offers no restart (web.js).
 const PRIVILEGED = ['reboot', 'safe-mode-off', 'uninstall', 'rollback', 'setup', 'source-add', 'source-probe', 'source-remove', 'login-start', 'login-cancel', 'token-add', 'token-remove', 'web', 'logs',
+    'code-add', 'code-remove',
     'uplink-prefer', 'usb-phone', 'wifi-enable', 'wifi-5ghz', 'wifi-scan', 'wifi-connect', 'wifi-forget', 'proxy-set', 'stats'];
 // requests that change what is installed
 const CHANGES = ['install', 'uninstall', 'rollback', 'setup'];
@@ -1445,12 +1448,19 @@ class Updater {
             this.fetcher.notBefore = Date.now() + UPLINK_RESCAN_MS;
         }
         this.tokens = new Tokens(conf.credentials_dir || path.join(conf.state_dir, 'credentials'));
+        // the codes typed for https sources (README.md, "Codes")
+        this.codes = new Codes(conf.credentials_dir || path.join(conf.state_dir, 'credentials'));
         this.ctx = {
             net: this.fetcher,
             // the token picked for a source (checkSource), its text read when used
             tokenFor: (id) => {
                 const rt = this.src.get(id);
                 return rt && rt.tokenId ? this.tokens.text(rt.tokenId) : '';
+            },
+            // an https source's codes, sent to its catalog's host
+            codesFor: (id) => {
+                const rt = this.src.get(id);
+                return rt && rt.def.type === 'https' ? this.codes.of(id).map((c) => c.code) : [];
             },
             version: this.version,
             githubApi: conf.github_api || 'https://api.github.com',
@@ -1727,7 +1737,7 @@ class Updater {
      * not read again; one an earlier updater version made is not used. */
     addRuntime(def) {
         const rt = { def, reader: sourcesLib.reader(def, this.ctx), status: 'ok', error: null, checkedAt: null,
-            channel: def.channel || null, mode: null, commit: null, components: [], checking: null, answered: false,
+            channel: def.channel || null, mode: null, commit: null, components: [], offers: [], codeAnswers: null, checking: null, answered: false,
             tokenId: null, public: false, memo: null };
         if (def.type !== 'usb') {
             try {
@@ -1737,9 +1747,11 @@ class Updater {
                     checked = Number(fs.readFileSync(this.checkedFile(def.id), 'utf8')) || 0;
                 } catch (e) { /* none yet */ }
                 Object.assign(rt, { mode: c.mode, channel: c.channel || rt.channel, commit: c.commit, components: c.components,
+                    offers: Array.isArray(c.offers) ? c.offers : [], codeAnswers: c.codes || null,
                     checkedAt: Math.max(c.checkedAt || 0, checked) || null, tokenId: c.token || null, public: c.public === true });
                 if (c.memo && typeof c.memo.key === 'string' && c.memo.version === this.version) {
-                    rt.memo = { key: c.memo.key, cat: { mode: c.mode, commit: c.commit, components: c.components, skipped: c.memo.skipped || [], memoKey: c.memo.key } };
+                    rt.memo = { key: c.memo.key, cat: { mode: c.mode, commit: c.commit, components: c.components, offers: rt.offers,
+                        skipped: c.memo.skipped || [], memoKey: c.memo.key } };
                 }
             } catch (e) { /* not read yet */ }
         }
@@ -2153,8 +2165,35 @@ class Updater {
             error: rt.error,
             auth: token ? { kind: 'github', token: token.id, login: token.login || null } : null,
             checkedAt: rt.checkedAt,
-            components: rt.components.length
+            components: rt.components.length,
+            // an https source's codes: never the code, only its last 4 characters and the source's answer
+            codes: def.type === 'https' ? this.codes.of(def.id).map((c) => {
+                const a = rt.codeAnswers ? rt.codeAnswers[c.code] : { ok: true, status: null };
+                return { id: c.id, last4: c.code.slice(-4), ok: a ? a.ok : null, status: (a && a.status) || null };
+            }) : null
         };
+    }
+
+    /* Every source's offers (docs/PUBLISHING.md): apps it lists without a
+     * download, each with its source and kept icon; not one whose id this
+     * source installed. */
+    offersState() {
+        const out = [];
+        this.defs().forEach((def) => {
+            const rt = this.src.get(def.id);
+            (rt ? rt.offers || [] : []).forEach((o) => {
+                const rec = this.origins[o.id];
+                if (rec && rec.source === this.originOf(def.id) && this.installedOf(o.id)) {
+                    return;
+                }
+                const icon = o.icon ? this.iconFile(def.id, o) : null;
+                out.push({ id: o.id, kind: o.kind, title: o.title, description: o.description, texts: o.texts, author: o.author,
+                    icon: icon && this.once(`icon\0${icon}`, () => fs.existsSync(icon)) ? icon : null,
+                    mguHmi: o.mguHmi, compat: catalogLib.compat(o.mguHmi, this.unit && this.unit.hmi),
+                    buyUrl: o.buyUrl, status: o.status, source: def.id, from: sourcesLib.label(def) });
+            });
+        });
+        return out;
     }
 
     /* The state every client gets (README.md, "The socket"). The files it
@@ -2270,7 +2309,8 @@ class Updater {
             rebooting: this.rebooting,
             rebootError: this.rebootError,
             safeMode: this.safeMode,
-            components: rows
+            components: rows,
+            offers: this.offersState()
         };
         if (hasWeb()) {
             const w = webOverride !== undefined ? webOverride : webMod;
@@ -2446,13 +2486,14 @@ class Updater {
     /* Reads one source: ok, auth-needed (a GitHub repo no stored token
      * reaches: it answers 401/404), offline (no uplink), or error. A source
      * that cannot be read keeps the components it listed last. */
-    checkSource(id) {
+    /* read: the listing already read (a code being added), else it is read here. */
+    checkSource(id, read) {
         const rt = this.src.get(id);
         if (!rt) {
             return Promise.resolve();
         }
         if (rt.checking) {
-            return rt.checking;
+            return read ? rt.checking.then(() => this.checkSource(id, read)) : rt.checking;
         }
         if (rt.reader.network && !readLease(this.conf).online) {
             rt.status = 'offline';
@@ -2463,9 +2504,10 @@ class Updater {
         rt.status = 'checking';
         this.changed();
         rt.checking = this.freshTokens()
-            .then(() => this.readSource(rt))
+            .then(() => read || this.readSource(rt))
             .then((cat) => {
                 Object.assign(rt, { components: cat.components, mode: cat.mode, channel: cat.channel || rt.channel, commit: cat.commit || null,
+                    offers: cat.offers || [], codeAnswers: cat.codes || null,
                     copyOf: typeof cat.copyOf === 'string' ? cat.copyOf : null,
                     memo: cat.memoKey ? { key: cat.memoKey, cat: JSON.parse(JSON.stringify(cat)) } : null,
                     status: 'ok', error: cat.skipped && cat.skipped.length ? `left out: ${cat.skipped.join('; ')}` : null,
@@ -2473,7 +2515,7 @@ class Updater {
                 if (rt.def.type !== 'usb') {
                     // the listing is written when what it lists changed; the time of each check, small, beside it
                     const listing = (at) => JSON.stringify({ mode: rt.mode, channel: rt.channel, commit: rt.commit,
-                        components: rt.components, checkedAt: at, token: rt.tokenId, public: rt.public,
+                        components: rt.components, offers: rt.offers, codes: rt.codeAnswers, checkedAt: at, token: rt.tokenId, public: rt.public,
                         memo: rt.memo && { key: rt.memo.key, skipped: cat.skipped || [], version: this.version } });
                     let was = null;
                     let prevText = null;
@@ -2606,7 +2648,7 @@ class Updater {
             const f = failed[this.iconFailureKey(rt.def.id, c)];
             return !fs.existsSync(this.iconFile(rt.def.id, c)) && !(f && (f.missing || f.at > Date.now() - 86400000));
         };
-        const todo = rt.components.filter((c) => c.icon && due(c));
+        const todo = rt.components.concat(rt.offers || []).filter((c) => c.icon && due(c));
         if (!todo.length) {
             return Promise.resolve();
         }
@@ -2728,7 +2770,7 @@ class Updater {
         const keys = [];
         this.defs().forEach((d) => {
             const rt = this.src.get(d.id);
-            (rt ? rt.components : []).filter((c) => c.icon).forEach((c) => {
+            (rt ? rt.components.concat(rt.offers || []) : []).filter((c) => c.icon).forEach((c) => {
                 keep.push(path.basename(this.iconFile(d.id, c)));
                 keys.push(this.iconFailureKey(d.id, c));
             });
@@ -4822,6 +4864,7 @@ class Updater {
         }
         this.saveSources(this.stored.filter((s) => s.id !== id));
         this.src.delete(id);
+        this.codes.removeSource(id);
         rmIfThere(this.cacheFile(id));
         rmIfThere(this.checkedFile(id));
         cp.execFileSync('rm', ['-rf', path.join(this.ctx.cacheDir, id)]);
@@ -4937,6 +4980,80 @@ class Updater {
         this.tokens.remove(id);
         console.log(`token ${id}: removed`);
         this.tokensChanged();
+        return null;
+    }
+
+    /* An https source's stored source, or why a code cannot be added to or
+     * removed from it. */
+    codeSource(id) {
+        const def = this.stored.find((d) => d.id === id);
+        return !def ? `no source ${id}` : def.type !== 'https' ? 'only an https source takes codes' : def;
+    }
+
+    /* Adds a code to an https source (README.md, "Codes"): the source is read
+     * with it first, and the code is kept unless the source refuses it
+     * (ok: false: the error is the source's status for it). The listing read
+     * is the source's new one. */
+    codeAdd(req, reply) {
+        const def = this.codeSource(req.source);
+        if (typeof def === 'string') {
+            return def;
+        }
+        const code = typeof req.code === 'string' ? req.code.trim() : '';
+        if (!catalogLib.CODE.test(code)) {
+            return 'a code is 4 to 64 letters, digits or -';
+        }
+        const have = this.codes.of(def.id);
+        if (have.some((c) => c.code === code)) {
+            return 'this code is already added';
+        }
+        if (have.length >= CODES_MAX) {
+            return `a source takes at most ${CODES_MAX} codes`;
+        }
+        if (!readLease(this.conf).online) {
+            return 'no internet (the uplink is down)';
+        }
+        const rt = this.src.get(def.id);
+        const fail = (error) => reply({ type: 'error', op: 'code-add', source: def.id, error });
+        console.log(`source ${def.id}: adding a code`);
+        rt.reader.catalog({ codes: have.map((c) => c.code).concat([code]) }).then((cat) => {
+            const answer = cat.codes && cat.codes[code];
+            if (answer && answer.ok === false) {
+                console.log(`source ${def.id}: the code was not accepted`);
+                fail(answer.status || 'Not accepted');
+                return;
+            }
+            // the source may have changed meanwhile
+            if (!this.stored.some((d) => d.id === def.id)) {
+                fail(`no source ${def.id}`);
+                return;
+            }
+            try {
+                this.codes.add(def.id, code);
+            } catch (e) {
+                fail(e.message);
+                return;
+            }
+            console.log(`source ${def.id}: code added`);
+            this.checkSource(def.id, Promise.resolve(cat)).then(() => reply(this.state()));
+        }, (err) => {
+            console.log(`source ${def.id}: adding a code: ${err.message}`);
+            fail(err.message);
+        });
+        return undefined;
+    }
+
+    /* Removes a code ({ source, id }) and reads the source again. */
+    codeRemove(req) {
+        const def = this.codeSource(req.source);
+        if (typeof def === 'string') {
+            return def;
+        }
+        if (typeof req.id !== 'string' || !this.codes.remove(def.id, req.id)) {
+            return `no code ${req.id}`;
+        }
+        console.log(`source ${def.id}: code removed`);
+        this.checkSource(def.id);
         return null;
     }
 
@@ -5205,6 +5322,8 @@ class Updater {
         case 'login-cancel': this.login.cancel(); return null;
         case 'token-add': return this.tokenAdd(req, reply);
         case 'token-remove': return this.tokenRemove(req.id);
+        case 'code-add': return this.codeAdd(req, reply);
+        case 'code-remove': return this.codeRemove(req);
         case 'web': return this.setWeb(req.enable === true);
         case 'proxy-set': return this.setProxy(req.url);
         case 'stats': return this.setStats(req);

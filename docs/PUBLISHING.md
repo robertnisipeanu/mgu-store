@@ -165,6 +165,54 @@ stick holding `catalog.json` at its root, in `mgu-repo/` or
 `node release/release.js` builds and publishes this layout for this
 repository; `MGU_PUBLISH=dir:<folder>` writes it to a folder.
 
+### Offers and codes
+
+A catalog can also list apps a car does not own yet (**offers**), and an
+HTTPS catalog can unlock downloads with **codes** the owner types in the
+Store. How an app is sold or licensed is up to you: the Store lists the
+offer, sends the codes, and installs what your catalog then lists.
+
+```json
+{ "schema": 2,
+  "components": [ { "id": "acme_gauges", "kind": "app", "version": "1.2.0", "artifact": { … } } ],
+  "offers": [
+    { "id": "acme_radar", "kind": "app", "title": "Radar", "description": "…", "author": "Acme",
+      "icon": "acme_radar.png", "iconSha256": "…", "mguHmi": ["ID7"],
+      "buyUrl": "https://example.com/buy/acme_radar", "status": "Preparing build",
+      "texts": { "de": { "title": "Radar", "description": "…", "status": "Build wird vorbereitet" } } } ],
+  "codes": [ { "code": "K7QF-3MXR-9TDA", "ok": true, "status": "Gauges" },
+             { "code": "WXYZ-0000", "ok": false, "status": "Unknown code" } ] }
+```
+
+| Field | |
+|---|---|
+| `offers` | apps or tools listed without a download; the Store shows them as *Not owned* |
+| `offers[].id`, `kind`, `title` | required (as in `components`) |
+| `description`, `author`, `icon`, `iconSha256`, `mguHmi`, `texts` | optional, as in `components`; `texts` may also translate `status` |
+| `buyUrl` | optional `https` address, shown as a QR code: a shop, a contact page, whatever you choose |
+| `status` | optional one-line text shown on the offer's page (`Preparing build`) |
+| `codes` | optional: your answer for each code the request carried: `ok` (true or false) and a one-line `status` shown beside the code |
+
+- An offer that is malformed is left out on its own; the rest of the
+  catalog still reads. An id in both `components` and `offers` is a
+  component.
+- The head unit sends an HTTPS source's saved codes with every request
+  for its catalog, in one header: `MGU-Codes: K7QF-3MXR-9TDA, WXYZ-0000`.
+  - Only to the catalog URL's own host, only over `https`, never on a
+    redirect, and never to another host (downloads and icons elsewhere
+    get none). Serve the catalog itself without a redirect.
+  - Codes are 4 to 64 characters `A–Z a–z 0–9 -`, at most 16 per source.
+- Answer with the components those codes unlock in `components` (with
+  artifacts as usual), and the rest as `offers`.
+- When the owner adds a code, the head unit asks for the catalog with it
+  first. `"ok": false` for that code: the code is not saved and the Store
+  shows your `status`. Without a `codes` list, every code is taken. A code
+  you refuse later stays saved, shown as *Not accepted*, until the owner
+  removes it.
+- Adding or removing a code reads the catalog again at once.
+- Codes are for HTTPS sources only; GitHub, folder and USB sources send
+  none. An updater that does not know `offers` or `codes` ignores them.
+
 ## 3. Repo tree
 
 The repository publishes source only, and the head unit builds every app.

@@ -7,7 +7,7 @@ It is the screen of [mgu-updater](../../native/mgu-updater/README.md),
 which does all the work; the app shows the state the updater streams over
 its socket and sends it requests: check, install and reboot, and the
 privileged ones (uninstall, source-add, source-probe, source-remove, token-add, token-remove,
-login-start, login-cancel, web, proxy-set, and uplink-prefer, wifi-enable, wifi-5ghz, wifi-scan, wifi-connect,
+login-start, login-cancel, code-add, code-remove, web, proxy-set, and uplink-prefer, wifi-enable, wifi-5ghz, wifi-scan, wifi-connect,
 wifi-forget, which the updater relays to [mgu-uplink](../../native/mgu-uplink/README.md)),
 which carry the secret the updater leaves in the app's data folder
 (`data/updater-secret`, read again for every request). It is for iDrive 7
@@ -57,6 +57,16 @@ USB, Settings) beside:
   waiting (an install, update or removal, a queued one, an update, a failure,
   a restart pending) come first; while the focus is on a row, the rows and
   Restart now stay as they are.
+- **Offers** (the updater's `offers`: apps a source lists without a
+  download) are tiles on Store after the components, tagged `Not owned`.
+  An offer's page has its picture, name, author and source, the
+  description, its `status` (`Preparing build`), the QR code of its
+  `buyUrl`, and **Enter code**, which takes a code in the speller (on
+  iDrive 8's drawn screens the keyboard page, showing its last four
+  characters) and sends it to the offer's source (`code-add`). The line
+  above the button says `Checking code`, `Code added` or `Add code failed:
+  <the source's answer>`. A code that unlocks the app turns the page into
+  the component's, with Install.
 - **USB**: the components of the sticks' sources.
 - **Settings**: the sources (each opens its page: channel, account,
   components, error, Remove with a confirm step, and while a sign-in does
@@ -168,6 +178,7 @@ loaded the first time it is:
 | `Car Data` · `Not for this head unit` | nothing (installed; the updater marks the new version `compat: "no"`); *Remove?* when `uninstallable` |
 | `DOOM` · `Failed, retry` | try again (the status line names the error); a removal the last start failed to apply is removed again (*Remove?*); an install it failed to apply is installed again, and its page also has *Remove* (when `uninstallable`), which clears it |
 | `Renderer` · `Install 0.2.0` | install it (beside another installed renderer) |
+| `Radar` · `Not owned` | an offer: its page (name, status, Enter code, the QR code of its buyUrl, the description) |
 
 Each row's name ends with its author, as on the Store's tiles: `DOOM (cauliflowermossgrape)`.
 
@@ -218,7 +229,10 @@ pasting tokens and for logs). A source's page shows its label and status,
 **Channel** (`Releases`, `Branch <name>`, `Tags`), **Account** (the GitHub
 login that reads it), **Components** (how many it lists), its error in full and
 **Remove** (with a confirm step, *Remove source?*; not for the Store's own
-source or a USB source).
+source or a USB source). An https source's page also lists its codes
+(`····9TDA`, the last four characters, with the source's answer: its
+status, `Accepted` or `Not accepted`); pressing one opens *Remove code?*
+(`code-remove`). **Add code** adds one as Enter code does.
 
 **Accounts** are the updater's tokens, which belong to no source: the
 updater reads each source with whichever one reaches it, so one account

@@ -200,6 +200,16 @@
     "Share usage statistics": "Trimite statistici de utilizare",
     "Share anonymous usage statistics": "Trimite statistici de utilizare anonime",
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Store trimite o dată pe zi statistici de utilizare anonime, cum ar fi ce aplicații și surse publice sunt folosite și versiunea de software a unității, pentru a-l îmbunătăți. Nu se colectează nimic care să vă identifice pe dumneavoastră sau mașina.",
-    "You can turn this off here. Questions: {0}": "Puteți dezactiva acest lucru aici. Întrebări: {0}"
+    "You can turn this off here. Questions: {0}": "Puteți dezactiva acest lucru aici. Întrebări: {0}",
+    "Not owned": "Nedeținută",
+    "Enter code": "Introduceți codul",
+    "Add code": "Adăugare cod",
+    "Remove code?": "Eliminați codul?",
+    "Accepted": "Acceptat",
+    "Not accepted": "Neacceptat",
+    "Checking code": "Se verifică codul",
+    "Code added": "Cod adăugat",
+    "A code is 4 to 64 letters, digits or -": "Un cod are între 4 și 64 de litere, cifre sau -",
+    "Add code failed: {0}": "Adăugarea codului a eșuat: {0}"
   }
 }

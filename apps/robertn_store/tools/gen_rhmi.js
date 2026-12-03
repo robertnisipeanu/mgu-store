@@ -27,7 +27,16 @@
  *   6  ST_OnlineApps_StoreSource       one source: its name and status, Channel,
  *                                      Account, Components, its error, Remove,
  *                                      and the GitHub App's install page (QR
- *                                      code and address) while it needs one
+ *                                      code and address) while it needs one;
+ *                                      an https source's codes (a row each),
+ *                                      Add code (the speller) and its status
+ *  36  ST_OnlineApps_StoreCodeRemove   the confirm step of a code's Remove: the
+ *                                      code, Cancel, Remove
+ *  35  ST_OnlineApps_StoreOffer        an offer (an app a source lists without
+ *                                      a download): its name | Not owned, its
+ *                                      status, Enter code (the speller) and
+ *                                      the code's status, the QR code of its
+ *                                      buyUrl, the description
  *  34  ST_OnlineApps_StoreSourcePick   a GitHub repo being added: a status line
  *                                      (the repo, Checking, Not found or
  *                                      private, ...), one list, a row (name |
@@ -164,7 +173,10 @@ const SOURCE = state(6, 'ST_OnlineApps_StoreSource', 15, 'Source', SOURCES.id, [
     button(88, 'storeSrcRemove', 'Remove'),
     label(67, 'storeSrcAppLabel', 'Install on GitHub'),
     picture(68, 'storeSrcAppQr'),
-    label(69, 'storeSrcAppUrl')
+    label(69, 'storeSrcAppUrl'),
+    list(151, 'storeSrcCodeList'),
+    label(152, 'storeSrcCodeNote'),
+    button(153, 'storeSrcAddCode', 'Add code')
 ]);
 
 const PICK = state(34, 'ST_OnlineApps_StoreSourcePick', 43, 'Add source', SOURCES.id, [
@@ -194,6 +206,19 @@ const WIDGET_STATES = [
     SOURCE,
     PICK,
     ACCOUNTS,
+    state(36, 'ST_OnlineApps_StoreCodeRemove', 45, 'Remove code?', SOURCE.id, [
+        label(154, 'storeCodeName'),
+        button(155, 'storeCodeRemoveCancel', 'Cancel'),
+        button(156, 'storeCodeRemoveConfirm', 'Remove')
+    ]),
+    Object.assign(state(35, 'ST_OnlineApps_StoreOffer', 44, '', MAIN.id, [
+        row(157, 'storeOfferName', ''),
+        text(182, 'storeOfferStatus'),
+        button(158, 'storeOfferCode', 'Enter code'),
+        label(159, 'storeOfferNote'),
+        picture(180, 'storeOfferQr'),
+        text(181, 'storeOfferDesc')
+    ]), { title: { value: 'SID_STORE_TITLE', type: 'StringId' } }),
     state(33, 'ST_OnlineApps_StoreAccountRemove', 42, 'Remove account?', ACCOUNTS.id, [
         label(136, 'storeAccountName'),
         label(137, 'storeAccountSources'),

@@ -129,6 +129,25 @@ too (`mgu-install.js token`, deploy/README.md).
   `api.github.com`, never to the host a download redirects to. An https
   source is read without a token.
 
+## Codes
+
+An https source can unlock downloads with codes the owner types in the
+Store (docs/PUBLISHING.md, "Offers and codes").
+
+- Kept in `credentials_dir/codes.json` (root, 0600), by source: at most 16
+  per source, each 4 to 64 characters `A–Z a–z 0–9 -`. Removing a source
+  removes its codes.
+- Sent with every request to the source's catalog host, in one header
+  (`MGU-Codes: <code>, <code>`), only over https; never on a redirect and
+  never to another host (downloads, icons). GitHub, folder and USB sources
+  have no codes.
+- Adding a code reads the catalog with it first. A source that answers
+  `ok: false` for it has it refused (the error is the source's `status`);
+  otherwise it is kept and that answer is the source's listing. Removing
+  one reads the source again.
+- The Store and the phone page get only each code's last 4 characters and
+  the source's answer for it, never the code.
+
 **Signing in to GitHub.** Sign in with GitHub runs GitHub's device flow for
 the GitHub App [mgu-store](https://github.com/apps/mgu-store)
 (`github_client_id`): the Store shows the address and the code, the owner
@@ -376,6 +395,9 @@ on connect, after each request, and whenever it changes (at most every
       "saved": [ "Phone" ], "scanning": false, "error": null } },
   "busy": { "id": "doom", "phase": "download", "progress": 524288, "total": 2080457 },
   "rebooting": false, "rebootError": null, "safeMode": null,
+  "offers": [ { "id": "acme_radar", "kind": "app", "title": "Radar", "description": "…", "texts": null, "author": "Acme",
+    "icon": null, "mguHmi": ["ID7"], "compat": "yes", "buyUrl": "https://example.com/buy/acme_radar", "status": null,
+    "source": "s-3f9a", "from": "https://example.org/repo/catalog.json" } ],
   "components": [ { "id": "doom", "kind": "app", "title": "DOOM", "version": "1.0.1",
     "installed": "1.0.0", "size": 2080457, "status": "update", "source": "idrive7-apps",
     "build": null, "optional": false, "uninstallable": true, "revision": null,
@@ -424,7 +446,13 @@ on connect, after each request, and whenever it changes (at most every
 - `sources`: stored ones in order, then USB media; `status` `ok`,
   `checking`, `error`, `auth-needed` or `offline`; `channel` a GitHub
   source's channel in use; `auth` the token that reads it (null: none);
-  `error` of an `ok` source names the components it left out.
+  `error` of an `ok` source names the components and offers it left out;
+  `codes` an https source's codes (`[{ "id", "last4", "ok", "status" }]`:
+  `ok` the source's last answer for it, true, false or null when it said
+  nothing of it), null for other sources.
+- `offers`: what each source lists without a download (docs/PUBLISHING.md,
+  "Offers and codes"), with its `source`, `from` and kept `icon` as a
+  component's; one whose id its source installed is left out.
 - `tokens`: the stored tokens, never their text; `usedBy` the sources each
   one reads, `rejected` when GitHub refuses it.
 - `signin`: whether clients offer Sign in with GitHub; `signinApp` the App's
@@ -464,6 +492,8 @@ sends it the state again.
 | `{"op":"source-remove","id"}` | removes a source (not the built-in one); what it installed keeps it as its origin |
 | `{"op":"token-add","token","label"?}` | stores a token GitHub accepts, labelled (else with its account), and reads the sources that need one |
 | `{"op":"token-remove","id"}` | removes a token; its sources are read with another one, else need one |
+| `{"op":"code-add","source","code"}` | adds a code to an https source ("Codes"); refused with the source's status when it does not take it |
+| `{"op":"code-remove","source","id"}` | removes an https source's code and reads the source again |
 | `{"op":"login-start"}`, `{"op":"login-cancel"}` | GitHub sign-in, which adds a token |
 | `{"op":"proxy-set","url"}` | the proxy downloads go through (`""`: none), kept in `updater.local.conf`; the sources are read again |
 | `{"op":"web","enable":true\|false}` | the phone page on or off, kept across restarts |
@@ -514,6 +544,7 @@ bin/mgu-updater          supervisor, the service's main process
 js/updater.js            daemon and command line
 js/sources.js            sources.json, USB media, reading each layout
 js/tokens.js             the tokens (credentials/)
+js/codes.js              an https source's codes (credentials/codes.json)
 js/catalog.js            catalog parsing (schema 1 and 2), installed-vs-source plan
 js/tar.js                .tar.gz in memory: reading a repo tarball, packing a component
 js/build.js              a repo's build script, as the build uid

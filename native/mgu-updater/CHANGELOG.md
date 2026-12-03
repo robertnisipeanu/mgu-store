@@ -7,6 +7,8 @@
 - The phone page does most of what the Store does: install, update, remove and undo apps and tools, check for updates, leave safe mode, the uplink's Wi-Fi (join with a password, forget, scan, 5 GHz), the preferred connection, Phone over USB and usage statistics. Its logs can be copied and downloaded, all of them as one file.
 - Adding a GitHub source on the phone page lists the repo's releases, tags and branches to pick from, and adds nothing when the repo can't be read (with Sign in with GitHub and Add token offered when no account reaches it).
 
+- Reads offers from catalogs (apps a source lists without a download) and keeps codes for https sources: sent to the source's own host only, added only when the source accepts them, removed with their source.
+
 ## 0.8.65
 
 - Uses less memory and idle CPU across downloads, builds, certificate checks and background polling, transfers catalog and repository metadata with gzip compression, and stops aborted multi-file downloads cleanly without lingering retries.

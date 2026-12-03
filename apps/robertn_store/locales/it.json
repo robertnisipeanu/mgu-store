@@ -200,6 +200,16 @@
     "Share usage statistics": "Condividi statistiche d'uso",
     "Share anonymous usage statistics": "Condividi statistiche d'uso anonime",
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Lo Store invia una volta al giorno statistiche d'uso anonime, ad esempio quali app e fonti pubbliche vengono usate e la versione software dell'unità, per aiutare a migliorarlo. Non viene raccolto nulla che identifichi te o la tua auto.",
-    "You can turn this off here. Questions: {0}": "Puoi disattivarlo qui. Domande: {0}"
+    "You can turn this off here. Questions: {0}": "Puoi disattivarlo qui. Domande: {0}",
+    "Not owned": "Non posseduta",
+    "Enter code": "Inserisci codice",
+    "Add code": "Aggiungi codice",
+    "Remove code?": "Rimuovere il codice?",
+    "Accepted": "Accettato",
+    "Not accepted": "Non accettato",
+    "Checking code": "Verifica codice",
+    "Code added": "Codice aggiunto",
+    "A code is 4 to 64 letters, digits or -": "Un codice ha da 4 a 64 lettere, cifre o -",
+    "Add code failed: {0}": "Aggiunta codice non riuscita: {0}"
   }
 }
