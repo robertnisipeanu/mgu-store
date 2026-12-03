@@ -583,7 +583,7 @@ function offerView(m, page) {
             icon: { letter: '?' }, panel: hidden, qrLabel: { text: '' }, qr: { text: '' }, note: { text: '' }, code: hidden };
     }
     const src = find(sources(m), o.source);
-    const note = m.codeNote && m.codeNote.source === o.source ? m.codeNote : null;
+    const note = !o.status && m.codeNote && m.codeNote.source === o.source ? m.codeNote : null;
     return {
         icon: iconOf(o),
         name: { text: o.title },

@@ -771,9 +771,6 @@ class Drawn extends EventEmitter {
         }
         this.timing.trace('settle-start', this.timing.sent);
         const l = layoutOf(this._model(), { focus: this.focus, scroll: this.scroll, layout: this.layout });
-        if (this.focus >= l.items.length && l.items.length) {
-            this.focus = l.items.length - 1;
-        }
         this.drawnFocus = this.focus;
         this.items = l.items;
         this.regions = l.regions;
