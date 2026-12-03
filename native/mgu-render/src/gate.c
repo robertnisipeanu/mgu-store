@@ -47,7 +47,10 @@ int gate_start(const char *command)
         if (geteuid() == 0 && getegid() != 0 && setgid(0))
             fprintf(stderr, "foreground gate: setgid 0: %s\n", strerror(errno));
         setenv("MGU_RENDER_REPORT_FD", "3", 1);
-        execl("/bin/sh", "sh", "-c", command, (char *)NULL);
+        /* A simple command replaces the shell: the gate is the only process left. */
+        char cmd[512];
+        snprintf(cmd, sizeof cmd, "%s%s", strpbrk(command, ";&|<>()$`\\\"'*?[]{}~#\n") ? "" : "exec ", command);
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
         _exit(127);
     }
     close(o[1]);

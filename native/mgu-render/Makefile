@@ -1,10 +1,10 @@
 # mgu-render. See README.md.
 #
-#   make target         head-unit binary build/target/mgu-render: x86-64, glibc 2.27, built in
-#                       Ubuntu 18.04 (Docker)
-#   make check-target   its loader, libraries and glibc versions
+#   make target         head-unit binaries build/target/mgu-render and build/target/foreground_gate:
+#                       x86-64, glibc 2.27, built in Ubuntu 18.04 (Docker)
+#   make check-target   their loader, libraries and glibc and libstdc++ versions
 #   make check-protocol IVI_LIB_DIR=<dir>   protocol/*.xml against the unit's libivi-*.so
-#   make test           protocol (all four dialects), touch-routing, controller-gate-file, community-socket, kit-return, video-file, page-template-script, boot-count,
+#   make test           protocol (all four dialects), foreground gate, touch-routing, controller-gate-file, community-socket, kit-return, video-file, page-template-script, boot-count,
 #                       embed-buffer (a mock HMI compositor) and layer-list (a mock Winston) unit tests, and recorded sessions of both legacy kits replayed
 #                       through the original daemons and this one, frames compared (Docker, Mesa)
 #
@@ -13,6 +13,9 @@
 DOCKER  ?= docker
 CFLAGS  ?= -O2 -g0 -Wall -Wextra -Wno-unused-parameter -Wno-misleading-indentation -Werror
 CFLAGS  += -std=gnu11 -Isrc -Ibuild/$(OUT)/protocol
+CXXFLAGS ?= -O2 -g0 -Wall -Wextra -Wno-unused-parameter -Werror
+CXXFLAGS += -std=c++14 -Igate -isystem third_party/vsomeip/interface
+GATE_SRC = gate/foreground_gate.cpp gate/gate_core.cpp
 LIBS     = -lwayland-client -lwayland-egl -lEGL -lGLESv2 -lm -ldl
 SRC      = $(wildcard src/*.c)
 HDR      = $(wildcard src/*.h)
@@ -41,7 +44,7 @@ target:
 	$(RUN) --platform linux/amd64 $(TARGET_IMAGE) make -s in-build OUT=target LDFLAGS=-Wl,--dynamic-linker=/lib/ld-linux-x86-64.so.2
 
 check-target: target
-	$(RUN) --platform linux/amd64 $(TARGET_IMAGE) sh tools/check_target.sh build/target/mgu-render
+	$(RUN) --platform linux/amd64 $(TARGET_IMAGE) sh tools/check_target.sh build/target/mgu-render build/target/foreground_gate
 
 test:
 	$(DOCKER) build -q -t $(TEST_IMAGE) docker/test >/dev/null
@@ -58,9 +61,15 @@ build/$(OUT)/mgu-render: $(SRC) $(HDR) $(GEN_H) $(GEN_C)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(SRC) $(GEN_C) $(LIBS)
 	strip $@
 
-in-build: build/$(OUT)/mgu-render
+# The unit's libvsomeip3 is loaded at run time (third_party/vsomeip/README.md).
+build/$(OUT)/foreground_gate: $(GATE_SRC) gate/gate_core.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $(GATE_SRC) -ldl -pthread
+	strip $@
 
-in-test: build/$(OUT)/mgu-render
+in-build: build/$(OUT)/mgu-render build/$(OUT)/foreground_gate
+
+in-test: build/$(OUT)/mgu-render build/$(OUT)/foreground_gate
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_dialect test/test_dialect.c src/dialect.c
 	build/$(OUT)/test_dialect
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_config test/test_config.c src/config.c src/log.c
@@ -68,6 +77,8 @@ in-test: build/$(OUT)/mgu-render
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_gate test/test_gate.c src/gate.c src/log.c
 	build/$(OUT)/test_gate
 	node test/test_gate.js
+	$(CXX) $(CXXFLAGS) -o build/$(OUT)/test_foreground_gate test/test_foreground_gate.cpp gate/gate_core.cpp
+	build/$(OUT)/test_foreground_gate
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_ctlgate test/test_ctlgate.c src/ctlgate.c
 	build/$(OUT)/test_ctlgate
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_dbr test/test_dbr.c src/dbr.c

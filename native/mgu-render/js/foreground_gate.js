@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /*
- * Foreground gate for mgu-render: reports which apps' screens the HMI
+ * Foreground gate for mgu-render, on Node: the native gate
+ * (gate/foreground_gate.cpp, which reports the same) runs it on units without
+ * libvsomeip3.so.3. Reports which apps' screens the HMI
  * shows in front, so the renderer shows an app's surface only then. The renderer
- * starts it (foreground_gate) and reads its reports on the descriptor named by
+ * starts the gate (foreground_gate) and reads its reports on the descriptor named by
  * MGU_RENDER_REPORT_FD (stdout without it, as when run by hand; the
  * SOME/IP library logs on stdout); it exits when its stdin, held open by the
  * renderer, closes.

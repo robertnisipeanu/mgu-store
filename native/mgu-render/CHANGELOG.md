@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The foreground gate is a native program on the unit's vsomeip, in place of the Node one: it watches only the apps the HMI shows, reports the app in front sooner after the renderer starts, and takes about 12 MB of memory instead of 77 MB. Units without libvsomeip3 keep the Node gate.
+
 ## 0.6.29
 
 - Keeps the renderer service stable on the head unit across restarts and Store navigation.
