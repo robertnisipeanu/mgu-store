@@ -70,7 +70,6 @@ const someipBuilders = require('oap-sdk/src/someip/someipBuilders');
 const { UpdaterClient } = require('./client.js');
 const i18n = require('./i18n.js');
 const { qrPng } = require('./qr.js');
-const { spell } = require('./speller.js');
 const { Drawn, DEPTHS } = require('./store_drawn.js');
 const { typeKey, wifiOf, proxyOf, statsOf, restartShown, canRestart } = require('./store_ui.js');
 const { PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel, sourceState,
@@ -1356,7 +1355,8 @@ class Store extends OnlineApp {
         // the speller is the HMI's: the renderer's layer is not drawn over it
         this._drawn.suspend(true);
         this._spelling = true;
-        return spell(this, title).then((text) => {
+        // loaded with the first speller (mgu-app.json onDemand)
+        return require('./speller.js').spell(this, title).then((text) => {
             this._spelling = false;
             this._drawn.suspend(false);
             return text;
