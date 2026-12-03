@@ -73,17 +73,26 @@ class Comp extends EventEmitter {
 }
 const ui = JSON.parse(fs.readFileSync(path.join(HMI === 'ID8' ? ID8 : ID7, 'uiDescription.json'), 'utf8'));
 const byName = {};
+const components = {};      // as the SDK keeps them: by id, with their description
 Object.keys(ui.containers).forEach((cid) => {
     const c = ui.containers[cid];
     byName[c.name] = new Comp(c.name, cid);
+    components[cid] = { uiDescription: { name: c.name }, instance: byName[c.name] };
     Object.keys(c.components).forEach((id) => {
         const comp = c.components[id];
         byName[comp.name] = new Comp(comp.name, id, comp.rows && comp.rows[0]);
+        components[id] = { uiDescription: { name: comp.name }, instance: byName[comp.name] };
     });
 });
+let nameLookups = 0;
 
 class Rhmi extends EventEmitter {
-    getByName(n) { return byName[n]; }
+    constructor() {
+        super();
+        this.components = components;
+    }
+    getByName(n) { nameLookups += 1; return byName[n]; }
+    getById(id) { return components[id] && components[id].instance; }
     openState(n) { states.push(`open ${typeof n === 'string' ? n : n.name}`); return Promise.resolve(); }
     closeState(n) { states.push(`close ${typeof n === 'string' ? n : n.name}`); return Promise.resolve(); }
     mapEntryState(uuid, st) { states.push(`map ${st.name}`); return Promise.resolve(); }
@@ -243,10 +252,14 @@ const eq = (got, want, msg) => { checks += 1; assert.deepStrictEqual(got, want, 
 
 function run() {
     return app._setupRhmi().then(() => app._setupController()).then(() => {
+        eq(nameLookups, 1, 'components found by id: only a name the description lacks is searched for');
         app._setVisible(true);
         // no updater yet, and it has not run since this Store was installed: no secret
         app._client.emit('down');
         return tick();
+    }).then(() => {
+        eq(writes.length, 0, 'the widgets wait for their starting values');
+        return app._sendResources();
     }).then(() => {
         eq(last(/storeStatus\.\d*\.?Text/).split('=')[1], 'Restart the head unit to finish setup');
         // an updater without sources or web
@@ -2098,7 +2111,73 @@ function runEntryPoint() {
     });
 }
 
-run().then(runWidgetsExtra).then(runLanguage).then(runAbsentContext).then(runClusterClock).then(runEntryPoint).then(runDrawn).then(runTiming).then(() => {
+/* A tap opens the entry state; one the HMI refuses (INVALID_UUID: its
+ * "Loading app..." has ended) gets the root screen opened directly. */
+function runEntryOpen() {
+    const rhmi = app.rhmiApplication;
+    const own = rhmi.openEntryState;
+    rhmi.openEntryState = () => {
+        states.push('open entry');
+        return Promise.reject(new Error("RemoteError: 'INVALID_UUID'"));
+    };
+    states.length = 0;
+    return app._onEntryPointExecute('tile-uuid').then(() => {
+        const root = app._ui === 'widgets' ? 'ST_OnlineApps_Store' : app._hosts.find((h) => h.mode === app._ui && h.depth === 1).name;
+        eq(states, ['open entry', `open ${root}`], 'refused: the root screen opens directly');
+        rhmi.openEntryState = () => Promise.reject(new Error('timeout'));
+        states.length = 0;
+        return app._onEntryPointExecute('tile-uuid');
+    }).then(() => {
+        eq(states, [], 'another failure: nothing else opens');
+        rhmi.openEntryState = () => {
+            states.push('open entry');
+            return Promise.reject(new Error("RemoteError: 'INVALID_COMPONENTID'"));
+        };
+        states.length = 0;
+        return app._onEntryPointExecute('tile-uuid');
+    }).then(() => {
+        eq(states, ['open entry'], 'INVALID_COMPONENTID: nothing else opens');
+        rhmi.openEntryState = () => {
+            states.push('open entry');
+            return Promise.reject(new Error("RemoteError: 'INVALID_UUID'"));
+        };
+        states.length = 0;
+        return app._onEntryPointExecute('tile-uuid', false);
+    }).then(() => {
+        eq(states, ['open entry'], 'a start without a tap: a refused entry state opens nothing');
+        rhmi.openEntryState = own;
+    });
+}
+
+/* The renderer answering while the tile is being mapped: the tile follows it. */
+function runEntryFollows() {
+    const rhmi = app.rhmiApplication;
+    const own = rhmi.mapEntryState;
+    const ui = app._ui;
+    const other = ui === 'widgets' ? app._hosts[0].mode : 'widgets';
+    const description = { name: 'robertn_store', uuid: 'tile-uuid' };
+    app.getEntryPoints = () => [{ getDescription: () => description, init: () => Promise.resolve(),
+        setAvailability: () => Promise.resolve() }];
+    app._entryUuid = null;
+    let first = true;
+    rhmi.mapEntryState = (uuid, st) => {
+        states.push(`map ${st.name}`);
+        if (first) {
+            first = false;
+            app._ui = other;
+        }
+        return Promise.resolve();
+    };
+    states.length = 0;
+    return app._registerEntryPoints().then(() => {
+        const root = (mode) => (mode === 'widgets' ? 'ST_OnlineApps_Store' : app._hosts.find((h) => h.mode === mode && h.depth === 1).name);
+        eq(states, [`map ${root(ui)}`, `map ${root(other)}`], 'the tile maps again to the screens the renderer chose');
+        rhmi.mapEntryState = own;
+        app._ui = ui;
+    });
+}
+
+run().then(runWidgetsExtra).then(runLanguage).then(runAbsentContext).then(runClusterClock).then(runEntryPoint).then(runEntryOpen).then(runEntryFollows).then(runDrawn).then(runTiming).then(() => {
     cleanUp();
     console.log(`store: ${checks} checks pass`);
     process.exit(0);
