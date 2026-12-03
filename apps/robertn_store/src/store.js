@@ -288,7 +288,7 @@ class Store extends OnlineApp {
         this._proxyNote = null;         // why the last proxy change was refused
         this._removeNote = null;        // the updater's refusal of the last Remove: { id, error, by }
         this._offer = null;             // the offer whose widget page is open: { source, id }
-        this._codeId = null;            // the code the Remove code confirm step names (of _sourceId)
+        this._codeId = null;            // the code the Remove licence code confirm step names (of _sourceId)
         this._codeNote = null;          // the last code's progress or refusal: { source, text, error }
         this._codeAdding = null;        // a code-add sent: { source, before (the code ids then), timer }
         this._codeRemoving = null;      // the source of the last code-remove sent

@@ -1477,6 +1477,14 @@ function keptBytes(dir) {
  * id>/index.json keeps by its sha256. */
 function httpsReader(s, ctx) {
     const cache = ctx.cacheDir ? path.join(ctx.cacheDir, s.id) : null;
+    // ref against the catalog's address; null when it is no address Node can parse
+    const resolve = (ref) => {
+        try {
+            return new URL(ref, s.url).toString();
+        } catch (e) {
+            return null;
+        }
+    };
     // the host a URL names, or null when it names none (a URL Node does not take: its request fails as a source error)
     const hostOf = (url) => {
         try {
@@ -1635,7 +1643,10 @@ function httpsReader(s, ctx) {
                 return own(b);
             }
         }
-        const url = new URL(entry.artifact.url || entry.artifact.name, s.url).toString();
+        const url = resolve(entry.artifact.url || entry.artifact.name);
+        if (!url) {
+            return Promise.reject(new Error(`${entry.artifact.name}: not a usable address`));
+        }
         const reqOpts = !index ? opts : opts && opts.fresh ? { fresh: true } : undefined;
         const got = ctx.net.get(url, headersFor(url), entry.artifact.name, entry.artifact.size, onProgress, null, reqOpts);
         if (!index) {
@@ -1678,8 +1689,8 @@ function httpsReader(s, ctx) {
                 // a version 1 index's package
                 return artifact(entry).then((b) => packagedIcon(b, entry, ctx.maxBuildBytes));
             }
-            const url = new URL(entry.icon.ref, s.url).toString();
-            if (!/^https:\/\//.test(url)) {
+            const url = resolve(entry.icon.ref);
+            if (!url || !/^https:\/\//.test(url)) {
                 return Promise.reject(new Error('an icon needs an https url'));
             }
             return ctx.net.get(url, headersFor(url), 'icon.png', ICON_BYTES);

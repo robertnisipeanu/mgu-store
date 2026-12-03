@@ -2490,13 +2490,14 @@ class Updater {
         return attempt(0);
     }
 
-    /* Reads one source: ok, auth-needed (a GitHub repo no stored token
-     * reaches: it answers 401/404), offline (no uplink), or error. A source
-     * that cannot be read keeps the components it listed last. */
     /* The codes an https source is read with, as one text (in memory only). */
     codesKey(def) {
         return def.type === 'https' ? this.codes.of(def.id).map((c) => c.code).join('\n') : '';
     }
+
+    /* Reads one source: ok, auth-needed (a GitHub repo no stored token
+     * reaches: it answers 401/404), offline (no uplink), or error. A source
+     * that cannot be read keeps the components it listed last. */
 
     /* read: { cat, codes }, a listing already read with those codes (a code
      * being added), used while they are still the source's; else it is read
@@ -2526,7 +2527,7 @@ class Updater {
             })
             .then((cat) => {
                 Object.assign(rt, { components: cat.components, mode: cat.mode, channel: cat.channel || rt.channel, commit: cat.commit || null,
-                    offers: cat.offers || [], codeAnswers: this.answersById(rt.def, cat.codes),
+                    offers: cat.offers || [], codeAnswers: this.answersById(rt.def, cat.codes, used, rt.codeAnswers),
                     copyOf: typeof cat.copyOf === 'string' ? cat.copyOf : null,
                     memo: cat.memoKey ? { key: cat.memoKey, cat: JSON.parse(JSON.stringify(cat)) } : null,
                     status: 'ok', error: cat.skipped && cat.skipped.length ? `left out: ${cat.skipped.join('; ')}` : null,
@@ -2583,11 +2584,16 @@ class Updater {
 
     /* A source's answers to its codes, by code id (codes.json alone holds a
      * code), or null when it answers none (catalogLib.codeAnswer). */
-    answersById(def, codes) {
+    answersById(def, codes, used, before) {
         if (def.type !== 'https' || !codes) {
             return null;
         }
-        return this.codes.of(def.id).reduce((o, c) => Object.assign(o, { [c.id]: catalogLib.codeAnswer(codes, c.code) }), {});
+        // a code added while the read ran keeps the answer it had: this read did not send it
+        const sent = (used || '').split('\n');
+        return this.codes.of(def.id).reduce((o, c) => {
+            const a = sent.indexOf(c.code) >= 0 ? catalogLib.codeAnswer(codes, c.code) : before && before[c.id];
+            return a ? Object.assign(o, { [c.id]: a }) : o;
+        }, {});
     }
 
     /* What each component installed from this source requires, recorded in
