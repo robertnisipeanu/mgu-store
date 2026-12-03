@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Opens faster: the first screen comes before anything else the Store sends the head unit, each of its other screens gets ready when it first opens, and the check for updates it starts on opening stays light.
+
 ## 0.9.48
 
 - Opens faster, uses less memory (including smaller app icon caches on iDrive 7 and on-demand base fonts), and scrolls and navigates more smoothly with dial or touch.

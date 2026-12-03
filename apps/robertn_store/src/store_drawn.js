@@ -525,11 +525,12 @@ class Drawn extends EventEmitter {
         }, KEEPALIVE_MS) : null;
     }
 
-    /* Draws the frame (sent while the renderer is ready and the page is
-     * shown, one at a time) and writes the top host state's proxies. same:
-     * nothing but a scroll changed since the last build. */
+    /* Draws the frame (sent while the renderer is ready, one at a time) and
+     * then writes the top host state's proxies. A page not shown is built
+     * when it shows (_updateShow). same: nothing but a scroll changed since
+     * the last build. */
     render(same, pre, forceGen) {
-        if (!this.mode || !this.w) {
+        if (!this.mode || !this.w || !this.on_) {
             return;
         }
         this.settleKey = null;
@@ -568,7 +569,6 @@ class Drawn extends EventEmitter {
         } else if (this.stack.length === 1) {
             this.lists = null;
         }
-        this._proxies();
         this._pictures(r.icons);
         if (this.drag && this.drag.gen !== this.gen) {
             this._dragEnd();                // a drag goes on from this page
@@ -578,9 +578,6 @@ class Drawn extends EventEmitter {
             this.timing.builds++; this.timing.build += ms; this.timing.buildMax = Math.max(this.timing.buildMax, ms);
         }
         const b1 = b0 ? usNow() : 0;
-        if (!this.on_) {
-            return;
-        }
         const now = Date.now();
         clearTimeout(this.held);
         this.held = null;
@@ -591,21 +588,24 @@ class Drawn extends EventEmitter {
                 this.held = null;
                 this.render(true);
             }, PICTURES_MS - since);
-            return;
-        }
-        if (!this.showing && this.gpu.waiting && now - this.sentAt < KEEPALIVE_MS) {
+        } else if (!this.showing && this.gpu.waiting && now - this.sentAt < KEEPALIVE_MS) {
             this.dirty = true;
-            return;
+        } else {
+            this.dirty = false;
+            this.sentAt = now;
+            this._send(rec, b0, b1, 'whole');
         }
-        this.dirty = false;
-        this.sentAt = now;
-        this._send(rec, b0, b1, 'whole');
+        this._proxies();
     }
 
     /* The model may have changed (the updater's state, pictures decoded): built again now, or, while a drag
      * moves cached rows, once the drag ends (its release builds the page); decoded pictures redraw the rows. A
-     * state the page was built from already draws nothing; its proxies are written again where they differ. */
+     * state the page was built from already draws nothing; its proxies are written again where they differ. A page
+     * not shown waits until it shows. */
     refresh(pictures) {
+        if (!this.on_) {
+            return;
+        }
         let pre = null;
         let same = false;
         if (!pictures && this.mode) {

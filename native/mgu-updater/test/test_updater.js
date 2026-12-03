@@ -7223,6 +7223,102 @@ function testClientHello() {
     });
 }
 
+/* A new connection's state waits for the client's first request: a hello
+ * first gets it once, in its language; a client that says nothing gets it
+ * after a second, every language. */
+function testConnectHello() {
+    const { Updater } = require('../js/updater');
+    const EventEmitter = require('events');
+    const texts = { de: { title: 'D' }, fr: { title: 'F' } };
+    const socket = () => Object.assign(new EventEmitter(), { lines: [], destroyed: false, setEncoding() {},
+        write(l) { this.lines.push(JSON.parse(l)); } });
+    const u = Object.assign(Object.create(Updater.prototype), {
+        conf: { store_app: 'robertn_store' }, storeTrial: null, clients: new Set(), said: new WeakMap(),
+        sendTimer: null, progressTimer: null, busy: null, readUplink() {},
+        state: () => ({ type: 'state', busy: null, components: [{ id: 'a', texts }] })
+    });
+    const store = socket();
+    const quiet = socket();
+    u.accept(store);
+    u.accept(quiet);
+    const none = store.lines.length + quiet.lines.length;
+    store.emit('data', `${JSON.stringify({ op: 'hello', id: 'robertn_store', version: '1.0.0', language: 'de', progress: true })}\n`);
+    ok('connect: nothing before the client speaks; a hello first gets the state once, in its language', none === 0 &&
+        store.lines.length === 1 && JSON.stringify(store.lines[0].components[0].texts) === JSON.stringify({ de: { title: 'D' } }),
+    JSON.stringify(store.lines));
+    return sleep(1200).then(() => {
+        ok('connect: a client that says nothing gets it after a second, with every language', store.lines.length === 1 &&
+            quiet.lines.length === 1 && JSON.stringify(quiet.lines[0].components[0].texts) === JSON.stringify(texts), JSON.stringify(quiet.lines));
+        u.changed();
+        return sleep(400);
+    }).then(() => {
+        ok('connect: then both get each change', store.lines.length === 2 && quiet.lines.length === 2);
+        u.clients.clear();
+        clearTimeout(u.sendTimer);
+    });
+}
+
+/* The check opening the Store starts reads the sources and keeps the
+ * deploy tool's last word; Check for updates asks it again, also while
+ * such a check is under way. */
+function testOpenCheck() {
+    const { Updater } = require('../js/updater');
+    let refreshes = 0;
+    let release = null;
+    const u = Object.assign(Object.create(Updater.prototype), {
+        checking: null, checkAsked: false, checkForced: false, refreshedAt: 0, src: new Map(),
+        changed() {}, checkUids: () => new Promise((r) => { release = r; }), scanUsb() {}, scanTokens() {}, validateTokens() {},
+        defs: () => [], pruneIcons: () => Promise.resolve(), takeOver() {}, repairLost() {}, repairStale() {}, ping() {},
+        refresh() { refreshes += 1; return Promise.resolve(); }
+    });
+    const run = (req) => { u.handle(req, null, null); release(); return u.checking; };
+    return run({ op: 'check', open: true }).then(() => {
+        ok('open check: the sources only, without the deploy tool, however old its word', refreshes === 0, refreshes);
+        return run({ op: 'check' });
+    }).then(() => {
+        ok('Check for updates: the deploy tool asked again', refreshes === 1, refreshes);
+        u.handle({ op: 'check', open: true }, null, null);
+        u.handle({ op: 'check' }, null, null);
+        release();
+        return u.checking;
+    }).then(() => {
+        ok('Check for updates while an open check is under way: that one asks it', refreshes === 2, refreshes);
+        u.refreshedAt = 0;
+        u.bootRefreshing = Promise.resolve();
+        const c = u.check(true);
+        release();
+        return c;
+    }).then(() => {
+        ok('an automatic check while the start\'s first refresh runs: that one answers it', refreshes === 2, refreshes);
+    });
+}
+
+/* The first ask of the deploy tool waits until the head unit has been up
+ * BOOT_SETTLED_S (60 s), and is left out when a refresh has had it by then. */
+function testBootRefresh() {
+    const { Updater } = require('../js/updater');
+    const d = path.join(T, 'boot-refresh');
+    mkdirp(d);
+    let refreshes = 0;
+    const u = (up) => {
+        fs.writeFileSync(path.join(d, 'uptime'), `${up} 1.00\n`);
+        return Object.assign(Object.create(Updater.prototype), { conf: { proc: d }, refreshedAt: 0, changed() {},
+            refresh() { refreshes += 1; this.refreshedAt = Date.now(); return Promise.resolve(); } });
+    };
+    u(120).bootRefresh();
+    const settled = refreshes;
+    const early = u(59.7);
+    early.bootRefresh();
+    const before = refreshes;
+    const other = u(59.7);
+    other.bootRefresh();
+    other.refreshedAt = 1;
+    return sleep(500).then(() => {
+        ok('boot refresh: at once on a unit up for a while; on one just started, once it has been up 60 s; none after another refresh',
+            settled === 1 && before === 1 && refreshes === 2, JSON.stringify([settled, before, refreshes]));
+    });
+}
+
 /* What is installed is read again when its files move, also an app
  * updated in place with its archive's time. */
 function testInstalledStamp() {
@@ -7597,6 +7693,9 @@ function main() {
         .then(() => testKeptAnswers())
         .then(() => testRequiredAlone())
         .then(() => testClientHello())
+        .then(() => testConnectHello())
+        .then(() => testOpenCheck())
+        .then(() => testBootRefresh())
         .then(() => testContent())
         .then(() => testTar())
         .then(() => testDeployTimeout())

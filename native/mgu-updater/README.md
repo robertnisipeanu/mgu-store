@@ -349,7 +349,9 @@ output as `build <id>: …` lines, and the deploy tool's output as `deploy:
 
 `/dev/shm/mgu-updater/updater.sock`, `0660 root:tm_oap_app` (every OAP app
 has that group). One JSON object per line. The daemon sends the full state
-on connect, after each request, and whenever it changes (at most every
+on connect (with the client's first request, or after 1 s without one; a
+`hello` first gets it once, in its language), after each request, and
+whenever it changes (at most every
 250 ms). A client whose `hello` names a `language` gets each component's
 `texts` in that language and its base language only; one whose `hello` has
 `"progress": true` gets a download's progress as
@@ -446,7 +448,9 @@ on connect, after each request, and whenever it changes (at most every
   (deploy/README.md, "Safe mode"), else null.
 
 Requests: `{"op":"status"}`, `{"op":"check"}`, `{"op":"install","id"}`
-(with its missing requirements first), from any app.
+(with its missing requirements first), from any app. `{"op":"check","open":true}`
+(the Store opening) reads the sources and keeps the deploy tool's last
+answer.
 `{"op":"hello","id","version","language"?,"progress"?}` (no answer): a
 client says what it is; a `language` other than the one it named before
 sends it the state again.
