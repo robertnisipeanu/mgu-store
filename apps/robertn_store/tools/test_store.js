@@ -185,6 +185,7 @@ class RenderClient extends EventEmitter {
     alive() {}
     frame(rec) { frames.push(rec); return true; }
     dropLayer(id) { dropped.push(id); }
+    dropImage(img) { gpuLog.push(`drop image ${img.imageId}`); }
 }
 // FrontCCU: the sample callback the app subscribes with; HMIContext: the display language's, and its proxy's instance
 let frontCcu = null;
@@ -1274,6 +1275,40 @@ function runDrawn() {
             drawn.pop();
             drawn.scroll = {};
             app._client.emit('state', st);
+        }).then(() => {
+            // a renderer that decodes pictures itself (info.packed): the file is read as the page is built and handed over
+            // as it is, in the page's first frame
+            const info = (packed) => ({ version: 1, modes: ['layer', 'embed'], embedBox: { x: 104, y: 88, w: 1796, h: 632 },
+                appArea: { x: 108, y: 82, w: 1790, h: 638 }, controller: false, touch: true, pixmap: true, packed });
+            gpu.emit('ready', { w: 1920, h: 720 }, info(true));
+            const file = path.join(ROOT, 'packed.png');
+            fs.copyFileSync(pic, file);
+            app._client.emit('state', Object.assign({}, st, { components: st.components.concat(extra, [comp({ id: 'packed', title: 'Packed',
+                version: '1.0.0', installed: null, status: 'available', icon: file })]) }));
+            const n = frames.length;
+            drawn.push({ name: 'app', id: 'packed' });
+            return tick(150).then(() => {
+                const img = drawn.pics.get(file).img, page = frames.slice(n);
+                eq([page.length > 0 && page.every((f) => !!f.images && f.images.has(img.imageId)), !!img && !img.data && img.file === file &&
+                    img.max, img && [img.w, img.h], drawn.decoding.size], [true, 128, [128, 128], 0],
+                'every frame of the page with the picture: the file for the renderer, at most 128 px a side; nothing decoded here');
+                // the renderer could not make it: the letter tile
+                const n2 = frames.length;
+                logged.length = 0;
+                gpu.emit('picture', img.imageId, 0, 0);
+                return tick().then(() => {
+                    const g = frames[frames.length - 1];
+                    eq([frames.length - n2, drawn.pics.get(file).img, !g.images || !g.images.size, logged.some((l) => /not drawn/.test(l))],
+                        [1, null, true, true], 'a picture the renderer could not make: built again with the letter tile');
+                    // a renderer that does not decode pictures: those it was to decode are decoded here again
+                    drawn.pics.get(file).img = img;
+                    gpu.emit('ready', { w: 1920, h: 720 }, info(false));
+                    eq([drawn.packed, drawn.pics.has(file)], [false, false], 'an older renderer: its pictures read again here');
+                    drawn.pop();
+                    drawn.scroll = {};
+                    app._client.emit('state', st);
+                });
+            });
         });
     }).then(() => {
         // focus moves with the HMI's

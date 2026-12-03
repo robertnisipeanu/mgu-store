@@ -88,6 +88,9 @@ enum {
                                packed (w * bytes per pixel per row), the whole padded to 4 */
     X_PALETTE = 0x4d520005, /* u32 id, 256 * 3 bytes RGB: an INDEX8 pixmap's colours, for the whole picture */
     X_FINGERS = 0x4d520006, /* u32 on: every finger of a gesture in a claim comes as X_FINGER, instead of TOUCH */
+    X_PNG = 0x4d520007,     /* u32 id, u32 max side (1..1024), then a PNG file: decoded, scaled down to fit max and
+                               kept as MI_IMAGE's picture id (same id space, limits and replace); X_PICTURE answers */
+    X_ATLAS_Z = 0x4d520008, /* u32 id, u32 w, u32 h, then a zlib stream of the w*h alpha bytes: as M_ATLAS */
 };
 
 /* pixmap formats */
@@ -129,6 +132,8 @@ enum {
     X_FINGER = 0x4d520104,  /* u32 phase (1 down, 2 move, 3 up, 4 cancel: its UP was lost, not a tap), u32 finger id
                                (0..15), f32 x, f32 y logical px: one finger of a gesture that began in a claim
                                (after X_FINGERS 1) */
+    X_PICTURE = 0x4d520105, /* u32 id, u32 w, u32 h: the picture X_PNG made, its size; 0 0 when there is none (an
+                               E_ERROR says why) */
 };
 
 enum {
@@ -141,6 +146,7 @@ enum {
     CAP_FINGERS = 64,       /* X_FINGERS: every finger, with its id (X_FINGER) */
     CAP_CONTROLLER_HOLD = 128, /* the loaded gate holds only the parts X_GRAB's hold names (else all three) */
     CAP_VIDEO_NV12 = 256,   /* video frame files may be NV12 (mgu_video_head format 1) */
+    CAP_PACKED = 512,       /* X_PNG / X_PICTURE / X_ATLAS_Z */
 };
 
 /* X_GRAB's hold: the parts of the controller the HMI doesn't get while the app grabs it */

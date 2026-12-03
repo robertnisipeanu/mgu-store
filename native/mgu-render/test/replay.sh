@@ -88,6 +88,19 @@ for k in index8 rgba video; do
     fi
 done
 
+# pictures as PNG files and an atlas as a zlib stream vs the same pixels sent plain; the file that is no PNG refused
+o=$W/native-packed
+run "$B/mgu-render" "$W/synthetic/native-packed.bin" "$o"; a=$rc
+run "$B/mgu-render" "$W/synthetic/native-packed-ref.bin" "$o.ref"; b=$rc
+run "$B/ref-iterio" "$W/synthetic/native-packed-ref.bin" "$o.orig"; c=$rc
+n=$((n + 1))
+if [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && cmp -s "$o.rgba" "$o.ref.rgba" && cmp -s "$o.rgba" "$o.orig.rgba" &&
+    grep -q 'native dialect' "$o.log" && grep -q 'picture 4: png: not a PNG file' "$o.log" && [ "$(grep -c 'png:' "$o.log")" = 1 ]; then
+    echo "ok   native/packed: PNG pictures + compressed atlas = the same pixels sent plain in both daemons"
+else
+    echo "FAIL native/packed: exits $a $b $c"; sed 's/^/     /' "$o.log"; python3 "$S/pamdiff.py" "$o.ref.pam" "$o.pam"; fail=1
+fi
+
 # a frame file the app's uid does not own: refused (as the original draws iterio-refused-path), shown to its owner
 cp /dev/shm/mgu-video-replay-a /dev/shm/mgu-video-replay-owner || exit 1
 owner=$(id -u); other=$((owner + 1))

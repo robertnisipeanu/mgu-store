@@ -102,11 +102,14 @@ function progress(cv, t, b, o) {
 
 // pictures (element image): decoded once per src; the 32 most recent srcs are kept, older ones dropped
 const pictures = new Map();          // src -> record.js picture, or null (unreadable)
-// pictures an app hands over at run time (e.g. store icons): elements name them 'key:<name>'
+// pictures an app hands over at run time (e.g. store icons): elements name them 'key:<name>'; one not handed over yet is
+// asked of the app's source (setPictureSource) as the frame is built
 const keyed = new Map();
+let source = null;
 function setPicture(key, img) { if (img) keyed.set(key, img); else keyed.delete(key); }
+function setPictureSource(fn) { source = fn; }
 function picture(src) {
-    if (/^key:/.test(src)) return keyed.get(src.slice(4)) || null;
+    if (/^key:/.test(src)) return keyed.get(src.slice(4)) || (source && source(src.slice(4))) || null;
     let img = pictures.get(src);
     if (img !== undefined) return img;
     try {
@@ -121,4 +124,4 @@ function picture(src) {
 
 const DRAW = { tabs, field, progress };
 
-module.exports = { DRAW, chevron, wrap, fit, shrink, picture, setPicture, tabCells };
+module.exports = { DRAW, chevron, wrap, fit, shrink, picture, setPicture, setPictureSource, tabCells };

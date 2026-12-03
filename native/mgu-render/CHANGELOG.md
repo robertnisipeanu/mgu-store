@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Decodes PNG pictures and inflates compressed glyph atlases itself for apps that send them that way (X_PNG,
+  X_ATLAS_Z; X_READY caps 512), so an app's first screens show their icons and text without decoding them in
+  JavaScript. Apps that send pixels keep working as they are.
+
 ## 0.6.29
 
 - Keeps the renderer service stable on the head unit across restarts and Store navigation.

@@ -34,7 +34,7 @@ const { RenderClient } = require('./mgu_render_client.js');
 const fs = require('fs');
 const kit = require('./kit_record.js');
 const png = require('./kit_png.js');
-const { setPicture } = require('./am_widgets.js');
+const { setPicture, setPictureSource } = require('./am_widgets.js');
 const { frame, layoutOf, dragOf, dragFrame, hit, placement, toward } = require('./store_frame.js');
 
 const DEPTHS = 3;
@@ -241,6 +241,8 @@ class Drawn extends EventEmitter {
         this.visibleIcons = [];
         this.picRefresh = null;
         this.picDecoded = false;
+        this.packed = false;                // the renderer decodes the pictures (info.packed)
+        setPictureSource((f) => this._packedPicture(f));
         this.gpu.on('ready', (screen, info) => {
             this.timing.connected();
             this._ready(info);
@@ -270,6 +272,11 @@ class Drawn extends EventEmitter {
             }, CLOSED_RESHOW_MS);
         });
         this.gpu.on('ccu', (e) => this._ccu(e));
+        this.gpu.on('picture', (id, w) => {
+            if (!w) {
+                this._pictureFailed(id);
+            }
+        });
     }
 
     connect() {
@@ -292,6 +299,10 @@ class Drawn extends EventEmitter {
     }
 
     _ready(info) {
+        this.packed = !!(info && info.packed);
+        if (!this.packed) {
+            this._forgetPacked();
+        }
         let mode = null;
         if (info) {
             if (info.modes.indexOf('embed') >= 0 && this.host.modes.indexOf('embed') >= 0) {
@@ -850,8 +861,10 @@ class Drawn extends EventEmitter {
 
     /* The package pictures visible on the frame (components[].icon, files the
      * updater leaves readable): decoded once, the ICONS_KEPT most recently
-     * shown kept, drawn from the next frame on. A file that is missing, too
-     * big or no PNG draws the letter tile. */
+     * shown kept. Where the renderer decodes them, each file is read as the
+     * first frame that draws it is built (_packedPicture); else it is decoded
+     * here and drawn from the next frame on. A file that is missing, too big
+     * or no PNG draws the letter tile. */
     _pictures(files) {
         const now = Date.now();
         this.visibleIcons = files;
@@ -861,6 +874,10 @@ class Drawn extends EventEmitter {
                 p.used = now;
             }
         });
+        if (this.packed) {
+            this._evict();
+            return;
+        }
         files.filter((f) => !this.pics.has(f) && !this.decoding.has(f)).forEach((f) => {
             this.decoding.add(f);
             fs.stat(f, (se, s) => {
@@ -887,20 +904,48 @@ class Drawn extends EventEmitter {
         });
     }
 
+    /* A picture a frame being built draws, with a renderer that decodes it: the file read now and handed to the
+     * renderer as it is, so this frame draws it. null: the letter tile (or the picture read some other way). */
+    _packedPicture(f) {
+        if (!this.packed || this.pics.has(f) || this.decoding.has(f)) {
+            return null;
+        }
+        let pic = null;
+        try {
+            const st = fs.statSync(f);
+            const buf = st.isFile() && st.size <= ICON_BYTES ? fs.readFileSync(f) : null;
+            const max = this.layout ? 128 : 256;
+            const size = buf && buf.length <= ICON_BYTES ? png.size(buf, max) : null;
+            pic = size ? kit.makePng(f, buf, size.w, size.h, max) : null;
+        } catch (e) {
+            pic = null;
+        }
+        this.pics.set(f, { img: pic, used: Date.now() });
+        if (pic) {
+            setPicture(f, pic);
+        }
+        return pic;
+    }
+
+    /* Past ICONS_KEPT: the least recently shown pictures not on the frame dropped. */
+    _evict() {
+        const keep = this.visibleIcons;
+        Array.from(this.pics.entries()).filter(([k]) => keep.indexOf(k) < 0).sort((a, b) => a[1].used - b[1].used)
+            .slice(0, Math.max(0, this.pics.size - ICONS_KEPT)).forEach(([k, v]) => {
+                this.pics.delete(k);
+                setPicture(k, null);
+                if (v.img) {
+                    this.gpu.dropImage(v.img);
+                    kit.dropImage(v.img);
+                }
+            });
+    }
+
     _pictureDone(f, pic, decoded) {
         this.decoding.delete(f);
         this.pics.set(f, { img: pic, used: Date.now() });
         if (decoded) {
-            const keep = this.visibleIcons;
-            Array.from(this.pics.entries()).filter(([k]) => keep.indexOf(k) < 0).sort((a, b) => a[1].used - b[1].used)
-                .slice(0, Math.max(0, this.pics.size - ICONS_KEPT)).forEach(([k, v]) => {
-                    this.pics.delete(k);
-                    setPicture(k, null);
-                    if (v.img) {
-                        this.gpu.dropImage(v.img);
-                        kit.dropImage(v.img);
-                    }
-                });
+            this._evict();
         }
         // while a new page waits for its visible pictures, wait until the last one finishes (or PICTURES_MS fires)
         if (this.held && this.visibleIcons.some((k) => this.decoding.has(k))) {
@@ -927,6 +972,38 @@ class Drawn extends EventEmitter {
                 }
             });
         }
+    }
+
+    /* A picture the renderer could not make from its file: the letter tile. */
+    _pictureFailed(id) {
+        this.pics.forEach((v, k) => {
+            if (v.img && v.img.imageId === id) {
+                this.log.warn(`picture ${k}: not drawn by the renderer`);
+                setPicture(k, null);
+                this.gpu.dropImage(v.img);
+                kit.dropImage(v.img);
+                v.img = null;
+                this.picDecoded = true;
+                if (!this.picRefresh) {
+                    this.picRefresh = setImmediate(() => {
+                        this.picRefresh = null;
+                        this.picDecoded = false;
+                        this.refresh(true);
+                    });
+                }
+            }
+        });
+    }
+
+    /* A renderer that does not decode pictures: those it was to decode are read and decoded here again. */
+    _forgetPacked() {
+        this.pics.forEach((v, k) => {
+            if (v.img && !v.img.data) {
+                this.pics.delete(k);
+                setPicture(k, null);
+                kit.dropImage(v.img);
+            }
+        });
     }
 
     /* A FrontCCU.statusRotaryEncoderState sample. In embed mode without the
