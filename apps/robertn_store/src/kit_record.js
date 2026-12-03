@@ -71,6 +71,13 @@ function makeImage(w, h, data) {
     imageById.set(img.imageId, img);
     return img;
 }
+/* A picture the renderer decodes itself (mgu_render_client.js, info.packed): the PNG file's bytes, w x h as it
+   comes out fitted to max px (kit_png.js size()); only the file's path is kept once they are sent. */
+function makePng(file, png, w, h, max) {
+    const img = { imageId: ++imageSeq, w, h, file, png, max };
+    imageById.set(img.imageId, img);
+    return img;
+}
 function dropImage(img) { imageById.delete(img.imageId); }
 
 const EMPTY_U32 = new Uint32Array(0);
@@ -277,4 +284,4 @@ function makeLayer(w, h, draw, textScale) {
 function dropLayer(L) { layerById.delete(L.layerId); }
 
 module.exports = { Recorder, OP, pack, rampId, rampList, atlasId, atlasList, atlasById, dropAtlases, makeLayer, dropLayer, layerById,
-    makeImage, dropImage, imageById };
+    makeImage, makePng, dropImage, imageById };

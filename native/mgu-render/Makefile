@@ -4,7 +4,7 @@
 #                       x86-64, glibc 2.27, built in Ubuntu 18.04 (Docker)
 #   make check-target   their loader, libraries and glibc and libstdc++ versions
 #   make check-protocol IVI_LIB_DIR=<dir>   protocol/*.xml against the unit's libivi-*.so
-#   make test           protocol (all four dialects), foreground gate, touch-routing, controller-gate-file, community-socket, kit-return, video-file, page-template-script, boot-count,
+#   make test           protocol (all four dialects), foreground gate, compressed pictures and atlases, touch-routing, controller-gate-file, community-socket, kit-return, video-file, page-template-script, boot-count,
 #                       embed-buffer (a mock HMI compositor) and layer-list (a mock Winston) unit tests, and recorded sessions of both legacy kits replayed
 #                       through the original daemons and this one, frames compared (Docker, Mesa)
 #
@@ -16,7 +16,7 @@ CFLAGS  += -std=gnu11 -Isrc -Ibuild/$(OUT)/protocol
 CXXFLAGS ?= -O2 -g0 -Wall -Wextra -Wno-unused-parameter -Werror
 CXXFLAGS += -std=c++14 -Igate -isystem third_party/vsomeip/interface
 GATE_SRC = gate/foreground_gate.cpp gate/gate_core.cpp
-LIBS     = -lwayland-client -lwayland-egl -lEGL -lGLESv2 -lm -ldl
+LIBS     = -lwayland-client -lwayland-egl -lEGL -lGLESv2 -lm -ldl -Wl,-Bstatic -lz -Wl,-Bdynamic
 SRC      = $(wildcard src/*.c)
 HDR      = $(wildcard src/*.h)
 XML      = protocol/ivi-application.xml protocol/ivi-controller.xml protocol/wayland-drm.xml
@@ -89,6 +89,8 @@ in-test: build/$(OUT)/mgu-render build/$(OUT)/foreground_gate
 	build/$(OUT)/test_share
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_kit test/test_kit.c src/kit.c src/share.c src/log.c
 	build/$(OUT)/test_kit
+	$(CC) $(CFLAGS) -o build/$(OUT)/test_unpack test/test_unpack.c src/unpack.c -lz
+	build/$(OUT)/test_unpack
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_video test/test_video.c src/gfx.c src/log.c -lEGL -lGLESv2 -lm
 	LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless build/$(OUT)/test_video
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_glyphs test/test_glyphs.c src/gfx.c src/log.c -lEGL -lGLESv2 -lm

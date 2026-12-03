@@ -9,6 +9,8 @@
  *   decode(buf)           synchronous; bounded the same way where node has maxOutputLength (node 12.19+, the PC),
  *                         unbounded on node 8 - there only for pictures the app ships itself
  *   fit(img, max)         box-filter a picture down so neither side is over max px (memory per picture stays small)
+ *   size(buf, max)        { w, h } of the picture decode() then fit(max) would give, from the file's header alone;
+ *                         null when the header is not one decode() takes
  */
 const zlib = require('zlib');
 
@@ -126,11 +128,28 @@ function decodeAsync(buf, cb) {
     inf.end(p.z);
 }
 
+function fitted(w, h, max) {
+    const k = max / Math.max(w, h);
+    return k >= 1 ? { w, h } : { w: Math.max(1, Math.round(w * k)), h: Math.max(1, Math.round(h * k)) };
+}
+
+function size(buf, max) {
+    if (!Buffer.isBuffer(buf) || buf.length < 33 || buf.toString('hex', 0, 8) !== SIG || buf.toString('latin1', 12, 16) !== 'IHDR') {
+        return null;
+    }
+    const w = buf.readUInt32BE(16), h = buf.readUInt32BE(20), depth = buf[24], type = buf[25];
+    if (!(w >= 1 && w <= MAX && h >= 1 && h <= MAX) || buf[28] !== 0 || !CHANNELS[type] ||
+        !(depth === 8 || (type === 3 && (depth === 1 || depth === 2 || depth === 4)))) {
+        return null;
+    }
+    return fitted(w, h, max);
+}
+
 // ponytail: whole-pixel boxes (no fractional weights) - plenty for icons going down 2-8x
 function fit(img, max) {
-    const { w, h, data } = img, k = max / Math.max(w, h);
-    if (k >= 1) return img;
-    const nw = Math.max(1, Math.round(w * k)), nh = Math.max(1, Math.round(h * k)), out = new Uint8Array(nw * nh * 4);
+    const { w, h, data } = img, { w: nw, h: nh } = fitted(w, h, max);
+    if (nw === w && nh === h) return img;
+    const out = new Uint8Array(nw * nh * 4);
     for (let y = 0; y < nh; y++) {
         const y0 = Math.floor((y * h) / nh), y1 = Math.max(y0 + 1, Math.floor(((y + 1) * h) / nh));
         for (let x = 0; x < nw; x++) {
@@ -150,4 +169,4 @@ function fit(img, max) {
     return { w: nw, h: nh, data: out };
 }
 
-module.exports = { decode, decodeAsync, fit, MAX };
+module.exports = { decode, decodeAsync, fit, size, MAX };
