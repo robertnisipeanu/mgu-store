@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Opens sooner and uses less memory once the deploy tool builds it with a fast start: a smaller bundle, the QR code, speller and iDrive 8 screen code loaded when first used, and its first steps run side by side.
+
 ## 0.9.48
 
 - Opens faster, uses less memory (including smaller app icon caches on iDrive 7 and on-demand base fonts), and scrolls and navigates more smoothly with dial or touch.

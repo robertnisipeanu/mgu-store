@@ -163,6 +163,136 @@ function testBundleMode() {
         });
 }
 
+/* "onDemand": modules shipped beside the bundle, loaded by Node when the
+ * app first requires them. */
+function testOnDemand() {
+    const donorTgz = donor.tgz(path.join(tmp('donor'), 'donor_app@1.0.0.tgz'));
+    const app = (extra) => {
+        const dir = sourceApp(Object.assign({ modules: ['src/app.js', 'lib/view.js', 'lib/later.js'], onDemand: ['lib/later.js'] }, extra));
+        write(path.join(dir, 'src', 'app.js'), "'use strict';\nconst { OnlineApp } = require('oap-sdk/src/core/OnlineApp.js');\n" +
+            "const view = require('./view.js');\nconst later = () => require('./later.js');\n" +
+            "process.stdout.write(`${view.text(new OnlineApp('demo'))} ${later().word()}`);\n");
+        write(path.join(dir, 'lib', 'later.js'), "'use strict';\nconst os = require('os');\nexports.word = () => `later${typeof os.EOL}`;\n");
+        return dir;
+    };
+    const out = path.join(tmp('out'), 'od.tgz');
+    const r = link.build(app(), out, { donors: [donorTgz], epoch: 1700000000 });
+    const m = members(out);
+    const bj = JSON.parse(m['javascript/build.json']);
+    check('on demand: shipped as javascript/<name> beside the bundle, not linked into it',
+        m['javascript/later.js'] && m['javascript/later.js'].toString().indexOf('exports.word') >= 0 &&
+        m['javascript/app.js'].toString().indexOf('exports.word') < 0 && r.moduleCount === 5 &&
+        JSON.stringify(bj.bundle.onDemand) === '["javascript/later.js"]', JSON.stringify(bj));
+    const dir = extract(out);
+    const run = cp.spawnSync(process.execPath, [path.join(dir, 'javascript', 'app.js')], { encoding: 'utf8' });
+    check('on demand: the bundle\'s require of it loads it beside the bundle', run.status === 0 &&
+        run.stdout === 'demo function function laterstring', run.stdout + run.stderr);
+    const plain = members(link.build(app({ onDemand: undefined }), path.join(tmp('out'), 'p.tgz'), { donors: [donorTgz], epoch: 1700000000 }).file);
+    check('on demand: without onDemand the module is linked as any other', !plain['javascript/later.js'] &&
+        plain['javascript/app.js'].toString().indexOf('exports.word') >= 0);
+    const uses = app();
+    write(path.join(uses, 'lib', 'later.js'), "'use strict';\nrequire('./view.js');\n");
+    const e = throws(() => link.build(uses, path.join(tmp('out'), 'u.tgz'), { donors: [donorTgz] }));
+    check('on demand: one that requires anything but Node builtins is refused',
+        e && e.message.indexOf('lib/later.js is loaded on demand and requires "./view.js"') >= 0, e && e.message);
+    const clash = app({ modules: ['src/app.js', 'lib/view.js', 'lib/later.js', 'lib/runner.js'], onDemand: ['lib/runner.js'] });
+    write(path.join(clash, 'lib', 'runner.js'), "'use strict';\n");
+    const e2 = throws(() => link.build(clash, path.join(tmp('out'), 'c.tgz'), { donors: [donorTgz] }));
+    check('on demand: one the package has a file for is refused', e2 &&
+        e2.message.indexOf('lib/runner.js is loaded on demand, and the package has javascript/runner.js') >= 0, e2 && e2.message);
+    [[{ onDemand: ['src/app.js'] }, 'the entry'], [{ onDemand: ['lib/nope.js'] }, 'no module'],
+        [{ onDemand: ['lib/view.js', 'lib/view.js'] }, 'twice'], [{ fastStart: 'yes' }, 'fastStart not a boolean']].forEach(([edit, what]) => {
+        const err = throws(() => link.readManifest(app(edit)));
+        check(`on demand: mgu-app.json refused: ${what}`, err && /onDemand must name|fastStart is true or false/.test(err.message),
+            err && err.message);
+    });
+}
+
+/* "fastStart": where the donor's oap-sdk is a known form, OnlineApp's
+ * steps side by side, the vehicle units after initialized, and joynr and
+ * full lodash out of the bundle; linked as without it otherwise. */
+function testFastStart() {
+    const fastDonor = donor.fastTgz(path.join(tmp('donor'), 'fast_donor@1.0.0.tgz'));
+    const SDK = ['oap-sdk/src/core/OnlineApp.js', 'oap-sdk/src/logging/logging', 'oap-sdk/src/someip/someipBuilders'];
+    const APP = "'use strict';\nconst OnlineApp = require('oap-sdk/src/core/OnlineApp.js');\n" +
+        "require('oap-sdk/src/logging/logging');\nrequire('oap-sdk/src/someip/someipBuilders');\n" +
+        'class App extends OnlineApp {}\nconst a = new App();\n' +
+        "a.on('initialized', () => {\n    const atInit = global.sdkLog.slice();\n" +
+        '    a.initialized().then(() => a.shutdown()).then(() => setTimeout(() => process.stdout.write(JSON.stringify({\n' +
+        '        log: global.sdkLog, atInit, same: a.entry.same, error: a.entry.error instanceof Error && a.entry.error.name,\n' +
+        '        detail: a.entry.error.detailMessage, factory: a.factory\n    })), 3200));\n});\na.start();\n';
+    const build = (extra, source) => {
+        const dir = sourceApp(Object.assign({ sdk: SDK, fastStart: true }, extra));
+        write(path.join(dir, 'src', 'app.js'), source || APP);
+        const out = path.join(tmp('out'), 'fast.tgz');
+        const r = link.build(dir, out, { donors: [fastDonor], epoch: 1700000000 });
+        const x = extract(out);
+        const run = cp.spawnSync(process.execPath, [path.join(x, 'javascript', 'app.js'), '--startReason', 'ENTRY_POINT'], { encoding: 'utf8' });
+        let res = null;
+        try { res = JSON.parse(run.stdout); } catch (e) { res = { stdout: run.stdout, stderr: run.stderr }; }
+        return { r, app: members(out)['javascript/app.js'].toString(), res, bj: JSON.parse(members(out)['javascript/build.json']) };
+    };
+    const known = (ids) => {
+        const add = donor.fastKnown(ids);
+        Object.assign(link.KNOWN_SDK, add);
+        return () => Object.keys(add).forEach((k) => delete link.KNOWN_SDK[k]);
+    };
+    const stock = build({ fastStart: undefined });
+    check('fast start: the made-up sdk runs as linked without it: joynr, status, RHMI, units, initialized',
+        JSON.stringify(stock.res.log) === '["start","joynr loaded full","status","rhmi ENTRY_POINT","units","started","initialized"]' &&
+        stock.res.same === true && stock.r.fastStart === null, JSON.stringify(stock.res));
+
+    let forget = known();
+    const fast = build({});
+    forget();
+    const fastIds = ids(fast.app);
+    check('fast start: status and RHMI before OnlineApp::start\'s own steps, which take them; no joynr loaded',
+        JSON.stringify(fast.res.log && fast.res.log.slice(0, 5)) === '["status","rhmi ENTRY_POINT","start","started","initialized"]',
+        JSON.stringify(fast.res));
+    check('fast start: the vehicle units are asked for 3 s after initialized, not before',
+        fast.res.atInit && fast.res.atInit.indexOf('units') < 0 && fast.res.log[5] === 'units' && fast.res.log.length === 6,
+        JSON.stringify(fast.res));
+    check('fast start: the sdk works on its stand-ins (joynr types, ApplicationException, joynr subscriptions, lodash get)',
+        fast.res.same === true && fast.res.error === 'ApplicationException' && fast.res.detail === 'see error' && fast.res.factory === 1,
+        JSON.stringify(fast.res));
+    check('fast start: joynr, its loader and factory and full lodash stay out of the bundle; stand-ins from after the app',
+        [10, 11, 21, 30, 31, 32].every((id) => fastIds.indexOf(id) < 0) && [2, 13, 14, 15, 16, 17, 20].every((id) => fastIds.indexOf(id) >= 0) &&
+        fastIds.filter((id) => id > 10001).length === 6 && fast.r.fastStart.joynr === false &&
+        fast.bj.bundle.fastStart.joynr === false && fast.bj.bundle.moduleCount === fastIds.length, `${fastIds.join(' ')} ${JSON.stringify(fast.bj)}`);
+
+    forget = known();
+    const off = build({ fastStart: false });
+    forget();
+    check('fast start: fastStart false links as without it', off.app === stock.app && off.r.fastStart === null);
+
+    forget = known([10, 11, 13, 14, 15, 16, 17]);
+    const unknown = build({});
+    forget();
+    check('fast start: an OnlineApp of no known form links the sdk as it is', unknown.app === stock.app && unknown.r.fastStart === null,
+        JSON.stringify(unknown.r));
+
+    forget = known();
+    const named = build({}, APP.replace('class App extends OnlineApp {}', 'class App extends OnlineApp { joynrNote() {} }'));
+    forget();
+    check('fast start: an app that names joynr keeps it, and starts its steps side by side',
+        named.r.fastStart.joynr === true && JSON.stringify(named.res.log && named.res.log.slice(0, 4)) ===
+        '["status","rhmi ENTRY_POINT","start","joynr loaded full"]' && ids(named.app).indexOf(30) >= 0, JSON.stringify(named.res));
+
+    forget = known([2, 10, 11, 13, 15, 16, 17]);
+    const reach = build({});
+    forget();
+    check('fast start: a module that reaches joynr and is of no known form keeps joynr in, and no stand-in',
+        reach.r.fastStart.joynr === true && ids(reach.app).indexOf(30) >= 0 && reach.res.same === true &&
+        ids(reach.app).filter((id) => id > 10001).length === 1, JSON.stringify(reach.res));
+
+    forget = known([2, 10, 11, 14, 15, 16, 17]);
+    const units = build({});
+    forget();
+    check('fast start: a CurrentVehicleUnits of no known form asks for its units as it does',
+        units.res.log && units.res.log.indexOf('units') >= 0 && units.res.log.indexOf('units') < units.res.log.indexOf('started'),
+        JSON.stringify(units.res));
+}
+
 /* A source package whose tree ships no entry point: package.json main
  * javascript/runner.js, no file there. */
 function entrylessApp() {
@@ -511,6 +641,9 @@ function testRealDonors() {
     });
     check(`real: the Store links into one javascript/app.js from every donor (${apps.map((a) => a.r.donor).join(', ')})`,
         apps.every((a) => a.app.equals(apps[0].app)), apps.map((a) => `${a.r.donor} ${a.r.moduleCount}`).join('\n'));
+    check('real: the Store starts fast and is linked without joynr from every donor of a known oap-sdk',
+        apps.every((a) => a.r.fastStart && a.r.fastStart.joynr === false && !/require\("joynr"\)/.test(a.app)),
+        apps.map((a) => `${a.r.donor} ${JSON.stringify(a.r.fastStart)}`).join('\n'));
     const apis = donors.map((d) => {
         const pkg = thirdParty();
         link.preparePackage(pkg, path.join(tmp('o'), 'w.tgz'), { donors: [d] });
@@ -826,6 +959,8 @@ try {
     testUnitDonors();
     testHostileDonor();
     testBundleMode();
+    testOnDemand();
+    testFastStart();
     testEntryPoint();
     testPackSource();
     testModuleMode();
