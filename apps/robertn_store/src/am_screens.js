@@ -1449,20 +1449,18 @@ module.exports = {
     {
      "name": "status",
      "rtype": "gpu",
-     "gpu": "progress",
+     "gpu": "text",
      "x": 2140,
      "y": 560,
      "w": 660,
-     "h": 124,
+     "h": 128,
      "opts": {
-      "label": "",
-      "right": "",
-      "sub": "",
-      "value": 0,
-      "percent": false,
+      "text": "",
       "size": 34,
-      "bar": false,
-      "hidden": true
+      "font": "label",
+      "align": "left",
+      "color": "text",
+      "wrap": true
      }
     }
    ]

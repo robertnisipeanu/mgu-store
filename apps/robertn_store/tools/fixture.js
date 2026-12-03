@@ -168,11 +168,12 @@ function screens() {
         // an error of about 200 characters: on a component's page, a source's page
         ['app-failed', { stack: main.concat([{ name: 'app', id: 'vehicle_control' }]) }, failedSt(st, 'vehicle_control', { error: LONG_ERROR })],
         ['source-failed', { tab: 'settings', stack: main.concat([{ name: 'source', id: 'car-apps' }]) }, sourceFailed(st)],
-        // offers: Not owned on Store, an offer's page (its buyUrl's QR code and Enter licence code; a status in its place), an https
-        // source's codes, a code's Remove
+        // offers: Not owned and Pending on Store, an offer's page (its buyUrl's QR code and Enter licence code; a status alone; a long
+        // status with a buyUrl, which shows the status alone), an https source's codes, a code's Remove
         ['store-offers', { tab: 'store', filter: 'app', stack: main }, offersSt(st)],
         ['offer', { stack: main.concat([{ name: 'offer', source: 'shop', id: 'radar' }]) }, offersSt(st)],
         ['offer-status', { stack: main.concat([{ name: 'offer', source: 'shop', id: 'lap_timer' }]) }, offersSt(st)],
+        ['offer-long-status', { stack: main.concat([{ name: 'offer', source: 'shop', id: 'night_view' }]) }, offersSt(st)],
         ['source-codes', { tab: 'settings', stack: main.concat([{ name: 'source', id: 'shop' }]) }, offersSt(st)],
         ['confirm-code', { tab: 'settings', stack: main.concat([{ name: 'source', id: 'shop' },
             { name: 'confirm', kind: 'code-remove', source: 'shop', id: 'c2' }]), focus: 0 }, offersSt(st)]
@@ -192,7 +193,11 @@ function offersSt(st) {
                 status: null, source: 'shop', from: 'https://apps.example.com/catalog.json' },
             { id: 'lap_timer', kind: 'app', title: 'Lap timer', description: 'Lap and sector times from the car\'s own sensors.',
                 texts: null, author: 'Example Apps', icon: null, mguHmi: ['ID7', 'ID8'], compat: 'yes', buyUrl: null,
-                status: 'Preparing build', source: 'shop', from: 'https://apps.example.com/catalog.json' }]
+                status: 'Preparing build', source: 'shop', from: 'https://apps.example.com/catalog.json' },
+            { id: 'night_view', kind: 'app', title: 'Night view', description: 'The front camera\'s picture, brightened, on the cluster.',
+                texts: null, author: 'Example Apps', icon: null, mguHmi: ['ID7'], compat: 'yes', buyUrl: 'https://example.com/buy/night_view',
+                status: 'Your licence is being prepared for this car; it is ready within a day and installs from this page then.',
+                source: 'shop', from: 'https://apps.example.com/catalog.json' }]
     };
 }
 

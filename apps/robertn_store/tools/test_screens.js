@@ -811,4 +811,35 @@ eq([f.values.grid.items[0].icon, f.icons], ['key:/run/mgu-updater/icons/doom.png
         f0.icons.indexOf('/run/mgu-updater/icons/p29.png') < 0, 'grid icons: only visible tiles');
 }
 
+/* ---- offers: a status shows alone, wrapped inside the panel ---- */
+Object.keys(UNITS).forEach((u) => {
+    const p = UNITS[u];
+    const s = fixture.screens().find((x) => x[0] === 'offer-long-status');
+    const m = fixture.model(s[1], Object.assign(fixture.state(), s[2]));
+    // the texts drawn, as drawn
+    const drawnTexts = [];
+    const text = Recorder.prototype.text;
+    Recorder.prototype.text = function (str, ...rest) {
+        drawnTexts.push(String(str));
+        return text.call(this, str, ...rest);
+    };
+    let f;
+    try {
+        f = frame(m, { textScale: p.scale, focus: 0, scroll: {}, layout: p.layout });
+    } finally {
+        Recorder.prototype.text = text;
+    }
+    const v = f.values;
+    eq([!!v.status.hidden, v.qr.text, v.qrLabel.text, !!v.code.hidden], [false, '', '', true],
+        `${u}: an offer with a status and a buyUrl shows the status alone`);
+    eq(f.items.map((i) => i.label).filter((l) => /licence|Scan/.test(l)), [], `${u}: nothing to press but Back and the menu`);
+    const page = (p.layout || SCREENS).screens.find((x) => x.name === 'offer').components;
+    const box = page.find((c) => c.name === 'status');
+    const panel = page.find((c) => c.name === 'panel');
+    ok(box.x >= panel.x && box.x + box.w <= panel.x + panel.w && box.y + box.h <= panel.y + panel.h, `${u}: the status box inside the panel`);
+    const lines = drawnTexts.filter((w) => w.length > 8 && v.status.text.indexOf(w.replace(/…$/, '')) >= 0);
+    ok(lines.length >= 2 && lines.length <= 3 && /…$/.test(lines[lines.length - 1]) === (lines.join(' ').length < v.status.text.length),
+        `${u}: a long status wrapped over at most three lines, cut with … when longer: ${JSON.stringify(lines)}`);
+});
+
 console.log(`screens: ${fixture.screens().length} screens in ${Object.keys(UNITS).length} boxes, ${checks} checks pass`);

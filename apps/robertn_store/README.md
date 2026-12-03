@@ -67,9 +67,9 @@ USB, Settings) beside:
   and sends it to the offer's source (`code-add`). The line above the
   button says `Checking licence code`, `Licence code added` or `Add
   licence code failed: <the source's answer>`. An offer with a `status`
-  (`Preparing build`: one the owner already has a code for) shows it
-  where an app page shows its install's progress, and has no Enter
-  licence code. A code that unlocks the app turns the page into the
+  (`Preparing build`: one the owner already has a code for) shows only
+  that status, where an app page shows its install's progress; its
+  `buyUrl` and Enter licence code show once the status is gone. A code that unlocks the app turns the page into the
   component's, with Install.
 - **USB**: the components of the sticks' sources.
 - **Settings**: the sources (each opens its page: channel, account,
@@ -182,7 +182,7 @@ loaded the first time it is:
 | `Car Data` · `Not for this head unit` | nothing (installed; the updater marks the new version `compat: "no"`); *Remove?* when `uninstallable` |
 | `DOOM` · `Failed, retry` | try again (the status line names the error); a removal the last start failed to apply is removed again (*Remove?*); an install it failed to apply is installed again, and its page also has *Remove* (when `uninstallable`), which clears it |
 | `Renderer` · `Install 0.2.0` | install it (beside another installed renderer) |
-| `Radar` · `Not owned` (`Pending` with a status) | an offer: its page (name and Not owned, or its status in their place without Enter licence code; Enter licence code, Scan to buy and the QR code of its buyUrl, the description) |
+| `Radar` · `Not owned` (`Pending` with a status) | an offer: its page (`Radar` · `Not owned`, or · its status; Enter licence code, Scan to buy and the QR code of its buyUrl, none of them with a status; the description) |
 
 Each row's name ends with its author, as on the Store's tiles: `DOOM (cauliflowermossgrape)`.
 

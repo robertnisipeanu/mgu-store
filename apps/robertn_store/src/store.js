@@ -60,7 +60,7 @@
  * and tools as Not owned, or Pending while they have a status; an offer's
  * page shows the QR code of its buyUrl (Scan to buy) and Enter licence
  * code, which takes a code in the speller and sends it to the offer's
- * source ("code-add"), or, with a status, that status in the button's place. An https source's page lists its
+ * source ("code-add"); an offer with a status shows only that status. An https source's page lists its
  * codes (the last 4 characters and the source's answer), each removed
  * after a confirm step ("code-remove"), and Add licence code.
  *
@@ -80,7 +80,7 @@ const i18n = require('./i18n.js');
 const { qrPng } = require('./qr.js');
 const { spell } = require('./speller.js');
 const { Drawn, DEPTHS } = require('./store_drawn.js');
-const { typeKey, wifiOf, proxyOf, statsOf, restartShown, canRestart } = require('./store_ui.js');
+const { typeKey, wifiOf, proxyOf, statsOf, restartShown, canRestart, offerTag } = require('./store_ui.js');
 const { PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel, sourceState,
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState,
     loginStatus, loginCode, phoneState, phoneAddress, parseSource, pickOptions, probeStatus, neededBy, sourcesMessage, tokenMessage,
@@ -1813,7 +1813,7 @@ class Store extends OnlineApp {
             this._set(LISTS[kind].nav, 'Text2ndCol', groupState(rows, busy), 'Text');
             this._show(LISTS[kind].nav, connected);
             this._renderList(LISTS[kind].list, rows.map((r) => [r.title, rowState(r, busy)])
-                .concat(offered.map((o) => [o.title, o.status ? tr("Pending") : tr("Not owned")])));
+                .concat(offered.map((o) => [o.title, offerTag(o)])));
             this._rows[kind] = rows.map((r) => r.id).concat(offered.map((o) => `${OFFER_ROW}${o.source}\0${o.id}`));
         });
         const removingComponent = this._component(this._removeId);
@@ -1906,14 +1906,15 @@ class Store extends OnlineApp {
         const src = o && this._source(o.source);
         if (o) {
             this._set(C.offerName, 'Text1stCol', o.title, 'Text');
-            // its status where a row shows its install's progress; Not owned without one
             this._set(C.offerName, 'Text2ndCol', o.status || tr("Not owned"), 'Text');
         }
         this._show(C.offerName, !!o);
         this._show(C.offerCode, !!(src && !o.status && Array.isArray(src.codes)));
-        this._show(C.offerQrLabel, !!(o && o.buyUrl));
+        // an offer with a status shows only that status
+        const buyUrl = o && !o.status && o.buyUrl ? o.buyUrl : '';
+        this._show(C.offerQrLabel, !!buyUrl);
         this._text(C.offerNote, o && this._codeNote && this._codeNote.source === o.source ? this._codeNote.text : '');
-        this._showQr('offer', C.offerQr, o && o.buyUrl ? o.buyUrl : '', '');
+        this._showQr('offer', C.offerQr, buyUrl, '');
         this._text(C.offerDesc, o && o.description ? o.description : '');
     }
 

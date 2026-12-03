@@ -192,7 +192,7 @@ offer, sends the codes, and installs what your catalog then lists.
 | `offers[].id`, `kind`, `title` | required (as in `components`) |
 | `description`, `author`, `icon`, `iconSha256`, `mguHmi`, `texts` | optional, as in `components`; `texts` may also translate `status` |
 | `buyUrl` | optional `https` address, shown as a QR code: a shop, a contact page, whatever you choose |
-| `status` | optional one-line text, shown on the offer's page where an install's progress shows (`Preparing build`). An offer with a `status` has no code entry: it is for an offer the owner already has a code for, until you list it in `components`. The Store's list tags it *Pending*; its page shows the full `status` |
+| `status` | optional one-line text, shown on the offer's page where an install's progress shows (`Preparing build`). An offer with a `status` shows only that status: its `buyUrl` and code entry show once the status is gone. It is for an offer the owner already has a code for, until you list it in `components`. The Store's list tags it *Pending*; its page shows the full `status` |
 | `codes` | optional: your answer for each code the request carried: `ok` (true or false) and a one-line `status` shown beside the code |
 
 - An offer that is malformed is left out on its own; the rest of the

@@ -36,8 +36,8 @@ const { gridView, listView } = require('./am_store_widgets.js');
  *
  * Offers (state.offers: apps a source lists without a download) are tiles
  * on Store tagged Not owned (Pending while it has a status), each opening its page (offer: { source, id }):
- * Scan to buy over its buyUrl's QR code, and Enter licence code, which adds a code to its source;
- * an offer with a status shows it in that button's place instead. A
+ * Scan to buy over its buyUrl's QR code, and Enter licence code, which adds a code to its source.
+ * An offer with a status shows only that status, where an app page shows its install's progress. A
  * code that unlocks it turns the page into the component's. An https
  * source's page lists its codes (state.sources[].codes), each opening its
  * Remove confirm step, and Add licence code. model.codeNote: { source, text, error }, the last code's
@@ -591,11 +591,11 @@ function offerView(m, page) {
         facts: { items: [{ text: offerTag(o), color: AMBER }, { text: isTool(o) ? tr("Tool") : tr("App"), color: isTool(o) ? TEAL : BLUE },
             o.mguHmi && o.mguHmi.length && { text: hmiNames(o.mguHmi) }].filter(Boolean) },
         desc: { text: o.description || '' },
-        // where an app page shows its install's progress; an offer with a status is one its owner has a code for
-        status: o.status ? { hidden: false, label: o.status, right: '', sub: '', value: 0 } : hidden,
+        // an offer with a status (one its owner has a code for) shows only that status
+        status: o.status ? { hidden: false, text: o.status } : hidden,
         panel: { hidden: false },
-        qrLabel: { text: o.buyUrl ? tr("Scan to buy") : '' },
-        qr: { text: o.buyUrl || '' },
+        qrLabel: { text: o.buyUrl && !o.status ? tr("Scan to buy") : '' },
+        qr: { text: (!o.status && o.buyUrl) || '' },
         note: { text: note ? note.text : '', color: note && !note.error ? DIM : AMBER },
         // codes go to an https source; an updater before codes has none to add to
         code: !o.status && src && Array.isArray(src.codes) && m.connected ? button(tr("Enter licence code"), { do: 'code-add', source: o.source },
@@ -946,4 +946,4 @@ function icons(v, st) {
     return out;
 }
 
-module.exports = { view, icons, typeKey, wifiOf, proxyOf, statsOf, TABS, FILTERS, restartShown, canRestart };
+module.exports = { view, icons, typeKey, offerTag, wifiOf, proxyOf, statsOf, TABS, FILTERS, restartShown, canRestart };

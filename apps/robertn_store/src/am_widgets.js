@@ -87,13 +87,12 @@ function field(cv, t, b, o) {
     if (o.caret) cv.fillRect((al === 'center' ? ax + w / 2 : ax + w) + 4, base - sz * 0.8, 2.5, sz * 0.95, acc);
 }
 
-/** Labelled progress bar: label, right text, small line, bar (none with o.bar false), percent. */
+/** Labelled progress bar: label, right text, small line, bar, percent. */
 function progress(cv, t, b, o) {
     const acc = C(t, o.color, t.accent), sz = o.size || Math.round(b.h * 0.24), f = frac(o);
     cv.text(String(o.label || ''), b.x, b.y + sz, sz, t.text);
     if (o.right) cv.text(o.right, b.x + b.w, b.y + sz, Math.round(sz * 0.9), t.dim, { align: 'right' });
     if (o.sub) cv.text(o.sub, b.x, b.y + sz * 2.3, Math.round(sz * 0.8), t.dim);
-    if (o.bar === false) return;
     const bh = Math.max(6, Math.round(b.h * 0.1)), by = b.y + b.h - bh - sz * 0.2, ps = Math.round(sz * 0.9);
     const w = b.w - (o.percent ? cv.textWidth('100%', ps) + 24 : 0);
     cv.roundRect(b.x, by, w, bh, bh / 2, t.track);
