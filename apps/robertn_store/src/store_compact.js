@@ -187,8 +187,8 @@ function compact(W, H) {
         el('qr', 'qr', qx + 50, M + 50, QR_PW - 100, QR_PW - 100, { text: '' }),
         text('note', qx + 20, codeNoteY, QR_PW - 40, 56, '', 21, 'label', AMBER, { wrap: true }),
         button('code', qx + 20, B - BTN_H - 14, QR_PW - 40, BTN_H, 'Enter licence code', 'primary', 28, { vicon: 'plus', color: BLUE }),
-        // its status in Enter licence code's place, as an app page's install progress label, without the bar
-        el('status', 'progress', qx + 20, B - BTN_H - 14, QR_PW - 40, 90, { label: '', right: '', sub: '', value: 0, percent: false,
+        // its status where an app page shows its install's progress, without the bar
+        el('status', 'progress', qx + 20, B - BTN_H - 14 - 12 - 84 - 104, QR_PW - 40, 90, { label: '', right: '', sub: '', value: 0, percent: false,
             size: 24, bar: false, hidden: true })
     ]);
 

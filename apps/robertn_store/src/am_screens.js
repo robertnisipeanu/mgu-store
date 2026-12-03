@@ -1451,7 +1451,7 @@ module.exports = {
      "rtype": "gpu",
      "gpu": "progress",
      "x": 2140,
-     "y": 700,
+     "y": 560,
      "w": 660,
      "h": 124,
      "opts": {
