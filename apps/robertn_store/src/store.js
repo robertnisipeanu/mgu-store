@@ -99,7 +99,8 @@ const ROW_KEY = 2;                      // a press's row in a raw userEvent's pa
 const VALUE_KEY = 0;                    // a focus event's value
 const QR_PREFIX = 'qr_';
 const RENDERER_WAIT_MS = 1500;          // at start, how long the renderer may take to answer
-const OPEN_SETTLE_MS = 2000;            // at start, how long the widgets' starting values wait for the screen to open
+const OPEN_SETTLE_MS = 2000;            // how long a drawn screen's starting values wait for it to show
+const ENTRY_TWICE_MS = 3000;            // how long after a tap's open another for the same tile is the same tap
 const TOKEN_ADD_MS = 30000;             // how long Add token says "Checking token" without an answer
 const FOCUS_BACK_MS = 2000;             // how long a page waits for the HMI to give the focus back from the speller
 const PROBE_MS = 30000;                 // how long a repo being added waits for the updater's answer
@@ -244,6 +245,34 @@ function byNameLookup(rhmi) {
     return (name) => (ids.has(name) && rhmi.getById(ids.get(name))) || rhmi.getByName(name);
 }
 
+/* Each component's state, by name, from the states' descriptions (the
+ * SDK keeps a state's components by id); null when a state's or a
+ * component's is missing. */
+function statesOf(states, comps) {
+    const byId = new Map();
+    for (const [name, state] of states) {
+        const d = state && state._uiDescription;
+        if (!d || !d.components || typeof d.components !== 'object') {
+            return null;
+        }
+        Object.keys(d.components).forEach((id) => byId.set(String(id), name));
+    }
+    const of = {};
+    for (const name of Object.keys(comps)) {
+        let id = null;
+        try {
+            id = comps[name] ? String(comps[name].getId()) : null;
+        } catch (e) {
+            id = null;
+        }
+        if (id !== null && !byId.has(id)) {
+            return null;
+        }
+        of[name] = byId.get(id);
+    }
+    return of;
+}
+
 class Store extends OnlineApp {
     constructor() {
         super();
@@ -261,7 +290,15 @@ class Store extends OnlineApp {
         this._lastPress = {};
         this._written = {};
         this._stateNames = [];          // every state the Store binds, hosts included
-        this._resourcesSent = false;    // the uiDescription's starting values are on the widgets
+        /* The uiDescription's starting values, sent per state as it first
+         * opens: the states whose values are in, the ones sent (name ->
+         * promise), and each component's state (null: the SDK does not say,
+         * and every state's go at once). */
+        this._valuesIn = new Set();
+        this._valuesSent = {};
+        this._stateOf = null;
+        this._showing = {};             // state name -> what waits for it to show (_shown)
+        this._startValuesSent = false;  // the start has sent its first screen's starting values
         this._rows = { app: [], tool: [], source: [], token: [], pick: [] };
         this._sizing = {};              // lists whose row count is being set
         this._sourceId = null;          // the source whose page is open
@@ -295,7 +332,9 @@ class Store extends OnlineApp {
         this._hmi = 'ID7';
         this._ui = 'widgets';           // the screens in use: widgets, layer or embed
         this._entryUuid = null;         // the tile's entry point, once registered
+        this._entryOpen = null;         // the last tap's open: { uuid, at, done }
         this._hostModes = [];
+        this._hosts = [];                // the drawn screens' host states: { name, mode, depth }
         this._drawn = new Drawn({
             log: logger,
             model: () => this._drawnModel(),
@@ -320,10 +359,13 @@ class Store extends OnlineApp {
         this._helloLanguage = null;     // the language the last hello named
         this._client = new UpdaterClient(SOCKET, { reconnectMs: RECONNECT_MS });
         this._awayTimer = null;
+        this._client.on('connect', () => this._hello());
         this._client.on('state', (st) => {
             const reconnecting = !this._connected || this._awayTimer;
             if (reconnecting) {
                 dropSecret();
+            }
+            if (i18n.language() !== this._helloLanguage) {
                 this._hello();
             }
             clearTimeout(this._awayTimer);
@@ -441,8 +483,9 @@ class Store extends OnlineApp {
         // The app manager and the HMI wait 10 s from the tap for an app's
         // screen, so the Store reports initialized as soon as its tile works
         // and then opens its screen once the renderer has answered (the tile
-        // follows the renderer, _useUi). The widget screens get their
-        // starting values before they open; the drawn ones open first.
+        // follows the renderer, _useUi). The first screen's starting values
+        // come before it opens on the widget screens, after it on the drawn
+        // ones; the other states' when they first open (_openState).
         return this._setupRhmi()
             .then(() => this._setupLanguage())
             .then(() => this._setupClusterClock())
@@ -463,12 +506,16 @@ class Store extends OnlineApp {
                 const lastUuid = this.getLastExecutedEntryPointUuid &&
                     this.getLastExecutedEntryPointUuid();
                 const open = () => (lastUuid ? this._onEntryPointExecute(lastUuid, foregroundStart) : undefined);
+                const values = () => {
+                    this._startValuesSent = true;
+                    return this._startingValues([ROOTS[this._ui]]);
+                };
                 if (!this._drawnUi()) {
-                    return this._sendResources().then(open);
+                    return values().then(open);
                 }
-                // the starting values queue behind the open and its fallback, up to OPEN_SETTLE_MS
+                // the starting values once the screen shows (the open and its fallback, up to OPEN_SETTLE_MS each)
                 const settled = new Promise((resolve) => setTimeout(resolve, OPEN_SETTLE_MS));
-                return Promise.race([open(), settled]).then(() => this._sendResources());
+                return Promise.race([open(), settled]).then(() => this._shown(ROOTS[this._ui])).then(values);
             });
     }
 
@@ -487,28 +534,35 @@ class Store extends OnlineApp {
         return FOREGROUND_REASONS.includes(reason);
     }
 
-    /* The words follow the HMI's display language (src/i18n.js), from
-     * whichever HMI context the HMI offers: read at start and on each
-     * change; English until then, and without it. */
+    /* The words follow the HMI's display language (src/i18n.js), from the
+     * HMI context of this HMI's iDrive, or the other one's when it has
+     * none: read at start and on each change; English until then, and
+     * without either. */
     _setupLanguage() {
         logger.info(`languages: en ${i18n.codes().join(' ')}`);
-        HMI_CONTEXTS.forEach(([iface, instance]) => {
+        const contexts = this._hmi === 'ID8' ? HMI_CONTEXTS.slice().reverse() : HMI_CONTEXTS;
+        const follow = (i) => {
+            const [iface, instance] = contexts[i];
             let proxy;
-            someipBuilders.buildTypedProxy(iface, instance)
+            return someipBuilders.buildTypedProxy(iface, instance)
                 .then((p) => { proxy = p; return proxy.init(); })
                 .then(() => proxy.waitUntilAvailable())
                 .then(() => proxy.currentDisplayLanguage.subscribe((v) => this._displayLanguage(v)))
                 .then(() => proxy.currentDisplayLanguage.getValue())
                 .then((v) => this._displayLanguage(v))
-                .catch((err) => logger.warn(`display language unavailable from ${iface}: ${err && err.message}`));
-        });
+                .catch((err) => {
+                    logger.warn(`display language unavailable from ${iface}: ${err && err.message}`);
+                    return i + 1 < contexts.length ? follow(i + 1) : undefined;
+                });
+        };
+        follow(0);
     }
 
-    /* Each connection says which Store this is (the updater's word that its
-     * update started), the language whose catalog texts it shows and that
-     * it takes a download's progress on its own; again when the language
-     * changes. An updater that knows neither sends every language and the
-     * whole state. */
+    /* Each connection says first which Store this is (the updater's word
+     * that its update started), the language whose catalog texts it shows
+     * and that it takes a download's progress on its own; again when the
+     * language changes. An updater that knows neither sends every language
+     * and the whole state. */
     _hello() {
         this._helloLanguage = i18n.language();
         this._client.send({ op: 'hello', id: APP_ID, version: this._version(), language: this._helloLanguage, progress: true });
@@ -723,6 +777,7 @@ class Store extends OnlineApp {
             }
             if (isTrue(event && event.visible)) {
                 this._visibleStates.add(name);
+                (this._showing[name] || []).splice(0).forEach((resolve) => resolve());
                 this._sawForeground = true;
                 this._setVisible(true);
                 this._render();
@@ -737,23 +792,53 @@ class Store extends OnlineApp {
             }
         }));
         this._stateNames = stateNames;
+        this._stateOf = statesOf(stateNames.map((name) => [name, this._states[name]]), this._components);
         if (this._hostModes.length) {
             this._drawn.connect();
         }
         return Promise.resolve();
     }
 
-    /* The uiDescription's starting values for every widget. The widget
-     * screens write nothing until they are in, so a starting value never
+    /* Sends the uiDescription's starting values of the states named (of
+     * every state when the SDK does not say which state a component is on),
+     * once each; resolves when they are in. Nothing is written to a
+     * component before its state's values are in, so a starting value never
      * covers one the Store wrote. */
-    _sendResources() {
-        return Promise.all(this._stateNames.map((name) => this._states[name].updateResources()))
-            .catch((err) => logger.warn(`starting values failed: ${err && err.message}`))
-            .then(() => {
-                this._resourcesSent = true;
-                this._forgetWritten();
+    _startingValues(names) {
+        const all = this._stateOf ? names : this._stateNames;
+        const sent = all.filter((name) => !this._valuesSent[name] && this._states[name]);
+        sent.forEach((name) => {
+            this._valuesSent[name] = Promise.resolve()
+                .then(() => this._states[name].updateResources())
+                .catch((err) => logger.warn(`starting values of ${name} failed: ${err && err.message}`))
+                .then(() => { this._valuesIn.add(name); });
+        });
+        return Promise.all(all.map((name) => this._valuesSent[name])).then(() => {
+            if (sent.length) {
                 this._render();
-            });
+            }
+        });
+    }
+
+    /* Resolves once the state is visible, or after OPEN_SETTLE_MS. */
+    _shown(name) {
+        if (this._visibleStates.has(name)) {
+            return Promise.resolve();
+        }
+        return new Promise((resolve) => {
+            (this._showing[name] = this._showing[name] || []).push(resolve);
+            setTimeout(resolve, OPEN_SETTLE_MS);
+        });
+    }
+
+    /* The state has its starting values in. */
+    _hasValues(state) {
+        return this._stateOf ? this._valuesIn.has(state) : this._valuesIn.size === this._stateNames.length;
+    }
+
+    /* The component's state has its starting values in. */
+    _writable(name) {
+        return this._hasValues(this._stateOf && this._stateOf[name]);
     }
 
     /* ---- the screens in use ---- */
@@ -771,6 +856,9 @@ class Store extends OnlineApp {
         }
         this._forgetWritten();
         this._render();
+        if (this._startValuesSent && !this._visible) {
+            this._startingValues([ROOTS[ui]]);
+        }
         if (!this._entryUuid) {
             return;
         }
@@ -1002,13 +1090,19 @@ class Store extends OnlineApp {
         this._render();
     }
 
+    /* A widget state opens with its starting values in; a drawn screen's
+     * host state gets them once it shows. */
     _openState(name) {
         if (this._shutdownPromise) {
             return Promise.resolve();
         }
         this._render();
-        return Promise.resolve(this.rhmiApplication.openState(this._states[name] || name))
+        const open = () => Promise.resolve(this.rhmiApplication.openState(this._states[name] || name))
             .catch((err) => logger.warn(`openState ${name} failed: ${err && err.message}`));
+        if (this._hosts.some((h) => h.name === name)) {
+            return open().then(() => { this._shown(name).then(() => this._startingValues([name])); });
+        }
+        return this._hasValues(name) ? open() : this._startingValues([name]).then(open);
     }
 
     _closeState(name) {
@@ -1614,17 +1708,27 @@ class Store extends OnlineApp {
             .then(() => logger.info(`entry point ${description.name} ENABLED`));
     }
 
+    /* A tap on the tile of a running Store comes twice, as the entry
+     * point's execute and as a visibility change: the open the first
+     * started answers the second, while the Store has not been hidden
+     * since, up to ENTRY_TWICE_MS. */
     _onEntryPointExecute(uuid, fallback = true) {
         if (this._shutdownPromise || !this.rhmiApplication || !uuid) {
             return Promise.resolve();
         }
-        this._sawForeground = true;
-        this._setVisible(true);
+        const last = this._entryOpen;
+        if (last && last.uuid === uuid && Date.now() - last.at < ENTRY_TWICE_MS) {
+            return last.done;
+        }
         // The HMI takes a tap's entry state only while its "Loading app..."
         // is up, 10 s from the tap; after that it refuses it (INVALID_UUID),
         // and the Store opens its first screen directly (fallback: a tap, or a
-        // start that brings it to the front).
-        return Promise.resolve(this.rhmiApplication.openEntryState(uuid)).catch((err) => {
+        // start that brings it to the front). The open goes out before anything
+        // the screen shows.
+        const opened = Promise.resolve(this.rhmiApplication.openEntryState(uuid));
+        this._sawForeground = true;
+        this._setVisible(true);
+        const done = opened.catch((err) => {
             const msg = String(err && (err.message || err));
             if (this._shutdownPromise || !fallback || !/INVALID_UUID/.test(msg)) {
                 logger.warn(`openEntryState failed: ${msg}`);
@@ -1633,6 +1737,8 @@ class Store extends OnlineApp {
             logger.info(`openEntryState refused; opening ${ROOTS[this._ui]}`);
             return this._openState(ROOTS[this._ui]);
         });
+        this._entryOpen = { uuid, at: Date.now(), done };
+        return done;
     }
 
     /* ---- rendering ---- */
@@ -1654,7 +1760,7 @@ class Store extends OnlineApp {
             cell = ID8_CELLS[cell] || cell;
         }
         const key = `${name}.${row}.${cell}`;
-        if (!comp || this._written[key] === value) {
+        if (!comp || this._written[key] === value || !this._writable(name)) {
             return;
         }
         this._written[key] = value;
@@ -1665,7 +1771,7 @@ class Store extends OnlineApp {
     _show(name, visible) {
         const comp = this._components[name];
         const key = `${name}.visible`;
-        if (!comp || this._written[key] === visible) {
+        if (!comp || this._written[key] === visible || !this._writable(name)) {
             return;
         }
         this._written[key] = visible;
@@ -1676,7 +1782,7 @@ class Store extends OnlineApp {
     _enable(name, on) {
         const comp = this._components[name];
         const key = `${name}.enabled`;
-        if (!comp || this._written[key] === on) {
+        if (!comp || this._written[key] === on || !this._writable(name)) {
             return;
         }
         this._written[key] = on;
@@ -1714,7 +1820,8 @@ class Store extends OnlineApp {
             this._drawn.refresh();
             return;
         }
-        if (!this._resourcesSent) {
+        // nothing to write before the start screen's starting values are in
+        if (!this._writable(C.status)) {
             return;
         }
         this._set(C.status, 'Text', connected ? statusLine(st, true) : statusLine(null, false, !!readSecret()), 'Text');
@@ -1889,7 +1996,7 @@ class Store extends OnlineApp {
     _renderList(name, rows) {
         const comp = this._components[name];
         this._show(name, rows.length > 0);
-        if (!comp || this._sizing[name]) {
+        if (!comp || this._sizing[name] || !this._writable(name)) {
             return;
         }
         const countKey = `${name}.rows`;
@@ -1921,7 +2028,7 @@ class Store extends OnlineApp {
         const rhmi = this.rhmiApplication;
         const key = text ? `${text}\n${caption}` : '';
         this._show(name, !!text);
-        if (q.key === key || !comp || !rhmi) {
+        if (q.key === key || !comp || !rhmi || !this._writable(name)) {
             return;
         }
         q.key = key;
@@ -1970,14 +2077,16 @@ class Store extends OnlineApp {
         }
         this._visible = visible;
         clearTimeout(this._hideTimer);
+        if (!visible) {
+            this._entryOpen = null;
+        }
         this._pollWebUrl(false);
         logger.info(`screen ${visible ? 'visible' : 'hidden'}`);
         if (visible) {
-            this._forgetWritten();
             this._render();
             if (this._connected) {
-                // opening the Store is a good moment to look
-                this._send({ op: 'check' });
+                // opening the Store is a good moment to look at the sources (the updater keeps the deploy tool's last word)
+                this._send({ op: 'check', open: true });
             }
         }
         if (!this._initialized || !this._appStatusService) {
