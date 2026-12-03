@@ -2182,15 +2182,14 @@ class Updater {
     }
 
     /* Every source's offers (docs/PUBLISHING.md): apps it lists without a
-     * download, each with its source and kept icon; not one whose id this
-     * source installed. */
+     * download, each with its source and kept icon; not one whose id is
+     * installed, from whichever source. */
     offersState() {
         const out = [];
         this.defs().forEach((def) => {
             const rt = this.src.get(def.id);
             (rt ? rt.offers || [] : []).forEach((o) => {
-                const rec = this.origins[o.id];
-                if (rec && rec.source === this.originOf(def.id) && this.installedOf(o.id)) {
+                if (this.installedOf(o.id, o.kind)) {
                     return;
                 }
                 const icon = o.icon ? this.iconFile(def.id, o) : null;

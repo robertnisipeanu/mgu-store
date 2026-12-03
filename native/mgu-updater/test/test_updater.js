@@ -1008,7 +1008,18 @@ function testCodes(certs, pubDir) {
                 u.state().offers.some((o) => o.id === 'gauges'), JSON.stringify(catalogAsks().slice(-2)));
             return ask2({ op: 'code-add', source: 'shop', code: 'GOOD-1234' });
         })
-        .then(() => ask2({ op: 'source-remove', id: 'shop' }))
+        .then(() => {
+            // an offer's id installed from another source: not offered
+            const reg = path.join(conf.oap_root, `oap_${conf.mainapp_uid}`, 'data', 'apps');
+            mkdirp(reg);
+            mkdirp(path.join(conf.oap_root, 'oap_13990', 'source'));
+            fs.writeFileSync(path.join(conf.oap_root, 'oap_13990', 'source', 'package.json'), JSON.stringify({ name: 'later', version: '1.0.0' }));
+            const before = u.state().offers.some((o) => o.id === 'later');
+            fs.writeFileSync(path.join(reg, 'later.json'), JSON.stringify({ userId: 13990 }));
+            ok('codes: an offer whose id is installed from any source is not offered', before && !u.state().offers.some((o) => o.id === 'later'),
+                JSON.stringify(u.state().offers.map((o) => o.id)));
+            return ask2({ op: 'source-remove', id: 'shop' });
+        })
         .then(() => {
             ok('codes: removing the source removes its codes', JSON.stringify(JSON.parse(fs.readFileSync(path.join(cred, 'codes.json'), 'utf8'))) === '{}');
         });

@@ -457,7 +457,7 @@ on connect, after each request, and whenever it changes (at most every
   or answered `codes` without it), null for other sources.
 - `offers`: what each source lists without a download (docs/PUBLISHING.md,
   "Offers and codes"), with its `source`, `from` and kept `icon` as a
-  component's; one whose id its source installed is left out.
+  component's; one whose id is installed, from any source, is left out.
 - `tokens`: the stored tokens, never their text; `usedBy` the sources each
   one reads, `rejected` when GitHub refuses it.
 - `signin`: whether clients offer Sign in with GitHub; `signinApp` the App's

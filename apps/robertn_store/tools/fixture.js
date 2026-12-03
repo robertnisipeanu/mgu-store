@@ -196,7 +196,7 @@ function offersSt(st) {
                 status: 'Preparing build', source: 'shop', from: 'https://apps.example.com/catalog.json' },
             { id: 'night_view', kind: 'app', title: 'Night view', description: 'The front camera\'s picture, brightened, on the cluster.',
                 texts: null, author: 'Example Apps', icon: null, mguHmi: ['ID7'], compat: 'yes', buyUrl: 'https://example.com/buy/night_view',
-                status: 'Your licence is being prepared for this car; it is ready within a day and installs from this page then.',
+                status: 'Your licence is being prepared for this car. This page shows the app once it is ready to install.',
                 source: 'shop', from: 'https://apps.example.com/catalog.json' }]
     };
 }
