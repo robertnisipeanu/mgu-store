@@ -146,6 +146,19 @@ function offersOf(st) {
     return (st && Array.isArray(st.offers) ? st.offers : []).filter((o) => o && o.compat !== 'no');
 }
 
+/* An offer page's offer ({ source, id }): its source's, else (another source's
+ * now shows for the id) the one of that id. */
+function offerFor(offers, page) {
+    return offers.find((o) => o.source === page.source && o.id === page.id) || offers.find((o) => o.id === page.id) || null;
+}
+
+/* The component in an offer page's place (a code unlocked it, or a source
+ * lists it): its source's row of that id, else any listed row of it. */
+function componentFor(rows, page) {
+    const of = (c) => (c.listedId || c.id) === page.id;
+    return rows.find((c) => c.source === page.source && of(c)) || rows.filter(listed).find(of) || null;
+}
+
 /* A code as the Store shows it: its last 4 characters. */
 function codeLabel(code) {
     return `····${code.last4}`;
@@ -565,6 +578,6 @@ function sourcesMessage(m) {
     }
 }
 
-module.exports = { offersOf, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, removeRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel, sourceState,
+module.exports = { offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, removeRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel, sourceState,
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode,
     phoneState, phoneAddress };

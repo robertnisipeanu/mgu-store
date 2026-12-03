@@ -842,4 +842,19 @@ Object.keys(UNITS).forEach((u) => {
         `${u}: a long status wrapped over at most three lines, cut with … when longer: ${JSON.stringify(lines)}`);
 });
 
+/* ---- an open offer page when its offer moves to another source, or a source lists its app ---- */
+{
+    const base = fixture.screens().find((x) => x[0] === 'offer')[2];
+    const moved = Object.assign({}, base, { offers: base.offers.map((o) => (o.id === 'radar' ? Object.assign({}, o, { source: 'idrive7-apps' }) : o)) });
+    const f = screen('offer', {}, moved);
+    eq([f.screen, text(f, 'name')], ['offer', 'Radar'], 'an offer page shows the offer of its id from the source that now lists it');
+    const listedElsewhere = Object.assign({}, base, { offers: base.offers.filter((o) => o.id !== 'radar'),
+        components: fixture.state().components.concat([{ id: 'radar', kind: 'app', title: 'Radar', version: '1.0.0', installed: null, size: 1000,
+            status: 'available', source: 'idrive7-apps', build: null, optional: false, uninstallable: true, revision: null, mguHmi: ['ID7'],
+            compat: 'yes', provides: null, service: null, pendingReboot: false, queued: false, error: null }]) });
+    const g = screen('offer', {}, listedElsewhere);
+    eq([g.screen, text(g, 'name'), g.labels.indexOf('Install') >= 0], ['app', 'Radar', true],
+        'an offer page whose app another source lists turns into that app\'s page');
+}
+
 console.log(`screens: ${fixture.screens().length} screens in ${Object.keys(UNITS).length} boxes, ${checks} checks pass`);

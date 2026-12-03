@@ -64,7 +64,7 @@ const { gridView, listView } = require('./am_store_widgets.js');
 const { PHASE, percent, rowAction, statusLine, sourceLabel, sourceState, sourceActions, sourceChannel, sourceAccount,
     tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode, phoneState, phoneAddress, hmiNames,
     notForUnit, removable, requiredAlone, undoable, setupable, pickOptions, probeStatus, removeRefusal, sourceNames, listed, startPending,
-    offersOf, codeLabel, codeState } = require('./store_view.js');
+    offersOf, offerFor, componentFor, codeLabel, codeState } = require('./store_view.js');
 
 const GREEN = '#35d07f';
 const BLUE = '#3d9bff';
@@ -122,11 +122,11 @@ function offers(m) {
 }
 /* An offer's page: its offer, else (a code unlocked it) null. */
 function offerOf(m, page) {
-    return offers(m).find((o) => o.source === page.source && o.id === page.id) || null;
+    return offerFor(offers(m), page);
 }
-/* The component a code unlocked in an offer's place: its source's row of that id. */
+/* The component in an offer page's place (store_view.js componentFor). */
 function unlockedOf(m, page) {
-    return comps(m).find((c) => c.source === page.source && (c.listedId || c.id) === page.id) || null;
+    return componentFor(comps(m), page);
 }
 function tokens(m) {
     return m.connected && m.st && Array.isArray(m.st.tokens) ? m.st.tokens : null;

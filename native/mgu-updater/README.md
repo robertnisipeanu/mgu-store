@@ -457,8 +457,11 @@ on connect, after each request, and whenever it changes (at most every
   or answered `codes` without it), null for other sources.
 - `offers`: what each source lists without a download (docs/PUBLISHING.md,
   "Offers and codes"), with its `source`, `from` and kept `icon` as a
-  component's; each id once (the first source's), and none whose id is
-  installed or listed as a component, by any source.
+  component's; none whose id is installed, or a component the Store lists
+  (for this head unit, or installed) has. Each id once: of several sources'
+  offers, one for this head unit, then one with a `status`, then one from a
+  source whose last read did not fail, then an https source's, then the
+  first source's.
 - `tokens`: the stored tokens, never their text; `usedBy` the sources each
   one reads, `rejected` when GitHub refuses it.
 - `signin`: whether clients offer Sign in with GitHub; `signinApp` the App's

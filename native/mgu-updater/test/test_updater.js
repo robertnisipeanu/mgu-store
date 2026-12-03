@@ -846,6 +846,55 @@ function testCodesStore() {
     ok('codes: a source\'s codes go with it', new Codes(dir).of('s1').length === 0 && new Codes(dir).of('s2').length === 1);
 }
 
+/* Which offer shows when several sources list one id (offersState): for
+ * this head unit, with a status, from a source that read, from an https
+ * source, then source order; none for an id a listed row or an installed
+ * component has. */
+function testOfferChoice() {
+    const { Updater } = require('../js/updater');
+    const dir = fs.mkdtempSync(path.join(T, 'offer-choice-'));
+    const toolRoot = path.join(dir, 'opt');
+    mkdirp(path.join(toolRoot, 'acme-tool', 'current'));
+    fs.writeFileSync(path.join(toolRoot, 'acme-tool', 'current', 'component.json'), JSON.stringify({ id: 'acme-tool', kind: 'tool', version: '1.0.0' }));
+    const u = new Updater({ state_dir: path.join(dir, 'state'), credentials_dir: path.join(dir, 'cred'), tool_root: toolRoot,
+        oap_root: path.join(dir, 'oap'), mainapp_uid: '12201', lease: path.join(dir, 'lease.json'), log_file: '' });
+    u.unit = { hmi: 'ID7' };
+    const offer = (id, extra) => Object.assign({ id, kind: 'app', title: id, description: '', texts: null, author: '', icon: null,
+        mguHmi: null, buyUrl: null, status: null }, extra);
+    // sources in order, each { def, status, offers }
+    const run = (list, rows) => {
+        u.stored = list.map((x) => x.def);
+        u.usb = [];
+        u.src = new Map();
+        list.forEach((x) => Object.assign(u.addRuntime(x.def), { status: x.status || 'ok', offers: x.offers }));
+        return u.offersState(rows || []).map((o) => `${o.id}@${o.source}`).sort().join(' ');
+    };
+    const https = (id) => ({ id, type: 'https', url: `https://example.com/${id}` });
+    const file = (id) => ({ id, type: 'file', path: path.join(dir, id) });
+    ok('offers: one with a status beats an earlier plain one of the same id',
+        run([{ def: https('old'), offers: [offer('radar', { buyUrl: 'https://example.com/buy' })] },
+            { def: https('plain'), offers: [offer('radar', { status: 'Preparing build' })] }]) === 'radar@plain');
+    ok('offers: the same in the other source order',
+        run([{ def: https('plain'), offers: [offer('radar', { status: 'Preparing build' })] },
+            { def: https('old'), offers: [offer('radar', { buyUrl: 'https://example.com/buy' })] }]) === 'radar@plain');
+    ok('offers: an earlier one for the other head unit does not hide one for this head unit',
+        run([{ def: https('a'), offers: [offer('radar', { mguHmi: ['ID8'], status: 'Preparing build' })] },
+            { def: https('b'), offers: [offer('radar', { mguHmi: ['ID7'] })] }]) === 'radar@b');
+    ok('offers: a component row for the other head unit, not installed, does not hide an offer',
+        run([{ def: https('a'), offers: [offer('radar')] }], [{ id: 'radar', listedId: null, installed: null, compat: 'no' }]) === 'radar@a');
+    ok('offers: a listed component row hides it, also one under another id (its listedId)',
+        run([{ def: https('a'), offers: [offer('radar'), offer('laps')] }],
+            [{ id: 'radar', installed: null, compat: 'yes' }, { id: 'laps2', listedId: 'laps', installed: '1.0.0', compat: 'yes' }]) === '');
+    ok('offers: one from a source whose read failed loses to one that read',
+        run([{ def: https('a'), status: 'error', offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@b');
+    ok('offers: an https source\'s beats an earlier folder\'s',
+        run([{ def: file('stick'), offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@b');
+    ok('offers: otherwise the first source\'s',
+        run([{ def: https('a'), offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@a');
+    ok('offers: an installed tool hides a tool offer of its id',
+        run([{ def: https('a'), offers: [offer('acme-tool', { kind: 'tool' }), offer('radar')] }]) === 'radar@a');
+}
+
 /* An https source that answers codes (codesCatalog): what it says for each
  * code it was sent (in capitals), and which components that unlocks.
  * accept: the codes it takes (in capitals), with their status; silent: the
@@ -7855,6 +7904,7 @@ function main() {
     testShipped();
     testCatalog();
     testCodesStore();
+    testOfferChoice();
     testCollect();
     testFileLog();
     testBlobCap();

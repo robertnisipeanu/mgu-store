@@ -374,6 +374,24 @@ function answersKept(a) {
         .reduce((o, id) => Object.assign(o, { [id]: { ok: a[id].ok, status: typeof a[id].status === 'string' ? a[id].status : null } }), {});
 }
 
+/* Which of several sources' offers of one id shows (smaller first): one
+ * for this head unit, one with a status (its owner has a code for it), one
+ * from a source whose last read did not fail, one from an https source (codes can be
+ * added there), then the sources' order. */
+function offerRank(o, def, rt, unitHmi, order) {
+    return [catalogLib.compat(o.mguHmi, unitHmi) === 'no' ? 1 : 0, o.status ? 0 : 1, ['error', 'auth-needed', 'offline'].indexOf(rt.status) < 0 ? 0 : 1,
+        def.type === 'https' ? 0 : 1, order];
+}
+
+function compareRank(a, b) {
+    for (let i = 0; i < a.length; i += 1) {
+        if (a[i] !== b[i]) {
+            return a[i] - b[i];
+        }
+    }
+    return 0;
+}
+
 function sha256(buf) {
     return crypto.createHash('sha256').update(buf).digest('hex');
 }
@@ -2181,28 +2199,33 @@ class Updater {
         };
     }
 
-    /* Every source's offers (docs/PUBLISHING.md): apps it lists without a
-     * download, each with its source and kept icon; once per id, the first
-     * source's, and none whose id is installed or a source lists as a
-     * component (rows: the state's components). */
+    /* Every source's offers (docs/PUBLISHING.md): apps they list without a
+     * download, each with its source and kept icon. One per id: the best by
+     * offerRank. None for an id that is installed, from whichever source, or
+     * that a row the Store lists names (rows: the state's components). */
     offersState(rows) {
-        const out = [];
-        const taken = new Set(rows.map((r) => r.listedId || r.id));
-        this.defs().forEach((def) => {
+        const unitHmi = this.unit && this.unit.hmi;
+        const taken = new Set(rows.filter((r) => r.installed || r.compat !== 'no').map((r) => r.listedId || r.id));
+        const best = new Map();
+        this.defs().forEach((def, order) => {
             const rt = this.src.get(def.id);
             (rt ? rt.offers || [] : []).forEach((o) => {
                 if (taken.has(o.id) || this.installedOf(o.id, o.kind)) {
                     return;
                 }
-                taken.add(o.id);
-                const icon = o.icon ? this.iconFile(def.id, o) : null;
-                out.push({ id: o.id, kind: o.kind, title: o.title, description: o.description, texts: o.texts, author: o.author,
-                    icon: icon && this.once(`icon\0${icon}`, () => fs.existsSync(icon)) ? icon : null,
-                    mguHmi: o.mguHmi, compat: catalogLib.compat(o.mguHmi, this.unit && this.unit.hmi),
-                    buyUrl: o.buyUrl, status: o.status, source: def.id, from: sourcesLib.label(def) });
+                const c = { o, def, compat: catalogLib.compat(o.mguHmi, unitHmi), rank: offerRank(o, def, rt, unitHmi, order) };
+                const have = best.get(o.id);
+                if (!have || compareRank(c.rank, have.rank) < 0) {
+                    best.set(o.id, c);
+                }
             });
         });
-        return out;
+        return Array.from(best.values()).sort((a, b) => a.rank[a.rank.length - 1] - b.rank[b.rank.length - 1]).map(({ o, def, compat }) => {
+            const icon = o.icon ? this.iconFile(def.id, o) : null;
+            return { id: o.id, kind: o.kind, title: o.title, description: o.description, texts: o.texts, author: o.author,
+                icon: icon && this.once(`icon\0${icon}`, () => fs.existsSync(icon)) ? icon : null,
+                mguHmi: o.mguHmi, compat, buyUrl: o.buyUrl, status: o.status, source: def.id, from: sourcesLib.label(def) };
+        });
     }
 
     /* The state every client gets (README.md, "The socket"). The files it
