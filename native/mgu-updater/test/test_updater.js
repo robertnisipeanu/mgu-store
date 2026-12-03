@@ -1018,6 +1018,17 @@ function testCodes(certs, pubDir) {
             fs.writeFileSync(path.join(reg, 'later.json'), JSON.stringify({ userId: 13990 }));
             ok('codes: an offer whose id is installed from any source is not offered', before && !u.state().offers.some((o) => o.id === 'later'),
                 JSON.stringify(u.state().offers.map((o) => o.id)));
+            fs.unlinkSync(path.join(reg, 'later.json'));
+            // the same offer from a second source, and an offer another source lists as a component: once, and not at all
+            const shop = u.src.get('shop');
+            u.addRuntime({ id: 'shop2', type: 'https', url: 'https://updates.test:1/x.json' });
+            u.stored.push({ id: 'shop2', type: 'https', url: 'https://updates.test:1/x.json' });
+            Object.assign(u.src.get('shop2'), { offers: shop.offers.concat([{ id: 'gauges', kind: 'app', title: 'Gauges' }]), components: [] });
+            const ids = u.state().offers.map((o) => `${o.id}@${o.source}`);
+            ok('codes: an offer listed by two sources shows once, the first source\'s; none for an id a source lists as a component',
+                ids.filter((x) => /^later@/.test(x)).join() === 'later@shop' && !ids.some((x) => /^gauges@/.test(x)), JSON.stringify(ids));
+            u.stored = u.stored.filter((d) => d.id !== 'shop2');
+            u.src.delete('shop2');
             return ask2({ op: 'source-remove', id: 'shop' });
         })
         .then(() => {

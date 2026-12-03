@@ -2182,16 +2182,19 @@ class Updater {
     }
 
     /* Every source's offers (docs/PUBLISHING.md): apps it lists without a
-     * download, each with its source and kept icon; not one whose id is
-     * installed, from whichever source. */
-    offersState() {
+     * download, each with its source and kept icon; once per id, the first
+     * source's, and none whose id is installed or a source lists as a
+     * component (rows: the state's components). */
+    offersState(rows) {
         const out = [];
+        const taken = new Set(rows.map((r) => r.listedId || r.id));
         this.defs().forEach((def) => {
             const rt = this.src.get(def.id);
             (rt ? rt.offers || [] : []).forEach((o) => {
-                if (this.installedOf(o.id, o.kind)) {
+                if (taken.has(o.id) || this.installedOf(o.id, o.kind)) {
                     return;
                 }
+                taken.add(o.id);
                 const icon = o.icon ? this.iconFile(def.id, o) : null;
                 out.push({ id: o.id, kind: o.kind, title: o.title, description: o.description, texts: o.texts, author: o.author,
                     icon: icon && this.once(`icon\0${icon}`, () => fs.existsSync(icon)) ? icon : null,
@@ -2316,7 +2319,7 @@ class Updater {
             rebootError: this.rebootError,
             safeMode: this.safeMode,
             components: rows,
-            offers: this.offersState()
+            offers: this.offersState(rows)
         };
         if (hasWeb()) {
             const w = webOverride !== undefined ? webOverride : webMod;
