@@ -202,6 +202,18 @@
     "Share usage statistics": "分享使用統計",
     "Share anonymous usage statistics": "分享匿名使用統計",
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Store 每天提供一次匿名使用統計（使用中的應用程式、公開來源與版本），以改進 Store；不會提供可用來找到使用者或車輛的資訊。",
-    "You can turn this off here. Questions: {0}": "可在此關閉。問題：{0}"
+    "You can turn this off here. Questions: {0}": "可在此關閉。問題：{0}",
+    "Not owned": "未擁有",
+    "Accepted": "已接受",
+    "Not accepted": "未接受",
+    "Scan to buy": "掃描以購買",
+    "Enter licence code": "輸入授權碼",
+    "Add licence code": "新增授權碼",
+    "Remove licence code?": "移除此授權碼？",
+    "Checking licence code": "正在檢查授權碼",
+    "Licence code added": "已新增授權碼",
+    "A licence code is 4 to 64 letters, digits or -": "授權碼為 4 到 64 個字母、數字或 -",
+    "Add licence code failed: {0}": "新增授權碼失敗：{0}",
+    "Pending": "待處理"
   }
 }

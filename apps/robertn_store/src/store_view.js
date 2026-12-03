@@ -128,11 +128,62 @@ function sourceNames(rows, sources) {
 /* The updater's state with each component's title and description in the
  * display language (its catalog "texts", src/i18n.js text). */
 function localized(st) {
-    if (!st || !Array.isArray(st.components) || !st.components.some((c) => c && c.texts)) {
+    const offers = st && Array.isArray(st.offers) && st.offers.some((o) => o && o.texts);
+    if (!st || !Array.isArray(st.components) || (!st.components.some((c) => c && c.texts) && !offers)) {
         return st;
     }
     return Object.assign({}, st, { components: st.components.map((c) => (c && c.texts
-        ? Object.assign({}, c, { title: i18n.text(c, 'title'), description: i18n.text(c, 'description') }) : c)) });
+        ? Object.assign({}, c, { title: i18n.text(c, 'title'), description: i18n.text(c, 'description') }) : c)) },
+    offers ? { offers: st.offers.map((o) => (o && o.texts ? Object.assign({}, o, { title: i18n.text(o, 'title'),
+        description: i18n.text(o, 'description'), status: i18n.text(o, 'status') || null }) : o)) } : {});
+}
+
+/* ---- offers and codes ---- */
+
+/* The offers the Store lists (an updater's state.offers): not one for
+ * another head unit only. */
+function offersOf(st) {
+    return (st && Array.isArray(st.offers) ? st.offers : []).filter((o) => o && o.compat !== 'no');
+}
+
+/* An offer page's offer ({ source, id }): its source's, else (another source's
+ * now shows for the id) the one of that id. */
+function offerFor(offers, page) {
+    return offers.find((o) => o.source === page.source && o.id === page.id) || offers.find((o) => o.id === page.id) || null;
+}
+
+/* The component in an offer page's place (a code unlocked it, or a source
+ * lists it): its source's row of that id, else any listed row of it. */
+function componentFor(rows, page) {
+    const of = (c) => (c.listedId || c.id) === page.id;
+    return rows.find((c) => c.source === page.source && of(c)) || rows.filter(listed).find(of) || null;
+}
+
+/* A code as the Store shows it: its last 4 characters. */
+function codeLabel(code) {
+    return `····${code.last4}`;
+}
+
+/* What its source said of a code: its status, Not accepted when it
+ * refuses it. */
+function codeState(code) {
+    if (code.ok === false) {
+        return tr("Not accepted");
+    }
+    return code.status || (code.ok ? tr("Accepted") : '');
+}
+
+/* A code's progress or refusal, above Enter licence code and Add licence code. */
+function codeMessage(m) {
+    switch (m.kind) {
+    case 'checking': return tr("Checking licence code");
+    case 'added': return tr("Licence code added");
+    case 'invalid': return tr("A licence code is 4 to 64 letters, digits or -");
+    case 'speller': return tr("Text entry failed: {0}", m.error);
+    case 'refused': return tr("Add licence code failed: {0}", m.error);
+    case 'remove-refused': return tr("{0} failed: {1}", tr("Remove"), m.error);
+    default: return '';
+    }
 }
 
 /* The components, each titled with its source's name (sourceNames). */
@@ -527,6 +578,6 @@ function sourcesMessage(m) {
     }
 }
 
-module.exports = { setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, removeRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel, sourceState,
+module.exports = { offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, removeRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel, sourceState,
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode,
     phoneState, phoneAddress };

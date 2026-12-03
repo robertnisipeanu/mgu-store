@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Lists apps a source offers without a download as Not owned, each with its page, a QR code to buy it and Enter licence code, or as Pending with the source's status; an https source's page lists its licence codes, with Add licence code and Remove.
+
 ## 0.9.48
 
 - Opens faster, uses less memory (including smaller app icon caches on iDrive 7 and on-demand base fonts), and scrolls and navigates more smoothly with dial or touch.

@@ -56,6 +56,14 @@
  * the account for each source itself. Phone access is linked from Sources
  * too.
  *
+ * Offers (apps a source lists without a download) are listed with the apps
+ * and tools as Not owned, or Pending while they have a status; an offer's
+ * page shows the QR code of its buyUrl (Scan to buy) and Enter licence
+ * code, which takes a code in the speller and sends it to the offer's
+ * source ("code-add"); an offer with a status shows only that status. An https source's page lists its
+ * codes (the last 4 characters and the source's answer), each removed
+ * after a confirm step ("code-remove"), and Add licence code.
+ *
  * An app install runs in place, or else restarts MainApp's app processes,
  * this one included; the updater carries on, and the Store shows the result
  * when opened again.
@@ -72,11 +80,12 @@ const i18n = require('./i18n.js');
 const { qrPng } = require('./qr.js');
 const { spell } = require('./speller.js');
 const { Drawn, DEPTHS } = require('./store_drawn.js');
-const { typeKey, wifiOf, proxyOf, statsOf, restartShown, canRestart } = require('./store_ui.js');
+const { typeKey, wifiOf, proxyOf, statsOf, restartShown, canRestart, offerTag } = require('./store_ui.js');
 const { PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel, sourceState,
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState,
     loginStatus, loginCode, phoneState, phoneAddress, parseSource, pickOptions, probeStatus, neededBy, sourcesMessage, tokenMessage,
-    removable, requiredAlone, undoable, withSources, listed, localized, proxyUrlError, setClusterTime } = require('./store_view.js');
+    removable, requiredAlone, undoable, withSources, listed, localized, proxyUrlError, setClusterTime,
+    offersOf, offerFor, codeLabel, codeState, codeMessage } = require('./store_view.js');
 
 const logger = logging.getSDKLogger();
 const tr = i18n.t;
@@ -102,6 +111,9 @@ const RENDERER_WAIT_MS = 1500;          // at start, how long the renderer may t
 const TOKEN_ADD_MS = 30000;             // how long Add token says "Checking token" without an answer
 const FOCUS_BACK_MS = 2000;             // how long a page waits for the HMI to give the focus back from the speller
 const PROBE_MS = 30000;                 // how long a repo being added waits for the updater's answer
+const CODE_ADD_MS = 60000;              // how long a code being added shows its checking line without an answer
+const CODE = /^[A-Za-z0-9-]{4,64}$/;
+const OFFER_ROW = 'offer\0';           // a list row that is an offer: OFFER_ROW + source + '\0' + id
 const IF_FRONTCCU = 'de.bmw.infotainment.controlelements.FrontCCU';
 const IF_KOMBI = 'de.bmw.infotainment.KombiIF';
 /* The HMI's context, by the instance of the CID: iDrive 7's HMI offers the first, iDrive 8's the second. */
@@ -122,7 +134,7 @@ const ID8_CELLS = { Text: 'PrimaryText', Text1stCol: 'PrimaryText', Text2ndCol: 
     TextRight: 'FrequencyText' };
 const ID8_LABELS = new Set(['storeStatus', 'storeSourcesStatus', 'storeSrcError', 'storeAccountsStatus', 'storeAccountName',
     'storeAccountSources', 'storeLoginCode', 'storeLoginUrl', 'storeLoginStatus', 'storeRemoveName', 'storeRemoveTools', 'storePhoneUrl',
-    'storePhoneError', 'storeSrcAppLabel', 'storeSrcAppUrl', 'storePickStatus']);
+    'storePhoneError', 'storeSrcAppLabel', 'storeSrcAppUrl', 'storePickStatus', 'storeSrcCodeNote', 'storeCodeName', 'storeOfferNote', 'storeOfferDesc']);
 
 /* tools/gen_rhmi.js */
 const S = {
@@ -136,7 +148,9 @@ const S = {
     login: 'ST_OnlineApps_StoreLogin',
     sourceRemove: 'ST_OnlineApps_StoreSourceRemove',
     remove: 'ST_OnlineApps_StoreRemove',
-    phone: 'ST_OnlineApps_StorePhone'
+    phone: 'ST_OnlineApps_StorePhone',
+    offer: 'ST_OnlineApps_StoreOffer',
+    codeRemove: 'ST_OnlineApps_StoreCodeRemove'
 };
 const LISTS = {
     app: { state: 'ST_OnlineApps_StoreApps', nav: 'storeNavApps', list: 'storeAppList' },
@@ -162,7 +176,11 @@ const C = { status: 'storeStatus', safeModeOff: 'storeSafeModeOff', check: 'stor
     removeAll: 'storeRemoveAll',
     srcAppLabel: 'storeSrcAppLabel', srcAppQr: 'storeSrcAppQr', srcAppUrl: 'storeSrcAppUrl',
     phoneToggle: 'storePhoneToggle', phoneQr: 'storePhoneQr', phoneUrl: 'storePhoneUrl',
-    phoneError: 'storePhoneError' };
+    phoneError: 'storePhoneError',
+    srcCodeList: 'storeSrcCodeList', srcCodeNote: 'storeSrcCodeNote', srcAddCode: 'storeSrcAddCode',
+    codeName: 'storeCodeName', codeRemoveCancel: 'storeCodeRemoveCancel', codeRemoveConfirm: 'storeCodeRemoveConfirm',
+    offerName: 'storeOfferName', offerCode: 'storeOfferCode', offerNote: 'storeOfferNote',
+    offerQr: 'storeOfferQr', offerQrLabel: 'storeOfferQrLabel', offerDesc: 'storeOfferDesc' };
 /* RHMI event values arrive as booleans, or as 1/0 on some HMIs. */
 function isTrue(raw) {
     return raw === true || raw === 'true' || raw === 1 || raw === '1';
@@ -241,7 +259,7 @@ class Store extends OnlineApp {
         this._focusById = {};
         this._lastPress = {};
         this._written = {};
-        this._rows = { app: [], tool: [], source: [], token: [], pick: [] };
+        this._rows = { app: [], tool: [], source: [], token: [], pick: [], code: [] };
         this._sizing = {};              // lists whose row count is being set
         this._sourceId = null;          // the source whose page is open
         this._removingSource = null;    // the source this Store asked the updater to remove
@@ -269,8 +287,14 @@ class Store extends OnlineApp {
         this._uplinkNote = null;        // the refusal of the last Wi-Fi or preferred-connection request
         this._proxyNote = null;         // why the last proxy change was refused
         this._removeNote = null;        // the updater's refusal of the last Remove: { id, error, by }
+        this._offer = null;             // the offer whose widget page is open: { source, id }
+        this._codeId = null;            // the code the Remove licence code confirm step names (of _sourceId)
+        this._codeNote = null;          // the last code's progress or refusal: { source, text, error }
+        this._codeAdding = null;        // a code-add sent: { source, before (the code ids then), timer }
+        this._codeRemoving = null;      // the source of the last code-remove sent
         this._qr = { login: { key: null, file: null, chain: Promise.resolve() },
-            phone: { key: null, file: null, chain: Promise.resolve() }, app: { key: null, file: null, chain: Promise.resolve() } };
+            phone: { key: null, file: null, chain: Promise.resolve() }, app: { key: null, file: null, chain: Promise.resolve() },
+            offer: { key: null, file: null, chain: Promise.resolve() } };
         this._hmi = 'ID7';
         this._ui = 'widgets';           // the screens in use: widgets, layer or embed
         this._entryUuid = null;         // the tile's entry point, once registered
@@ -313,6 +337,7 @@ class Store extends OnlineApp {
                 this._st = localized(st);
             }
             this._tokenAdded(st);
+            this._codeAdded(st);
             this._reprobe();
             this._render();
         });
@@ -385,6 +410,10 @@ class Store extends OnlineApp {
                 this._render();
             } else if (forOp === 'token-add' && this._tokenAdding) {
                 this._endTokenAdd({ kind: 'refused', error: String(msg) });
+            } else if (forOp === 'code-add' && this._codeAdding) {
+                this._endCodeAdd({ kind: 'refused', error: String(msg) });
+            } else if (forOp === 'code-remove') {
+                this._codeMsg(this._codeRemoving, { kind: 'remove-refused', error: String(msg) });
             } else if (forOp === 'source-add' || forOp === 'source-remove') {
                 // a refused removal goes back to Sources, which shows why
                 if (forOp === 'source-remove') {
@@ -639,6 +668,14 @@ class Store extends OnlineApp {
         this._bind(C.pickAddToken, () => this._pickAddToken());
         this._bind(C.pickRetry, () => this._probe());
         this._bind(C.navPhone, () => this._openState(S.phone));
+        this._bind(C.srcCodeList, (row) => this._onCode(row));
+        this._bind(C.srcAddCode, () => this._addCode(this._sourceId));
+        this._bind(C.codeRemoveCancel, () => this._closeState(S.codeRemove));
+        this._bind(C.codeRemoveConfirm, () => {
+            this._closeState(S.codeRemove);
+            this._removeCode(this._sourceId, this._codeId);
+        });
+        this._bind(C.offerCode, () => this._offer && this._addCode(this._offer.source));
         this._bind(C.phoneToggle, () => this._togglePhone());
         // Presses also arrive as the application's raw 'userEvent'; both paths
         // land in _press, which keeps a press delivered twice to one.
@@ -776,7 +813,7 @@ class Store extends OnlineApp {
             version: this._version(), note: this._sourcesNote, login: this._login,
             webText: web && web.enabled && onPhone ? readFile(WEB_URL_FILE) : '', accountsNote: this._accountsNote,
             pick: this._pick && { repo: this._pick.repo, probe: this._pick.probe, tokenNote: !!this._pick.tokenNote },
-            uplinkNote: this._uplinkNote, proxyNote: this._proxyNote, removeNote: this._removeNote, language: i18n.language() };
+            uplinkNote: this._uplinkNote, proxyNote: this._proxyNote, removeNote: this._removeNote, codeNote: this._codeNote, language: i18n.language() };
     }
 
     /* A press on the drawn screens (src/store_ui.js acts). */
@@ -791,6 +828,9 @@ class Store extends OnlineApp {
         case 'back': this._back(); break;
         case 'check': this._send({ op: 'check' }); break;
         case 'open':
+            if (act.page.name === 'source' || act.page.name === 'offer') {
+                this._freshCodeNote();
+            }
             if (act.page.name === 'source') {
                 this._sourceId = act.page.id;
                 this._removingSource = null;
@@ -834,6 +874,11 @@ class Store extends OnlineApp {
         case 'account-remove': this._tokenId = act.id; this._removeAccount(); break;
         case 'add-source': this._addSource(); break;
         case 'add-token': this._addToken(); break;
+        case 'code-add': this._addCode(act.source); break;
+        case 'code-remove':
+            this._drawn.closePage(isConfirm('code-remove'));
+            this._removeCode(act.source, act.id);
+            break;
         case 'sign-in': this._signIn(); break;
         case 'sign-in-cancel': this._cancelSignIn(); break;
         case 'phone': this._togglePhone(); break;
@@ -1065,7 +1110,15 @@ class Store extends OnlineApp {
     }
 
     _onRow(kind, i) {
-        const row = this._component(this._rows[kind][i]);
+        const key = this._rows[kind][i];
+        if (typeof key === 'string' && key.indexOf(OFFER_ROW) === 0) {
+            const [source, id] = key.slice(OFFER_ROW.length).split('\0');
+            this._offer = { source, id };
+            this._freshCodeNote();
+            this._openState(S.offer);
+            return;
+        }
+        const row = this._component(key);
         if (!row) {
             return;
         }
@@ -1121,10 +1174,94 @@ class Store extends OnlineApp {
     _onSource(i) {
         const src = this._source(this._rows.source[i]);
         if (src) {
+            this._freshCodeNote();
             this._sourceId = src.id;
             this._removingSource = null;
             this._removalRefused = false;
             this._openPage('source', { name: 'source', id: src.id });
+        }
+    }
+
+    /* A press on a code of the source's widget page: its Remove confirm step. */
+    _onCode(i) {
+        const src = this._source(this._sourceId);
+        const code = src && (src.codes || []).find((c) => c.id === this._rows.code[i]);
+        if (code) {
+            this._codeId = code.id;
+            this._openState(S.codeRemove);
+        }
+    }
+
+    /* Enter licence code / Add licence code: the speller's text goes to the updater, which
+     * reads the source with it and keeps it unless the source refuses it;
+     * the line under the button says what came of it. */
+    _addCode(sourceId) {
+        const src = this._source(sourceId);
+        if (!src || !Array.isArray(src.codes)) {
+            return;
+        }
+        this._endCodeAdd(null);
+        const note = (m) => this._codeMsg(sourceId, m);
+        this._spell(tr("Enter licence code"), note, { secret: true, max: 64 }).then((text) => {
+            const code = (text || '').trim();
+            if (!code) {
+                return;
+            }
+            if (!CODE.test(code)) {
+                note({ kind: 'invalid' });
+                return;
+            }
+            logger.info(`add a code to ${sourceId}`);
+            if (!this._connected || !this._st || !this._privileged({ op: 'code-add', source: sourceId, code })) {
+                note({ kind: 'refused', error: readSecret() ? 'updater not running' : 'no updater secret' });
+                return;
+            }
+            const now = this._source(sourceId);
+            const before = new Set((now && now.codes || []).map((c) => c.id));
+            this._codeAdding = { source: sourceId, before, timer: setTimeout(() => this._endCodeAdd(null), CODE_ADD_MS) };
+            note({ kind: 'checking' });
+        });
+    }
+
+    /* A state whose source has a code it did not have before the code-add ends it. */
+    _codeAdded(st) {
+        const pending = this._codeAdding;
+        const src = pending && (st.sources || []).find((x) => x.id === pending.source);
+        if (src && (src.codes || []).some((c) => !pending.before.has(c.id))) {
+            this._endCodeAdd({ kind: 'added' });
+        }
+    }
+
+    _endCodeAdd(m) {
+        const pending = this._codeAdding;
+        if (pending) {
+            clearTimeout(pending.timer);
+            this._codeAdding = null;
+        }
+        if (m || pending) {
+            this._codeMsg(pending ? pending.source : null, m);
+        }
+    }
+
+    _codeMsg(source, m) {
+        this._codeNote = m && source ? { source, text: codeMessage(m), error: m.kind !== 'checking' && m.kind !== 'added' } : null;
+        this._render();
+    }
+
+    /* A page opened afresh starts without the last code's line, unless a code is being added. */
+    _freshCodeNote() {
+        if (!this._codeAdding) {
+            this._codeNote = null;
+        }
+    }
+
+    _removeCode(sourceId, id) {
+        const src = this._source(sourceId);
+        if (src && (src.codes || []).some((c) => c.id === id)) {
+            logger.info(`remove a code of ${sourceId}`);
+            this._codeNote = null;
+            this._codeRemoving = sourceId;
+            this._privileged({ op: 'code-remove', source: sourceId, id });
         }
     }
 
@@ -1672,10 +1809,12 @@ class Store extends OnlineApp {
 
         KINDS.forEach((kind) => {
             const rows = connected ? withSources(st.components.filter(listed), st.sources).filter((c) => c.kind === kind) : [];
+            const offered = connected ? withSources(offersOf(st), st.sources).filter((o) => o.kind === kind) : [];
             this._set(LISTS[kind].nav, 'Text2ndCol', groupState(rows, busy), 'Text');
             this._show(LISTS[kind].nav, connected);
-            this._renderList(LISTS[kind].list, rows.map((r) => [r.title, rowState(r, busy)]));
-            this._rows[kind] = rows.map((r) => r.id);
+            this._renderList(LISTS[kind].list, rows.map((r) => [r.title, rowState(r, busy)])
+                .concat(offered.map((o) => [o.title, offerTag(o)])));
+            this._rows[kind] = rows.map((r) => r.id).concat(offered.map((o) => `${OFFER_ROW}${o.source}\0${o.id}`));
         });
         const removingComponent = this._component(this._removeId);
         // a queued install (iDrive 8) has no installed version
@@ -1715,6 +1854,7 @@ class Store extends OnlineApp {
         this._text(C.accountName, removing ? tokenLabel(removing) : '');
         this._text(C.accountSources, removing ? tokenSources(removing, sources) : '');
         this._renderSource(this._source(this._sourceId));
+        this._renderOffer(connected ? offersOf(st) : null);
         this._renderPick();
         this._renderLogin(connected ? st.login : null);
         this._renderPhone(web);
@@ -1746,6 +1886,40 @@ class Store extends OnlineApp {
         this._show(C.srcAppLabel, !!installUrl);
         this._text(C.srcAppUrl, installUrl);
         this._showQr('app', C.srcAppQr, installUrl, '');
+        const codes = src && Array.isArray(src.codes) ? src.codes : null;
+        this._renderList(C.srcCodeList, (codes || []).map((c) => [codeLabel(c), codeState(c)]));
+        this._rows.code = (codes || []).map((c) => c.id);
+        this._text(C.srcCodeNote, codes && this._codeNote && this._codeNote.source === src.id ? this._codeNote.text : '');
+        this._show(C.srcAddCode, !!codes);
+        const code = codes && codes.find((c) => c.id === this._codeId);
+        this._text(C.codeName, code ? `${codeLabel(code)} · ${sourceLabel(src)}` : '');
+    }
+
+    /* The offer's widget page: its source's offer, else another source's of
+     * its id (the page then belongs to that one). With none left it closes
+     * back to the list it was opened from, where a component of its id is. */
+    _renderOffer(offers) {
+        const o = offers && this._offer && offerFor(offers, this._offer);
+        if (o && o.source !== this._offer.source) {
+            this._offer = { source: o.source, id: o.id };
+        }
+        if (offers && this._offer && !o && this._visibleStates.has(S.offer)) {
+            this._visibleStates.delete(S.offer);
+            this._closeState(S.offer);
+        }
+        const src = o && this._source(o.source);
+        if (o) {
+            this._set(C.offerName, 'Text1stCol', o.title, 'Text');
+            this._set(C.offerName, 'Text2ndCol', o.status || tr("Not owned"), 'Text');
+        }
+        this._show(C.offerName, !!o);
+        this._show(C.offerCode, !!(src && !o.status && Array.isArray(src.codes)));
+        // an offer with a status shows only that status
+        const buyUrl = o && !o.status && o.buyUrl ? o.buyUrl : '';
+        this._show(C.offerQrLabel, !!buyUrl);
+        this._text(C.offerNote, o && this._codeNote && this._codeNote.source === o.source ? this._codeNote.text : '');
+        this._showQr('offer', C.offerQr, buyUrl, '');
+        this._text(C.offerDesc, o && o.description ? o.description : '');
     }
 
     _renderPick() {
