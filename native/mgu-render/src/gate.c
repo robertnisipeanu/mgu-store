@@ -43,6 +43,8 @@ int gate_start(const char *command)
     pid = fork();
     if (pid < 0) {
         log_error("foreground gate: fork: %s", strerror(errno));
+        pid = 0;                /* no child: gate_stop must not signal pid -1 (every process) */
+        close(o[0]); close(o[1]); close(i[0]); close(i[1]);
         return -1;
     }
     if (pid == 0) {

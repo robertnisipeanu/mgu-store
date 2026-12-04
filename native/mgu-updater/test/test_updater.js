@@ -7660,7 +7660,7 @@ function testBootRefresh() {
  * its first state, and asks for a plain check. Either hello ends that
  * Store's trial and gets the state in its language. The Store's client
  * against an updater that sends the state at once (0.8.66 and older):
- * 'connect' comes before that state, so a hello sent on connect goes first. */
+ * 'connect' comes before that state. */
 function testStoreSessions() {
     const net = require('net');
     const { Updater } = require('../js/updater');

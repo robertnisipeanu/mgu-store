@@ -60,8 +60,8 @@ from the installed HmiMain3D.
 ## Install, files, units
 
 `/var/opt/mgu-render/current/`: `mgu-render`, `mgu-render.conf`,
-`foreground_gate` (and `foreground_gate.js`, which it runs on units without
-vsomeip 3.1's libvsomeip3), `hmi_template.js`, `mgu-render-hmi.sh`,
+`foreground_gate` (and `foreground_gate.js`, which runs in its place on units
+without vsomeip 3.1's libvsomeip3 or where the native gate cannot run), `hmi_template.js`, `mgu-render-hmi.sh`,
 `mgu_render_client.js` (for apps to copy), `LICENSE.mgu-renderd`.
 
 - `mgu-render.socket` (sockets.target): `/run/mgu-render/render.sock`,

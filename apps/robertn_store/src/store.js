@@ -285,7 +285,7 @@ function statesOf(states, comps) {
         if (comps[name] && (id === null || !byId.has(id))) {
             return null;
         }
-        of[name] = id === null ? undefined : byId.get(id);
+        of[name] = byId.get(id);
     }
     return of;
 }
