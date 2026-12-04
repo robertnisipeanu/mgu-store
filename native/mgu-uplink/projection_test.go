@@ -207,6 +207,9 @@ func carSession(t *testing.T) (*wifiProvider, *fakeCar, func(on bool, groups ...
 		}
 	})
 	p.car.writeSaved([]savedNet{{ssid: "Home", psk: "homepass1", priority: 5}})
+	for _, g := range []string{"p2p-wlanc0-0", "p2p-wlanc0-1"} {
+		os.MkdirAll(filepath.Join(p.sys, g), 0755)
+	}
 	rx := map[string]uint64{"p2p-wlanc0-0": 100, "p2p-wlanc0-1": 100}
 	fakeProc(t, p.proc, rx)
 	set := make(chan []string, 1)
@@ -356,8 +359,8 @@ func TestCarWiFiSession(t *testing.T) {
 
 // During wireless CarPlay on 5 GHz the search scans only the channel the
 // saved network was last joined on and channels 1, 6 and 11, on its cadence
-// and never a whole band; ours stay off; a saved network it finds there is
-// joined.
+// and never a whole band, also after a join that did not work; ours stay
+// off; a saved network it finds there is joined.
 func TestCarWiFiSessionProbe(t *testing.T) {
 	p, f, phone := carSession(t)
 	first, every, settle, poll, shown := autoScanFirst, autoScanEvery, autoScanSettle, autoScanPoll, scanShown
@@ -381,14 +384,26 @@ func TestCarWiFiSessionProbe(t *testing.T) {
 	waitWiFi(t, p, "probing, ours off", func(st wifiStatus) bool {
 		return f.called("Scan") >= 5 && st.Paused == "" && oursAre(f, "scan_freq", freqList(freqs24), false)(st)
 	})
-	f.do(func() {
-		for _, sc := range f.scans[1:] {
-			if !strings.Contains(sc, "Channels:{a(uu) [[2412 20] [2427 20] [2437 20] [2462 20]]}") {
-				t.Errorf("a scan during CarPlay that is not the probe: %s", sc)
+	probes := func() {
+		t.Helper()
+		f.do(func() {
+			for _, sc := range f.scans[1:] {
+				if !strings.Contains(sc, "Channels:{a(uu) [[2412 20] [2427 20] [2437 20] [2462 20]]}") {
+					t.Errorf("a scan during CarPlay that is not the probe: %s", sc)
+				}
 			}
-		}
+		})
+	}
+	probes()
+	// found, but the join does not work: the search goes on with probes
+	f.do(func() { f.bss = append(f.bss, fakeBSS{"Home", -50, "otherpass1", 2462}) })
+	waitWiFi(t, p, "joining Home", func(st wifiStatus) bool { return st.Link == "connecting" })
+	n := f.called("Scan")
+	waitWiFi(t, p, "searching after the failed join", func(st wifiStatus) bool {
+		return st.Link != "connecting" && f.called("Scan") >= n+2
 	})
-	f.do(func() { f.bss = append(f.bss, fakeBSS{"Home", -50, "homepass1", 2462}) })
+	probes()
+	f.do(func() { f.bss[len(f.bss)-1].psk = "homepass1" })
 	waitWiFi(t, p, "joined Home", func(st wifiStatus) bool { return st.Link == "connected" && st.SSID == "Home" })
 }
 

@@ -373,7 +373,7 @@ func (p *wifiProvider) up(st *wifiStatus) {
 	p.mu.Unlock()
 	if switched {
 		p.retakeAt, p.givebacks = time.Time{}, 0
-		p.auto.restart(p.auto.key)
+		p.auto.restart()
 	}
 	// failed, or waiting to try again: nothing is looked at until the next try
 	if fails >= wifiMaxFails || fails > 0 && time.Now().Before(retryAt) {
@@ -647,6 +647,13 @@ func (p *wifiProvider) session() projSession {
 	if !s.inUse() {
 		clear(p.freqs)
 		clear(p.groupPhy)
+	}
+	// a group the car took down is read again when it is back: it may be on
+	// another band
+	for name, f := range p.freqs {
+		if f != 0 && !exists(filepath.Join(p.sys, name)) {
+			delete(p.freqs, name)
+		}
 	}
 	return s
 }

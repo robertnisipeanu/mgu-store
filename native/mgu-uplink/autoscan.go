@@ -85,7 +85,6 @@ type autoScan struct {
 	at    time.Time // the scan under way was asked for then; zero: none
 	probe bool      // it covers the last channels only
 	busy  bool      // the supplicant reported it under way
-	key   string    // the car's Wi-Fi in use and the band it runs for
 	wall  time.Time // the wall clock at the last look
 	poll  bool      // a look is due within autoScanPoll
 	freqs map[string]int
@@ -101,8 +100,8 @@ func newAutoScan(file string) autoScan {
 }
 
 // restart has the next look scan at once; a scan under way goes on.
-func (a *autoScan) restart(key string) {
-	a.step, a.next, a.key = 0, time.Time{}, key
+func (a *autoScan) restart() {
+	a.step, a.next = 0, time.Time{}
 }
 
 // tick restarts the search when the wall clock moved on more than the
@@ -112,7 +111,7 @@ func (a *autoScan) tick() bool {
 	wall := time.Now().Round(0)
 	slept := !a.wall.IsZero() && wall.Sub(a.wall) > wifiEvery+autoScanSlept
 	if slept {
-		a.restart(a.key)
+		a.restart()
 	}
 	a.wall = wall
 	return slept
@@ -141,15 +140,11 @@ func (a *autoScan) joinedOn(ssid string, freq int) {
 func (p *wifiProvider) search(st *wifiStatus, idle bool, h scanHold) bool {
 	a := &p.auto
 	now := time.Now()
-	// it starts over as the car's Wi-Fi comes into use or changes band, and
-	// keeps its spacing as it goes out of use: a device that sends now and
-	// then never makes it sweep more often
-	key := fmt.Sprintf("%t/%d", h.inUse, h.band)
-	switch {
-	case st.Link == "connected" || len(st.Saved) == 0 || key != a.key && h.inUse:
-		a.restart(key)
-	case key != a.key:
-		a.key = key
+	// the car's Wi-Fi coming into use or out of it keeps the spacing: no
+	// burst of scans while a phone sets up its session, and none from a
+	// device that sends now and then
+	if st.Link == "connected" || len(st.Saved) == 0 {
+		a.restart()
 	}
 	if !idle || len(st.Saved) == 0 {
 		a.at, a.probe = time.Time{}, false
@@ -163,7 +158,7 @@ func (p *wifiProvider) search(st *wifiStatus, idle bool, h scanHold) bool {
 	if !a.at.IsZero() {
 		ssid, scanning := p.car.seen(now.Sub(a.at) + time.Second)
 		if ssid != "" {
-			a.at = time.Time{}
+			a.at, a.probe = time.Time{}, false
 			p.autoJoin(ssid)
 			return ok
 		}
@@ -184,8 +179,9 @@ func (p *wifiProvider) search(st *wifiStatus, idle bool, h scanHold) bool {
 		return ok
 	}
 	var freqs []int // every channel
-	// the last channels first, then (after them, when not in use) the others
-	a.probe = !a.probe && len(probe) > 0
+	// the last channels first, then (after them, when not in use) the
+	// others; in use, the probe only
+	a.probe = (!a.probe || !sweep) && len(probe) > 0
 	if a.probe {
 		freqs = probe
 	}

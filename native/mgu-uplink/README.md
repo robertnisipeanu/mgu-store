@@ -152,10 +152,10 @@ The car's supplicant makes no scans of its own while the car's wireless
 CarPlay and Android Auto keep its radio busy, so while Wi-Fi is not joined
 the uplink has it scan for the saved networks: at once, then after 10 s,
 20 s, 40 s, 80 s and every 2 min, starting over when Wi-Fi is switched on,
-joined or left, when the car's Wi-Fi comes into use (below), and when the
-unit wakes from sleep. Each of these scans first covers the
-channels the saved networks were last joined on. A saved network that a
-scan finds, a `wifi-scan` request's too, is joined.
+joined or left, and when the unit wakes from sleep; the car's Wi-Fi
+coming into use or out of it (below) keeps the spacing. Each of these
+scans first covers the channels the saved networks were last joined on. A
+saved network that a scan finds, a `wifi-scan` request's too, is joined.
 
 #### The band
 
