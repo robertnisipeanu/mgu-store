@@ -385,7 +385,8 @@ uplink's error or the refusal of the last request, **Use Wi-Fi** (`On` /
 it), **Scan** (`Scanning` while it scans; also asked when the page opens)
 and a row per network (its name | its state and signal), whose press joins it
 or, for a secured one not saved yet, opens the HMI's speller for its
-password. **Preferred connection** (the group preferred) opens its page:
+password (iDrive 7; iDrive 8's HMI has no speller for it, so there an open or
+saved network, Phone over USB or Phone access gets the head unit online). **Preferred connection** (the group preferred) opens its page:
 what the uplink is online or connecting through (or the refusal), a row
 per group (`Preferred`, `In use`) and **Phone over USB** (`On` / `Off`,
 while the uplink has it). There is no Forget there. On iDrive 8, whose rows

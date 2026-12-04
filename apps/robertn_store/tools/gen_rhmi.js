@@ -270,7 +270,7 @@ const WIDGET_STATES = [
         list(191, 'storeWifiList')
     ]),
     state(38, 'ST_OnlineApps_StorePrefer', 47, 'Preferred connection', MAIN.id, [
-        label(192, 'storePreferStatus'),
+        text(192, 'storePreferStatus'),
         list(193, 'storePreferList'),
         row(194, 'storePreferUsbPhone', 'Phone over USB')
     ])
