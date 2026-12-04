@@ -4314,10 +4314,12 @@ class Updater {
         const wait = up === null ? 0 : Math.max(0, BOOT_SETTLED_S - up) * 1000;
         const refresh = () => {
             if (!this.refreshedAt) {
-                this.bootRefreshing = this.refresh().then(() => {
-                    this.bootRefreshing = null;
-                    this.changed();
-                });
+                this.bootRefreshing = this.refresh()
+                    .catch((err) => console.log(`boot refresh failed: ${err && err.message}`))
+                    .then(() => {
+                        this.bootRefreshing = null;
+                        this.changed();
+                    });
             }
         };
         if (wait) {

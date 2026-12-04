@@ -37,6 +37,7 @@
 #include <vsomeip/vsomeip.hpp>
 
 #include <cerrno>
+#include <climits>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -121,6 +122,14 @@ int main(int argc, char **argv)
     auto get_runtime = lib ? (std::shared_ptr<runtime> (*)())dlsym(lib, "_ZN10vsomeip_v37runtime3getEv") : nullptr;
     if (!get_runtime) {
         log_line(std::string(dlerror()) + "; running foreground_gate.js");
+        run_node_gate(argv);
+    }
+    /* the calls go through the classes of vsomeip 3.1 (third_party/vsomeip): another version runs the Node gate */
+    Dl_info info;
+    char real[PATH_MAX];
+    if (!dladdr((void *)get_runtime, &info) || !info.dli_fname || !realpath(info.dli_fname, real) ||
+        std::string(real).find("/libvsomeip3.so.3.1.") == std::string::npos) {
+        log_line(std::string("vsomeip ") + (info.dli_fname ? info.dli_fname : "?") + " is not 3.1; running foreground_gate.js");
         run_node_gate(argv);
     }
 

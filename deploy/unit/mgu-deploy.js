@@ -5889,16 +5889,21 @@ function buildCodeCache(id, uid) {
         say(id + ': no code cache made at the install: its package.json names no memoryThresholdKB');
         return;
     }
-    var tmp = c.cache + '.mgu-deploy-' + process.pid, t0 = Date.now(), r;
+    var tmp = c.cache + '.mgu-deploy-' + process.pid + '-' + crypto.randomBytes(6).toString('hex'), t0 = Date.now(), r, fd = null, made = false;
     try {
         r = cp.spawnSync(CFG.node, ['--expose-gc', '--serialize_eager', '--max_old_space_size=' + Math.floor(kb / 1024), '-e', COMPILE], {
             cwd: '/', env: {}, input: fs.readFileSync(c.js), timeout: CFG.codeCacheMs, killSignal: 'SIGKILL', maxBuffer: 256 << 20,
             uid: FAKE ? undefined : uid, gid: FAKE ? undefined : c.owner.gid
         });
         if (!r.error && r.status === 0 && r.stdout && r.stdout.length) {
-            fs.writeFileSync(tmp, r.stdout, { mode: 0o660 });
-            if (!FAKE) fs.chownSync(tmp, uid, c.owner.gid);
-            fs.chmodSync(tmp, 0o660);
+            /* the app's folder: a new file only (O_EXCL takes no link), set up through its descriptor */
+            fd = fs.openSync(tmp, 'wx', 0o600);
+            made = true;
+            fs.writeSync(fd, r.stdout, 0, r.stdout.length);
+            if (!FAKE) fs.fchownSync(fd, uid, c.owner.gid);
+            fs.fchmodSync(fd, 0o660);
+            fs.closeSync(fd);
+            fd = null;
             fs.renameSync(tmp, c.cache);
             say(id + ': code cache made (' + r.stdout.length + ' bytes, ' + (Date.now() - t0) + ' ms)');
             return;
@@ -5906,14 +5911,16 @@ function buildCodeCache(id, uid) {
     } catch (e) {
         r = { error: e };
     }
-    try { if (lstatOrNull(tmp)) fs.unlinkSync(tmp); } catch (e) { /* the entry point's own compile replaces it */ }
+    if (fd !== null) { try { fs.closeSync(fd); } catch (e) { /* closed */ } }
+    try { if (made) fs.unlinkSync(tmp); } catch (e) { /* the entry point's own compile replaces it */ }
     var last = String(r.stderr || '').split('\n').filter(function (l) { return l.trim(); }).slice(-1)[0];
     warn(id + ': no code cache made at the install (' + (r.error ? r.error.message : r.signal ? 'killed (' + r.signal + ')' :
         'node exited ' + r.status + (last ? ': ' + last.trim() : '')) + '); the app makes it at its first start');
 }
-/* The app's code cache, of what is installed now: made only by an install
- * or rollback the owner asked for (buildCaches), never by a run at boot;
- * an app being reinstalled gets it once its data folder is back. */
+/* The app's code cache, of what is installed now: made by the install and
+ * rollback commands (buildCaches; the owner's, or the updater's own repairs
+ * and trial rollbacks), never by the deploy tool's boot runs; an app being
+ * reinstalled gets it once its data folder is back. */
 var buildCaches = false;
 function freshCodeCache(id, uid) {
     clearCodeCache(id, uid);
