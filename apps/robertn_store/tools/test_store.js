@@ -1096,6 +1096,137 @@ function runWidgetsExtra() {
             eq(rawWrites.some((w) => /^storeSourceList\.0\.FrequencyText=/.test(w)) &&
                 !rawWrites.some((w) => /Text[12](st|nd)Col/.test(w)), true, 'iDrive 8: MediaEntry cells');
         }
+    }).then(runWidgetsUplink);
+}
+
+/* The widget screens' Wi-Fi and preferred connection: the uplink's through the updater, as on the drawn screens. */
+function runWidgetsUplink() {
+    // a press each time, however soon after the last
+    const press = (name, row) => { app._lastPress = {}; app._components[name].emit('action', { row: row || 0 }); };
+    const uplink = (u) => app._client.emit('state', Object.assign({}, ST, { uplink: u }));
+    const UPLINK = { device: null, state: 'searching', error: null, preferred: '', usbPhone: false, wifi: WIFI };
+    // a row's name and state as written: on iDrive 8 the state follows the name in the first column
+    const cols = (name, row, first, second) => (HMI === 'ID8'
+        ? [`${name}.${row}.Text1stCol=${[first, second].filter(Boolean).join(' · ')}`, `${name}.${row}.Text2ndCol=`]
+        : [`${name}.${row}.Text1stCol=${first}`, `${name}.${row}.Text2ndCol=${second}`]);
+    const stateOf = (name, label, state) => (HMI === 'ID8' ? last(new RegExp(`^${name}\\.0\\.Text1stCol`)) === `${name}.0.Text1stCol=${label} · ${state}`
+        : last(new RegExp(`^${name}\\.0\\.Text2ndCol`)) === `${name}.0.Text2ndCol=${state}`);
+    reset();
+    app._forgetWritten();
+    app._client.emit('state', ST);
+    return tick().then(() => {
+        eq([last(/storeNavWifi\.Visible/), last(/storeNavPrefer\.Visible/)], ['storeNavWifi.Visible=0', 'storeNavPrefer.Visible=0'],
+            'an updater without the uplink\'s state: no Wi-Fi or Preferred connection');
+        uplink({ device: { kind: 'netdev', name: 'eth9' }, state: 'online', error: null });
+        return tick();
+    }).then(() => {
+        eq(last(/storeNavWifi\.Visible/), 'storeNavWifi.Visible=0', 'nor with an uplink that has no Wi-Fi');
+        reset();
+        uplink(UPLINK);
+        return tick();
+    }).then(() => {
+        eq([last(/storeNavWifi\.Visible/), stateOf('storeNavWifi', 'Wi-Fi', 'Not connected'), last(/storeNavPrefer\.Visible/),
+            stateOf('storeNavPrefer', 'Preferred connection', 'Automatic')], ['storeNavWifi.Visible=1', true, 'storeNavPrefer.Visible=1', true],
+        'the start screen: Wi-Fi and Preferred connection, each with its state');
+        app._uplinkNote = 'old refusal';
+        reset();
+        app._forgetWritten();
+        press('storeNavWifi');
+        return tick();
+    }).then(() => {
+        eq([states.filter((x) => /^open/.test(x)), sent.map(secretless), !!sent[0].secret], [['open ST_OnlineApps_StoreWifi'], [{ op: 'wifi-scan' }], true],
+            'Wi-Fi: its page, a scan asked for, with the updater secret');
+        eq([last(/storeWifiStatus\.0\.Text/), last(/storeWifiNote\.Visible/), last(/storeWifiPower\.0\.Text2ndCol/), last(/storeWifi5\.0\.Text2ndCol/),
+            last(/storeWifiScan\.0\.Text=/), last(/storeWifiList\.rows/)],
+        ['storeWifiStatus.0.Text=Not connected', 'storeWifiNote.Visible=0', 'storeWifiPower.0.Text2ndCol=On', 'storeWifi5.0.Text2ndCol=Off',
+            'storeWifiScan.0.Text=Scan', 'storeWifiList.rows=2'], 'its state, without the last refusal; Use Wi-Fi, Allow 5 GHz, Scan, the networks');
+        eq(writes.filter((w) => /^storeWifiList\.\d\.Text/.test(w)), cols('storeWifiList', 0, 'Home', 'Secured · Strong')
+            .concat(cols('storeWifiList', 1, 'Cafe', 'Open · Good')), 'a row per network: its name, state and signal');
+        reset();
+        press('storeWifiList', 1);
+        eq(sent.map(secretless), [{ op: 'wifi-connect', ssid: 'Cafe' }], 'an open network: joined at once');
+        // a secured one: its password in the HMI's speller, refused here when too short
+        reset();
+        logged.length = 0;
+        spellerAnswers.push('short');
+        press('storeWifiList', 0);
+        return tick();
+    }).then(() => {
+        eq([spellerTitles, sent, last(/storeWifiNote\.0\.Text/)], [['Home'], [], 'storeWifiNote.0.Text=A Wi-Fi password is 8 to 63 letters, digits and symbols']);
+        reset();
+        spellerAnswers.push(WIFI_PSK);
+        press('storeWifiList', 0);
+        return tick();
+    }).then(() => {
+        eq([spellerTitles, sent.map(secretless), !!sent[0].secret], [['Home'], [{ op: 'wifi-connect', ssid: 'Home', psk: WIFI_PSK }], true],
+            'the password, exactly as typed, to the updater');
+        eq(logged.filter((l) => l.indexOf('w0rd') >= 0), [], 'no password in the log');
+        // the uplink's refusal shows on the page
+        app._client.emit('reply-error', 'could not join Home (wrong password, or out of range)', 'wifi-connect');
+        return tick();
+    }).then(() => {
+        eq(last(/storeWifiNote\.0\.Text/), 'storeWifiNote.0.Text=could not join Home (wrong password, or out of range)');
+        // joined: its row takes no press; Use Wi-Fi, Allow 5 GHz and Scan
+        uplink(Object.assign({}, UPLINK, { device: { kind: 'wifi', name: 'Home' }, state: 'online', wifi: Object.assign({}, WIFI, { link: 'online',
+            ssid: 'Home', freq: 2437, saved: ['Home'], scanning: true, networks: [Object.assign({}, WIFI.networks[0], { saved: true, current: true }), WIFI.networks[1]] }) }));
+        return tick();
+    }).then(() => {
+        eq([last(/storeWifiStatus\.0\.Text/), stateOf('storeWifiList', 'Home', 'Online · Strong'), stateOf('storeNavWifi', 'Wi-Fi', 'Online · Home'),
+            last(/storeWifiScan\.0\.Text=/), last(/storeWifiScan\.Enabled/)],
+        ['storeWifiStatus.0.Text=Online · Home · 2.4 GHz', true, true, 'storeWifiScan.0.Text=Scanning', 'storeWifiScan.Enabled=0'],
+        'joined: the band on the page\'s status line only, not in the rows');
+        reset();
+        press('storeWifiList', 0);
+        ['storeWifiPower', 'storeWifi5', 'storeWifiScan'].forEach((n) => press(n));
+        eq(sent.map(secretless), [{ op: 'wifi-enable', on: false }, { op: 'wifi-5ghz', on: true }, { op: 'wifi-scan' }]);
+        // switched off: no networks, Allow 5 GHz or Scan
+        uplink(Object.assign({}, UPLINK, { wifi: Object.assign({}, WIFI, { enabled: false, link: 'off' }) }));
+        return tick();
+    }).then(() => {
+        eq([last(/storeWifiPower\.0\.Text2ndCol/), last(/storeWifi5\.Visible/), last(/storeWifiScan\.Visible/), last(/storeWifiList\.Visible/),
+            last(/storeWifiStatus\.0\.Text/)],
+        ['storeWifiPower.0.Text2ndCol=Off', 'storeWifi5.Visible=0', 'storeWifiScan.Visible=0', 'storeWifiList.Visible=0', 'storeWifiStatus.0.Text=Not used']);
+        // an uplink without Allow 5 GHz
+        uplink(Object.assign({}, UPLINK, { wifi: Object.assign({}, WIFI, { allow5ghz: undefined }) }));
+        return tick();
+    }).then(() => {
+        eq(last(/storeWifi5\.Visible/), 'storeWifi5.Visible=0', 'no Allow 5 GHz with an uplink without it');
+        // the uplink restarting: the page waits
+        uplink(null);
+        return tick();
+    }).then(() => {
+        eq([last(/storeWifiStatus\.0\.Text/), last(/storeWifiPower\.Visible/), last(/storeNavWifi\.Visible/)],
+            ['storeWifiStatus.0.Text=Waiting', 'storeWifiPower.Visible=0', 'storeNavWifi.Visible=0']);
+        uplink(Object.assign({}, UPLINK, { device: { kind: 'rndis', name: 'Pixel' }, state: 'connecting', preferred: 'wifi' }));
+        app._client.emit('reply-error', 'old refusal', 'wifi-scan');
+        reset();
+        app._forgetWritten();
+        press('storeNavPrefer');
+        return tick();
+    }).then(() => {
+        eq([states.filter((x) => /^open/.test(x)), sent], [['open ST_OnlineApps_StorePrefer'], []], 'Preferred connection: its page');
+        eq([last(/storePreferStatus\.0\.Text/), last(/storePreferUsbPhone\.0\.Text2ndCol/)],
+            ['storePreferStatus.0.Text=Connecting through Phone', 'storePreferUsbPhone.0.Text2ndCol=Off'], 'what the uplink uses, without the last refusal');
+        eq(writes.filter((w) => /^storePreferList\.\d\.Text/.test(w)), cols('storePreferList', 0, 'Automatic', '')
+            .concat(cols('storePreferList', 1, 'Wi-Fi', 'Preferred'), cols('storePreferList', 2, 'USB', ''), cols('storePreferList', 3, 'Phone', 'In use')),
+        'a row per group: Preferred, In use');
+        reset();
+        press('storePreferList', 1);
+        press('storePreferList', 2);
+        press('storePreferUsbPhone');
+        eq(sent.map(secretless), [{ op: 'uplink-prefer', kind: 'usb' }, { op: 'usb-phone', on: true }], 'the preferred one takes no press');
+        app._client.emit('reply-error', 'unknown op', 'usb-phone');
+        return tick();
+    }).then(() => {
+        eq(last(/storePreferStatus\.0\.Text/), 'storePreferStatus.0.Text=unknown op', 'the refusal on the page');
+        // an uplink without Phone over USB
+        uplink(Object.assign({}, UPLINK, { usbPhone: undefined }));
+        return tick();
+    }).then(() => {
+        eq(last(/storePreferUsbPhone\.Visible/), 'storePreferUsbPhone.Visible=0', 'no Phone over USB with an uplink without it');
+        app._uplinkNote = null;
+        app._client.emit('state', ST);
+        return tick();
     });
 }
 

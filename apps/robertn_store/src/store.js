@@ -23,15 +23,17 @@
  * ones the updater relays to mgu-uplink: "wifi-enable", "wifi-5ghz" (Allow 5 GHz), "wifi-scan",
  * "wifi-connect" (with the password typed for a secured network not saved
  * yet), "wifi-forget" (once confirmed), "uplink-prefer" (the preferred
- * connection) and "usb-phone" (Phone over USB). On the drawn screens, Settings has Wi-Fi and
- * Preferred connection while the uplink reports its Wi-Fi (state.uplink.wifi): the networks,
- * Allow 5 GHz, Use Wi-Fi and Scan; the group tried first and Phone over USB; the widget screens
- * have none of it.
+ * connection) and "usb-phone" (Phone over USB). Wi-Fi and Preferred connection are there
+ * while the uplink reports its Wi-Fi (state.uplink.wifi): the networks, Allow 5 GHz, Use
+ * Wi-Fi and Scan; the group tried first and Phone over USB. On the drawn screens they are
+ * in Settings, with Forget for a saved network; the widget screens have them on the start
+ * screen, enough to get the head unit online without the renderer.
  *
  * The start screen has the status line, Leave safe mode while the deploy
  * tool's safe mode keeps our tools off ("safe-mode-off"), Check for updates, the progress of
  * the running install, the rows Apps and Head-unit tools, which open their
- * lists, Sources and Phone access (shown when the updater reports them),
+ * lists, Wi-Fi and Preferred connection, Sources and Phone access (each shown
+ * when the updater reports it),
  * and Restart head unit, which opens its confirm step (Cancel, Restart). A
  * list is one component with a row per catalog component of that kind:
  *
@@ -79,7 +81,8 @@ const { UpdaterClient } = require('./client.js');
 const i18n = require('./i18n.js');
 const { qrPng } = require('./qr.js');
 const { Drawn, DEPTHS } = require('./store_drawn.js');
-const { typeKey, wifiOf, proxyOf, statsOf, restartShown, canRestart, offerTag } = require('./store_ui.js');
+const { typeKey, wifiOf, proxyOf, statsOf, restartShown, canRestart, offerTag, wifiLine, wifiNets, netLine, bandNote, scanningOf,
+    GROUPS, groupLabel, groupInUse, preferStatus } = require('./store_ui.js');
 const { PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel, sourceState,
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState,
     loginStatus, loginCode, phoneState, phoneAddress, parseSource, pickOptions, probeStatus, neededBy, sourcesMessage, tokenMessage,
@@ -135,7 +138,8 @@ const ID8_CELLS = { Text: 'PrimaryText', Text1stCol: 'PrimaryText', Text2ndCol: 
     TextRight: 'FrequencyText' };
 const ID8_LABELS = new Set(['storeStatus', 'storeSourcesStatus', 'storeSrcError', 'storeAccountsStatus', 'storeAccountName',
     'storeAccountSources', 'storeLoginCode', 'storeLoginUrl', 'storeLoginStatus', 'storeRemoveName', 'storeRemoveTools', 'storePhoneUrl',
-    'storePhoneError', 'storeSrcAppLabel', 'storeSrcAppUrl', 'storePickStatus', 'storeSrcCodeNote', 'storeCodeName', 'storeOfferNote', 'storeOfferDesc']);
+    'storePhoneError', 'storeSrcAppLabel', 'storeSrcAppUrl', 'storePickStatus', 'storeSrcCodeNote', 'storeCodeName', 'storeOfferNote', 'storeOfferDesc',
+    'storeWifiStatus', 'storeWifiNote', 'storePreferStatus']);
 
 /* tools/gen_rhmi.js */
 const S = {
@@ -151,7 +155,9 @@ const S = {
     remove: 'ST_OnlineApps_StoreRemove',
     phone: 'ST_OnlineApps_StorePhone',
     offer: 'ST_OnlineApps_StoreOffer',
-    codeRemove: 'ST_OnlineApps_StoreCodeRemove'
+    codeRemove: 'ST_OnlineApps_StoreCodeRemove',
+    wifi: 'ST_OnlineApps_StoreWifi',
+    prefer: 'ST_OnlineApps_StorePrefer'
 };
 const LISTS = {
     app: { state: 'ST_OnlineApps_StoreApps', nav: 'storeNavApps', list: 'storeAppList' },
@@ -181,7 +187,10 @@ const C = { status: 'storeStatus', safeModeOff: 'storeSafeModeOff', check: 'stor
     srcCodeList: 'storeSrcCodeList', srcCodeNote: 'storeSrcCodeNote', srcAddCode: 'storeSrcAddCode',
     codeName: 'storeCodeName', codeRemoveCancel: 'storeCodeRemoveCancel', codeRemoveConfirm: 'storeCodeRemoveConfirm',
     offerName: 'storeOfferName', offerCode: 'storeOfferCode', offerNote: 'storeOfferNote',
-    offerQr: 'storeOfferQr', offerQrLabel: 'storeOfferQrLabel', offerDesc: 'storeOfferDesc' };
+    offerQr: 'storeOfferQr', offerQrLabel: 'storeOfferQrLabel', offerDesc: 'storeOfferDesc',
+    navWifi: 'storeNavWifi', navPrefer: 'storeNavPrefer', wifiStatus: 'storeWifiStatus', wifiNote: 'storeWifiNote',
+    wifiPower: 'storeWifiPower', wifi5: 'storeWifi5', wifiScan: 'storeWifiScan', wifiList: 'storeWifiList',
+    preferStatus: 'storePreferStatus', preferList: 'storePreferList', preferUsbPhone: 'storePreferUsbPhone' };
 /* RHMI event values arrive as booleans, or as 1/0 on some HMIs. */
 function isTrue(raw) {
     return raw === true || raw === 'true' || raw === 1 || raw === '1';
@@ -316,7 +325,7 @@ class Store extends OnlineApp {
         this._stateOf = null;
         this._showing = {};             // state name -> what waits for it to show (_shown)
         this._startValuesSent = false;  // the start has sent its first screen's starting values
-        this._rows = { app: [], tool: [], source: [], token: [], pick: [], code: [] };
+        this._rows = { app: [], tool: [], source: [], token: [], pick: [], code: [], wifi: [], prefer: [] };
         this._sizing = {};              // lists whose row count is being set
         this._sourceId = null;          // the source whose page is open
         this._removingSource = null;    // the source this Store asked the updater to remove
@@ -764,6 +773,25 @@ class Store extends OnlineApp {
         });
         this._bind(C.offerCode, () => this._offer && this._addCode(this._offer.source));
         this._bind(C.phoneToggle, () => this._togglePhone());
+        // Wi-Fi and the preferred connection: the drawn screens' presses (_act)
+        this._bind(C.navWifi, () => this._openUplinkPage('wifi'));
+        this._bind(C.navPrefer, () => this._openUplinkPage('prefer'));
+        this._bind(C.wifiPower, () => this._act({ do: 'wifi-power' }));
+        this._bind(C.wifi5, () => this._act({ do: 'wifi-5ghz' }));
+        this._bind(C.wifiScan, () => this._act({ do: 'wifi-scan' }));
+        this._bind(C.wifiList, (row) => {
+            const w = wifiOf({ connected: this._connected, st: this._st });
+            const net = w && wifiNets(w).find((n) => n.ssid === this._rows.wifi[row]);
+            this._act(net && netLine(w, net).act);
+        });
+        this._bind(C.preferList, (row) => {
+            const u = this._connected && this._st && this._st.uplink;
+            const kind = this._rows.prefer[row];
+            if (u && typeof kind === 'string' && kind !== (u.preferred || '')) {
+                this._act({ do: 'uplink-prefer', kind });
+            }
+        });
+        this._bind(C.preferUsbPhone, () => this._act({ do: 'usb-phone' }));
         // Presses also arrive as the application's raw 'userEvent'; both paths
         // land in _press, which keeps a press delivered twice to one.
         rhmi.on('userEvent', (ev) => {
@@ -986,14 +1014,8 @@ class Store extends OnlineApp {
                 this._undoId = act.page.id;
             } else if (act.page.name === 'proxy') {
                 this._proxyNote = null;
-            } else if (act.page.name === 'prefer') {
-                this._uplinkNote = null;
-            } else if (act.page.name === 'wifi') {
-                const w = wifiOf({ connected: this._connected, st: this._st });
-                this._uplinkNote = null;
-                if (w && w.enabled && !w.scanning) {
-                    this._uplink({ op: 'wifi-scan' });
-                }
+            } else if (act.page.name === 'prefer' || act.page.name === 'wifi') {
+                this._uplinkPageOpened(act.page.name);
             }
             this._drawn.push(act.page);
             break;
@@ -1076,6 +1098,21 @@ class Store extends OnlineApp {
         default: break;
         }
         this._render();
+    }
+
+    /* The Wi-Fi and preferred-connection pages open without the last
+     * refusal; Wi-Fi's asks for a scan. */
+    _uplinkPageOpened(name) {
+        const w = wifiOf({ connected: this._connected, st: this._st });
+        this._uplinkNote = null;
+        if (name === 'wifi' && w && w.enabled && !w.scanning) {
+            this._uplink({ op: 'wifi-scan' });
+        }
+    }
+
+    _openUplinkPage(name) {
+        this._uplinkPageOpened(name);
+        this._openState(S[name]);
     }
 
     /* A request for the uplink, which the updater relays; its refusal shows
@@ -2041,6 +2078,66 @@ class Store extends OnlineApp {
         this._renderPick();
         this._renderLogin(connected ? st.login : null);
         this._renderPhone(web);
+        this._renderUplink();
+    }
+
+    /* Wi-Fi and the preferred connection, while the uplink reports its Wi-Fi;
+     * without the uplink's state (it restarts) their pages wait. */
+    _renderUplink() {
+        const m = { connected: this._connected, st: this._st, uplinkNote: this._uplinkNote };
+        const w = wifiOf(m);
+        const u = w ? this._st.uplink : null;
+        const onOff = (on) => (on ? tr("On") : tr("Off"));
+        if (w) {
+            this._stateRow(C.navWifi, 'Wi-Fi', wifiLine(w).short);
+            this._stateRow(C.navPrefer, tr("Preferred connection"), groupLabel(u.preferred || ''));
+            this._set(C.wifiPower, 'Text2ndCol', onOff(w.enabled), 'Text');
+        }
+        this._show(C.navWifi, !!w);
+        this._show(C.navPrefer, !!w);
+        this._show(C.wifiPower, !!w);
+        this._text(C.wifiStatus, w ? wifiLine(w).text : tr("Waiting"));
+        this._text(C.wifiNote, String(this._uplinkNote || (w && (w.error || bandNote(w))) || ''));
+        const on = !!w && w.enabled;
+        const five = on && typeof w.allow5ghz === 'boolean';
+        if (five) {
+            this._set(C.wifi5, 'Text2ndCol', onOff(w.allow5ghz), 'Text');
+        }
+        this._show(C.wifi5, five);
+        const scanning = on && scanningOf(w);
+        this._set(C.wifiScan, 'Text', scanning ? tr("Scanning") : tr("Scan"), 'Text');
+        this._show(C.wifiScan, on && w.link !== 'unavailable' && w.link !== 'failed');
+        this._enable(C.wifiScan, !scanning);
+        const nets = w ? wifiNets(w) : [];
+        this._renderList(C.wifiList, nets.map((n) => this._cols(n.ssid, netLine(w, n).short)));
+        this._rows.wifi = nets.map((n) => n.ssid);
+
+        this._text(C.preferStatus, u ? preferStatus(m) : tr("Waiting"));
+        const using = groupInUse(m);
+        const groups = u ? GROUPS : [];
+        this._renderList(C.preferList, groups.map(([group, label]) => this._cols(tr(label),
+            [group === (u.preferred || '') && tr("Preferred"), group && group === using && tr("In use")].filter(Boolean).join(' · '))));
+        this._rows.prefer = groups.map((g) => g[0]);
+        const usbPhone = !!u && typeof u.usbPhone === 'boolean';
+        if (usbPhone) {
+            this._set(C.preferUsbPhone, 'Text2ndCol', onOff(u.usbPhone), 'Text');
+        }
+        this._show(C.preferUsbPhone, usbPhone);
+    }
+
+    /* A row's name and state: iDrive 8's rows show a few characters of the
+     * second column, so there the state follows the name. */
+    _cols(name, state) {
+        return this._hmi === 'ID8' ? [[name, state].filter(Boolean).join(' · '), ''] : [name, state];
+    }
+
+    /* A row of its own whose state can be longer than On or Off (_cols). */
+    _stateRow(name, label, state) {
+        const [first, second] = this._cols(label, state);
+        if (this._hmi === 'ID8') {
+            this._set(name, 'Text1stCol', first, 'Text');
+        }
+        this._set(name, 'Text2ndCol', second, 'Text');
     }
 
     _renderSource(src) {

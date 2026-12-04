@@ -204,7 +204,8 @@ the updater to leave it, and the tools start at the next start of the head
 unit), a **Check for updates** button, a progress bar for the running
 install (hidden when none runs), the rows **Apps** and **Head-unit tools**,
 each showing its running install, `Failed` or its number of updates,
-**Sources** (`Sign in` or `Error` when a source needs it), **Phone access**
+**Wi-Fi** and **Preferred connection** (while the uplink reports its Wi-Fi;
+"Wi-Fi", below), **Sources** (`Sign in` or `Error` when a source needs it), **Phone access**
 (`On` / `Off`), and **Restart head unit**. Apps and Head-unit tools each
 open their own list of the rows above, one row per component the updater
 lists. Opening the Store also asks for a check. Sources and Phone access
@@ -374,7 +375,23 @@ Phone (Android and iPhone tethering): the uplink's `preferred` values
 uplink has it (`usbPhone`),
 **Phone over USB** is a switch (`usb-phone`): off, the uplink leaves phones
 plugged in over USB alone, so they keep playing audio and are not asked to
-trust the car. The widget screens have none of this.
+trust the car.
+
+The widget screens have the same on their start screen, under the same
+condition, so the head unit can get online without the renderer:
+**Wi-Fi** (its state, as Settings' row) opens *Wi-Fi*: the state, the
+uplink's error or the refusal of the last request, **Use Wi-Fi** (`On` /
+`Off`), **Allow 5 GHz** (`On` / `Off`, while Wi-Fi is on and the uplink has
+it), **Scan** (`Scanning` while it scans; also asked when the page opens)
+and a row per network (its name | its state and signal), whose press joins it
+or, for a secured one not saved yet, opens the HMI's speller for its
+password (iDrive 7; iDrive 8's HMI has no speller for it, so there an open or
+saved network, Phone over USB or Phone access gets the head unit online). **Preferred connection** (the group preferred) opens its page:
+what the uplink is online or connecting through (or the refusal), a row
+per group (`Preferred`, `In use`) and **Phone over USB** (`On` / `Off`,
+while the uplink has it). There is no Forget there. On iDrive 8, whose rows
+show only a few characters of their second column, the state of these rows
+follows the name (`Wi-Fi · Not used`, `Home · Secured · Strong`).
 
 An app install can restart the head unit's app manager, which closes every
 running app, the Store included. When the Store closes this way, or is the
