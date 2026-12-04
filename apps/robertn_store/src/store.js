@@ -2090,8 +2090,8 @@ class Store extends OnlineApp {
         const u = w ? this._st.uplink : null;
         const onOff = (on) => (on ? tr("On") : tr("Off"));
         if (w) {
-            this._set(C.navWifi, 'Text2ndCol', wifiLine(w).text, 'Text');
-            this._set(C.navPrefer, 'Text2ndCol', groupLabel(u.preferred || ''), 'Text');
+            this._stateRow(C.navWifi, 'Wi-Fi', wifiLine(w).short);
+            this._stateRow(C.navPrefer, tr("Preferred connection"), groupLabel(u.preferred || ''));
             this._set(C.wifiPower, 'Text2ndCol', onOff(w.enabled), 'Text');
         }
         this._show(C.navWifi, !!w);
@@ -2110,20 +2110,35 @@ class Store extends OnlineApp {
         this._show(C.wifiScan, on && w.link !== 'unavailable' && w.link !== 'failed');
         this._enable(C.wifiScan, !scanning);
         const nets = w ? wifiNets(w) : [];
-        this._renderList(C.wifiList, nets.map((n) => [n.ssid, netLine(w, n).text]));
+        this._renderList(C.wifiList, nets.map((n) => this._cols(n.ssid, netLine(w, n).short)));
         this._rows.wifi = nets.map((n) => n.ssid);
 
         this._text(C.preferStatus, u ? preferStatus(m) : tr("Waiting"));
         const using = groupInUse(m);
         const groups = u ? GROUPS : [];
-        this._renderList(C.preferList, groups.map(([group, label]) => [tr(label),
-            [group === (u.preferred || '') && tr("Preferred"), group && group === using && tr("In use")].filter(Boolean).join(' · ')]));
+        this._renderList(C.preferList, groups.map(([group, label]) => this._cols(tr(label),
+            [group === (u.preferred || '') && tr("Preferred"), group && group === using && tr("In use")].filter(Boolean).join(' · '))));
         this._rows.prefer = groups.map((g) => g[0]);
         const usbPhone = !!u && typeof u.usbPhone === 'boolean';
         if (usbPhone) {
             this._set(C.preferUsbPhone, 'Text2ndCol', onOff(u.usbPhone), 'Text');
         }
         this._show(C.preferUsbPhone, usbPhone);
+    }
+
+    /* A row's name and state: iDrive 8's rows show a few characters of the
+     * second column, so there the state follows the name. */
+    _cols(name, state) {
+        return this._hmi === 'ID8' ? [[name, state].filter(Boolean).join(' · '), ''] : [name, state];
+    }
+
+    /* A row of its own whose state can be longer than On or Off (_cols). */
+    _stateRow(name, label, state) {
+        const [first, second] = this._cols(label, state);
+        if (this._hmi === 'ID8') {
+            this._set(name, 'Text1stCol', first, 'Text');
+        }
+        this._set(name, 'Text2ndCol', second, 'Text');
     }
 
     _renderSource(src) {

@@ -757,11 +757,12 @@ function wifiState(w) {
     return { online: [tr("Online{0}", at), GREEN], connected: [tr("Connected{0}", at), BLUE], connecting: [tr("Connecting{0}", at), BLUE],
         off: [tr("Not used"), DIM] }[w.link] || [tr("Not connected"), DIM];
 }
-/* Wi-Fi's line in Settings and on the widget screens' start screen: { text, color }. */
+/* Wi-Fi's line in Settings and on the widget screens: { text, short (without
+ * the band, for a widget row's narrow column), color }. */
 function wifiLine(w) {
     const s = wifiState(w);
     const paused = pausedLine(w);
-    return { text: paused || [s[0], bandOf(w)].filter(Boolean).join(' · '), color: paused ? DIM : s[1] };
+    return { text: paused || [s[0], bandOf(w)].filter(Boolean).join(' · '), short: paused || s[0], color: paused ? DIM : s[1] };
 }
 const PROJECTION = { carplay: 'CarPlay', 'android-auto': 'Android Auto' };
 /* While wireless CarPlay or Android Auto keeps the uplink from searching for
@@ -802,7 +803,7 @@ function wifiNets(w) {
     return scan.filter((n) => n.current).concat(scan.filter((n) => !n.current), away);
 }
 
-/* A network's line (its state, signal and band) and what a tap on it does:
+/* A network's line (its state, signal and band; short without the band) and what a tap on it does:
  * joins a saved or open one, or asks a secured one's password; nothing for
  * the one joined or one out of range. */
 function netLine(w, n) {
@@ -811,7 +812,8 @@ function netLine(w, n) {
     const status = n.away ? tr("Saved · not in range") : n.current ? { online: tr("Online"), connected: tr("Connected"), connecting: tr("Connecting") }[w.link] || tr("Saved")
         : n.saved ? tr("Saved") : n.secure ? tr("Secured") : tr("Open");
     const act = n.away || joined ? null : n.saved || !n.secure ? { do: 'wifi-join', ssid: n.ssid } : { do: 'wifi-password', ssid: n.ssid };
-    return { text: [status, q && q[0], joined && bandOf(w)].filter(Boolean).join(' · '), color: q ? q[1] : DIM, act };
+    return { text: [status, q && q[0], joined && bandOf(w)].filter(Boolean).join(' · '), short: [status, q && q[0]].filter(Boolean).join(' · '),
+        color: q ? q[1] : DIM, act };
 }
 
 /* A network's row; a saved one has Forget. */

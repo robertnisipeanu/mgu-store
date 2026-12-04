@@ -1105,6 +1105,12 @@ function runWidgetsUplink() {
     const press = (name, row) => { app._lastPress = {}; app._components[name].emit('action', { row: row || 0 }); };
     const uplink = (u) => app._client.emit('state', Object.assign({}, ST, { uplink: u }));
     const UPLINK = { device: null, state: 'searching', error: null, preferred: '', usbPhone: false, wifi: WIFI };
+    // a row's name and state as written: on iDrive 8 the state follows the name in the first column
+    const cols = (name, row, first, second) => (HMI === 'ID8'
+        ? [`${name}.${row}.Text1stCol=${[first, second].filter(Boolean).join(' · ')}`, `${name}.${row}.Text2ndCol=`]
+        : [`${name}.${row}.Text1stCol=${first}`, `${name}.${row}.Text2ndCol=${second}`]);
+    const stateOf = (name, label, state) => (HMI === 'ID8' ? last(new RegExp(`^${name}\\.0\\.Text1stCol`)) === `${name}.0.Text1stCol=${label} · ${state}`
+        : last(new RegExp(`^${name}\\.0\\.Text2ndCol`)) === `${name}.0.Text2ndCol=${state}`);
     reset();
     app._forgetWritten();
     app._client.emit('state', ST);
@@ -1119,9 +1125,9 @@ function runWidgetsUplink() {
         uplink(UPLINK);
         return tick();
     }).then(() => {
-        eq([last(/storeNavWifi\.Visible/), last(/storeNavWifi\.0\.Text2ndCol/), last(/storeNavPrefer\.Visible/), last(/storeNavPrefer\.0\.Text2ndCol/)],
-            ['storeNavWifi.Visible=1', 'storeNavWifi.0.Text2ndCol=Not connected', 'storeNavPrefer.Visible=1', 'storeNavPrefer.0.Text2ndCol=Automatic'],
-            'the start screen: Wi-Fi and Preferred connection, each with its state');
+        eq([last(/storeNavWifi\.Visible/), stateOf('storeNavWifi', 'Wi-Fi', 'Not connected'), last(/storeNavPrefer\.Visible/),
+            stateOf('storeNavPrefer', 'Preferred connection', 'Automatic')], ['storeNavWifi.Visible=1', true, 'storeNavPrefer.Visible=1', true],
+        'the start screen: Wi-Fi and Preferred connection, each with its state');
         app._uplinkNote = 'old refusal';
         reset();
         app._forgetWritten();
@@ -1134,8 +1140,8 @@ function runWidgetsUplink() {
             last(/storeWifiScan\.0\.Text=/), last(/storeWifiList\.rows/)],
         ['storeWifiStatus.0.Text=Not connected', 'storeWifiNote.Visible=0', 'storeWifiPower.0.Text2ndCol=On', 'storeWifi5.0.Text2ndCol=Off',
             'storeWifiScan.0.Text=Scan', 'storeWifiList.rows=2'], 'its state, without the last refusal; Use Wi-Fi, Allow 5 GHz, Scan, the networks');
-        eq(writes.filter((w) => /^storeWifiList\.\d\.Text/.test(w)), ['storeWifiList.0.Text1stCol=Home', 'storeWifiList.0.Text2ndCol=Secured · Strong',
-            'storeWifiList.1.Text1stCol=Cafe', 'storeWifiList.1.Text2ndCol=Open · Good'], 'a row per network: its name, state and signal');
+        eq(writes.filter((w) => /^storeWifiList\.\d\.Text/.test(w)), cols('storeWifiList', 0, 'Home', 'Secured · Strong')
+            .concat(cols('storeWifiList', 1, 'Cafe', 'Open · Good')), 'a row per network: its name, state and signal');
         reset();
         press('storeWifiList', 1);
         eq(sent.map(secretless), [{ op: 'wifi-connect', ssid: 'Cafe' }], 'an open network: joined at once');
@@ -1162,13 +1168,13 @@ function runWidgetsUplink() {
         eq(last(/storeWifiNote\.0\.Text/), 'storeWifiNote.0.Text=could not join Home (wrong password, or out of range)');
         // joined: its row takes no press; Use Wi-Fi, Allow 5 GHz and Scan
         uplink(Object.assign({}, UPLINK, { device: { kind: 'wifi', name: 'Home' }, state: 'online', wifi: Object.assign({}, WIFI, { link: 'online',
-            ssid: 'Home', saved: ['Home'], scanning: true, networks: [Object.assign({}, WIFI.networks[0], { saved: true, current: true }), WIFI.networks[1]] }) }));
+            ssid: 'Home', freq: 2437, saved: ['Home'], scanning: true, networks: [Object.assign({}, WIFI.networks[0], { saved: true, current: true }), WIFI.networks[1]] }) }));
         return tick();
     }).then(() => {
-        eq([last(/storeWifiStatus\.0\.Text/), last(/storeWifiList\.0\.Text2ndCol/), last(/storeNavWifi\.0\.Text2ndCol/), last(/storeWifiScan\.0\.Text=/),
-            last(/storeWifiScan\.Enabled/)],
-        ['storeWifiStatus.0.Text=Online · Home', 'storeWifiList.0.Text2ndCol=Online · Strong', 'storeNavWifi.0.Text2ndCol=Online · Home',
-            'storeWifiScan.0.Text=Scanning', 'storeWifiScan.Enabled=0']);
+        eq([last(/storeWifiStatus\.0\.Text/), stateOf('storeWifiList', 'Home', 'Online · Strong'), stateOf('storeNavWifi', 'Wi-Fi', 'Online · Home'),
+            last(/storeWifiScan\.0\.Text=/), last(/storeWifiScan\.Enabled/)],
+        ['storeWifiStatus.0.Text=Online · Home · 2.4 GHz', true, true, 'storeWifiScan.0.Text=Scanning', 'storeWifiScan.Enabled=0'],
+        'joined: the band on the page\'s status line only, not in the rows');
         reset();
         press('storeWifiList', 0);
         ['storeWifiPower', 'storeWifi5', 'storeWifiScan'].forEach((n) => press(n));
@@ -1201,9 +1207,9 @@ function runWidgetsUplink() {
         eq([states.filter((x) => /^open/.test(x)), sent], [['open ST_OnlineApps_StorePrefer'], []], 'Preferred connection: its page');
         eq([last(/storePreferStatus\.0\.Text/), last(/storePreferUsbPhone\.0\.Text2ndCol/)],
             ['storePreferStatus.0.Text=Connecting through Phone', 'storePreferUsbPhone.0.Text2ndCol=Off'], 'what the uplink uses, without the last refusal');
-        eq(writes.filter((w) => /^storePreferList\.\d\.Text/.test(w)), ['storePreferList.0.Text1stCol=Automatic', 'storePreferList.0.Text2ndCol=',
-            'storePreferList.1.Text1stCol=Wi-Fi', 'storePreferList.1.Text2ndCol=Preferred', 'storePreferList.2.Text1stCol=USB', 'storePreferList.2.Text2ndCol=',
-            'storePreferList.3.Text1stCol=Phone', 'storePreferList.3.Text2ndCol=In use'], 'a row per group: Preferred, In use');
+        eq(writes.filter((w) => /^storePreferList\.\d\.Text/.test(w)), cols('storePreferList', 0, 'Automatic', '')
+            .concat(cols('storePreferList', 1, 'Wi-Fi', 'Preferred'), cols('storePreferList', 2, 'USB', ''), cols('storePreferList', 3, 'Phone', 'In use')),
+        'a row per group: Preferred, In use');
         reset();
         press('storePreferList', 1);
         press('storePreferList', 2);

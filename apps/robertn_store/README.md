@@ -388,7 +388,9 @@ or, for a secured one not saved yet, opens the HMI's speller for its
 password. **Preferred connection** (the group preferred) opens its page:
 what the uplink is online or connecting through (or the refusal), a row
 per group (`Preferred`, `In use`) and **Phone over USB** (`On` / `Off`,
-while the uplink has it). There is no Forget there.
+while the uplink has it). There is no Forget there. On iDrive 8, whose rows
+show only a few characters of their second column, the state of these rows
+follows the name (`Wi-Fi · Not used`, `Home · Secured · Strong`).
 
 An app install can restart the head unit's app manager, which closes every
 running app, the Store included. When the Store closes this way, or is the
