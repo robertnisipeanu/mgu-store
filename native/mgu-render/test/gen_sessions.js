@@ -24,7 +24,7 @@
  *                           PNG files (X_PNG: RGBA, a palette at 4 bits, grey read from its file, one that is no PNG)
  *                           and a glyph atlas as a zlib stream (X_ATLAS_Z), drawn
  *   native-packed-ref.bin   the same pixels as iterio pictures and a plain ATLAS, for comparison
- *   native-unpacked.bin     the same kit through js/mgu_render_client.js to a renderer without caps 512: a picture the
+ *   native-unpacked.bin     a kit like it through js/mgu_render_client.js to a renderer without caps 512: a picture the
  *                           app decoded as IMAGE, one that is only a file not sent, the atlas as a plain ATLAS
  *   native-unpacked-ref.bin the same as iterio messages, for comparison
  *

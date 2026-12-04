@@ -101,7 +101,7 @@ else
     echo "FAIL native/packed: exits $a $b $c"; sed 's/^/     /' "$o.log"; python3 "$S/pamdiff.py" "$o.ref.pam" "$o.pam"; fail=1
 fi
 
-# the same kit to a renderer without caps 512: no X_PNG or X_ATLAS_Z sent, the pixels of the plain messages
+# a kit like it to a renderer without caps 512: no X_PNG or X_ATLAS_Z sent, the pixels of the plain messages
 o=$W/native-unpacked
 run "$B/mgu-render" "$W/synthetic/native-unpacked.bin" "$o"; a=$rc
 run "$B/mgu-render" "$W/synthetic/native-unpacked-ref.bin" "$o.ref"; b=$rc
