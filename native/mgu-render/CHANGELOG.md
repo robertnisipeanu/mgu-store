@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An in-page app can ask for the whole screen (`full` in the JS client), with the HMI's title bar strip and pop-ups drawn over it, as over BMW's map. Every other app, the Store included, keeps the page box as before.
+
 ## 0.6.29
 
 - Keeps the renderer service stable on the head unit across restarts and Store navigation.
