@@ -1,20 +1,19 @@
 package main
 
-// Wireless CarPlay and Android Auto sessions, for the Wi-Fi provider's
-// automatic scans (wifi.go): a client scan takes the radio off the channel
-// the phone uses. A session is the phone projecting over the car's Wi-Fi:
-//
-//   - the projection daemon has a TCP connection ESTABLISHED to an address
-//     that is not a loopback one (/proc/net/tcp, tcp6): carplay runs as uid
-//     13002 (carplay.service, User=cia_13002), aapd as uid 13006
-//     (aapd.service, User=cia_13006), and
-//   - a P2P group interface (p2p-*: the car's wireless CarPlay and Android
-//     Auto groups) received data within projectionQuiet (/proc/net/dev).
-//
-// Wired CarPlay (USB) has the connection without P2P traffic, and a P2P
-// group with no phone receives nothing (its own multicast is sent, not
-// received). The groups that received data are the phone's: their
-// frequency gives its band.
+// Wireless CarPlay and Android Auto sessions, and the car's Wi-Fi in use,
+// for the Wi-Fi provider's automatic scans (wifi.go): a client scan takes
+// the radio off the channel the phone uses. The car's Wi-Fi is in use while
+// one of its P2P group interfaces (p2p-*: the car's hotspot, wireless
+// CarPlay and Android Auto groups) received data within projectionQuiet
+// (/proc/net/dev): a phone or another device is on it, joining it, or was
+// a moment ago. A group with no client receives nothing (its own multicast
+// is sent, not received). The groups that received data are the ones in
+// use: their frequency gives the band. In use, it is a session when the
+// projection daemon also has a TCP connection ESTABLISHED to an address
+// that is not a loopback one (/proc/net/tcp, tcp6): carplay runs as uid
+// 13002 (carplay.service, User=cia_13002), aapd as uid 13006
+// (aapd.service, User=cia_13006). Wired CarPlay (USB) has the connection
+// without P2P traffic.
 
 import (
 	"bufio"
@@ -38,7 +37,7 @@ const (
 
 // Replaced by tests.
 var (
-	projectionQuiet = 30 * time.Second // a P2P group that received nothing this long is not the phone's
+	projectionQuiet = 30 * time.Second // a P2P group that received nothing this long is not in use
 	projectionGap   = 10 * time.Second // a look this long after the last one starts the counts again
 )
 
@@ -46,28 +45,45 @@ type projection struct {
 	rx    map[string]uint64    // each P2P interface's received bytes at the last look
 	heard map[string]time.Time // when each last received
 	last  time.Time            // the last look
-	known bool                 // the last look compared the counts with the one before: it can tell a session
+	known bool                 // the last look compared the counts with the one before: it can tell the use
 }
 
-// projSession is a wireless projection session: kind carplay or
-// android-auto ("" none), and the P2P interfaces the phone is on.
+// projSession is the car's Wi-Fi in use: the P2P interfaces that received
+// data (none: not in use), and kind, the wireless projection session on
+// them: carplay or android-auto ("" none, or not up yet).
 type projSession struct {
 	kind   string
 	ifaces []string
 }
+
+// inUse: a P2P group of the car's received data within projectionQuiet.
+func (s projSession) inUse() bool { return len(s.ifaces) > 0 }
 
 func newProjection() *projection {
 	return &projection{rx: map[string]uint64{}, heard: map[string]time.Time{}}
 }
 
 func projectionName(kind string) string {
-	if kind == projAndroidAuto {
+	switch kind {
+	case projAndroidAuto:
 		return "Android Auto"
+	case projCarPlay:
+		return "CarPlay"
 	}
-	return "CarPlay"
+	return "the car's Wi-Fi in use"
 }
 
-// look reads proc (/proc) once: the session now. The first look after a
+// during is a log line's "during wireless CarPlay", or "while the car's
+// Wi-Fi is in use" without a session.
+func during(kind string) string {
+	if kind == "" {
+		return "while the car's Wi-Fi is in use"
+	}
+	return "during wireless " + projectionName(kind)
+}
+
+// look reads proc (/proc) once: the car's Wi-Fi in use now, and the session
+// on it. The first look after a
 // gap (Wi-Fi off, unavailable or waiting to try again) only takes the
 // counts: what they grew by meanwhile is no sign of a phone now.
 func (p *projection) look(proc string, now time.Time) projSession {
@@ -78,21 +94,22 @@ func (p *projection) look(proc string, now time.Time) projSession {
 	}
 	p.last = now
 	for name, n := range rx {
-		if old, ok := p.rx[name]; ok && n > old {
+		// a group that came up since the last look counts from zero
+		if old, ok := p.rx[name]; ok && n > old || !ok && p.known && n > 0 {
 			p.heard[name] = now
 		}
 	}
-	for name := range p.heard {
-		if _, ok := rx[name]; !ok {
+	// a group the car took down stays in use until its quiet is over: the
+	// car may be setting it up again for the phone
+	for name, at := range p.heard {
+		if now.Sub(at) >= projectionQuiet {
 			delete(p.heard, name)
 		}
 	}
 	p.rx = rx
 	var s projSession
-	for name, at := range p.heard {
-		if now.Sub(at) < projectionQuiet {
-			s.ifaces = append(s.ifaces, name)
-		}
+	for name := range p.heard {
+		s.ifaces = append(s.ifaces, name)
 	}
 	if len(s.ifaces) == 0 {
 		return projSession{}
@@ -104,8 +121,6 @@ func (p *projection) look(proc string, now time.Time) projSession {
 		s.kind = projCarPlay
 	case uids[uidAndroidAuto]:
 		s.kind = projAndroidAuto
-	default:
-		return projSession{}
 	}
 	return s
 }

@@ -6,33 +6,36 @@ import (
 	"time"
 )
 
-// The search's channels keep off the phone's band during a wireless
-// session, try the last channels first, and its scans space out to every
-// 2 min.
+// The search tries the last channels first, then every channel; while the
+// car's Wi-Fi is in use it scans only the last channels off the groups'
+// band (with the groups on 5 GHz, channels 1, 6 and 11 too), and nothing
+// with the band not known; its scans space out to every 2 min.
 func TestAutoScanPlanAndWait(t *testing.T) {
 	for _, c := range []struct {
-		name        string
-		sess        string
-		band        int
-		last        []int
-		probe, full []int
-		ok          bool
+		name      string
+		inUse     bool
+		band      int
+		last      []int
+		probe     []int
+		sweep, ok bool
 	}{
-		{"no session", "", 0, []int{2437, 0, 5180, 2437}, []int{2437, 5180}, nil, true},
-		{"no session, nothing joined yet", "", 0, []int{0}, nil, nil, true},
-		{"CarPlay on 5 GHz", projCarPlay, 5, []int{5785, 2437}, []int{2437}, freqs24, true},
-		{"CarPlay on 5 GHz, last on 5 GHz", projCarPlay, 5, []int{5785}, nil, freqs24, true},
-		{"Android Auto on 2.4 GHz", projAndroidAuto, 2, []int{2437, 5180}, []int{5180}, freqs5, true},
-		{"band not known", projCarPlay, 0, []int{2437}, nil, nil, false},
+		{"not in use", false, 0, []int{2437, 0, 5180, 2437}, []int{2437, 5180}, true, true},
+		{"not in use, nothing joined yet", false, 0, []int{0}, nil, true, true},
+		{"CarPlay on 5 GHz", true, 5, []int{5785, 2437, 2427}, []int{2412, 2427, 2437, 2462}, false, true},
+		{"CarPlay on 5 GHz, last on 5 GHz", true, 5, []int{5785}, common24, false, true},
+		{"CarPlay on 5 GHz, nothing joined yet", true, 5, []int{0}, common24, false, true},
+		{"Android Auto on 2.4 GHz", true, 2, []int{2437, 5180}, []int{5180}, false, true},
+		{"Android Auto on 2.4 GHz, last on 2.4 GHz", true, 2, []int{2437}, nil, false, false},
+		{"band not known", true, 0, []int{2437}, nil, false, false},
 	} {
-		probe, full, ok := autoScanPlan(c.sess, c.band, c.last)
-		if !slices.Equal(probe, c.probe) || !slices.Equal(full, c.full) || ok != c.ok {
-			t.Errorf("%s: probe %v, full %v, ok %v; want %v, %v, %v", c.name, probe, full, ok, c.probe, c.full, c.ok)
+		probe, sweep, ok := autoScanPlan(c.inUse, c.band, c.last)
+		if !slices.Equal(probe, c.probe) || sweep != c.sweep || ok != c.ok {
+			t.Errorf("%s: probe %v, sweep %v, ok %v; want %v, %v, %v", c.name, probe, sweep, ok, c.probe, c.sweep, c.ok)
 		}
-		if c.band == 5 {
-			for _, f := range append(probe, full...) {
-				if band(f) == 5 {
-					t.Errorf("%s: %d MHz scanned during a session on 5 GHz", c.name, f)
+		if c.band != 0 {
+			for _, f := range probe {
+				if band(f) == c.band {
+					t.Errorf("%s: %d MHz scanned with the car's Wi-Fi in use on that band", c.name, f)
 				}
 			}
 		}

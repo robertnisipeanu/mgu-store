@@ -457,8 +457,8 @@ func (s *carSupplicant) add(n savedNet, enabled, asked bool) (objPath, error) {
 	return p, nil
 }
 
-// wantScan is the scan_freq a network of ours gets: hold's during a
-// wireless session, else the 2.4 GHz channels for one on 2.4 GHz only.
+// wantScan is the scan_freq a network of ours gets: hold's while the car's
+// Wi-Fi is in use, else the 2.4 GHz channels for one on 2.4 GHz only.
 // With s.mu held.
 func (s *carSupplicant) wantScan(limit bool) string {
 	switch {
@@ -979,17 +979,22 @@ func (s *carSupplicant) setNetEnabled(p objPath, on bool) error {
 }
 
 // hold limits the supplicant's own scans for our networks (wifi.go,
-// scanHold): their scan_freq (with every enabled network carrying one, the
-// supplicant's automatic scans keep to those channels; a scan request and
-// a join the owner asked for still cover them all), and off turns them off
-// (with none enabled the supplicant logs "No enabled networks - do not
-// scan" and goes inactive) or back on. Only ours, in the supplicant's
-// memory: the car's networks and its P2P groups are other objects. A
-// network of ours keeps an association while its scan_freq changes (WPA-PSK
-// keeps no PMKSA for the change to flush). A supplicant that refuses a
-// scan_freq has ours off instead while h.idle; one that refuses to clear it
-// has that network added again, unless it is joined (then on a later
-// call). Reports whether ours are off.
+// scanHold). While it only searches and the uplink is online on a device
+// that outranks Wi-Fi, or the car's Wi-Fi is in use, ours are off (with
+// none enabled the supplicant logs "No enabled networks - do not scan" and
+// goes inactive): the chip runs its two cores in RSDB Auto mode, switching
+// modes and moving interfaces between cores for a scan, so a scan of the
+// band the phone is not on still reaches the car's groups. While the car's
+// Wi-Fi is in use and ours are on (joined or joining), their scan_freq
+// keeps the supplicant's scans for them to the band the groups are not on
+// (with every enabled network carrying one, its automatic scans keep to
+// those channels; a scan request and a join the owner asked for still
+// cover them all). Only ours, in the supplicant's memory: the car's
+// networks and its P2P groups are other objects. A network of ours keeps an
+// association while its scan_freq changes (WPA-PSK keeps no PMKSA for the
+// change to flush). A supplicant that refuses a scan_freq is not asked
+// again; one that refuses to clear it has that network added again, unless
+// it is joined (then on a later call). Reports whether ours are off.
 func (s *carSupplicant) hold(h scanHold) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -997,7 +1002,7 @@ func (s *carSupplicant) hold(h scanHold) bool {
 		return false
 	}
 	want := ""
-	if h.session != "" && !s.noFreq {
+	if h.inUse && !s.noFreq {
 		if other := otherBand(h.band); other != nil {
 			want = freqList(append(slices.Clone(other), h.same...))
 		}
@@ -1009,7 +1014,7 @@ func (s *carSupplicant) hold(h scanHold) bool {
 			for _, f := range h.same {
 				also += fmt.Sprintf(" and %d MHz", f)
 			}
-			logf("wifi: automatic scans on %s keep to %s%s during wireless %s", s.iface, bandName(7-h.band), also, projectionName(h.session))
+			logf("wifi: automatic scans on %s for a joined network keep to %s%s %s", s.iface, bandName(7-h.band), also, during(h.session))
 		} else {
 			logf("wifi: automatic scans on %s on every channel", s.iface)
 		}
@@ -1025,7 +1030,7 @@ func (s *carSupplicant) hold(h scanHold) bool {
 			s.freqOn[p] = want
 			continue
 		case s.scanFreq != "":
-			logf("wifi: %v; no automatic scans instead during wireless %s", err, projectionName(h.session))
+			logf("wifi: %v; scans for a joined network on every channel %s", err, during(h.session))
 			s.noFreq, s.scanFreq = true, ""
 		case s.onNetwork(p):
 			continue // joined, or can't tell: on a later call
@@ -1035,7 +1040,7 @@ func (s *carSupplicant) hold(h scanHold) bool {
 		}
 		break
 	}
-	off := h.idle && (h.other || h.session != "" && s.scanFreq == "")
+	off := h.idle && (h.other || h.inUse)
 	s.setOff(off)
 	return s.quiet
 }

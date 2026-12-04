@@ -41,19 +41,27 @@ func phyOf(sys, name string) string {
 	return p
 }
 
-// sharesRadio: an interface of ifaces is on the radio of iface. A radio
-// that can't be read counts as shared, and so does an empty list.
-func sharesRadio(sys, iface string, ifaces []string) bool {
+// sharesRadio: an interface of ifaces is on the radio of iface. seen, when
+// not nil, keeps each one's radio while it can be read, for an interface
+// gone since. A radio that can't be read counts as shared, and so does an
+// empty list.
+func sharesRadio(sys, iface string, ifaces []string, seen map[string]string) bool {
 	own := phyOf(sys, iface)
 	if own == "" || len(ifaces) == 0 {
 		return true
 	}
+	shared := false
 	for _, n := range ifaces {
-		if ph := phyOf(sys, n); ph == "" || ph == own {
-			return true
+		ph := phyOf(sys, n)
+		switch {
+		case ph != "" && seen != nil:
+			seen[n] = ph
+		case ph == "":
+			ph = seen[n]
 		}
+		shared = shared || ph == "" || ph == own
 	}
-	return false
+	return shared
 }
 
 // radioMates are the other network interfaces on iface's radio.

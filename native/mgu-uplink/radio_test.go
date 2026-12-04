@@ -32,11 +32,21 @@ func TestRadioHelpers(t *testing.T) {
 	onPhy(t, sys, "p2p-wfd0-0", "phy2")
 	os.MkdirAll(filepath.Join(sys, "p2p-x-0"), 0755) // no phy80211
 
-	if !sharesRadio(sys, "wlan0", []string{"p2p-wlan0-0"}) || sharesRadio(sys, "wlan1", []string{"p2p-wfd0-0"}) {
+	if !sharesRadio(sys, "wlan0", []string{"p2p-wlan0-0"}, nil) || sharesRadio(sys, "wlan1", []string{"p2p-wfd0-0"}, nil) {
 		t.Fatal("sharesRadio: same and other radio")
 	}
-	if !sharesRadio(sys, "wlan1", []string{"p2p-x-0"}) || !sharesRadio(sys, "gone", []string{"p2p-wfd0-0"}) || !sharesRadio(sys, "wlan1", nil) {
+	if !sharesRadio(sys, "wlan1", []string{"p2p-x-0"}, nil) || !sharesRadio(sys, "gone", []string{"p2p-wfd0-0"}, nil) || !sharesRadio(sys, "wlan1", nil, nil) {
 		t.Fatal("sharesRadio: a radio not known is shared")
+	}
+	// a group gone keeps the radio it was seen on; one never seen is shared
+	onPhy(t, sys, "p2p-wfd0-1", "phy2")
+	seen := map[string]string{}
+	if sharesRadio(sys, "wlan1", []string{"p2p-wfd0-1"}, seen) {
+		t.Fatal("sharesRadio: another radio, seen")
+	}
+	os.RemoveAll(filepath.Join(sys, "p2p-wfd0-1"))
+	if sharesRadio(sys, "wlan1", []string{"p2p-wfd0-1"}, seen) || !sharesRadio(sys, "wlan1", []string{"p2p-wfd0-1"}, nil) {
+		t.Fatal("sharesRadio: a group gone")
 	}
 	if m := radioMates(sys, "wlan0"); strings.Join(m, ",") != "p2p-dev-wlan0,p2p-wlan0-0" {
 		t.Fatalf("radioMates(wlan0) = %v", m)
