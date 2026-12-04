@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.51
+
 - Wi-Fi and Preferred connection on the screens the Store shows without the renderer: join a network (on iDrive 7 a secured one's password in the head unit's speller), Use Wi-Fi, Allow 5 GHz, Scan, the preferred connection and Phone over USB, so the head unit can get online to install or repair the renderer.
 
 ## 0.9.50
