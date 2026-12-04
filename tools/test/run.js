@@ -293,6 +293,37 @@ function testFastStart() {
         JSON.stringify(units.res));
 }
 
+/* The Store's source package as this linker builds it, and as a deploy
+ * tool that predates onDemand and fastStart (0.8.37 and older) builds it:
+ * that one ignores both, and links the on-demand modules into the bundle
+ * like any other, each require of one given its id. */
+function testStoreOlderLinker() {
+    const fastDonor = donor.fastTgz(path.join(tmp('donor'), 'fast_donor@1.0.0.tgz'));
+    const store = path.join(REPO, 'apps', 'robertn_store');
+    const manifest = JSON.parse(fs.readFileSync(path.join(store, 'mgu-app.json'), 'utf8'));
+    const names = (manifest.onDemand || []).map((f) => path.basename(f));
+    const build = (dir) => {
+        const out = path.join(tmp('out'), 'store.tgz');
+        const r = link.build(dir, out, { donors: [fastDonor], epoch: 1700000000 });
+        return { r, m: members(out), app: members(out)['javascript/app.js'].toString() };
+    };
+    const now = build(store);
+    check('store: its onDemand modules ship beside the bundle, not in it', names.length > 0 &&
+        names.every((n) => now.m[`javascript/${n}`] && now.app.indexOf(`"./${n}":`) < 0), names.join(' '));
+    const older = tmp('store-older');
+    ['lib', 'src', manifest.tree].forEach((d) => cp.execFileSync('cp', ['-R', path.join(store, d), path.join(older, d)]));
+    const plain = Object.assign({}, manifest);
+    delete plain.onDemand;
+    delete plain.fastStart;
+    write(path.join(older, 'mgu-app.json'), JSON.stringify(plain));
+    const was = build(older);
+    const id = (n) => (new RegExp(`"\\./${n.replace(/\./g, '\\.')}":(1\\d{4})[,}]`).exec(was.app) || [])[1];
+    check('store: linked without onDemand, each on-demand module is in the bundle and its require has its id',
+        names.every((n) => !was.m[`javascript/${n}`] && id(n) && ids(was.app).indexOf(Number(id(n))) >= 0) &&
+        was.r.moduleCount === now.r.moduleCount + names.length, `${names.map((n) => `${n} ${id(n)}`).join(', ')} ` +
+        `${was.r.moduleCount} ${now.r.moduleCount}`);
+}
+
 /* A source package whose tree ships no entry point: package.json main
  * javascript/runner.js, no file there. */
 function entrylessApp() {
@@ -961,6 +992,7 @@ try {
     testBundleMode();
     testOnDemand();
     testFastStart();
+    testStoreOlderLinker();
     testEntryPoint();
     testPackSource();
     testModuleMode();

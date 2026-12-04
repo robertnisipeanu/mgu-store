@@ -24,9 +24,13 @@
  *                           PNG files (X_PNG: RGBA, a palette at 4 bits, grey read from its file, one that is no PNG)
  *                           and a glyph atlas as a zlib stream (X_ATLAS_Z), drawn
  *   native-packed-ref.bin   the same pixels as iterio pictures and a plain ATLAS, for comparison
+ *   native-unpacked.bin     the same kit through js/mgu_render_client.js to a renderer without caps 512: a picture the
+ *                           app decoded as IMAGE, one that is only a file not sent, the atlas as a plain ATLAS
+ *   native-unpacked-ref.bin the same as iterio messages, for comparison
  *
  *   node test/gen_sessions.js DIR
  *   node test/gen_sessions.js --check-video FILE.pam   iterio-video's last frame shows the videos' colours (exit 1 if not)
+ *   node test/gen_sessions.js --types FILE.bin         the session's message types, in hex
  */
 const fs = require('fs');
 const path = require('path');
@@ -77,6 +81,12 @@ function checkVideo(file) {
     return !bad;
 }
 if (process.argv[2] === '--check-video') process.exit(checkVideo(process.argv[3]) ? 0 : 1);
+/* a session's message types, in hex, one a line */
+if (process.argv[2] === '--types') {
+    const b = fs.readFileSync(process.argv[3]);
+    for (let o = 0; o + 8 <= b.length; o += 8 + b.readUInt32LE(o + 4)) console.log(b.readUInt32LE(o).toString(16));
+    process.exit(0);
+}
 
 const dir = process.argv[2];
 fs.mkdirSync(dir, { recursive: true });
@@ -277,5 +287,21 @@ function pngFile(w, h, type, depth, rows, plte) {
     pics.forEach((p) => ref.push(msg(10, Buffer.concat([u32([p.id, p.w, p.h]), premul(p.px)]))));
     ref.push(msg(4, Buffer.concat([u32([7, 200, 50]), alpha])), ops(draw));
     fs.writeFileSync(path.join(dir, 'native-packed-ref.bin'), Buffer.concat(ref));
+
+    /* the same to a renderer without caps 512: picture 1 decoded by the app, picture 2 only a file (not sent), the
+       atlas able to go compressed (sent plain) */
+    const drawPlain = [OP.CLEAR, 0x203040ff, OP.IMAGE, fbits(20), fbits(20), fbits(90), fbits(60), fbits(0), 1,
+        OP.IMAGE, fbits(150), fbits(20), fbits(32), fbits(40), fbits(6), 2].concat(draw.slice(2 + 7 * 4));
+    const plainKit = { imageById: new Map([[1, { w: 90, h: 60, data: pics[0].px, png: pics[0].file, max: 1024 }],
+        [2, { w: 32, h: 40, png: pics[1].file, max: 1024 }]]), rampList: [], layerById: new Map(),
+    atlasById: () => ({ atlasW: 200, atlasH: 50, alpha, packed: () => zlib.deflateSync(alpha) }) };
+    const older = new RenderClient('unpacked', { info() {}, warn() {} }, { file: path.join(dir, 'native-unpacked.bin'), kit: plainKit });
+    older.connect();
+    older.info = { packed: false };
+    older.place({ x: 0, y: 0, w: 560, h: 200, scale: 1, ox: 0, oy: 0 });
+    older.frame({ atlases: new Set([7]), images: new Set([1, 2]), words: () => new Uint32Array(drawPlain) });
+    older.close();
+    fs.writeFileSync(path.join(dir, 'native-unpacked-ref.bin'), Buffer.concat([msg(1, Buffer.from('unpacked-ref')), place(0, 0, 560, 200, 1),
+        msg(10, Buffer.concat([u32([1, 90, 60]), premul(pics[0].px)])), msg(4, Buffer.concat([u32([7, 200, 50]), alpha])), ops(drawPlain)]));
 }
 console.log('sessions in ' + dir);
