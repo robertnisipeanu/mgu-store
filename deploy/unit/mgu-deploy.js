@@ -5899,7 +5899,7 @@ function buildCodeCache(id, uid) {
             /* the app's folder: a new file only (O_EXCL takes no link), set up through its descriptor */
             fd = fs.openSync(tmp, 'wx', 0o600);
             made = true;
-            fs.writeSync(fd, r.stdout, 0, r.stdout.length);
+            for (var off = 0; off < r.stdout.length;) off += fs.writeSync(fd, r.stdout, off, r.stdout.length - off);
             if (!FAKE) fs.fchownSync(fd, uid, c.owner.gid);
             fs.fchmodSync(fd, 0o660);
             fs.closeSync(fd);

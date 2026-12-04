@@ -32,7 +32,7 @@
  *
  * Runs on the unit as root:root (the SOME/IP policy the HMI's service allows), as the vsomeip application
  * "oap-app" with the unit's vsomeip configuration, through the unit's libvsomeip3.so.3. Where that library is
- * missing it runs foreground_gate.js, beside it, on the unit's Node with the same arguments.
+ * missing or not vsomeip 3.1 it runs foreground_gate.js, beside it, on the unit's Node with the same arguments.
  */
 #include <vsomeip/vsomeip.hpp>
 
@@ -125,7 +125,7 @@ int main(int argc, char **argv)
         run_node_gate(argv);
     }
     /* the calls go through the classes of vsomeip 3.1 (third_party/vsomeip): another version runs the Node gate */
-    Dl_info info;
+    Dl_info info = {};
     char real[PATH_MAX];
     if (!dladdr((void *)get_runtime, &info) || !info.dli_fname || !realpath(info.dli_fname, real) ||
         std::string(real).find("/libvsomeip3.so.3.1.") == std::string::npos) {
