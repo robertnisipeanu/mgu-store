@@ -322,6 +322,7 @@ function splitInProcess(text, spec) {
     });
     let ids;
     let closure;
+    let alsoIds;
     let keep = rawIds;
     if (spec) {
         if (Array.isArray(spec.names)) {
@@ -334,11 +335,12 @@ function splitInProcess(text, spec) {
         closure = closureOf(depMods, Object.keys(ids).map((k) => ids[k]));
         keep = closure;
         if (Array.isArray(spec.also)) {
-            const also = [];
+            // by name: the modules that require them may stay out of what is kept
+            alsoIds = Object.create(null);
             spec.also.forEach((n) => {
-                try { also.push(resolveName(depMods, n)); } catch (e) { /* a donor without it */ }
+                try { alsoIds[n] = resolveName(depMods, n); } catch (e) { /* a donor without it */ }
             });
-            keep = closureOf(depMods, closure.concat(also));
+            keep = closureOf(depMods, closure.concat(Object.keys(alsoIds).map((n) => alsoIds[n])));
         }
     }
     const mods = Object.create(null);
@@ -346,7 +348,7 @@ function splitInProcess(text, spec) {
         const source = Function.prototype.toString.call(fns[id]);
         mods[id] = [tight ? source.replace(/^function \(/, 'function(') : source, depMods[id][1]];
     });
-    return spec ? { prelude: found.prelude, mods, tight, ids, closure } : { prelude: found.prelude, mods, tight };
+    return spec ? { prelude: found.prelude, mods, tight, ids, closure, also: alsoIds } : { prelude: found.prelude, mods, tight };
 }
 
 /* The one module id a require name has in the donor's dependency tables. */
@@ -471,7 +473,7 @@ function findDonor(files, mustName, spec, what) {
             try {
                 const split = splitBundle(s.text, spec);
                 return { file: files[i], label: s.label, text: s.text, sdkVersion: s.sdkVersion, prelude: split.prelude,
-                    mods: split.mods, ids: split.ids, closure: split.closure };
+                    mods: split.mods, ids: split.ids, closure: split.closure, also: split.also };
             } catch (e) {
                 tried.push(`${s.label}: ${e.message}`);
             }
@@ -899,7 +901,10 @@ function fastSdk(donor, modules, sdk) {
         if (standIn[key] === undefined) {
             const s = Array.isArray(kind) ? lodashPart(kind) : STAND_INS[kind];
             const deps = {};
-            Object.keys(s.deps || {}).forEach((k) => { deps[k] = resolveName(mods, s.deps[k]); });
+            Object.keys(s.deps || {}).forEach((k) => {
+                const n = s.deps[k];
+                deps[k] = donor.also && donor.also[n] !== undefined ? donor.also[n] : resolveName(mods, n);
+            });
             standIn[key] = next++;
             standIns.push({ id: standIn[key], source: s.source, deps });
         }

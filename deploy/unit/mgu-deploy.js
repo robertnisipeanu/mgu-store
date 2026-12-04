@@ -5877,20 +5877,41 @@ var COMPILE = "var fs = require('fs'), vm = require('vm');\n" +
     "var script = new vm.Script(fs.readFileSync(0, 'utf-8'), { produceCachedData: true });\n" +
     "if (!script.cachedDataProduced || !script.cachedData || !script.cachedData.length) throw new Error('V8 made no code cache');\n" +
     'process.stdout.write(script.cachedData);\n';
+/* A regular file under base, of at most max bytes, reached through real
+ * folders only (no links on the way, nothing outside base). */
+function fileUnder(base, file, max) {
+    var rel = path.relative(base, file), dir = base, st;
+    if (!rel || rel.split(path.sep)[0] === '..' || path.isAbsolute(rel)) return false;
+    var parts = rel.split(path.sep);
+    for (var i = 0; i < parts.length; i++) {
+        st = lstatOrNull(dir);
+        if (!st || !st.isDirectory()) return false;
+        dir = path.join(dir, parts[i]);
+    }
+    st = lstatOrNull(dir);
+    return !!st && st.isFile() && st.size <= max;
+}
+var CODE_CACHE_MAX_JS = 64 << 20, CODE_CACHE_MAX_MAIN = 1 << 20;
 function buildCodeCache(id, uid) {
     var c = codeCacheOf(uid);
     var settings = c && c.pkg && c.pkg.oapAppSettings, kb = settings && settings.memoryThresholdKB;
-    var mainSt = c && lstatOrNull(c.main), jsSt = c && lstatOrNull(c.js);
-    if (!mainSt || !mainSt.isFile() || !jsSt || !jsSt.isFile() || lstatOrNull(c.cache)) return;
+    var home = appHome(uid), source = path.join(home, 'source'), homeSt = lstatOrNull(home);
+    if (!c || lstatOrNull(c.cache)) return;
+    /* The bundle and entry point are the app's own, read as root: inside its
+     * source folder only. The cache is written as root into the app's data
+     * folder: directly in it, whose parent the app cannot change, so no
+     * folder on the way can turn into a link while the bundle compiles. */
+    if (!fileUnder(source, c.main, CODE_CACHE_MAX_MAIN) || !fileUnder(source, c.js, CODE_CACHE_MAX_JS) ||
+        path.dirname(c.cache) !== path.join(home, 'data') || !homeSt || (!FAKE && homeSt.uid === uid) || (homeSt.mode & 0o022)) return;
     /* iDrive 8's app manager compiles one at the install, which its entry point takes first */
-    if (lstatOrNull(path.join(appHome(uid), 'source', 'pregenerated.bytecode'))) return;
-    if (!/outOfProcessCompile/.test(fs.readFileSync(c.main, 'utf8'))) return;
-    if (typeof kb !== 'number' || !(kb >= 1024)) {
-        say(id + ': no code cache made at the install: its package.json names no memoryThresholdKB');
-        return;
-    }
+    if (lstatOrNull(path.join(source, 'pregenerated.bytecode'))) return;
     var tmp = c.cache + '.mgu-deploy-' + process.pid + '-' + crypto.randomBytes(6).toString('hex'), t0 = Date.now(), r, fd = null, made = false;
     try {
+        if (!/outOfProcessCompile/.test(fs.readFileSync(c.main, 'utf8'))) return;
+        if (typeof kb !== 'number' || !(kb >= 1024)) {
+            say(id + ': no code cache made at the install: its package.json names no memoryThresholdKB');
+            return;
+        }
         r = cp.spawnSync(CFG.node, ['--expose-gc', '--serialize_eager', '--max_old_space_size=' + Math.floor(kb / 1024), '-e', COMPILE], {
             cwd: '/', env: {}, input: fs.readFileSync(c.js), timeout: CFG.codeCacheMs, killSignal: 'SIGKILL', maxBuffer: 256 << 20,
             uid: FAKE ? undefined : uid, gid: FAKE ? undefined : c.owner.gid

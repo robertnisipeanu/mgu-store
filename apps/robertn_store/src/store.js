@@ -356,6 +356,7 @@ class Store extends OnlineApp {
         this._ui = 'widgets';           // the screens in use: widgets, layer or embed
         this._entryUuid = null;         // the tile's entry point, once registered
         this._entryOpen = null;         // the last tap's open: { uuid, at, done }
+        this._entryMapping = null;      // the tile's remap to other screens while it is under way
         this._hostModes = [];
         this._hosts = [];                // the drawn screens' host states: { name, mode, depth }
         this._drawn = new Drawn({
@@ -903,8 +904,14 @@ class Store extends OnlineApp {
         // (INVALID_COMPONENTID), so BACK passes through the one left once
         const roots = Object.keys(ROOTS).map((k) => ROOTS[k]);
         const left = Array.from(this._visibleStates).filter((n) => roots.indexOf(n) < 0).reverse();
-        Promise.resolve(this.rhmiApplication.mapEntryState(this._entryUuid, root))
-            .catch((err) => logger.warn(`entry state ${ui}: ${err && err.message}`));
+        const mapping = Promise.resolve(this.rhmiApplication.mapEntryState(this._entryUuid, root))
+            .catch((err) => logger.warn(`entry state ${ui}: ${err && err.message}`))
+            .then(() => {
+                if (this._entryMapping === mapping) {
+                    this._entryMapping = null;
+                }
+            });
+        this._entryMapping = mapping;
         if (this._visible) {
             this._openState(ROOTS[ui]);
             left.forEach((n) => this._closeState(n));
@@ -1862,7 +1869,9 @@ class Store extends OnlineApp {
         // and the Store opens its first screen directly (fallback: a tap, or a
         // start that brings it to the front). The open goes out before anything
         // the screen shows.
-        const opened = Promise.resolve(this.rhmiApplication.openEntryState(uuid));
+        // a remap of the tile under way (_useUi) goes first
+        const open = () => this.rhmiApplication.openEntryState(uuid);
+        const opened = Promise.resolve(this._entryMapping ? this._entryMapping.then(open) : open());
         this._sawForeground = true;
         this._setVisible(true);
         const done = opened.catch((err) => {

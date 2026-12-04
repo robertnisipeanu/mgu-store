@@ -275,10 +275,8 @@ bool read_json(const std::string &file, size_t max, Json &out)
 static size_t instance_count(const Json &config)
 {
     const Json *in = config.get("instances");
-    if (!in)
-        return 0;
-    if (in->type == Json::ARR)
-        return in->items.size();
+    if (!in || in->type != Json::OBJ)
+        return 0;               /* Hmi::load takes only an object of instances */
     std::set<std::string> keys;
     for (auto &m : in->members)
         keys.insert(m.first);
@@ -566,6 +564,7 @@ bool decode(const Json &schema, Reader &r, Value &v, int depth)
             return false;
         v.type = ty == "Map" ? Value::MAP : Value::LIST;
         while (in.p < in.e) {
+            const uint8_t *at = in.p;
             if (k) {
                 v.items.emplace_back();
                 if (!decode(*k, in, v.items.back(), depth + 1))
@@ -574,6 +573,8 @@ bool decode(const Json &schema, Reader &r, Value &v, int depth)
             v.items.emplace_back();
             if (!decode(*val, in, v.items.back(), depth + 1))
                 return false;
+            if (in.p == at)
+                return false;   /* an element of no bytes: the schema cannot be right */
         }
         return true;
     }

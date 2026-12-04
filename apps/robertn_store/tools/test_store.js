@@ -2268,7 +2268,36 @@ function runEntryFollows() {
     });
 }
 
-run().then(runWidgetsExtra).then(runLanguage).then(runAbsentContext).then(runClusterClock).then(runEntryPoint).then(runEntryOpen).then(runEntryFollows).then(runDrawn).then(runTiming).then(() => {
+/* A tap while the tile is being remapped to other screens (_useUi): the
+ * entry state opens once the remap is done. */
+function runEntryAfterRemap() {
+    const rhmi = app.rhmiApplication;
+    const ownMap = rhmi.mapEntryState;
+    const ownOpen = rhmi.openEntryState;
+    const order = [];
+    let mapped;
+    rhmi.mapEntryState = () => { order.push('map'); return new Promise((r) => { mapped = () => { order.push('mapped'); r(); }; }); };
+    rhmi.openEntryState = () => { order.push('open'); return Promise.resolve(); };
+    const ui = app._ui;
+    app._entryOpen = null;
+    app._useUi(ui === 'widgets' ? app._hosts[0].mode : 'widgets');
+    const opened = app._onEntryPointExecute('tile-uuid');
+    return tick().then(() => {
+        eq(order, ['map'], 'no open while the remap is under way');
+        mapped();
+        return opened;
+    }).then(() => {
+        eq(order, ['map', 'mapped', 'open'], 'the open follows the remap');
+        eq(app._entryMapping, null, 'nothing under way afterwards');
+        rhmi.mapEntryState = ownMap;
+        rhmi.openEntryState = ownOpen;
+        app._useUi(ui);
+        app._entryOpen = null;
+        return tick();
+    });
+}
+
+run().then(runWidgetsExtra).then(runLanguage).then(runAbsentContext).then(runClusterClock).then(runEntryPoint).then(runEntryOpen).then(runEntryFollows).then(runEntryAfterRemap).then(runDrawn).then(runTiming).then(() => {
     cleanUp();
     console.log(`store: ${checks} checks pass`);
     process.exit(0);

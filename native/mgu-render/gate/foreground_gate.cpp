@@ -121,7 +121,8 @@ int main(int argc, char **argv)
     void *lib = dlopen("libvsomeip3.so.3", RTLD_NOW | RTLD_GLOBAL);
     auto get_runtime = lib ? (std::shared_ptr<runtime> (*)())dlsym(lib, "_ZN10vsomeip_v37runtime3getEv") : nullptr;
     if (!get_runtime) {
-        log_line(std::string(dlerror()) + "; running foreground_gate.js");
+        const char *e = dlerror();
+        log_line(std::string(e ? e : "libvsomeip3.so.3: no vsomeip_v3::runtime::get") + "; running foreground_gate.js");
         run_node_gate(argv);
     }
     /* the calls go through the classes of vsomeip 3.1 (third_party/vsomeip): another version runs the Node gate */
@@ -166,8 +167,8 @@ int main(int argc, char **argv)
         rt = get_runtime();
         app = rt ? rt->create_application("oap-app") : nullptr;
         if (!app || !app->init()) {
-            log_line("vsomeip: the application does not start");
-            return 1;
+            log_line("vsomeip: the application does not start; running foreground_gate.js");
+            run_node_gate(argv);
         }
         app->register_availability_handler(hmi.service, ANY_INSTANCE, [&](service_t, instance_t instance, bool up) {
             if (!hmi.instances.count(instance))

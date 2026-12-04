@@ -487,7 +487,7 @@ class RenderClient extends EventEmitter {
         if (png) {
             head.writeUInt32LE(img.max, 4);
             this._send(X.PNG, [head.slice(0, 8), png]);
-            img.png = null;
+            if (img.file) img.png = null;      // read again from its file when sent again
         } else {
             this._send(M.IMAGE, [head, premultiply(img.data)]);
         }
