@@ -17,7 +17,7 @@ package main
 //   - a supplicant that refuses a freq_list keeps every network on every
 //     band (one retry, then not asked again);
 //   - while a network on 2.4 GHz only is not in range, a scan on every
-//     channel every wifiBandScan (not during a wireless session) finds it
+//     channel every wifiBandScan (not while the car's Wi-Fi is in use) finds it
 //     on 5 GHz;
 //   - a network saved before this has no freq_list: on every band until it
 //     is seen on 2.4 GHz.
@@ -142,7 +142,7 @@ func (p *wifiProvider) reviewBands(st *wifiStatus, ws map[string]string, sess pr
 		}
 		p.stuckSince = time.Time{}
 	}
-	if searching && lost && sess.kind == "" && now.After(p.bandScanAt) {
+	if searching && lost && !sess.inUse() && now.After(p.bandScanAt) {
 		p.bandScanAt = now.Add(wifiBandScan)
 		if err := p.wpa.scan(); err != nil {
 			logf("wifi: %v", err)
