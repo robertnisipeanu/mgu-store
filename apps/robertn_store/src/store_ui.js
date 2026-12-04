@@ -361,9 +361,8 @@ function settingsView(m) {
     let prefer = null;
     if (w) {
         const s = wifiState(w);
-        const paused = pausedLine(w);
-        const sub = paused || [s[0], bandOf(w)].filter(Boolean).join(' · ');
-        access.push({ id: 'wifi', title: 'Wi-Fi', sub, subColor: paused ? DIM : s[1], plain: true, vicon: 'wifi', iconColor: s[1] === DIM ? 'text' : s[1],
+        const line = wifiLine(w);
+        access.push({ id: 'wifi', title: 'Wi-Fi', sub: line.text, subColor: line.color, plain: true, vicon: 'wifi', iconColor: s[1] === DIM ? 'text' : s[1],
             right: 'chevron', act: { do: 'open', page: { name: 'wifi' } } });
         prefer = { id: 'prefer', title: tr("Preferred connection"), sub: groupLabel(m.st.uplink.preferred || ''), plain: true, vicon: 'route',
             iconColor: 'text', right: 'chevron', act: { do: 'open', page: { name: 'prefer' } } };
@@ -758,6 +757,12 @@ function wifiState(w) {
     return { online: [tr("Online{0}", at), GREEN], connected: [tr("Connected{0}", at), BLUE], connecting: [tr("Connecting{0}", at), BLUE],
         off: [tr("Not used"), DIM] }[w.link] || [tr("Not connected"), DIM];
 }
+/* Wi-Fi's line in Settings and on the widget screens' start screen: { text, color }. */
+function wifiLine(w) {
+    const s = wifiState(w);
+    const paused = pausedLine(w);
+    return { text: paused || [s[0], bandOf(w)].filter(Boolean).join(' · '), color: paused ? DIM : s[1] };
+}
 const PROJECTION = { carplay: 'CarPlay', 'android-auto': 'Android Auto' };
 /* While wireless CarPlay or Android Auto keeps the uplink from searching for
  * its networks by itself (mgu-uplink 0.7.5's wifi.paused) and Wi-Fi is not
@@ -797,16 +802,24 @@ function wifiNets(w) {
     return scan.filter((n) => n.current).concat(scan.filter((n) => !n.current), away);
 }
 
-/* A network's row: a tap joins a saved or open one, or asks a secured one's
- * password; a saved one has Forget. */
-function netRow(w, n) {
+/* A network's line (its state, signal and band) and what a tap on it does:
+ * joins a saved or open one, or asks a secured one's password; nothing for
+ * the one joined or one out of range. */
+function netLine(w, n) {
     const q = strength(n.signal);
     const joined = n.current && (w.link === 'connected' || w.link === 'online');
     const status = n.away ? tr("Saved · not in range") : n.current ? { online: tr("Online"), connected: tr("Connected"), connecting: tr("Connecting") }[w.link] || tr("Saved")
         : n.saved ? tr("Saved") : n.secure ? tr("Secured") : tr("Open");
     const act = n.away || joined ? null : n.saved || !n.secure ? { do: 'wifi-join', ssid: n.ssid } : { do: 'wifi-password', ssid: n.ssid };
-    return { id: n.ssid, title: n.ssid, sub: [status, q && q[0], joined && bandOf(w)].filter(Boolean).join(' · '), subColor: n.current ? GREEN : DIM, plain: true,
-        vicon: n.secure && !n.saved ? 'lock' : 'wifi', iconColor: q ? q[1] : DIM, act,
+    return { text: [status, q && q[0], joined && bandOf(w)].filter(Boolean).join(' · '), color: q ? q[1] : DIM, act };
+}
+
+/* A network's row; a saved one has Forget. */
+function netRow(w, n) {
+    const line = netLine(w, n);
+    const act = line.act;
+    return { id: n.ssid, title: n.ssid, sub: line.text, subColor: n.current ? GREEN : DIM, plain: true,
+        vicon: n.secure && !n.saved ? 'lock' : 'wifi', iconColor: line.color, act,
         right: n.saved ? 'chip:' + tr('Forget') : act ? 'chevron' : '', chipColor: DIM,
         chipAct: n.saved ? { do: 'open', page: { name: 'confirm', kind: 'wifi-forget', ssid: n.ssid } } : null };
 }
@@ -845,14 +858,27 @@ function wifiView(m) {
     };
 }
 
+/* The group of the device the uplink uses, null without one. */
+function groupInUse(m) {
+    const u = (m.connected && m.st && m.st.uplink) || {};
+    return u.device ? groupOf(u.device.kind) : null;
+}
+
+/* The preferred connection's status line: the uplink's refusal of the last
+ * request, else what it is online or connecting through. */
+function preferStatus(m) {
+    const u = (m.connected && m.st && m.st.uplink) || {};
+    const using = groupInUse(m);
+    return m.uplinkNote || (using ? tr("{0} through {1}", u.state === 'online' ? tr("Online") : tr("Connecting"), groupLabel(using)) : tr("Offline"));
+}
+
 /* The connection the uplink tries first; the others follow as fallbacks. */
 function preferView(m) {
     const u = (m.connected && m.st && m.st.uplink) || {};
     const preferred = u.preferred || '';
-    const using = u.device && groupOf(u.device.kind);
+    const using = groupInUse(m);
     return {
-        status: { text: m.uplinkNote || (using ? tr("{0} through {1}", u.state === 'online' ? tr("Online") : tr("Connecting"), groupLabel(using)) : tr("Offline")),
-            color: m.uplinkNote ? AMBER : DIM },
+        status: { text: preferStatus(m), color: m.uplinkNote ? AMBER : DIM },
         list: { items: GROUPS.map(([group, label]) => ({ id: group || 'auto', title: tr(label), sub: group && group === using ? tr("In use") : '', plain: true,
             vicon: { '': 'route', usb: 'usb', wifi: 'wifi' }[group] || 'phone', iconColor: 'text',
             right: group === preferred ? 'chip:' + tr('Preferred') : '', chipColor: GREEN,
@@ -946,4 +972,5 @@ function icons(v, st) {
     return out;
 }
 
-module.exports = { view, icons, typeKey, offerTag, wifiOf, proxyOf, statsOf, TABS, FILTERS, restartShown, canRestart };
+module.exports = { view, icons, typeKey, offerTag, wifiOf, proxyOf, statsOf, TABS, FILTERS, restartShown, canRestart,
+    wifiState, wifiLine, wifiNets, netLine, bandNote, scanningOf, GROUPS, groupLabel, groupInUse, preferStatus };

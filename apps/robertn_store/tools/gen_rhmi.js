@@ -13,8 +13,8 @@
  *                                      safe mode (in safe mode), Check for
  *                                      updates, the progress of the running
  *                                      install, the rows Apps, Head-unit tools,
- *                                      Sources and Phone access, and Restart
- *                                      head unit
+ *                                      Wi-Fi, Preferred connection, Sources and
+ *                                      Phone access, and Restart head unit
  *   2  ST_OnlineApps_StoreApps         one list, a row (name | state) per app
  *   3  ST_OnlineApps_StoreTools        one list, a row per head-unit tool
  *   4  ST_OnlineApps_StoreRestart      the confirm step of Restart head unit:
@@ -63,6 +63,15 @@
  *                                      lists tools
  *  30  ST_OnlineApps_StorePhone        Phone access: On/Off, the page's QR code,
  *                                      its address, its error
+ *  37  ST_OnlineApps_StoreWifi         the uplink's Wi-Fi: its state, the
+ *                                      uplink's error, Use Wi-Fi (On/Off), Allow
+ *                                      5 GHz (On/Off), Scan, one list, a row
+ *                                      (name | state) per network; a secured
+ *                                      one's password in the speller
+ *  38  ST_OnlineApps_StorePrefer       the preferred connection: what the uplink
+ *                                      is online through, one list, a row per
+ *                                      group (Automatic, Wi-Fi, USB, Phone),
+ *                                      Phone over USB (On/Off)
  *
  * The host states of the screens mgu-render draws (src/am_screens.js),
  * one per page depth: ST_OnlineApps_StoreLayer1..3 (LT_State_Wide, under the
@@ -151,6 +160,8 @@ const MAIN = {
         { id: 22, kind: 'progress', name: 'storeProgress', focusable: 0 },
         row(23, 'storeNavApps', 'Apps'),
         row(24, 'storeNavTools', 'Head-unit tools'),
+        row(184, 'storeNavWifi', 'Wi-Fi'),
+        row(185, 'storeNavPrefer', 'Preferred connection'),
         row(26, 'storeNavSources', 'Sources'),
         row(27, 'storeNavPhone', 'Phone access'),
         button(25, 'storeRestart', 'Restart head unit')
@@ -249,6 +260,19 @@ const WIDGET_STATES = [
         picture(131, 'storePhoneQr'),
         label(132, 'storePhoneUrl'),
         label(133, 'storePhoneError')
+    ]),
+    state(37, 'ST_OnlineApps_StoreWifi', 46, 'Wi-Fi', MAIN.id, [
+        label(186, 'storeWifiStatus'),
+        text(187, 'storeWifiNote'),
+        row(188, 'storeWifiPower', 'Use Wi-Fi'),
+        row(189, 'storeWifi5', 'Allow 5 GHz'),
+        button(190, 'storeWifiScan', 'Scan'),
+        list(191, 'storeWifiList')
+    ]),
+    state(38, 'ST_OnlineApps_StorePrefer', 47, 'Preferred connection', MAIN.id, [
+        label(192, 'storePreferStatus'),
+        list(193, 'storePreferList'),
+        row(194, 'storePreferUsbPhone', 'Phone over USB')
     ])
 ];
 
