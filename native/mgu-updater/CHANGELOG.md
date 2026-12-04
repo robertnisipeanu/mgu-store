@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The check for updates that opening the Store starts reads the sources without asking the deploy tool again; at the head unit's start the first ask of the deploy tool waits until it has been up a minute; the Store gets the state once when it connects, in its language.
 ## 0.8.66
 
 - The phone page shows each app's and tool's icon, with the running install's progress around it, and has the Store's tabs (Store, Installed, Settings), a page for each component, and the phone's Back button going back a page.

@@ -282,6 +282,10 @@ script. Version and title come from it and the staged tree:
 - `modules`: the app's own javascript, the entry first. A module
   requires another as `'./<file name>'`, the oap-sdk by the exact names
   in `sdk`, and Node builtins by name; nothing else.
+- `"onDemand"` (optional): modules of `modules` (not the entry) that the
+  build ships beside the bundle as `javascript/<file name>`, which Node
+  loads when the app first requires them: for code the app seldom uses,
+  required where it is used. They require only Node builtins.
 - `"internet": true` (optional): the app gets internet through mgu-uplink.
 
 The head unit links the modules against the oap-sdk modules of its donor

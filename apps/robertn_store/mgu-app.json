@@ -30,9 +30,15 @@
     "src/kit_themes.js",
     "lib/mgu_render_client.js"
   ],
+  "onDemand": [
+    "src/qrcodegen.js",
+    "src/speller.js",
+    "src/am_screens.js"
+  ],
   "sdk": [
     "oap-sdk/src/core/OnlineApp.js",
     "oap-sdk/src/logging/logging",
     "oap-sdk/src/someip/someipBuilders"
-  ]
+  ],
+  "fastStart": true
 }

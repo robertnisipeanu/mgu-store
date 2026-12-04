@@ -29,9 +29,14 @@
  * reads it (the file header's format word).
  *
  * Events: ready (screen, info), tick (n, ms), touch (phase, x, y), finger (phase, id, x, y), closed, state ({ mode, onScreen,
- * front }), ccu ({ seq, knob, press, tilt, raw }), stats, close. With `kit` (idrive7-apps / IterioDev
+ * front }), ccu ({ seq, knob, press, tilt, raw }), picture (id, w, h), stats, close. With `kit` (idrive7-apps / IterioDev
  * record.js), frame(recorder) uploads the fonts, ramps, layers and pictures a recording uses once per
  * connection; least-recently-used pictures are dropped to stay in the renderer's limits.
+ *
+ * Compressed uploads (info.packed): a kit picture with `png` (the file's bytes, let go once sent) or `file` (read
+ * when sent) and `max` instead of `data` goes as the PNG file, which the renderer decodes and scales down to fit max
+ * px; `picture` (id, w, h) answers it, w and h 0 when the file made no picture. An atlas with `packed()` (its alpha
+ * bytes as one zlib stream, or null) goes compressed. Without info.packed such a picture draws nothing.
  *
  * From IterioDev's kit renderd.js (idrive7-apps kit/runtime/renderd.js, MIT, Copyright (c) 2026
  * cauliflowermossgrape, with IterioDev's touch and pictures).
@@ -47,13 +52,14 @@ const SOCKETS = process.env.MGU_RENDERD_SOCKET ? [process.env.MGU_RENDERD_SOCKET
 const M = { HELLO: 1, PLACE: 2, SHOW: 3, ATLAS: 4, RAMP: 5, LAYER: 6, FRAME: 7, DROP_LAYER: 8, CLAIM: 9, IMAGE: 10, DROP_IMAGE: 11, FPS: 12,
     VIDEO: 13, DROP_VIDEO: 14 };
 const X = { MODE: 0x4d520001, GRAB: 0x4d520002, PIXMAP: 0x4d520003, PIXELS: 0x4d520004, PALETTE: 0x4d520005, FINGERS: 0x4d520006,
-    READY: 0x4d520101, STATE: 0x4d520102, CCU: 0x4d520103, FINGER: 0x4d520104 };
+    PNG: 0x4d520007, ATLAS_Z: 0x4d520008, READY: 0x4d520101, STATE: 0x4d520102, CCU: 0x4d520103, FINGER: 0x4d520104,
+    PICTURE: 0x4d520105 };
 const E = { READY: 101, TICK: 102, ERROR: 103, STATS: 104, TOUCH: 105, CLOSED: 106 };
 const MODES = { layer: 1, embed: 2 };
 const MODE_NAMES = [null, 'layer', 'embed'];
 const FORMATS = { rgba: 1, rgbx: 2, index8: 3 };
 const CAPS = { touch: 1, controller: 2, frontGate: 4, pixmap: 8, video: 16, zeroCopy: 32, fingers: 64, controllerHold: 128,
-    videoNv12: 256 };
+    videoNv12: 256, packed: 512 };
 // X_GRAB's hold: the parts of the controller the HMI doesn't get while the app grabs it (none named: all three)
 const HOLD = { knob: 1, press: 2, tilt: 4 };
 const PHASES = [null, 'down', 'move', 'up', 'cancel'];
@@ -231,7 +237,7 @@ class RenderClient extends EventEmitter {
                 touch: !!(caps & CAPS.touch), controller: !!(caps & CAPS.controller),
                 frontGate: !!(caps & CAPS.frontGate), pixmap: !!(caps & CAPS.pixmap), video: !!(caps & CAPS.video),
                 zeroCopy: !!(caps & CAPS.zeroCopy), fingers: !!(caps & CAPS.fingers), controllerHold: !!(caps & CAPS.controllerHold),
-                videoNv12: !!(caps & CAPS.videoNv12),
+                videoNv12: !!(caps & CAPS.videoNv12), packed: !!(caps & CAPS.packed),
             };
         } else if (type === E.READY) {
             this.ready = true; this.errLogged = false;
@@ -260,6 +266,8 @@ class RenderClient extends EventEmitter {
             this.emit('closed');
         } else if (type === X.STATE) {
             this.emit('state', { mode: MODE_NAMES[p.readUInt32LE(0)], onScreen: !!p.readUInt32LE(4), front: !!p.readUInt32LE(8) });
+        } else if (type === X.PICTURE && p.length >= 12) {
+            this.emit('picture', p.readUInt32LE(0), p.readUInt32LE(4), p.readUInt32LE(8));
         } else if (type === X.CCU && p.length >= 5) {
             this.emit('ccu', { seq: p[0], knob: p.readUInt16BE(1), press: p[3], tilt: p[4], raw: Buffer.from(p) });
         } else if (type === E.TICK) {
@@ -420,7 +428,9 @@ class RenderClient extends EventEmitter {
         if (!f) return;
         const head = Buffer.allocUnsafe(12);
         head.writeUInt32LE(id, 0); head.writeUInt32LE(f.atlasW, 4); head.writeUInt32LE(f.atlasH, 8);
-        this._send(M.ATLAS, [head, f.alpha]);
+        const z = this.native && this.info && this.info.packed && typeof f.packed === 'function' ? f.packed() : null;
+        if (z) this._send(X.ATLAS_Z, [head, z]);
+        else this._send(M.ATLAS, [head, f.alpha]);
         this.sent.atlas.add(id);
     }
     _ensureRamp(id) {
@@ -458,6 +468,17 @@ class RenderClient extends EventEmitter {
         if (have) { have.used = this.useSeq; return; }
         const img = this.kit.imageById && this.kit.imageById.get(id);
         if (!img) return;
+        let png = null;
+        if (!img.data) {
+            if (!(this.native && this.info && this.info.packed)) return;
+            try {
+                png = img.png || fs.readFileSync(img.file);
+            } catch (e) {
+                // as a picture the renderer refused: the app draws what it draws without it
+                setImmediate(() => this.emit('picture', id, 0, 0));
+                return;
+            }
+        }
         const bytes = img.w * img.h * 4;
         while (this.sent.image.size >= IMG_MAX || this.imageBytes + bytes > IMG_BYTES) {
             let old = null;
@@ -469,7 +490,13 @@ class RenderClient extends EventEmitter {
         }
         const head = Buffer.allocUnsafe(12);
         head.writeUInt32LE(id, 0); head.writeUInt32LE(img.w, 4); head.writeUInt32LE(img.h, 8);
-        this._send(M.IMAGE, [head, premultiply(img.data)]);
+        if (png) {
+            head.writeUInt32LE(img.max, 4);
+            this._send(X.PNG, [head.slice(0, 8), png]);
+            if (img.file) img.png = null;      // read again from its file when sent again
+        } else {
+            this._send(M.IMAGE, [head, premultiply(img.data)]);
+        }
         this.sent.image.set(id, { bytes, used: this.useSeq });
         this.imageBytes += bytes;
     }

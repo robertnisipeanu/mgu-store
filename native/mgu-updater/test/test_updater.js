@@ -7547,6 +7547,210 @@ function testClientHello() {
     });
 }
 
+/* A new connection's state waits for the client's first request: a hello
+ * first gets it once, in its language; a client that says nothing gets it
+ * after a second, every language. */
+function testConnectHello() {
+    const { Updater } = require('../js/updater');
+    const EventEmitter = require('events');
+    const texts = { de: { title: 'D' }, fr: { title: 'F' } };
+    const socket = () => Object.assign(new EventEmitter(), { lines: [], destroyed: false, setEncoding() {},
+        write(l) { this.lines.push(JSON.parse(l)); } });
+    const u = Object.assign(Object.create(Updater.prototype), {
+        conf: { store_app: 'robertn_store' }, storeTrial: null, clients: new Set(), said: new WeakMap(),
+        sendTimer: null, progressTimer: null, busy: null, readUplink() {},
+        state: () => ({ type: 'state', busy: null, components: [{ id: 'a', texts }] })
+    });
+    const store = socket();
+    const quiet = socket();
+    u.accept(store);
+    u.accept(quiet);
+    const none = store.lines.length + quiet.lines.length;
+    store.emit('data', `${JSON.stringify({ op: 'hello', id: 'robertn_store', version: '1.0.0', language: 'de', progress: true })}\n`);
+    ok('connect: nothing before the client speaks; a hello first gets the state once, in its language', none === 0 &&
+        store.lines.length === 1 && JSON.stringify(store.lines[0].components[0].texts) === JSON.stringify({ de: { title: 'D' } }),
+    JSON.stringify(store.lines));
+    return sleep(1200).then(() => {
+        ok('connect: a client that says nothing gets it after a second, with every language', store.lines.length === 1 &&
+            quiet.lines.length === 1 && JSON.stringify(quiet.lines[0].components[0].texts) === JSON.stringify(texts), JSON.stringify(quiet.lines));
+        u.changed();
+        return sleep(400);
+    }).then(() => {
+        ok('connect: then both get each change', store.lines.length === 2 && quiet.lines.length === 2);
+        u.clients.clear();
+        clearTimeout(u.sendTimer);
+    });
+}
+
+/* The check opening the Store starts reads the sources and keeps the
+ * deploy tool's last word, once this run has had one; Check for updates
+ * asks it again, also while such a check is under way, and so does an
+ * automatic check that comes meanwhile. */
+function testOpenCheck() {
+    const { Updater } = require('../js/updater');
+    let refreshes = 0;
+    let release = null;
+    const u = Object.assign(Object.create(Updater.prototype), {
+        checking: null, checkAsked: false, checkForced: false, checkFull: false, refreshedAt: 1, src: new Map(),
+        changed() {}, checkUids: () => new Promise((r) => { release = r; }), scanUsb() {}, scanTokens() {}, validateTokens() {},
+        defs: () => [], pruneIcons: () => Promise.resolve(), takeOver() {}, repairLost() {}, repairStale() {}, ping() {},
+        refresh() { refreshes += 1; return Promise.resolve(); }
+    });
+    const run = (req) => { u.handle(req, null, null); release(); return u.checking; };
+    return run({ op: 'check', open: true }).then(() => {
+        ok('open check: the sources only, without the deploy tool, however old its word', refreshes === 0, refreshes);
+        return run({ op: 'check' });
+    }).then(() => {
+        ok('Check for updates: the deploy tool asked again', refreshes === 1, refreshes);
+        u.handle({ op: 'check', open: true }, null, null);
+        u.handle({ op: 'check' }, null, null);
+        release();
+        return u.checking;
+    }).then(() => {
+        ok('Check for updates while an open check is under way: that one asks it', refreshes === 2, refreshes);
+        u.refreshedAt = 0;
+        u.bootRefreshing = Promise.resolve();
+        const c = u.check(true);
+        release();
+        return c;
+    }).then(() => {
+        ok('an automatic check while the start\'s first refresh runs: that one answers it', refreshes === 2, refreshes);
+        u.bootRefreshing = null;
+        return run({ op: 'check', open: true });
+    }).then(() => {
+        ok('open check before this run has had the deploy tool\'s word: it asks it', refreshes === 3, refreshes);
+        u.refreshedAt = 1;
+        u.handle({ op: 'check', open: true }, null, null);
+        const c = u.check(true);
+        release();
+        return c;
+    }).then(() => {
+        ok('an automatic check while an open check is under way: that one asks the deploy tool', refreshes === 4, refreshes);
+    });
+}
+
+/* The first ask of the deploy tool waits until the head unit has been up
+ * BOOT_SETTLED_S (60 s), and is left out when a refresh has had it by then. */
+function testBootRefresh() {
+    const { Updater } = require('../js/updater');
+    const d = path.join(T, 'boot-refresh');
+    mkdirp(d);
+    let refreshes = 0;
+    const u = (up) => {
+        fs.writeFileSync(path.join(d, 'uptime'), `${up} 1.00\n`);
+        return Object.assign(Object.create(Updater.prototype), { conf: { proc: d }, refreshedAt: 0, changed() {},
+            refresh() { refreshes += 1; this.refreshedAt = Date.now(); return Promise.resolve(); } });
+    };
+    u(120).bootRefresh();
+    const settled = refreshes;
+    const early = u(59.7);
+    early.bootRefresh();
+    const before = refreshes;
+    const other = u(59.7);
+    other.bootRefresh();
+    other.refreshedAt = 1;
+    return sleep(500).then(() => {
+        ok('boot refresh: at once on a unit up for a while; on one just started, once it has been up 60 s; none after another refresh',
+            settled === 1 && before === 1 && refreshes === 2, JSON.stringify([settled, before, refreshes]));
+    });
+}
+
+/* Each Store over the socket: this one says hello as it connects
+ * (lib/client.js 'connect'), a published one (0.9.49 and older) only after
+ * its first state, and asks for a plain check. Either hello ends that
+ * Store's trial and gets the state in its language. The Store's client
+ * against an updater that sends the state at once (0.8.66 and older):
+ * 'connect' comes before that state. */
+function testStoreSessions() {
+    const net = require('net');
+    const { Updater } = require('../js/updater');
+    const { UpdaterClient } = require('../js/client');
+    const texts = { de: { title: 'D' }, fr: { title: 'F' } };
+    const d = path.join(T, 'store-sessions');
+    mkdirp(d);
+    const checks = [];
+    const ended = [];
+    const u = Object.assign(Object.create(Updater.prototype), {
+        conf: { store_app: 'robertn_store' }, storeTrial: { version: '0.9.50' }, clients: new Set(), said: new WeakMap(),
+        sendTimer: null, progressTimer: null, busy: null, readUplink() {},
+        state: () => ({ type: 'state', busy: null, components: [{ id: 'a', texts }] }),
+        endStoreTrial() { ended.push(this.storeTrial.version); this.storeTrial = null; },
+        check(auto, force, light) { checks.push([!!auto, !!force, !!light]); }
+    });
+    const sock = path.join(d, 'updater.sock');
+    const server = net.createServer((s) => u.accept(s)).listen(sock);
+    const lines = (s, out) => {
+        let buf = '';
+        s.setEncoding('utf8');
+        s.on('data', (x) => {
+            buf += x;
+            let nl;
+            while ((nl = buf.indexOf('\n')) >= 0) {
+                out.push(Object.assign(JSON.parse(buf.slice(0, nl)), { at: Date.now() }));
+                buf = buf.slice(nl + 1);
+            }
+        });
+    };
+    // this Store: hello on connect
+    const store = new UpdaterClient(sock);
+    const got = [];
+    const t0 = Date.now();
+    store.on('connect', () => store.send({ op: 'hello', id: 'robertn_store', version: '0.9.50', language: 'de', progress: true }));
+    store.on('state', (st) => got.push(Object.assign(st, { at: Date.now() })));
+    store.connect();
+    let published = null;
+    const old = [];
+    return sleep(500).then(() => {
+        ok('this Store: its hello on connect ends its trial and gets one state at once, in its language', got.length === 1 &&
+            got[0].at - t0 < 500 && JSON.stringify(got[0].components[0].texts) === JSON.stringify({ de: { title: 'D' } }) &&
+            JSON.stringify(ended) === '["0.9.50"]', JSON.stringify([got, ended]));
+        store.send({ op: 'check', open: true });
+        // a published Store: nothing until its first state
+        u.storeTrial = { version: '0.9.49' };
+        published = net.connect(sock);
+        lines(published, old);
+        return sleep(1300);
+    }).then(() => {
+        ok('a published Store, silent until its state: it gets the state, every language', old.length === 1 &&
+            JSON.stringify(old[0].components[0].texts) === JSON.stringify(texts), JSON.stringify(old));
+        published.write(`${JSON.stringify({ op: 'hello', id: 'robertn_store', version: '0.9.49', language: 'fr', progress: true })}\n`);
+        published.write(`${JSON.stringify({ op: 'check' })}\n`);
+        return sleep(300);
+    }).then(() => {
+        ok('a published Store: its hello after the state ends its trial and gets the state again, in its language',
+            JSON.stringify(ended) === '["0.9.50","0.9.49"]' && old.length >= 2 &&
+            JSON.stringify(old[1].components[0].texts) === JSON.stringify({ fr: { title: 'F' } }), JSON.stringify([ended, old.slice(1)]));
+        ok('a check sent with open: true is light; a published Store\'s plain check is not',
+            JSON.stringify(checks) === '[[false,false,true],[false,false,false]]', JSON.stringify(checks));
+        store.close();
+        published.destroy();
+        server.close();
+        u.clients.clear();
+        clearTimeout(u.sendTimer);
+        // an updater that sends the state as a client connects
+        const sock2 = path.join(d, 'published.sock');
+        const heard = [];
+        const before = net.createServer((s) => {
+            s.write(`${JSON.stringify({ type: 'state', components: [] })}\n`);
+            lines(s, heard);
+        }).listen(sock2);
+        const c = new UpdaterClient(sock2);
+        const events = [];
+        c.on('connect', () => {
+            events.push('connect');
+            c.send({ op: 'hello', id: 'robertn_store', version: '0.9.50', language: 'de', progress: true });
+        });
+        c.on('state', () => events.push('state'));
+        c.connect();
+        return sleep(300).then(() => {
+            ok('the Store\'s client and an updater that sends the state at once: connect first, then the state',
+                events.join(' ') === 'connect state', JSON.stringify([events, heard]));
+            c.close();
+            before.close();
+        });
+    });
+}
+
 /* What is installed is read again when its files move, also an app
  * updated in place with its archive's time. */
 function testInstalledStamp() {
@@ -7923,6 +8127,10 @@ function main() {
         .then(() => testKeptAnswers())
         .then(() => testRequiredAlone())
         .then(() => testClientHello())
+        .then(() => testConnectHello())
+        .then(() => testOpenCheck())
+        .then(() => testBootRefresh())
+        .then(() => testStoreSessions())
         .then(() => testContent())
         .then(() => testTar())
         .then(() => testDeployTimeout())

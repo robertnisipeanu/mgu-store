@@ -2559,6 +2559,78 @@ function inplaceRoot(mode, opts, env) {
     return { root, first, mgr: startInplace(root, mode, env) };
 }
 
+/* The code cache an install makes, as the stock entry point (runner.js)
+ * would at the app's first start: compiled by the unit's node with the app
+ * manager's V8 flags, which V8 checks when it takes the cache. */
+function testCodeCache() {
+    const RUNNER = "'use strict';\n// the firmware's runner.js compiles in a child: outOfProcessCompile\n";
+    const art = (version, js, settings, more) => {
+        const pkg = { name: 'cache_app', version, main: 'javascript/runner.js', mguLocalOnly: true, files: ['javascript'] };
+        if (settings !== null) pkg.oapAppSettings = settings || { memoryThresholdKB: 131072 };
+        const file = path.join(fs.mkdtempSync(path.join(T, 'cache-')), `cache_app@${version}.tgz`);
+        fs.writeFileSync(file, tgz([
+            { name: 'javascript/app.js', data: Buffer.from(js), mode: 0o644 },
+            { name: 'javascript/runner.js', data: Buffer.from(RUNNER), mode: 0o644 },
+            { name: 'package.json', data: Buffer.from(JSON.stringify(pkg, null, 2) + '\n'), mode: 0o644 }
+        ].concat(more || []), 1700000000));
+        return file;
+    };
+    const root = fakeRoot();
+    const first = root.run(['install', '--artifact', art('1.0.0', 'var one = 1;\n'), '--yes']);
+    const uid = root.state().apps.cache_app.uid;
+    const data = path.join(root.home(uid), 'data'), cache = path.join(data, 'app.js.bytecode');
+    const js = path.join(root.home(uid), 'source', 'javascript', 'app.js');
+    check('code cache: no data folder, no cache, nothing said', first.status === 0 && !fs.existsSync(cache) &&
+        !first.out.includes('code cache'), first.out);
+    fs.mkdirSync(data);
+    const BODY = 'function add(a, b) { return a + b; }\nvar total = add(1, 2);\n';
+    const r = root.run(['install', '--artifact', art('1.1.0', BODY), '--yes']);
+    check('code cache: an update makes it, the app\'s to read and write (0660)', r.status === 0 && fs.existsSync(cache) &&
+        r.out.includes('cache_app: code cache made (') && (fs.statSync(cache).mode & 0o777) === 0o660 &&
+        fs.readdirSync(data).join(' ') === 'app.js.bytecode', r.out);
+    const probe = (flags, file) => cp.spawnSync(UNIT_NODE, flags.concat(['-e', "var fs = require('fs'), vm = require('vm');" +
+        "var s = new vm.Script(fs.readFileSync(process.argv[1], 'utf-8'), { cachedData: fs.readFileSync(process.argv[2]) });" +
+        'process.stdout.write(String(s.cachedDataRejected));', file || js, cache]), { encoding: 'utf8' }).stdout;
+    const FLAGS = ['--expose-gc', '--serialize_eager', '--max_old_space_size=128'];
+    check('code cache: V8 takes it with the flags the app manager starts the app with (memoryThresholdKB 131072: 128 MB)',
+        probe(FLAGS) === 'false', probe(FLAGS));
+    check('code cache: V8 refuses it with other flags', probe(['--expose-gc', '--max_old_space_size=128']) === 'true',
+        probe(['--expose-gc', '--max_old_space_size=128']));
+    const other = path.join(T, 'other-app.js');
+    fs.writeFileSync(other, BODY.replace('a + b', 'b + a + 0'));
+    check('code cache: made for the bundle installed', probe(FLAGS, other) === 'true');
+    const odd = root.run(['install', '--artifact', art('1.2.0', 'var x = 2;\n', { memoryThresholdKB: 150000 }), '--yes']);
+    check('code cache: an odd budget rounds down to whole MB, as the app manager\'s does (150000 KB: 146)',
+        odd.status === 0 && probe(['--expose-gc', '--serialize_eager', '--max_old_space_size=146']) === 'false' &&
+        probe(FLAGS) === 'true', odd.out);
+    const none = root.run(['install', '--artifact', art('1.3.0', 'var x = 3;\n', null), '--yes']);
+    check('code cache: no memoryThresholdKB, no cache, said', none.status === 0 && !fs.existsSync(cache) &&
+        none.out.includes('cache_app: no code cache made at the install: its package.json names no memoryThresholdKB'), none.out);
+    const bad = root.run(['install', '--artifact', art('1.4.0', 'var = ;\n'), '--yes']);
+    check('code cache: a bundle V8 cannot compile leaves no cache and no file beside it, and the install stands',
+        bad.status === 0 && !fs.existsSync(cache) && fs.readdirSync(data).length === 0 &&
+        bad.out.includes('warning: cache_app: no code cache made at the install (node exited 1') &&
+        root.state().apps.cache_app.version === '1.4.0', bad.out);
+    const slow = root.run(['install', '--artifact', art('1.5.0', BODY), '--yes'], { MGU_DEPLOY_CODE_CACHE_MS: '1' });
+    check('code cache: a compile cut short leaves none', slow.status === 0 && !fs.existsSync(cache) && fs.readdirSync(data).length === 0 &&
+        slow.out.includes('no code cache made at the install ('), slow.out);
+    const pre = root.run(['install', '--artifact', art('1.6.0', BODY, undefined,
+        [{ name: 'pregenerated.bytecode', data: Buffer.from('the app manager\'s'), mode: 0o644 }]), '--yes']);
+    check('code cache: none beside the one the app manager made at the install (iDrive 8), which the entry point takes first',
+        pre.status === 0 && !fs.existsSync(cache) && !pre.out.includes('code cache made'), pre.out);
+    fs.writeFileSync(cache, 'the cache of 1.6.0');
+    const stat = root.run(['status']);
+    check('code cache: a run that installs nothing makes none', stat.status === 0 && fs.readFileSync(cache, 'utf8') === 'the cache of 1.6.0' &&
+        !stat.out.includes('code cache made'), stat.out);
+    const stock = fakeRoot();
+    stock.run(['install', '--artifact', appArtifact('plain_app', '1.0.0', true), '--yes']);
+    const puid = stock.state().apps.plain_app.uid;
+    fs.mkdirSync(path.join(stock.home(puid), 'data'));
+    const plain = stock.run(['install', '--artifact', appArtifact('plain_app', '1.1.0', true, { oapAppSettings: { memoryThresholdKB: 131072 } }), '--yes']);
+    check('code cache: an entry point that compiles no cache gets none', plain.status === 0 &&
+        !fs.existsSync(path.join(stock.home(puid), 'data', 'app.js.bytecode')) && !plain.out.includes('code cache'), plain.out);
+}
+
 function testInplace() {
     const { root, first, mgr } = inplaceRoot();
     const request = root.p('var/opt/mgu-deploy/inplace/request.json');
@@ -11697,6 +11769,7 @@ const SUITES = [
     testFallback,
     testRelist,
     testInplace,
+    testCodeCache,
     testCertCopy,
     testMainApp811,
     testMainApp655,

@@ -62,6 +62,10 @@ const REBOOT_HOUR_MAX = 3;
 const HOUR_MS = 60 * 60 * 1000;
 // a check the updater starts itself asks the deploy tool again only when its last answer is older
 const REFRESH_FRESH_MS = 120000;
+// the head unit's uptime before which the updater's first ask of the deploy tool waits: the start of the unit has settled
+const BOOT_SETTLED_S = 60;
+// how long a new connection's state waits for the client's hello, which names the language of its texts
+const HELLO_WAIT_MS = 1000;
 // how long after the start that put an app in place (iDrive 8) MainApp may take to list it
 const PLACED_GRACE_MS = 5 * 60 * 1000;
 // A Store this new or newer says hello when it connects; its update stands once it has (storeTrial).
@@ -346,6 +350,11 @@ function readJson(file) {
 
 // a language code a client's hello may name (the catalog texts' keys: de, pt-BR, zh-TW)
 const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+
+/* What a client's hello says: the language of its texts, and whether it takes a download's progress on its own. */
+function saidOf(req) {
+    return { language: typeof req.language === 'string' && LANGUAGE.test(req.language) ? req.language : null, progress: req.progress === true };
+}
 
 /* st with each component's texts cut to language and its base language
  * (pt for pt-BR), null where it has neither; st itself without a language. */
@@ -1536,8 +1545,13 @@ class Updater {
         // what each client said in its hello: { language, progress }
         this.said = new WeakMap();
         this.checking = null;
-        // when refresh() last had the deploy tool's answer (epoch ms)
+        // a check asked for, or a forced one, came while one was under way: that one refreshes
+        this.checkAsked = false;
+        this.checkForced = false;
+        this.checkFull = false;
+        // when refresh() last had the deploy tool's answer (epoch ms), and the start's first refresh while it runs
         this.refreshedAt = 0;
+        this.bootRefreshing = null;
         // the deploy tool's and app-privacy's answers as kept (answers)
         this.answersKept = { status: null, privacy: null };
         this.sendTimer = null;
@@ -2873,10 +2887,14 @@ class Updater {
     /* auto: one the updater starts itself (at start, its interval, the
      * uplink coming up), which takes the deploy tool's word from a refresh
      * just made; one asked for refreshes. force (its interval): the deploy
-     * tool and app-privacy are asked again, whatever answers are kept. */
-    check(auto, force) {
-        // one under way refreshes as forced when a forced one comes meanwhile
+     * tool and app-privacy are asked again, whatever answers are kept.
+     * light (the Store opening): the sources only, with the deploy tool's
+     * last word once this run has had one. */
+    check(auto, force, light) {
+        // one under way refreshes as forced, or as asked, when such a one comes meanwhile
         this.checkForced = this.checkForced || !!force;
+        this.checkAsked = this.checkAsked || (!auto && !light);
+        this.checkFull = this.checkFull || !light;
         if (this.checking) {
             return this.checking;
         }
@@ -2895,9 +2913,18 @@ class Updater {
             // with or without a refresh: the apps the sources list are taken over and lost ones put back
             .then(() => {
                 const forced = this.checkForced;
+                const asked = this.checkAsked;
+                const full = this.checkFull;
                 this.checkForced = false;
-                if (forced || !auto || Date.now() - this.refreshedAt >= REFRESH_FRESH_MS) {
+                this.checkAsked = false;
+                this.checkFull = false;
+                if (forced || asked) {
                     return this.refresh(forced);
+                }
+                // an automatic one takes the start's first refresh while it runs; a light one
+                // refreshes too while this run has had none (the unit, providers, previous versions)
+                if ((full || !this.refreshedAt) && Date.now() - this.refreshedAt >= REFRESH_FRESH_MS) {
+                    return this.bootRefreshing || this.refresh();
                 }
                 this.takeOver();
                 this.repairLost();
@@ -3265,9 +3292,9 @@ class Updater {
             return;
         }
         const was = this.said.get(s);
-        const language = typeof req.language === 'string' && LANGUAGE.test(req.language) ? req.language : null;
-        this.said.set(s, { language, progress: req.progress === true });
-        if (language !== ((was && was.language) || null)) {
+        const said = saidOf(req);
+        this.said.set(s, said);
+        if (said.language !== ((was && was.language) || null)) {
             this.send([s]);
         }
     }
@@ -4282,6 +4309,29 @@ class Updater {
             this.takeOver();
             this.repairLost();
         });
+    }
+
+    /* The deploy tool's and app-privacy's first answers of this run, once
+     * the head unit has been up BOOT_SETTLED_S (at once when its uptime is
+     * unknown); none when a refresh has had them meanwhile. */
+    bootRefresh() {
+        const up = uptimeS(this.conf);
+        const wait = up === null ? 0 : Math.max(0, BOOT_SETTLED_S - up) * 1000;
+        const refresh = () => {
+            if (!this.refreshedAt) {
+                this.bootRefreshing = this.refresh()
+                    .catch((err) => console.log(`boot refresh failed: ${err && err.message}`))
+                    .then(() => {
+                        this.bootRefreshing = null;
+                        this.changed();
+                    });
+            }
+        };
+        if (wait) {
+            setTimeout(refresh, wait);
+        } else {
+            refresh();
+        }
     }
 
     saveBoot() {
@@ -5377,7 +5427,7 @@ class Updater {
         }
         switch (req.op) {
         case 'status': return null;
-        case 'check': this.check(); return null;
+        case 'check': this.check(false, false, req.open === true); return null;
         case 'install': return typeof req.id === 'string' ? this.request(req.id) : 'install needs an id';
         case 'reboot': return this.reboot(this.authorized(req.secret));
         case 'safe-mode-off': return this.leaveSafeMode();
@@ -5492,10 +5542,18 @@ class Updater {
      * its "rid". */
     accept(s) {
         this.readUplink();
-        this.clients.add(s);
-        s.on('close', () => this.clients.delete(s));
-        s.on('error', () => this.clients.delete(s));
-        s.write(JSON.stringify(this.state()) + '\n');
+        // the first state goes out with the client's first request, a hello naming its language, or after HELLO_WAIT_MS
+        let first = setTimeout(() => greet(), HELLO_WAIT_MS);
+        const greet = () => {
+            if (first && !s.destroyed) {
+                clearTimeout(first);
+                first = null;
+                this.clients.add(s);
+                this.send([s]);
+            }
+        };
+        s.on('close', () => { clearTimeout(first); this.clients.delete(s); });
+        s.on('error', () => { clearTimeout(first); this.clients.delete(s); });
         let buf = '';
         s.setEncoding('utf8');
         s.on('data', (d) => {
@@ -5516,6 +5574,12 @@ class Updater {
                 }
                 if (!req || typeof req !== 'object') {
                     continue;
+                }
+                if (first) {
+                    if (req.op === 'hello') {
+                        this.said.set(s, saidOf(req));
+                    }
+                    greet();
                 }
                 const rid = (typeof req.rid === 'string' && req.rid.length <= 64) || Number.isInteger(req.rid) ? { rid: req.rid } : {};
                 const reply = (msg) => {
@@ -5644,7 +5708,7 @@ class Updater {
             if (fs.existsSync(why)) {
                 fs.unlinkSync(why);
             }
-            this.refresh().then(() => this.changed());
+            this.bootRefresh();
             let wasOnline = readLease(this.conf).online;
             // the first check also reads what an uplink that comes up before it brings
             let firstDue = true;
@@ -5779,6 +5843,8 @@ function cli(argv) {
             'the updater closed the connection');
         done(cmd === 'install' && arg === SELF ? 0 : 1);
     });
+    // the state at once, with every language's texts
+    client.on('connect', () => client.send({ op: 'hello' }));
     client.on('state', (st) => {
         if (cmd === 'status') {
             done(0, st);

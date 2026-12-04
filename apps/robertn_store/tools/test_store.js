@@ -73,17 +73,29 @@ class Comp extends EventEmitter {
 }
 const ui = JSON.parse(fs.readFileSync(path.join(HMI === 'ID8' ? ID8 : ID7, 'uiDescription.json'), 'utf8'));
 const byName = {};
+const components = {};      // as the SDK keeps them: by id, with their description
 Object.keys(ui.containers).forEach((cid) => {
     const c = ui.containers[cid];
     byName[c.name] = new Comp(c.name, cid);
+    // a state's starting values: recorded among the states opened and closed
+    byName[c.name]._uiDescription = { components: c.components };
+    byName[c.name].updateResources = () => { states.push(`values ${c.name}`); return Promise.resolve(); };
+    components[cid] = { uiDescription: { name: c.name }, instance: byName[c.name] };
     Object.keys(c.components).forEach((id) => {
         const comp = c.components[id];
         byName[comp.name] = new Comp(comp.name, id, comp.rows && comp.rows[0]);
+        components[id] = { uiDescription: { name: comp.name }, instance: byName[comp.name] };
     });
 });
+let nameLookups = 0;
 
 class Rhmi extends EventEmitter {
-    getByName(n) { return byName[n]; }
+    constructor() {
+        super();
+        this.components = components;
+    }
+    getByName(n) { nameLookups += 1; return byName[n]; }
+    getById(id) { return components[id] && components[id].instance; }
     openState(n) { states.push(`open ${typeof n === 'string' ? n : n.name}`); return Promise.resolve(); }
     closeState(n) { states.push(`close ${typeof n === 'string' ? n : n.name}`); return Promise.resolve(); }
     mapEntryState(uuid, st) { states.push(`map ${st.name}`); return Promise.resolve(); }
@@ -176,6 +188,7 @@ class RenderClient extends EventEmitter {
     alive() {}
     frame(rec) { frames.push(rec); return true; }
     dropLayer(id) { dropped.push(id); }
+    dropImage(img) { gpuLog.push(`drop image ${img.imageId}`); }
 }
 // FrontCCU: the sample callback the app subscribes with; HMIContext: the display language's, and its proxy's instance
 let frontCcu = null;
@@ -184,6 +197,9 @@ let displayLanguage = null;
 let clusterTime = null;
 let clusterTimeNow = null;
 const hmiContext = [];
+// the HMI context of this iDrive's HMI, and the other one
+const CONTEXTS = ['de.bmw.infotainment.hmi.hmicontext.HMIContext HMI_CID', 'de.bmw.infotainment.hmi.hmicontext2.HMIContext2 1'];
+const [OWN_CONTEXT, OTHER_CONTEXT] = HMI === 'ID8' ? CONTEXTS.slice().reverse() : CONTEXTS;
 // interfaces the head unit lacks: building their proxy fails
 const absent = new Set();
 const someipBuilders = {
@@ -243,11 +259,31 @@ const eq = (got, want, msg) => { checks += 1; assert.deepStrictEqual(got, want, 
 
 function run() {
     return app._setupRhmi().then(() => app._setupController()).then(() => {
+        eq(nameLookups, 1, 'components found by id: only a name the description lacks is searched for');
         app._setVisible(true);
         // no updater yet, and it has not run since this Store was installed: no secret
         app._client.emit('down');
         return tick();
     }).then(() => {
+        eq(writes.length, 0, 'the widgets wait for their starting values');
+        return app._startingValues(['ST_OnlineApps_Store']);
+    }).then(() => {
+        const main = Object.keys(ui.containers).map((k) => ui.containers[k]).find((c) => c.name === 'ST_OnlineApps_Store');
+        const onMain = new Set(Object.keys(main.components).map((id) => main.components[id].name));
+        eq(states, ['values ST_OnlineApps_Store'], 'the first screen\'s starting values only');
+        eq(writes.filter((w) => !onMain.has(w.split('.')[0])), [], 'the other states\' widgets wait for theirs');
+        states.length = 0;
+        return app._openState('ST_OnlineApps_StoreSources');
+    }).then(() => {
+        eq(states, ['values ST_OnlineApps_StoreSources', 'open ST_OnlineApps_StoreSources'], 'a state opens with its starting values in');
+        eq(writes.some((w) => /^storeSourceAdd\./.test(w)), true, 'and then its widgets are written');
+        states.length = 0;
+        return app._openState('ST_OnlineApps_StoreSources');
+    }).then(() => {
+        eq(states, ['open ST_OnlineApps_StoreSources'], 'once');
+        return app._startingValues(app._stateNames);
+    }).then(() => {
+        states.length = 0;
         eq(last(/storeStatus\.\d*\.?Text/).split('=')[1], 'Restart the head unit to finish setup');
         // an updater without sources or web
         app._client.emit('state', Object.assign({}, base, { components: [comp({})] }));
@@ -258,8 +294,10 @@ function run() {
         app._client.emit('state', Object.assign({}, base, { components: [comp({})] }));
         eq(sent.filter((r) => r.op === 'hello'), [hello], 'once per connection');
         app._client.emit('down');
+        app._client.emit('connect');
+        eq(sent.filter((r) => r.op === 'hello'), [hello, hello], 'and again first on a reconnect');
         app._client.emit('state', Object.assign({}, base, { components: [comp({})] }));
-        eq(sent.filter((r) => r.op === 'hello'), [hello, hello], 'and again after a reconnect');
+        eq(sent.filter((r) => r.op === 'hello'), [hello, hello], 'not again with its state');
         eq(last(/storeNavSources\.Visible/), 'storeNavSources.Visible=0', 'Sources hidden');
         eq(last(/storeNavPhone\.Visible/), 'storeNavPhone.Visible=0', 'Phone access hidden');
         eq(last(/storeSourceAccounts\.Visible/), 'storeSourceAccounts.Visible=0', 'Accounts hidden');
@@ -273,6 +311,7 @@ function run() {
         app._client.emit('down');
         return tick().then(() => {
             eq(writes.slice(at).filter((w) => /storeStatus|storeAppList/.test(w)), [], 'the updater away: the last list stays up');
+            app._client.emit('connect');
             app._client.emit('state', Object.assign({}, ST, { components: [comp({}), comp({ id: 'quake', title: 'Quake', status: 'update', queued: true })] }));
             return tick();
         }).then(() => {
@@ -1101,7 +1140,14 @@ function runDrawn() {
         eq(gpuLog.slice(0, 2), [`mode ${mode}`, mode === 'embed' ? 'place 104,88 1796x632 1.000' : 'place 108,82 1790x638 1.000'],
             'iDrive 7: the compact layout, at scale 1');
         eq(states.slice(0, 2), [`map ${host(1)}`, `open ${host(1)}`], 'the tile maps to the drawn screens; the Store on screen moves there');
+        eq([frames.length, drawn.items.length], [0, 0], 'nothing built while the host state is not shown');
+        const ownFrame = gpu.frame;
+        gpu.frame = (rec) => { writes.push('frame'); return ownFrame.call(gpu, rec); };
+        writes.length = 0;
         app._states[host(1)].emit('visible', { visible: true });
+        gpu.frame = ownFrame;
+        eq([writes.filter((w) => w === 'frame').length, writes[0]], [1, 'frame'], 'shown: one frame, before the proxies are written');
+        eq(writes.some((w) => w.indexOf(proxy(1, 0)) === 0), true, 'and then the proxies');
         return tick();
     }).then(() => {
         eq(gpu.visible, true, 'shown with its host state');
@@ -1261,6 +1307,40 @@ function runDrawn() {
             drawn.pop();
             drawn.scroll = {};
             app._client.emit('state', st);
+        }).then(() => {
+            // a renderer that decodes pictures itself (info.packed): the file is read as the page is built and handed over
+            // as it is, in the page's first frame
+            const info = (packed) => ({ version: 1, modes: ['layer', 'embed'], embedBox: { x: 104, y: 88, w: 1796, h: 632 },
+                appArea: { x: 108, y: 82, w: 1790, h: 638 }, controller: false, touch: true, pixmap: true, packed });
+            gpu.emit('ready', { w: 1920, h: 720 }, info(true));
+            const file = path.join(ROOT, 'packed.png');
+            fs.copyFileSync(pic, file);
+            app._client.emit('state', Object.assign({}, st, { components: st.components.concat(extra, [comp({ id: 'packed', title: 'Packed',
+                version: '1.0.0', installed: null, status: 'available', icon: file })]) }));
+            const n = frames.length;
+            drawn.push({ name: 'app', id: 'packed' });
+            return tick(150).then(() => {
+                const img = drawn.pics.get(file).img, page = frames.slice(n);
+                eq([page.length > 0 && page.every((f) => !!f.images && f.images.has(img.imageId)), !!img && !img.data && img.file === file &&
+                    img.max, img && [img.w, img.h], drawn.decoding.size], [true, 128, [128, 128], 0],
+                'every frame of the page with the picture: the file for the renderer, at most 128 px a side; nothing decoded here');
+                // the renderer could not make it: the letter tile
+                const n2 = frames.length;
+                logged.length = 0;
+                gpu.emit('picture', img.imageId, 0, 0);
+                return tick().then(() => {
+                    const g = frames[frames.length - 1];
+                    eq([frames.length - n2, drawn.pics.get(file).img, !g.images || !g.images.size, logged.some((l) => /not drawn/.test(l))],
+                        [1, null, true, true], 'a picture the renderer could not make: built again with the letter tile');
+                    // a renderer that does not decode pictures: those it was to decode are decoded here again
+                    drawn.pics.get(file).img = img;
+                    gpu.emit('ready', { w: 1920, h: 720 }, info(false));
+                    eq([drawn.packed, drawn.pics.has(file)], [false, false], 'an older renderer: its pictures read again here');
+                    drawn.pop();
+                    drawn.scroll = {};
+                    app._client.emit('state', st);
+                });
+            });
         });
     }).then(() => {
         // focus moves with the HMI's
@@ -1994,8 +2074,7 @@ function runLanguage() {
     app._forgetWritten();
     app._client.emit('state', Object.assign({}, ST, { components: [comp({ status: 'update', version: '1.0.2' })] }));
     return tick().then(() => {
-        eq(hmiContext, ['de.bmw.infotainment.hmi.hmicontext.HMIContext HMI_CID',
-            'de.bmw.infotainment.hmi.hmicontext2.HMIContext2 1'], 'both HMI contexts of the CID');
+        eq(hmiContext, [OWN_CONTEXT], 'the HMI context of this iDrive only');
         eq([check(), nav()], ['Check for updates', '1 update'], 'English');
         sent.length = 0;
         displayLanguage('CHINESISCH_SIMPLE');
@@ -2020,16 +2099,16 @@ function runLanguage() {
     });
 }
 
-/* A head unit without one HMI context, or without either: the other's language, else English. */
+/* A head unit without its iDrive's HMI context, or without either: the other's language, else English. */
 function runAbsentContext() {
     const i18n = require(path.join(SRC, 'i18n.js'));
     const check = () => (last(/^storeCheck\.0\.(Text|PrimaryText)=/) || '').split('=')[1];
     hmiContext.length = 0;
     displayLanguage = null;
-    absent.add('de.bmw.infotainment.hmi.hmicontext2.HMIContext2');
+    absent.add(OWN_CONTEXT.split(' ')[0]);
     app._setupLanguage();
     return tick().then(() => {
-        eq(hmiContext, ['de.bmw.infotainment.hmi.hmicontext.HMIContext HMI_CID'], 'only the HMI context the unit has');
+        eq(hmiContext, [OTHER_CONTEXT], 'the other HMI context');
         displayLanguage('CHINESISCH_SIMPLE');
         return tick();
     }).then(() => {
@@ -2038,7 +2117,7 @@ function runAbsentContext() {
         app._forgetWritten();
         app._render();
         hmiContext.length = 0;
-        absent.add('de.bmw.infotainment.hmi.hmicontext.HMIContext');
+        absent.add(OTHER_CONTEXT.split(' ')[0]);
         app._setupLanguage();
         return tick();
     }).then(() => {
@@ -2104,7 +2183,121 @@ function runEntryPoint() {
     });
 }
 
-run().then(runWidgetsExtra).then(runLanguage).then(runAbsentContext).then(runClusterClock).then(runEntryPoint).then(runDrawn).then(runTiming).then(() => {
+/* A tap opens the entry state; one the HMI refuses (INVALID_UUID: its
+ * "Loading app..." has ended) gets the root screen opened directly. */
+function runEntryOpen() {
+    const rhmi = app.rhmiApplication;
+    let before = null;                  // the writes made when the entry state was asked for
+    const own = rhmi.openEntryState;
+    rhmi.openEntryState = () => {
+        states.push('open entry');
+        return Promise.reject(new Error("RemoteError: 'INVALID_UUID'"));
+    };
+    // each tap after the Store was hidden
+    const tap = (fallback) => {
+        app._setVisible(false);
+        states.length = 0;
+        return app._onEntryPointExecute('tile-uuid', fallback);
+    };
+    return tap().then(() => {
+        const root = app._ui === 'widgets' ? 'ST_OnlineApps_Store' : app._hosts.find((h) => h.mode === app._ui && h.depth === 1).name;
+        eq(states, ['open entry', `open ${root}`], 'refused: the root screen opens directly');
+        states.length = 0;
+        return app._onEntryPointExecute('tile-uuid');
+    }).then(() => {
+        eq(states, [], 'the same tap again (as the visibility change): nothing else opens');
+        rhmi.openEntryState = () => Promise.reject(new Error('timeout'));
+        return tap();
+    }).then(() => {
+        eq(states, [], 'another failure: nothing else opens');
+        rhmi.openEntryState = () => {
+            states.push('open entry');
+            return Promise.reject(new Error("RemoteError: 'INVALID_COMPONENTID'"));
+        };
+        return tap();
+    }).then(() => {
+        eq(states, ['open entry'], 'INVALID_COMPONENTID: nothing else opens');
+        rhmi.openEntryState = () => {
+            states.push('open entry');
+            return Promise.reject(new Error("RemoteError: 'INVALID_UUID'"));
+        };
+        return tap(false);
+    }).then(() => {
+        eq(states, ['open entry'], 'a start without a tap: a refused entry state opens nothing');
+        // the updater's state changed while the Store was hidden: the open goes out before the changes
+        rhmi.openEntryState = () => {
+            before = writes.length;
+            return Promise.resolve();
+        };
+        app._setVisible(false);
+        app._client.emit('state', Object.assign({}, ST, { catalog: { checking: true, checkedAt: 1 } }));
+        writes.length = 0;
+        return app._onEntryPointExecute('tile-uuid');
+    }).then(() => {
+        eq([before, writes.length > 0], [0, true], 'a re-open: the entry state opens first, then what changed is written');
+        app._client.emit('state', ST);
+        rhmi.openEntryState = own;
+    });
+}
+
+/* The renderer answering while the tile is being mapped: the tile follows it. */
+function runEntryFollows() {
+    const rhmi = app.rhmiApplication;
+    const own = rhmi.mapEntryState;
+    const ui = app._ui;
+    const other = ui === 'widgets' ? app._hosts[0].mode : 'widgets';
+    const description = { name: 'robertn_store', uuid: 'tile-uuid' };
+    app.getEntryPoints = () => [{ getDescription: () => description, init: () => Promise.resolve(),
+        setAvailability: () => Promise.resolve() }];
+    app._entryUuid = null;
+    let first = true;
+    rhmi.mapEntryState = (uuid, st) => {
+        states.push(`map ${st.name}`);
+        if (first) {
+            first = false;
+            app._ui = other;
+        }
+        return Promise.resolve();
+    };
+    states.length = 0;
+    return app._registerEntryPoints().then(() => {
+        const root = (mode) => (mode === 'widgets' ? 'ST_OnlineApps_Store' : app._hosts.find((h) => h.mode === mode && h.depth === 1).name);
+        eq(states, [`map ${root(ui)}`, `map ${root(other)}`], 'the tile maps again to the screens the renderer chose');
+        rhmi.mapEntryState = own;
+        app._ui = ui;
+    });
+}
+
+/* A tap while the tile is being remapped to other screens (_useUi): the
+ * entry state opens once the remap is done. */
+function runEntryAfterRemap() {
+    const rhmi = app.rhmiApplication;
+    const ownMap = rhmi.mapEntryState;
+    const ownOpen = rhmi.openEntryState;
+    const order = [];
+    let mapped;
+    rhmi.mapEntryState = () => { order.push('map'); return new Promise((r) => { mapped = () => { order.push('mapped'); r(); }; }); };
+    rhmi.openEntryState = () => { order.push('open'); return Promise.resolve(); };
+    const ui = app._ui;
+    app._entryOpen = null;
+    app._useUi(ui === 'widgets' ? app._hosts[0].mode : 'widgets');
+    const opened = app._onEntryPointExecute('tile-uuid');
+    return tick().then(() => {
+        eq(order, ['map'], 'no open while the remap is under way');
+        mapped();
+        return opened;
+    }).then(() => {
+        eq(order, ['map', 'mapped', 'open'], 'the open follows the remap');
+        eq(app._entryMapping, null, 'nothing under way afterwards');
+        rhmi.mapEntryState = ownMap;
+        rhmi.openEntryState = ownOpen;
+        app._useUi(ui);
+        app._entryOpen = null;
+        return tick();
+    });
+}
+
+run().then(runWidgetsExtra).then(runLanguage).then(runAbsentContext).then(runClusterClock).then(runEntryPoint).then(runEntryOpen).then(runEntryFollows).then(runEntryAfterRemap).then(runDrawn).then(runTiming).then(() => {
     cleanUp();
     console.log(`store: ${checks} checks pass`);
     process.exit(0);
