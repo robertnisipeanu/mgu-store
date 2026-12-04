@@ -1110,7 +1110,6 @@ class Store extends OnlineApp {
         }
     }
 
-    /* The widget screens' Wi-Fi or preferred-connection page. */
     _openUplinkPage(name) {
         this._uplinkPageOpened(name);
         this._openState(S[name]);

@@ -975,4 +975,4 @@ function icons(v, st) {
 }
 
 module.exports = { view, icons, typeKey, offerTag, wifiOf, proxyOf, statsOf, TABS, FILTERS, restartShown, canRestart,
-    wifiState, wifiLine, wifiNets, netLine, bandNote, scanningOf, GROUPS, groupLabel, groupInUse, preferStatus };
+    wifiLine, wifiNets, netLine, bandNote, scanningOf, GROUPS, groupLabel, groupInUse, preferStatus };
