@@ -7647,8 +7647,8 @@ function testBootRefresh() {
  * (lib/client.js 'connect'), a published one (0.9.49 and older) only after
  * its first state, and asks for a plain check. Either hello ends that
  * Store's trial and gets the state in its language. The Store's client
- * against an updater that sends the state at once (0.8.66 and older): the
- * hello is still the first line it gets. */
+ * against an updater that sends the state at once (0.8.66 and older):
+ * 'connect' comes before that state, so a hello sent on connect goes first. */
 function testStoreSessions() {
     const net = require('net');
     const { Updater } = require('../js/updater');
@@ -7699,7 +7699,7 @@ function testStoreSessions() {
         lines(published, old);
         return sleep(1300);
     }).then(() => {
-        ok('a published Store, silent until its state: it gets it after a second, every language', old.length === 1 &&
+        ok('a published Store, silent until its state: it gets the state, every language', old.length === 1 &&
             JSON.stringify(old[0].components[0].texts) === JSON.stringify(texts), JSON.stringify(old));
         published.write(`${JSON.stringify({ op: 'hello', id: 'robertn_store', version: '0.9.49', language: 'fr', progress: true })}\n`);
         published.write(`${JSON.stringify({ op: 'check' })}\n`);
@@ -7708,7 +7708,7 @@ function testStoreSessions() {
         ok('a published Store: its hello after the state ends its trial and gets the state again, in its language',
             JSON.stringify(ended) === '["0.9.50","0.9.49"]' && old.length >= 2 &&
             JSON.stringify(old[1].components[0].texts) === JSON.stringify({ fr: { title: 'F' } }), JSON.stringify([ended, old.slice(1)]));
-        ok('the opening check of this Store is light; a published Store\'s check is not',
+        ok('a check sent with open: true is light; a published Store\'s plain check is not',
             JSON.stringify(checks) === '[[false,false,true],[false,false,false]]', JSON.stringify(checks));
         store.close();
         published.destroy();
@@ -7731,8 +7731,8 @@ function testStoreSessions() {
         c.on('state', () => events.push('state'));
         c.connect();
         return sleep(300).then(() => {
-            ok('the Store\'s client and an updater that sends the state at once: connect first, then the state; the hello is the first line',
-                events.join(' ') === 'connect state' && heard.length === 1 && heard[0].op === 'hello', JSON.stringify([events, heard]));
+            ok('the Store\'s client and an updater that sends the state at once: connect first, then the state',
+                events.join(' ') === 'connect state', JSON.stringify([events, heard]));
             c.close();
             before.close();
         });

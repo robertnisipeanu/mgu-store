@@ -1868,7 +1868,8 @@ class Store extends OnlineApp {
         // is up, 10 s from the tap; after that it refuses it (INVALID_UUID),
         // and the Store opens its first screen directly (fallback: a tap, or a
         // start that brings it to the front). The open goes out before anything
-        // the screen shows, after a remap of the tile under way (_useUi).
+        // the screen shows; while a remap of the tile is under way (_useUi), it
+        // waits for that.
         const open = () => this.rhmiApplication.openEntryState(uuid);
         const opened = Promise.resolve(this._entryMapping ? this._entryMapping.then(open) : open());
         this._sawForeground = true;
