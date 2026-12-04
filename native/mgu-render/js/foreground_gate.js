@@ -89,7 +89,7 @@ function readJson(file, max) {
 }
 
 function instanceCount(config) {
-    return config && config.instances && typeof config.instances === 'object'
+    return config && config.instances && typeof config.instances === 'object' && !Array.isArray(config.instances)
         ? Object.keys(config.instances).length : 0;
 }
 

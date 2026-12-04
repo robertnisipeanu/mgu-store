@@ -5830,9 +5830,9 @@ function listApp(a, entry) {
  * ../../data and ./app.js). The firmware's V8 takes a cache made for any
  * source of the same length, so a cache another version of the app left
  * runs that version's code; without it the entry point compiles the
- * bundle and writes a new cache. The app owns its home: the cache goes
- * only when the home, its data folder and every folder on the way are real
- * folders, no links. */
+ * bundle and writes a new cache. The app owns what is in its data folder:
+ * the cache goes only when the home, its data folder and every folder on
+ * the way are real folders, no links. */
 function codeCacheOf(uid) {
     if (!uid) return null;
     var home = appHome(uid), source = path.join(home, 'source'), data = path.join(home, 'data');
