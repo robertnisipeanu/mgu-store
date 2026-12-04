@@ -2,10 +2,13 @@
 
 ## Unreleased
 
+## 0.9.50
+
 - Opens on a tap even when the head unit starts it slowly: it tells the head unit it has started sooner, and opens its first screen itself once "Loading app..." has gone.
 - With a renderer that decodes pictures, the first screen shows the apps' icons at once.
 - Opens faster: the first screen comes before anything else the Store sends the head unit, each of its other screens gets ready when it first opens, and the check for updates it starts on opening stays light.
 - Opens sooner and uses less memory: a smaller bundle, the QR code, speller and iDrive 8 screen code loaded when first used, and its first steps run side by side.
+
 ## 0.9.49
 
 - Lists apps a source offers without a download as Not owned, each with its page, a QR code to buy it and Enter licence code, or as Pending with the source's status; an https source's page lists its licence codes, with Add licence code and Remove.
