@@ -2695,13 +2695,29 @@ function testInplace() {
     // UPDATE_FAILED; an install's reason or code; else its message): the same install after a bounce fails too
     [['an update (UPDATE_FAILED)', () => appArtifact('fixture_app', '1.1.0', true), { FAKE_INPLACE_REASON: 'UPDATE_FAILED' },
         'could not update fixture_app 1.1.0: UPDATE_FAILED', true],
+    ['an update (UPDATE_FAILED) with the installer\'s cause', () => appArtifact('fixture_app', '1.1.0', true), {
+        FAKE_INPLACE_REASON: 'UPDATE_FAILED', FAKE_INPLACE_ERROR: 'AppManagerStub::_callMethod appManager.update(fixture_app, PLATFORM,) ' +
+        'failed due to Error: AppManager::update (fixture_app, PLATFORM, null)(fixture_app) Package update failed due to Error: ' +
+        'AppManager::install Failed due to Error: AppDiskSpaceManager::allocate Not enough memory available. Can\'t allocate 0 Bytes, ' +
+        'there are only -3606181696 Bytes available.\n    at AppDiskSpaceManager.allocate (AppManagement.js:3233:4321)' },
+        'could not update fixture_app 1.1.0: UPDATE_FAILED: AppDiskSpaceManager::allocate Not enough memory available. ' +
+        'Can\'t allocate 0 Bytes, there are only -3606181696 Bytes available; the disk space the head unit gives apps is 3440 MB short, ' +
+        'the largest reservations: other_app 4096 MB, fixture_app 25 MB\n', true, (c) => {
+            // the reservations as the manager counts them: every registered app's, whatever its package names
+            const pkg = path.join(c.root.home(13001), 'source', 'package.json');
+            write(pkg, JSON.stringify(Object.assign(readJson(pkg), { oapAppSettings: { maxDiskUsage: 26214400 } })));
+            write(c.root.entry('other_app'), JSON.stringify({ userId: 13005 }));
+            write(path.join(c.root.home(13005), 'source', 'package.json'),
+                JSON.stringify({ name: 'another_name', version: '1.0.0', oapAppSettings: { maxDiskUsage: 4294967296 } }));
+        }],
     ['a fresh install with a reason code', () => appArtifact('second_app', '1.0.0', true), { FAKE_INPLACE_REASON: 'APP_INSTALLATION_FAILED' },
         'could not install second_app 1.0.0: APP_INSTALLATION_FAILED', false],
     ['a fresh install with AppManager\'s message', () => appArtifact('second_app', '1.0.0', true), { FAKE_INPLACE_ERROR:
         'AppManagerStub::_callMethod appManager.install(second_app, ) failed due to Error: AppManager::install Failed due to validation failed' },
         'could not install second_app 1.0.0: validation failed', false]]
-        .forEach(([what, artifact, env, why, update]) => {
+        .forEach(([what, artifact, env, why, update, prep]) => {
             const c = inplaceRoot('fail', { minUp: 1 }, env);
+            if (prep) prep(c);
             const r = c.root.run(['install', '--artifact', artifact(), '--yes']);
             check(`in place: ${what} the manager failed in its installer fails with its reason, exit 1, no bounce, rolled back`,
                 r.status === 1 && r.out.includes(`mgu-deploy: the app manager ${why}`) && r.out.includes('rolling back') &&

@@ -494,6 +494,45 @@ func TestPhoneBandRetriesEachTick(t *testing.T) {
 	}
 }
 
+// A group the car took down and set up again within its quiet has its
+// frequency read again: it may be on another band.
+func TestPhoneBandGroupBack(t *testing.T) {
+	dir := t.TempDir()
+	p := newWiFiProvider(defaults(), "")
+	p.sys, p.proc = filepath.Join(dir, "sys"), filepath.Join(dir, "proc")
+	group := filepath.Join(p.sys, "p2p-wlan0-0")
+	os.MkdirAll(group, 0755)
+	freq, calls := 5745, 0
+	p.groupFreq = func(string) (int, error) {
+		calls++
+		if !exists(group) {
+			return 0, errors.New("no such interface")
+		}
+		return freq, nil
+	}
+	rx := map[string]uint64{"p2p-wlan0-0": 100}
+	look := func() projSession {
+		rx["p2p-wlan0-0"] += 1500
+		fakeProc(t, p.proc, rx)
+		return p.session()
+	}
+	look()
+	if s := look(); p.phoneBand(s) != 5 || p.phoneBand(look()) != 5 || calls != 1 {
+		t.Fatalf("on 5 GHz: %d reads", calls)
+	}
+	os.RemoveAll(group)
+	delete(rx, "p2p-wlan0-0")
+	fakeProc(t, p.proc, rx)
+	if s := p.session(); !s.inUse() || p.phoneBand(s) != 0 {
+		t.Fatalf("gone: %+v", s)
+	}
+	os.MkdirAll(group, 0755)
+	freq, rx["p2p-wlan0-0"] = 2437, 10
+	if s := look(); p.phoneBand(s) != 2 {
+		t.Fatalf("back on 2.4 GHz: %+v %v", s, p.freqs)
+	}
+}
+
 func TestFramerTXBufReuse(t *testing.T) {
 	par := ntbParams{formats: 1, outMax: 2048, outDiv: 4, outRem: 0, outAlign: 4}
 	big := make([]byte, 200)
