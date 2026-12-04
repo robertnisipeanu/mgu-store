@@ -1548,6 +1548,7 @@ class Updater {
         // a check asked for, or a forced one, came while one was under way: that one refreshes
         this.checkAsked = false;
         this.checkForced = false;
+        this.checkFull = false;
         // when refresh() last had the deploy tool's answer (epoch ms), and the start's first refresh while it runs
         this.refreshedAt = 0;
         this.bootRefreshing = null;
@@ -2888,11 +2889,12 @@ class Updater {
      * just made; one asked for refreshes. force (its interval): the deploy
      * tool and app-privacy are asked again, whatever answers are kept.
      * light (the Store opening): the sources only, with the deploy tool's
-     * last word. */
+     * last word once this run has had one. */
     check(auto, force, light) {
         // one under way refreshes as forced, or as asked, when such a one comes meanwhile
         this.checkForced = this.checkForced || !!force;
         this.checkAsked = this.checkAsked || (!auto && !light);
+        this.checkFull = this.checkFull || !light;
         if (this.checking) {
             return this.checking;
         }
@@ -2912,13 +2914,16 @@ class Updater {
             .then(() => {
                 const forced = this.checkForced;
                 const asked = this.checkAsked;
+                const full = this.checkFull;
                 this.checkForced = false;
                 this.checkAsked = false;
+                this.checkFull = false;
                 if (forced || asked) {
                     return this.refresh(forced);
                 }
-                // an automatic one takes the start's first refresh while it runs
-                if (!light && Date.now() - this.refreshedAt >= REFRESH_FRESH_MS) {
+                // an automatic one takes the start's first refresh while it runs; a light one
+                // refreshes too while this run has had none (the unit, providers, previous versions)
+                if ((full || !this.refreshedAt) && Date.now() - this.refreshedAt >= REFRESH_FRESH_MS) {
                     return this.bootRefreshing || this.refresh();
                 }
                 this.takeOver();

@@ -282,10 +282,10 @@ function statesOf(states, comps) {
         } catch (e) {
             id = null;
         }
-        if (id !== null && !byId.has(id)) {
+        if (comps[name] && (id === null || !byId.has(id))) {
             return null;
         }
-        of[name] = byId.get(id);
+        of[name] = id === null ? undefined : byId.get(id);
     }
     return of;
 }

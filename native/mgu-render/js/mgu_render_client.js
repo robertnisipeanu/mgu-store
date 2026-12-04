@@ -471,7 +471,13 @@ class RenderClient extends EventEmitter {
         let png = null;
         if (!img.data) {
             if (!(this.native && this.info && this.info.packed)) return;
-            try { png = img.png || fs.readFileSync(img.file); } catch (e) { return; }
+            try {
+                png = img.png || fs.readFileSync(img.file);
+            } catch (e) {
+                // as a picture the renderer refused: the app draws what it draws without it
+                setImmediate(() => this.emit('picture', id, 0, 0));
+                return;
+            }
         }
         const bytes = img.w * img.h * 4;
         while (this.sent.image.size >= IMG_MAX || this.imageBytes + bytes > IMG_BYTES) {

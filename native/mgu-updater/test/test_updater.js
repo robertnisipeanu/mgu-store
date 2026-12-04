@@ -7583,14 +7583,15 @@ function testConnectHello() {
 }
 
 /* The check opening the Store starts reads the sources and keeps the
- * deploy tool's last word; Check for updates asks it again, also while
- * such a check is under way. */
+ * deploy tool's last word, once this run has had one; Check for updates
+ * asks it again, also while such a check is under way, and so does an
+ * automatic check that comes meanwhile. */
 function testOpenCheck() {
     const { Updater } = require('../js/updater');
     let refreshes = 0;
     let release = null;
     const u = Object.assign(Object.create(Updater.prototype), {
-        checking: null, checkAsked: false, checkForced: false, refreshedAt: 0, src: new Map(),
+        checking: null, checkAsked: false, checkForced: false, checkFull: false, refreshedAt: 1, src: new Map(),
         changed() {}, checkUids: () => new Promise((r) => { release = r; }), scanUsb() {}, scanTokens() {}, validateTokens() {},
         defs: () => [], pruneIcons: () => Promise.resolve(), takeOver() {}, repairLost() {}, repairStale() {}, ping() {},
         refresh() { refreshes += 1; return Promise.resolve(); }
@@ -7614,6 +7615,17 @@ function testOpenCheck() {
         return c;
     }).then(() => {
         ok('an automatic check while the start\'s first refresh runs: that one answers it', refreshes === 2, refreshes);
+        u.bootRefreshing = null;
+        return run({ op: 'check', open: true });
+    }).then(() => {
+        ok('open check before this run has had the deploy tool\'s word: it asks it', refreshes === 3, refreshes);
+        u.refreshedAt = 1;
+        u.handle({ op: 'check', open: true }, null, null);
+        const c = u.check(true);
+        release();
+        return c;
+    }).then(() => {
+        ok('an automatic check while an open check is under way: that one asks the deploy tool', refreshes === 4, refreshes);
     });
 }
 

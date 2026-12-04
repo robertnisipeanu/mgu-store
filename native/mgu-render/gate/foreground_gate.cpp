@@ -155,20 +155,23 @@ int main(int argc, char **argv)
     std::string error;
     bool usable = hmi.load(config, error);
     fg::Gate gate(hmi, opt["apps"], write_report, log_line, arm);
-    {
-        std::lock_guard<std::mutex> g(lock);
-        gate.start();
-    }
     std::shared_ptr<runtime> rt;
     std::shared_ptr<application> app;
+    /* nothing is reported until the description is read and vsomeip runs: otherwise the Node gate */
     if (!usable) {
-        log_line(file + ": " + error);
-    } else {
+        log_line(file + ": " + error + "; running foreground_gate.js");
+        run_node_gate(argv);
+    }
+    {
         rt = get_runtime();
         app = rt ? rt->create_application("oap-app") : nullptr;
         if (!app || !app->init()) {
             log_line("vsomeip: the application does not start; running foreground_gate.js");
             run_node_gate(argv);
+        }
+        {
+            std::lock_guard<std::mutex> g(lock);
+            gate.start();
         }
         app->register_availability_handler(hmi.service, ANY_INSTANCE, [&](service_t, instance_t instance, bool up) {
             if (!hmi.instances.count(instance))

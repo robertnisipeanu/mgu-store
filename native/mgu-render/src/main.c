@@ -1145,7 +1145,7 @@ static int atlas_z(client *c, const uint8_t *p, uint32_t len) {
     if (len < 12) return -1;
     uint32_t w[3];
     memcpy(w, p, 12);
-    if (w[1] > 4096 || w[2] > 4096) return -1;
+    if (w[1] < 1 || w[2] < 1 || w[1] > 4096 || w[2] > 4096) return -1;
     char e[160];
     uint8_t *alpha;
     size_t n = (size_t)w[1] * w[2];

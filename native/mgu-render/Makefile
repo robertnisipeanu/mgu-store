@@ -89,7 +89,7 @@ in-test: build/$(OUT)/mgu-render build/$(OUT)/foreground_gate
 	build/$(OUT)/test_share
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_kit test/test_kit.c src/kit.c src/share.c src/log.c
 	build/$(OUT)/test_kit
-	$(CC) $(CFLAGS) -o build/$(OUT)/test_unpack test/test_unpack.c src/unpack.c -lz
+	$(CC) $(CFLAGS) -o build/$(OUT)/test_unpack test/test_unpack.c src/unpack.c -lz -lm
 	build/$(OUT)/test_unpack
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_video test/test_video.c src/gfx.c src/log.c -lEGL -lGLESv2 -lm
 	LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless build/$(OUT)/test_video
