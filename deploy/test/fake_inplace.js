@@ -9,8 +9,8 @@
  * $FAKE_MGR_LOG. It runs until killed (a bounce kills it).
  *
  * $FAKE_INPLACE: "fail" rejects every install, update and uninstall (with
- * $FAKE_INPLACE_ERROR as the error's text when set, else a reason,
- * $FAKE_INPLACE_REASON or FAKE_FAILURE), "hang"
+ * $FAKE_INPLACE_ERROR as the error's text when set, and a reason,
+ * $FAKE_INPLACE_REASON, else FAKE_FAILURE without $FAKE_INPLACE_ERROR), "hang"
  * never settles them, "refuse" has the registry name every app (an install is
  * refused), "self" starts installing an app custom_apps.json lists by
  * itself when the hook first looks it up, registered but without its
@@ -75,8 +75,9 @@ const appRegistry = {
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const settle = (fn) => {
     if (mode === 'fail') {
-        return Promise.reject(env.FAKE_INPLACE_ERROR ? new Error(env.FAKE_INPLACE_ERROR) :
-            Object.assign(new Error('fake failure'), { reason: env.FAKE_INPLACE_REASON || 'FAKE_FAILURE' }));
+        const e = new Error(env.FAKE_INPLACE_ERROR || 'fake failure');
+        if (env.FAKE_INPLACE_REASON || !env.FAKE_INPLACE_ERROR) e.reason = env.FAKE_INPLACE_REASON || 'FAKE_FAILURE';
+        return Promise.reject(e);
     }
     if (mode === 'hang') return new Promise(() => {});
     if (mode === 'respawn') {

@@ -56,7 +56,7 @@ var os = require('os');
 process.umask(0o022);
 
 /* deploy/component.json's version; the release sets both. */
-var VERSION = '0.8.36';
+var VERSION = '0.8.37';
 var HERE = __dirname;
 var MGR_UID = Number(process.env.MGU_DEPLOY_MAINAPP_UID || 12201);
 
@@ -5386,9 +5386,11 @@ function ranAndFailed(st, app) {
 }
 /* The manager's failure in one line: what the copy of CertificateManager.js
  * said, else its first line without the wrappers of the stub and
- * AppManager around the cause. */
-function managerReason(err) {
-    var text = String(err || 'no reason given'), line = text.split('\n')[0];
+ * AppManager around the cause. r is installInPlace's answer: its cause
+ * (the manager's message) when the manager gave one beside the reason
+ * code, else its error. */
+function managerReason(r) {
+    var text = String(r.cause || r.error || 'no reason given'), line = text.split('\n')[0];
     var told = /keychain of \S+ [^\n]*/.exec(text), m = /uidrun exited with return code (\d+)/.exec(line);
     if (told) return "MainApp's CertificateManager: " + told[0];
     if (/CertificateManager\.js/.test(text)) {
@@ -5396,9 +5398,32 @@ function managerReason(err) {
         return "MainApp's CertificateManager did not create the app's keychain (" +
             (m ? 'uidrun exited ' + m[1] : killed ? 'killed after ' + killed[1] + ' s' : 'failed') + ')';
     }
-    line = line.replace(/^AppManagerStub::_callMethod appManager\.\w+\([^)]*\) failed due to (Error: )?/, '')
-        .replace(/^AppManager::\w+ Failed due to \{? ?(Error: )?/, '');
-    return line.length > 200 ? line.slice(0, 200) + '...' : line;
+    line = line.replace(/^AppManagerStub::_callMethod appManager\.\w+\([^)]*\) failed due to ((OAP)?Error: )?/, '')
+        .replace(/^AppManager::update \([^)]*\)(\([^)]*\))? Package update failed due to ((OAP)?Error: )?/, '')
+        .replace(/^AppManager::\w+ Failed due to \{? ?((OAP)?Error: )?/, '');
+    if (r.cause && r.error && line.indexOf(r.error) < 0) line = r.error + ': ' + line;
+    var note = diskBudgetNote(line);
+    line = line.length > 200 ? line.slice(0, 200) + '...' : line;
+    return note ? line.replace(/\.$/, '') + note : line;
+}
+/* MainApp's installer reserves each app's maxDiskUsage out of one budget
+ * for all apps (provisioning's total_disk_space, less the npm cache), and
+ * refuses any install or update, even one that reserves no more, while the
+ * apps already registered reserve more than it: the apps that reserve the
+ * most, when that is the failure. */
+function diskBudgetNote(line) {
+    var m = /AppDiskSpaceManager::allocate .*?allocate (-?\d+) Bytes, there are only (-?\d+) Bytes available/.exec(line);
+    if (!m) return '';
+    var mb = function (n) { return Math.ceil(n / 1048576) + ' MB'; }, apps;
+    try {
+        /* every registered app counts, as the manager counts them */
+        apps = registryEntries().map(function (r) {
+            var pkg = r.entry && r.entry.userId ? readJsonOrNull(path.join(appHome(r.entry.userId), 'source', 'package.json')) : null;
+            return { id: r.id, bytes: pkg && pkg.oapAppSettings ? parseInt(pkg.oapAppSettings.maxDiskUsage, 10) || 0 : 0 };
+        }).filter(function (a) { return a.bytes > 0; }).sort(function (x, y) { return y.bytes - x.bytes; }).slice(0, 3);
+    } catch (e) { apps = []; }
+    return '; the disk space the head unit gives apps is ' + mb(Number(m[1]) - Number(m[2])) + ' short' +
+        (apps.length ? ', the largest reservations: ' + apps.map(function (a) { return a.id + ' ' + mb(a.bytes); }).join(', ') : '');
 }
 /* { uid } when the running manager installed or updated it in place.
  * { why } when the manager never had the install in hand, so a bounce is
@@ -5427,7 +5452,7 @@ function installInPlace(a, existing) {
         }
         if (st.state === 'refused' || st.state === 'failed') {
             return { why: 'the app manager ' + st.state + ' the in-place ' + action + (st.error ? ' (' + oneLine(st.error) + ')' : ''),
-                state: st.state, error: st.error,
+                state: st.state, error: st.error, cause: st.cause || null,
                 ranFailed: st.state === 'failed' && !/^APP_ALREADY_/.test(String(st.error)) && !s.done && ranAndFailed(st, a.id) };
         }
         if (st.state === 'done' && s.done && (!existing || s.uid === existing.uid)) {
@@ -5455,7 +5480,7 @@ function updateAfterBounce(a, existing) {
     var r = installInPlace(a, existing);
     if (r.uid) return r.uid;
     throw fail('the app manager could not update ' + a.id + ' ' + a.version + ' after its restart: ' +
-        (r.ranFailed ? managerReason(r.error) : r.why));
+        (r.ranFailed ? managerReason(r) : r.why));
 }
 /* The install of a fresh app by the restarted manager, for MainApp 6.5.5:
  * in place when it has not installed the app by itself once started up,
@@ -5467,7 +5492,7 @@ function installAfterBounce(a) {
         if (!installState(a).done) {
             var r = installInPlace(a, null);
             if (r.uid) return r.uid;
-            if (r.ranFailed) throw fail('the app manager could not install ' + a.id + ' ' + a.version + ': ' + managerReason(r.error));
+            if (r.ranFailed) throw fail('the app manager could not install ' + a.id + ' ' + a.version + ': ' + managerReason(r));
         }
     }
     return watchInstall(a);
@@ -5900,7 +5925,7 @@ function installApp(a, state, decision) {
      * manager runs the same install, and restarting it stops every app. */
     if (r.ranFailed) {
         throw fail('the app manager could not ' + (existing ? 'update ' : 'install ') + a.id + ' ' + a.version + ': ' +
-            managerReason(r.error));
+            managerReason(r));
     }
     /* A fresh app the manager may be installing by itself: looked at once
      * the bounce's wait is over, unless the manager failed the request for
@@ -7025,7 +7050,7 @@ function installLiveId8(a, existing, state, backup) {
     var r = installInPlace(a, existing), uid = r.uid;
     if (r.ranFailed) {
         throw fail('MainApp-21 could not ' + (existing ? 'update ' : 'install ') + a.id + ' ' + a.version + ': ' +
-            managerReason(r.error));
+            managerReason(r));
     }
     if (!uid && (r.error === 'APP_ALREADY_INSTALLED' || r.error === 'APP_ALREADY_UPDATED' ||
             r.state === 'refused' && !existing)) {
