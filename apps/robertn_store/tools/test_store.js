@@ -48,9 +48,10 @@ const writes = [];                     // cell writes, under iDrive 7's cell nam
 const rawWrites = [];                  // as written
 const states = [];
 const sent = [];
-const spellerAnswers = [];              // per speller: text (OK), null (Back) or Error
+const spellerAnswers = [];              // per speller: text (OK), null (Back), Error, or { ms, text } (that late)
 const spellerTitles = [];
 const spellerUseCases = [];
+const spellerEnds = [];                 // the tokens of the spellers the Store ended (abort)
 
 /* iDrive 8's cells under iDrive 7's names, so one set of checks reads both. */
 const ID7_CELL = { FrequencyText: 'Text2ndCol' };
@@ -117,14 +118,17 @@ function fakeFactory() {
                 waitUntilAvailable: () => Promise.resolve(),
                 notify: { subscribe: (f) => { cb = f; return Promise.resolve(1); }, unsubscribe: () => Promise.resolve() },
                 interactionState: { getValue: () => Promise.resolve('READY') },
+                abort: (args) => { spellerEnds.push(args.token); return Promise.resolve({}); },
                 start: (args) => {
                     spellerTitles.push(args.startParameters.get(4));
-                    const answer = spellerAnswers.shift();
+                    let answer = spellerAnswers.shift();
+                    const ms = answer && typeof answer === 'object' && !(answer instanceof Error) ? answer.ms : 1;
+                    if (ms !== 1) answer = answer.text;
                     setTimeout(() => {
                         const m = new Map(answer === null ? [[101, 'Hidden']] : [[102, answer], [105, true]]);
                         cb({ interactionState: answer === null ? 'ABORTED' : 'AWAITING_RESPONSE',
                             interactionParameters: { has: (k) => m.has(k), get: (k) => m.get(k) } });
-                    }, 1);
+                    }, ms);
                     return Promise.resolve({});
                 }
             };
@@ -254,16 +258,19 @@ const ST = Object.assign({}, base, {
     web: { enabled: false, urls: [], error: null }
 });
 const last = (re) => writes.filter((w) => re.test(w)).pop();
-/* A row's name and state as written (row: a list's row, 0 for a row of its own): on iDrive 8 the state follows the name. */
+/* A row's name and state as written (row: a list's row, 0 for a row of its own), null for what was not written
+ * since the last reset: on iDrive 8 the state follows the name. */
 const listRow = (name, row) => {
-    const cell = (col) => (last(new RegExp(`^${name}\\.${row}\\.Text${col}Col=`)) || '=').replace(/^[^=]*=/, '');
+    const cell = (re) => { const w = last(re); return w === undefined ? null : w.replace(/^[^=]*=/, ''); };
     if (HMI !== 'ID8') {
-        return [cell('1st'), cell('2nd')];
+        return [cell(new RegExp(`^${name}\\.${row}\\.Text1stCol=`)), cell(new RegExp(`^${name}\\.${row}\\.Text2ndCol=`))];
     }
-    const t = (last(new RegExp(`^${name}\\.${row}\\.Text(1stCol)?=`)) || '=').replace(/^[^=]*=/, ''), i = t.indexOf(' · ');
+    const t = cell(new RegExp(`^${name}\\.${row}\\.Text(1stCol)?=`));
+    if (t === null) return [null, null];
+    const i = t.indexOf(' · ');
     return i < 0 ? [t, ''] : [t.slice(0, i), t.slice(i + 3)];
 };
-const reset = () => { writes.length = 0; states.length = 0; sent.length = 0; spellerTitles.length = 0; spellerUseCases.length = 0; };
+const reset = () => { writes.length = 0; states.length = 0; sent.length = 0; spellerTitles.length = 0; spellerUseCases.length = 0; spellerEnds.length = 0; };
 const secretless = (req) => { const r = Object.assign({}, req); delete r.secret; return r; };
 let checks = 0;
 const eq = (got, want, msg) => { checks += 1; assert.deepStrictEqual(got, want, msg); };
@@ -452,6 +459,8 @@ function run() {
     }).then(() => {
         eq(spellerTitles, ['Add source']);
         eq(spellerUseCases, [HMI === 'ID8' ? 'b67efc08-54bd-48e4-8e4b-4af3dc46b636' : '02076b22-d19b-4aef-9e8c-0d7305d8b88c']);
+        eq(spellerEnds, HMI === 'ID8' ? ['t'] : [], 'iDrive 8\'s speller is ended after OK; iDrive 7\'s closes by itself');
+        eq([app._spelling, app._drawn.suspended], [false, false], 'and the renderer\'s layer is back');
         eq(sent.map(secretless), [{ op: 'source-probe', repo: 'robertnisipeanu/new-repo' }]);
         eq(sent[0].secret, 'deadbeef');
         eq(last(/storeSourcesStatus\.0\.Text/), 'storeSourcesStatus.0.Text=Checking robertnisipeanu/new-repo');
@@ -745,6 +754,17 @@ function run() {
         return tick();
     }).then(() => {
         eq(sent, []);
+        eq(spellerEnds, [], 'a speller left without OK is not ended: it has closed');
+        // a speller that closes while a newer one is up leaves the renderer's layer suspended
+        spellerAnswers.push(null, { ms: 80, text: null });
+        app._addToken();
+        app._addToken();
+        return tick(30);
+    }).then(() => {
+        eq([app._spelling, app._drawn.suspended], [true, true], 'the newer speller still up: the layer stays suspended');
+        return tick(120);
+    }).then(() => {
+        eq([app._spelling, app._drawn.suspended], [false, false], 'the newer speller closed: the layer is back');
         eq(last(/storeAccountsStatus\.Visible/), 'storeAccountsStatus.Visible=0', 'status cleared');
         // a token the updater had already: no new account; the timeout clears the line, a visibility change in between or not
         reset();
@@ -1004,7 +1024,7 @@ function runWidgetsExtra() {
     return tick().then(() => {
         eq(app._rows.app, ['doom', 'vitals'], 'one for another head unit only is listed only while installed');
         eq(listRow('storeAppList', 1)[1], 'Not for this head unit', 'installed, not for this unit: says so');
-        eq(listRow('storeNavApps', 0)[1], '', 'and not counted as an update');
+        eq(listRow('storeNavApps', 0), [HMI === 'ID8' ? 'Apps' : null, ''], 'and not counted as an update');
         app._onRow('app', 1);
         eq([sent, states.length], [[], 1], 'and is not updated: its Remove? opens');
         eq(last(/storeAccountSignIn\.Visible/), 'storeAccountSignIn.Visible=0', 'no Sign in with GitHub without state.signin');
@@ -1177,7 +1197,7 @@ function runWidgetsUplink() {
             ssid: 'Home', freq: 2437, saved: ['Home'], scanning: true, networks: [Object.assign({}, WIFI.networks[0], { saved: true, current: true }), WIFI.networks[1]] }) }));
         return tick();
     }).then(() => {
-        eq([last(/storeWifiStatus\.0\.Text/), listRow('storeWifiList', 0)[1] === 'Online · Strong', stateOf('storeNavWifi', 'Wi-Fi', 'Online · Home'),
+        eq([last(/storeWifiStatus\.0\.Text/), stateOf('storeWifiList', 'Home', 'Online · Strong'), stateOf('storeNavWifi', 'Wi-Fi', 'Online · Home'),
             last(/storeWifiScan\.0\.Text=/), last(/storeWifiScan\.Enabled/)],
         ['storeWifiStatus.0.Text=Online · Home · 2.4 GHz', true, true, 'storeWifiScan.0.Text=Scanning', 'storeWifiScan.Enabled=0'],
         'joined: the band on the page\'s status line only, not in the rows');
