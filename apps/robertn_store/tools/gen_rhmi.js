@@ -108,12 +108,13 @@ const ID7 = DIR('ID7');
 const ID8 = DIR('ID8');
 const PROXIES = [48, 24, 12];
 
-/* Abstract components: kind button, row (two columns), list (rows of
- * two columns; on iDrive 8 one, the state after the name), label, text (a
- * label wrapped over several rows: an error in full), picture, progress. */
+/* Abstract components: kind button, row (two columns, a name and its
+ * state; a list too; on iDrive 8 one, the state after the name), label,
+ * text (a label wrapped over several rows: an error in full), picture,
+ * progress. */
 const button = (id, name, text) => ({ id, kind: 'button', name, text, focusable: 3 });
 const row = (id, name, text) => ({ id, kind: 'row', name, text, focusable: 3 });
-const list = (id, name) => ({ id, kind: 'list', name, text: '', focusable: 3 });
+const list = (id, name) => ({ id, kind: 'row', name, text: '', focusable: 3 });
 const label = (id, name, text) => ({ id, kind: 'label', name, text: text || '', focusable: 0 });
 const text = (id, name, t) => ({ id, kind: 'text', name, text: t || '', focusable: 0 });
 const picture = (id, name) => ({ id, kind: 'picture', name, focusable: 0 });
@@ -126,7 +127,6 @@ const WIDGETS = {
         state: 'LT_State_Wide',
         button: (c) => ({ type: 'button', widget: 'LT_Button_1Row', cells: { Text: c.text } }),
         row: (c) => ({ type: 'button', widget: 'LT_Button_1Row_2Col7030_2Text', cells: { Text1stCol: c.text, Text2ndCol: '' } }),
-        list: (c) => ({ type: 'button', widget: 'LT_Button_1Row_2Col7030_2Text', cells: { Text1stCol: c.text, Text2ndCol: '' } }),
         label: (c) => ({ type: 'label', widget: 'LT_Label_1Row', cells: { Text: c.text } }),
         text: (c) => ({ type: 'label', widget: 'LT_Label_4Row_1TextDyn', cells: { Text: c.text } }),
         picture: () => ({ type: 'label', widget: 'LT_Label_1Graphic_Scalable', cells: {} }),
@@ -135,8 +135,7 @@ const WIDGETS = {
     ID8: {
         state: 'LT_State_Wide_List',
         button: (c) => ({ type: 'button', widget: 'LT_Button_MediaEntry_1Row', cells: media(c.text, null) }),
-        row: (c) => ({ type: 'button', widget: 'LT_Button_MediaEntry_1Row', cells: media(c.text, '') }),
-        list: (c) => ({ type: 'button', widget: 'LT_Button_MediaEntry_1Row', cells: media(c.text, null) }),
+        row: (c) => ({ type: 'button', widget: 'LT_Button_MediaEntry_1Row', cells: media(c.text, null) }),
         label: (c) => ({ type: 'label', widget: 'LT_ScrollLabel', cells: { Text: c.text } }),
         text: (c) => ({ type: 'label', widget: 'LT_ScrollLabel', cells: { Text: c.text } }),
         picture: () => ({ type: 'label', widget: null, cells: {} }),

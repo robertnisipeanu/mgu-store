@@ -108,8 +108,8 @@ the entry state of the set left, so after such a switch BACK passes
 through it once. iDrive 8 has its own widget layout
 (`uiDescriptions/ID8`, `LT_State_Wide_List` with
 `LT_Button_MediaEntry_1Row` rows) and no embed host states. Its rows show
-only a few characters of their second column, so there a list row's state
-follows its name (`DOOM (robertnisipeanu) · Installed 1.0.1`).
+only a few characters of a second column, so there a row's state follows
+its name (`Apps · 1 update`, `DOOM (robertnisipeanu) · Installed 1.0.1`).
 
 On iDrive 8 the deploy tool gives the Store the id its tile needs when it
 installs it; the same package runs on iDrive 7.
