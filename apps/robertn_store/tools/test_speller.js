@@ -111,20 +111,6 @@ cases.push((() => {
     });
 })());
 
-// iDrive 8: an end that does not answer is waited for a bounded time
-cases.push((() => {
-    const realSetTimeout = setTimeout;
-    global.setTimeout = (fn, ms) => realSetTimeout(fn, ms >= 3000 ? 5 : ms);
-    const f = fakeApp((emit) => emit('AWAITING_RESPONSE', [[102, 'o/r'], [105, true]]), { abortHangs: true });
-    const p = spell(f.app, 'Add source', 'ID8');
-    return p.then((text) => {
-        global.setTimeout = realSetTimeout;
-        assert.strictEqual(text, 'o/r');
-        assert.deepStrictEqual(f.log.aborted, ['tok-1']);
-        assert.deepStrictEqual(f.log.unsubscribed, [7]);
-    }, (err) => { global.setTimeout = realSetTimeout; throw err; });
-})());
-
 // iDrive 8, BACK: nothing to end
 cases.push((() => {
     const f = fakeApp((emit) => emit('ABORTED', [[101, 'Hidden']]));
@@ -144,17 +130,34 @@ cases.push((() => {
     });
 })());
 
-// no factory: rejects after the timeout (shortened through a fake clock)
-cases.push((() => {
-    const realSetTimeout = setTimeout;
-    global.setTimeout = (fn, ms) => realSetTimeout(fn, ms >= 10000 ? 5 : ms);
-    const f = fakeApp(() => {}, { noFactory: true });
-    const p = spell(f.app, 'Add source');
-    global.setTimeout = realSetTimeout;
-    return p.then(() => assert.fail('resolved'), (err) => assert(/timed out/.test(err.message)));
-})());
+/* Cases on a fake clock, each run alone after the others, the clock its
+ * own from its start until its end: ms at least long gives fn at 5 ms. */
+const realSetTimeout = setTimeout;
+const clocked = (long, run) => () => {
+    global.setTimeout = (fn, ms) => realSetTimeout(fn, ms >= long ? 5 : ms);
+    return Promise.resolve().then(run).then((v) => { global.setTimeout = realSetTimeout; return v; },
+        (err) => { global.setTimeout = realSetTimeout; throw err; });
+};
+const alone = [];
 
-Promise.all(cases).then(() => console.log(`speller: ${cases.length} cases pass`), (err) => {
-    console.error(err);
-    process.exit(1);
-});
+// iDrive 8: an end that does not answer is waited for a bounded time
+alone.push(clocked(3000, () => {
+    const f = fakeApp((emit) => emit('AWAITING_RESPONSE', [[102, 'o/r'], [105, true]]), { abortHangs: true });
+    return spell(f.app, 'Add source', 'ID8').then((text) => {
+        assert.strictEqual(text, 'o/r');
+        assert.deepStrictEqual(f.log.aborted, ['tok-1']);
+        assert.deepStrictEqual(f.log.unsubscribed, [7]);
+    });
+}));
+
+// no factory: rejects after the timeout
+alone.push(clocked(10000, () => {
+    const f = fakeApp(() => {}, { noFactory: true });
+    return spell(f.app, 'Add source').then(() => assert.fail('resolved'), (err) => assert(/timed out/.test(err.message)));
+}));
+
+Promise.all(cases).then(() => alone.reduce((p, c) => p.then(c), Promise.resolve()))
+    .then(() => console.log(`speller: ${cases.length + alone.length} cases pass`), (err) => {
+        console.error(err);
+        process.exit(1);
+    });

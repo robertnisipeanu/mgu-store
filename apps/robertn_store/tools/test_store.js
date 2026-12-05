@@ -1136,7 +1136,9 @@ function runWidgetsUplink() {
     const cols = (name, row, first, second) => (HMI === 'ID8'
         ? [`${name}.${row}.Text=${[first, second].filter(Boolean).join(' · ')}`, `${name}.${row}.Text2ndCol=`]
         : [`${name}.${row}.Text1stCol=${first}`, `${name}.${row}.Text2ndCol=${second}`]);
-    const stateOf = (name, label, state) => listRow(name, 0).join('|') === `${label}|${state}` || (HMI !== 'ID8' && listRow(name, 0)[1] === state);
+    // a row's name and state as written: a list row's name too; on iDrive 7 a row of its own keeps the label it has
+    const stateOf = (name, label, state) => JSON.stringify(listRow(name, 0)) ===
+        JSON.stringify([HMI !== 'ID8' && !/List$/.test(name) ? null : label, state]);
     reset();
     app._forgetWritten();
     app._client.emit('state', ST);
@@ -1192,7 +1194,8 @@ function runWidgetsUplink() {
         return tick();
     }).then(() => {
         eq(last(/storeWifiNote\.0\.Text/), 'storeWifiNote.0.Text=could not join Home (wrong password, or out of range)');
-        // joined: its row takes no press; Use Wi-Fi, Allow 5 GHz and Scan
+        // joined: its row takes no press; Use Wi-Fi, Allow 5 GHz and Scan (every cell written again)
+        app._forgetWritten();
         uplink(Object.assign({}, UPLINK, { device: { kind: 'wifi', name: 'Home' }, state: 'online', wifi: Object.assign({}, WIFI, { link: 'online',
             ssid: 'Home', freq: 2437, saved: ['Home'], scanning: true, networks: [Object.assign({}, WIFI.networks[0], { saved: true, current: true }), WIFI.networks[1]] }) }));
         return tick();
