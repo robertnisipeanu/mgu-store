@@ -150,11 +150,14 @@ func (p *buildProxy) lookup(ctx context.Context, host string) (string, []string,
 // lease's servers give only addresses that are not public is refused all
 // the same, one they cannot look up is left to the proxy).
 func (p *buildProxy) connectTo(host string, port int) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(p.connectMs)*time.Millisecond)
+	deadline := time.Now().Add(time.Duration(p.connectMs) * time.Millisecond)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
+	// past the deadline, whether or not the context has said so yet (a dial checks the time itself)
+	late := func() bool { return ctx.Err() != nil || !time.Now().Before(deadline) }
 	why := fmt.Sprintf("no connection in %d s", (p.connectMs+500)/1000)
 	ip, servers, err := p.lookup(ctx, host)
-	if ctx.Err() != nil {
+	if late() {
 		return nil, fmt.Errorf("%s: %s", host, why)
 	}
 	if _, refused := err.(*refusal); err != nil && (refused || p.job.Proxy == "") {
@@ -165,7 +168,7 @@ func (p *buildProxy) connectTo(host string, port int) (net.Conn, error) {
 		addr := net.JoinHostPort(ip, strconv.Itoa(port))
 		c, err := d.DialContext(ctx, "tcp", addr)
 		if err != nil {
-			if ctx.Err() != nil {
+			if late() {
 				return nil, fmt.Errorf("%s: %s", host, why)
 			}
 			code := errCode(err)
@@ -182,7 +185,7 @@ func (p *buildProxy) connectTo(host string, port int) (net.Conn, error) {
 	}
 	c, err := openTunnel(ctx, spec, host, port, lookupVia(servers))
 	if err != nil {
-		if ctx.Err() != nil {
+		if late() {
 			return nil, proxyFailure(spec, why, false)
 		}
 		return nil, err
