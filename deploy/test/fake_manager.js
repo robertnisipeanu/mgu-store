@@ -141,6 +141,8 @@ function install(id, how, source) {
     }
     unpack(pkg.file, path.join(h, 'source'));
     write(path.join(h, 'someipInterfaces', 'acl.json'), '{}\n');
+    // $FAKE_MGR_MAKES_DATA: the app writes its data folder as it starts
+    if (env.FAKE_MGR_MAKES_DATA) write(path.join(h, 'data', 'made.json'), '{}\n');
     if (!env.FAKE_MGR_NO_KEYCHAIN) {
         write(path.join(h, 'security', 'joynrKeyChain.json'), '{"fake":true}\n');
     }

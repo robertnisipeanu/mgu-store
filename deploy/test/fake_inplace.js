@@ -29,7 +29,9 @@
  * $FAKE_MGR_PASS_MS: the start-up provisioning pass that many ms after the
  * start (fake_manager.js startupPass).
  * $FAKE_INPLACE_FOR: the methods (install, update, uninstall) the mode
- * applies to, comma-separated; all without it. $FAKE_INPLACE_GONE_AFTER: once
+ * applies to, comma-separated; all without it. $FAKE_INPLACE_DEAF_FOR: the
+ * hook does not see a request for those methods (comma-separated), which it
+ * then never takes. $FAKE_INPLACE_GONE_AFTER: once
  * an operation of that method has run, the manager is gone (no manager runs).
  * $FAKE_INPLACE_PROVISIONED: an update of an app that neither
  * custom_apps.json nor $FAKE_MGR_SECTIONS listed at this start is refused
@@ -191,5 +193,17 @@ const logger = { info: (m) => fake.log(`hook ${m}`) };
 setInterval(() => {}, 1 << 30);
 if (env.FAKE_MGR_PASS_MS) setTimeout(fake.startupPass, Number(env.FAKE_MGR_PASS_MS));
 if (mode === 'deaf') { global.setInterval = () => null; fs.watch = () => ({ on() {}, close() {} }); }
+if (env.FAKE_INPLACE_DEAF_FOR) {
+    const read = fs.readFileSync, deaf = env.FAKE_INPLACE_DEAF_FOR.split(',');
+    fs.readFileSync = function (f) {
+        const out = read.apply(fs, arguments);
+        if (typeof f === 'string' && /\/inplace\/request\.json$/.test(f)) {
+            let action = null;
+            try { action = JSON.parse(String(out)).action; } catch (e) { /* not a request */ }
+            if (deaf.indexOf(action) >= 0) throw Object.assign(new Error(`ENOENT: ${f}`), { code: 'ENOENT' });
+        }
+        return out;
+    };
+}
 setTimeout(() => require(path.resolve(process.argv[2])).start(appManager, appRegistry, logger),
     mode === 'late' ? 1500 : 0);
