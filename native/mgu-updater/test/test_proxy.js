@@ -1,6 +1,6 @@
 'use strict';
 /**
- * The proxy setting (js/tunnel.js, go/tunnel.go) on the head unit's Node 8.16.2
+ * The proxy setting (go/tunnel.go; its parsing in go/tunnel_test.go) on the head unit's Node 8.16.2
  * (test/run.sh): the fetch child (go/fetch.go) through a local HTTP CONNECT proxy and a local
  * SOCKS5 proxy, each with and without a user name and password, against an
  * HTTPS origin with its own CA:
@@ -27,7 +27,6 @@ const https = require('https');
 const zlib = require('zlib');
 const crypto = require('crypto');
 const cp = require('child_process');
-const tunnel = require('../js/tunnel');
 
 const ROOT = path.join(__dirname, '..');
 // the native part (go/), built by test/run.sh
@@ -194,28 +193,6 @@ function runFetch(job) {
         });
         child.stdin.end(JSON.stringify(job));
     });
-}
-
-function testParse() {
-    const p = (t) => {
-        try {
-            return tunnel.parse(t);
-        } catch (e) {
-            return e.message;
-        }
-    };
-    const a = p('socks5://user:p%40ss@192.168.8.1:7891');
-    ok('parse: socks5 with a user name and password', a.kind === 'socks5' && a.host === '192.168.8.1' && a.port === 7891 &&
-        a.user === 'user' && a.pass === 'p@ss' && a.label === '192.168.8.1:7891', JSON.stringify(a));
-    const b = p('http://proxy.lan:7890');
-    ok('parse: http, a host name', b.kind === 'http' && b.host === 'proxy.lan' && b.port === 7890 && !b.user, JSON.stringify(b));
-    ok('parse: socks5h is socks5, default ports', p('socks5h://10.0.0.1').port === 1080 && p('socks5h://10.0.0.1').kind === 'socks5' &&
-        p('http://10.0.0.1').port === 80);
-    ok('parse: an IPv6 address', p('http://[fd00::1]:3128').label === '[fd00::1]:3128', JSON.stringify(p('http://[fd00::1]:3128')));
-    ok('parse: a bare % in a password is said as such', p('socks5://u:p%zz@h:1') === 'a % in a user name or password is written %25');
-    const bad = ['', 'ftp://h:1', 'https://h:1', 'socks4://h:1', 'http://h:1/path', 'http://h:1?x', 'http://h:99999', 'h:1', 'http://h :1', 'http://h:1\nx = y'];
-    const refused = bad.map((t) => [t, p(t)]).filter((x) => typeof x[1] !== 'string');
-    ok('parse: anything else is refused with a reason', refused.length === 0, JSON.stringify(refused));
 }
 
 function testFetch(pki) {
@@ -591,7 +568,6 @@ function testGunzipAndHalt(pki) {
     });
 }
 
-testParse();
 Promise.resolve(certs())
     .then((pki) => testFetch(pki).then(() => testServeAgentPool(pki)).then(() => testGunzipAndHalt(pki)))
     .then(testBuildProxy)

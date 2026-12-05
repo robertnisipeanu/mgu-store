@@ -1,0 +1,679 @@
+package main
+
+// The daemon's parts that rest on what the unit and its tools answer, with
+// stand-ins (stubs) for those: the cases of the updater's suite for them.
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func testUpdater(t *testing.T, conf map[string]string) *updater {
+	t.Helper()
+	if conf["state_dir"] == "" {
+		conf["state_dir"] = filepath.Join(t.TempDir(), "state")
+	}
+	u := newUpdater(conf)
+	t.Cleanup(func() {
+		u.mu.Lock()
+		if u.sendTimer != nil {
+			u.sendTimer.Stop()
+		}
+		if u.server != nil {
+			u.server.l.Close()
+		}
+		u.mu.Unlock()
+	})
+	return u
+}
+
+func rowsOf(rows ...[]any) *resolvedMap {
+	m := &resolvedMap{m: map[string]resolvedRow{}}
+	for _, r := range rows {
+		e := O{"id": r[0], "kind": r[1], "title": r[0], "requires": r[2]}
+		if len(r) > 3 {
+			e["mguProvides"] = r[3]
+		}
+		m.set(r[0].(string), resolvedRow{entry: e})
+	}
+	return m
+}
+
+func asJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func TestRequiredAlone(t *testing.T) {
+	all := rowsOf(
+		[]any{"app", "app", O{"mid": "1.0.0", "low": "1.0.0", "shared": "1.0.0", "fixed": "1.0.0"}},
+		[]any{"mid", "tool", O{"low": "1.0.0"}},
+		[]any{"low", "tool", O{}},
+		[]any{"shared", "tool", O{}},
+		[]any{"fixed", "tool", O{}},
+		[]any{"other", "app", O{"shared": "1.0.0"}},
+		[]any{"renderer", "tool", O{}, "gpu"},
+		[]any{"viewer", "app", O{"renderer": "1.0.0"}})
+	u := testUpdater(t, map[string]string{})
+	u.stub.installedVersion = func(id string) string {
+		if id == "viewer" {
+			return ""
+		}
+		return "1.0.0"
+	}
+	u.stub.removable = func(id string) bool { return id != "fixed" }
+	u.providers = map[string][]O{"gpu": {{"id": "renderer"}}}
+	if got := asJSON(u.requiredAlone("app", all)); got != `["mid","low"]` {
+		t.Errorf("required alone: the tools only the app needs, a tool before those it requires; shared, unremovable ones stay: %s", got)
+	}
+	app, _ := all.get("app")
+	obj(app.entry["requires"])["renderer"] = "1.0.0"
+	viewer, _ := all.get("viewer")
+	viewer.entry["requires"] = O{}
+	viewer.entry["mguNeeds"] = []any{"gpu"}
+	u.stub.installedVersion = func(string) string { return "1.0.0" }
+	if got := u.requiredAlone("app", all); contains(got, "renderer") || len(u.requiredAlone("other", all)) != 0 {
+		t.Errorf("required alone: the last provider of a capability another installed app needs stays: %v", got)
+	}
+	u.nextStart = map[string]string{"other": "remove"}
+	if k, m := u.keptBy("shared", all, []string{"shared", "app"}), u.keptBy("mid", all, []string{"mid"}); k != "" || m != "app needs mid" {
+		t.Errorf("required alone: an app whose removal waits for the next start (iDrive 8) keeps none of its tools: %q %q", k, m)
+	}
+
+	// an installed app no source lists any more: what its install recorded keeps its tools
+	gone := rowsOf([]any{"a", "app", O{"shared": "1.0.0"}}, []any{"b", "app", O{}}, []any{"shared", "tool", O{}})
+	g := testUpdater(t, map[string]string{})
+	g.stub.installedVersion = func(string) string { return "1.0.0" }
+	g.stub.removable = func(string) bool { return true }
+	if got := asJSON(g.requiredAlone("a", gone)); got != `["shared"]` {
+		t.Errorf("required alone: without a record, an unlisted app keeps nothing: %s", got)
+	}
+	g.origins = O{"b": O{"source": "stick", "requires": O{"shared": "1.0.0"}}}
+	if got, k := g.requiredAlone("a", gone), g.keptBy("shared", gone, []string{"shared", "a"}); len(got) != 0 || k != "b needs shared" {
+		t.Errorf("required alone: a tool an installed app required at its install stays, though no source lists that app: %v %q", got, k)
+	}
+	// recorded from a source listing the version installed, once
+	g.origins = O{"a": O{"source": "src"}, "b": O{"source": "src", "requires": O{"old": "1.0.0"}}, "c": O{"source": "other"}}
+	g.stub.installedVersion = func(id string) string {
+		if id == "d" {
+			return ""
+		}
+		return "1.0.0"
+	}
+	g.recordRequires("src", &runtime{components: []O{
+		{"id": "a", "kind": "app", "version": "1.0.0", "requires": O{"shared": "1.0.0"}},
+		{"id": "b", "kind": "app", "version": "1.0.0", "requires": O{}},
+		{"id": "c", "kind": "app", "version": "1.0.0", "requires": O{"x": "1.0.0"}},
+		{"id": "d", "kind": "app", "version": "1.0.0", "requires": O{"x": "1.0.0"}}}})
+	want := O{"a": O{"source": "src", "requires": O{"shared": "1.0.0"}}, "b": O{"source": "src", "requires": O{"old": "1.0.0"}}, "c": O{"source": "other"}}
+	saved, _ := readJSONObj(filepath.Join(g.conf["state_dir"], "origins.json"))
+	if !reflect.DeepEqual(g.origins, want) || !reflect.DeepEqual(saved, want) {
+		t.Errorf("required alone: a source listing the installed version records what it requires where its origin has no record: %s", asJSON(g.origins))
+	}
+
+	// the Store's own tools stay, even where a source marks them uninstallable
+	store := rowsOf([]any{"tunnel_app", "app", O{"tunnel": "1.0.0"}}, []any{"tunnel", "tool", O{"mgu-uplink": "1.0.0"}},
+		[]any{"mgu-uplink", "tool", O{}}, []any{"mgu-render", "tool", O{}}, []any{"app-privacy", "tool", O{}})
+	for _, r := range store.values() {
+		r.entry["uninstallable"] = true
+	}
+	s := testUpdater(t, map[string]string{"deploy_tool": "mgu-deploy", "store_app": "robertn_store", "uplink_tool": "mgu-uplink"})
+	s.stub.installedOf = func(id string) *installedComp { return &installedComp{id: id, version: "1.0.0"} }
+	s.stub.installedVersion = func(string) string { return "1.0.0" }
+	removable := func(id string) bool { r, _ := store.get(id); return s.removableRow(id, r, store) }
+	if got := asJSON(s.requiredAlone("tunnel_app", store)); got != `["tunnel"]` || removable("mgu-uplink") || removable("mgu-render") ||
+		removable("app-privacy") || !removable("tunnel") {
+		t.Errorf("required alone: an app's removal never takes the Store's tools along, nor can they be removed: %s", got)
+	}
+	// as one a version before queued (handover)
+	ran := 0
+	s.stub.deployTool = func([]string) int { ran++; return 0 }
+	s.mu.Lock()
+	done := s.uninstall(O{"op": "uninstall", "id": "mgu-uplink", "along": "tunnel_app"})
+	s.mu.Unlock()
+	if done || ran != 0 {
+		t.Errorf("uninstall: a queued removal of the Store's tool does not run: %v %d", done, ran)
+	}
+}
+
+// lines: what a client of the socket reads, one JSON object a line.
+type lines struct {
+	mu  sync.Mutex
+	got []O
+}
+
+func (l *lines) read(c net.Conn) {
+	br := bufio.NewReader(c)
+	for {
+		s, err := br.ReadString('\n')
+		if err != nil {
+			return
+		}
+		var o O
+		json.Unmarshal([]byte(s), &o)
+		l.mu.Lock()
+		l.got = append(l.got, o)
+		l.mu.Unlock()
+	}
+}
+
+func (l *lines) all() []O {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]O(nil), l.got...)
+}
+
+func dial(t *testing.T, sock string) (net.Conn, *lines) {
+	t.Helper()
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	l := &lines{}
+	go l.read(c)
+	return c, l
+}
+
+func say(c net.Conn, req O) { c.Write([]byte(asJSON(req) + "\n")) }
+
+func texts(st O, i int) string { return asJSON(obj(arr(st["components"])[i])["texts"]) }
+
+// serving: an updater on a socket in a fresh folder, its state the given components.
+func serving(t *testing.T, comps func(u *updater) []any) (*updater, string) {
+	dir := filepath.Join(t.TempDir(), "run")
+	sock := filepath.Join(dir, "updater.sock")
+	u := testUpdater(t, map[string]string{"store_app": "robertn_store", "socket": sock})
+	u.stub.state = func() O { return O{"type": "state", "busy": u.busy, "components": comps(u)} }
+	u.mu.Lock()
+	err := u.serve()
+	u.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u, sock
+}
+
+func TestClientHello(t *testing.T) {
+	tx := O{"de": O{"title": "D"}, "pt": O{"title": "P"}, "pt-BR": O{"title": "B"}, "fr": O{"title": "F"}}
+	u, sock := serving(t, func(*updater) []any {
+		return []any{O{"id": "a", "texts": tx}, O{"id": "b", "texts": nil}, O{"id": "c", "texts": O{"fr": O{}}}}
+	})
+	store, sl := dial(t, sock)
+	_, pl := dial(t, sock)
+	old, ol := dial(t, sock)
+	say(store, O{"op": "hello", "id": "robertn_store", "version": "1.0.0", "language": "pt-BR", "progress": true})
+	say(old, O{"op": "hello", "id": "robertn_store", "version": "0.9.0"})
+	time.Sleep(200 * time.Millisecond)
+	if g := sl.all(); len(g) != 1 || asJSON([]any{obj(arr(g[0]["components"])[0])["texts"], obj(arr(g[0]["components"])[1])["texts"],
+		obj(arr(g[0]["components"])[2])["texts"]}) != `[{"pt":{"title":"P"},"pt-BR":{"title":"B"}},null,null]` {
+		t.Errorf("hello: a new language gets the state at once, with its texts and its base language's: %s", asJSON(g))
+	}
+	time.Sleep(1200 * time.Millisecond) // every client has had its first state
+	n := len(sl.all())
+	np, no := len(pl.all()), len(ol.all())
+	u.mu.Lock()
+	u.busy = O{"id": "a", "phase": "download", "progress": 1.0, "total": 10.0}
+	u.progressed()
+	u.mu.Unlock()
+	time.Sleep(400 * time.Millisecond)
+	g, p, o := sl.all(), pl.all(), ol.all()
+	if len(g) != n+1 || asJSON(g[n]) != asJSON(O{"type": "progress", "busy": O{"id": "a", "phase": "download", "progress": 1.0, "total": 10.0}}) ||
+		len(p) != np+1 || len(o) != no+1 || p[np]["type"] != "state" || obj(p[np]["busy"])["progress"] != 1.0 || texts(p[np], 0) != asJSON(tx) {
+		t.Errorf("progress: on its own to a client that asked for it, the state to the others: %s %s", asJSON(g), asJSON(p))
+	}
+	u.mu.Lock()
+	u.progressed()
+	u.changed()
+	u.mu.Unlock()
+	time.Sleep(400 * time.Millisecond)
+	g, p = sl.all(), pl.all()
+	if len(g) != n+2 || g[n+1]["type"] != "state" || len(p) != np+2 {
+		t.Errorf("progress: a state on its way carries it: %s", asJSON(g[n:]))
+	}
+	say(store, O{"op": "hello", "id": "robertn_store", "version": "1.0.0", "language": "pt-BR", "progress": true})
+	say(store, O{"op": "hello", "id": "robertn_store", "version": "1.0.0", "language": "de", "progress": true})
+	time.Sleep(200 * time.Millisecond)
+	if g = sl.all()[n+2:]; len(g) != 1 || texts(g[0], 0) != `{"de":{"title":"D"}}` {
+		t.Errorf("hello: the same language again sends nothing, another one the state with its texts: %s", asJSON(g))
+	}
+}
+
+func TestConnectHello(t *testing.T) {
+	tx := O{"de": O{"title": "D"}, "fr": O{"title": "F"}}
+	u, sock := serving(t, func(*updater) []any { return []any{O{"id": "a", "texts": tx}} })
+	store, sl := dial(t, sock)
+	_, ql := dial(t, sock)
+	time.Sleep(100 * time.Millisecond)
+	none := len(sl.all()) + len(ql.all())
+	say(store, O{"op": "hello", "id": "robertn_store", "version": "1.0.0", "language": "de", "progress": true})
+	time.Sleep(100 * time.Millisecond)
+	if g := sl.all(); none != 0 || len(g) < 1 || texts(g[0], 0) != `{"de":{"title":"D"}}` {
+		t.Errorf("connect: nothing before the client speaks; a hello first gets the state, in its language: %d %s", none, asJSON(g))
+	}
+	n := len(sl.all())
+	time.Sleep(1200 * time.Millisecond)
+	if g, q := sl.all(), ql.all(); len(g) != n || len(q) != 1 || texts(q[0], 0) != asJSON(tx) {
+		t.Errorf("connect: a client that says nothing gets it after a second, with every language: %s", asJSON(q))
+	}
+	u.mu.Lock()
+	u.changed()
+	u.mu.Unlock()
+	time.Sleep(400 * time.Millisecond)
+	if len(sl.all()) != n+1 || len(ql.all()) != 2 {
+		t.Errorf("connect: then both get each change")
+	}
+}
+
+func TestStoreSessions(t *testing.T) {
+	tx := O{"de": O{"title": "D"}, "fr": O{"title": "F"}}
+	u, sock := serving(t, func(*updater) []any { return []any{O{"id": "a", "texts": tx}} })
+	var checks [][3]bool
+	u.stub.check = func(auto, force, light bool) { checks = append(checks, [3]bool{auto, force, light}) }
+	trial := func(v string) {
+		u.mu.Lock()
+		u.storeTrial = &storeTrial{version: v}
+		u.mu.Unlock()
+	}
+	trialOf := func() string {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		if u.storeTrial == nil {
+			return ""
+		}
+		return u.storeTrial.version
+	}
+	trial("0.9.50")
+	// this Store: hello on connect
+	store, sl := dial(t, sock)
+	t0 := time.Now()
+	say(store, O{"op": "hello", "id": "robertn_store", "version": "0.9.50", "language": "de", "progress": true})
+	time.Sleep(300 * time.Millisecond)
+	if g := sl.all(); len(g) != 1 || time.Since(t0) > time.Second || texts(g[0], 0) != `{"de":{"title":"D"}}` || trialOf() != "" {
+		t.Errorf("this Store: its hello on connect ends its trial and gets one state at once, in its language: %s %q", asJSON(g), trialOf())
+	}
+	say(store, O{"op": "check", "open": true})
+	// a published Store: nothing until its first state
+	trial("0.9.49")
+	pub, pl := dial(t, sock)
+	time.Sleep(1300 * time.Millisecond)
+	if g := pl.all(); len(g) != 1 || texts(g[0], 0) != asJSON(tx) {
+		t.Errorf("a published Store, silent until its state: it gets the state, every language: %s", asJSON(g))
+	}
+	say(pub, O{"op": "hello", "id": "robertn_store", "version": "0.9.49", "language": "fr", "progress": true})
+	say(pub, O{"op": "check"})
+	time.Sleep(300 * time.Millisecond)
+	if g := pl.all(); trialOf() != "" || len(g) < 2 || texts(g[1], 0) != `{"fr":{"title":"F"}}` {
+		t.Errorf("a published Store: its hello after the state ends its trial and gets the state again, in its language: %s", asJSON(g))
+	}
+	if asJSON(checks) != `[[false,false,true],[false,false,false]]` {
+		t.Errorf("a check sent with open: true is light; a published Store's plain check is not: %s", asJSON(checks))
+	}
+}
+
+func TestOpenCheck(t *testing.T) {
+	u := testUpdater(t, map[string]string{})
+	var mu sync.Mutex
+	refreshes := 0
+	release := make(chan struct{}, 8)
+	u.stub.checkUids = func() { u.unlocked(func() { <-release }) }
+	u.stub.refresh = func(bool) {
+		mu.Lock()
+		refreshes++
+		mu.Unlock()
+	}
+	count := func() int { mu.Lock(); defer mu.Unlock(); return refreshes }
+	wait := func(f *future) {
+		if f != nil {
+			<-f.done
+		}
+	}
+	run := func(req O) {
+		u.mu.Lock()
+		u.handle(req, nil, nil)
+		f := u.checking
+		u.mu.Unlock()
+		release <- struct{}{}
+		wait(f)
+	}
+	u.refreshedAt = 1
+	run(O{"op": "check", "open": true})
+	if count() != 0 {
+		t.Errorf("open check: the sources only, without the deploy tool, however old its word: %d", count())
+	}
+	run(O{"op": "check"})
+	if count() != 1 {
+		t.Errorf("Check for updates: the deploy tool asked again: %d", count())
+	}
+	u.mu.Lock()
+	u.handle(O{"op": "check", "open": true}, nil, nil)
+	u.handle(O{"op": "check"}, nil, nil)
+	f := u.checking
+	u.mu.Unlock()
+	release <- struct{}{}
+	wait(f)
+	if count() != 2 {
+		t.Errorf("Check for updates while an open check is under way: that one asks it: %d", count())
+	}
+	boot := newFuture()
+	boot.resolve()
+	u.mu.Lock()
+	u.refreshedAt = 0
+	u.bootRefresh_ = boot
+	f = u.check(true, false, false)
+	u.mu.Unlock()
+	release <- struct{}{}
+	wait(f)
+	if count() != 2 {
+		t.Errorf("an automatic check while the start's first refresh runs: that one answers it: %d", count())
+	}
+	u.mu.Lock()
+	u.bootRefresh_ = nil
+	u.mu.Unlock()
+	run(O{"op": "check", "open": true})
+	if count() != 3 {
+		t.Errorf("open check before this run has had the deploy tool's word: it asks it: %d", count())
+	}
+	u.mu.Lock()
+	u.refreshedAt = 1
+	u.handle(O{"op": "check", "open": true}, nil, nil)
+	f = u.check(true, false, false)
+	u.mu.Unlock()
+	release <- struct{}{}
+	wait(f)
+	if count() != 4 {
+		t.Errorf("an automatic check while an open check is under way: that one asks the deploy tool: %d", count())
+	}
+}
+
+func TestBootRefresh(t *testing.T) {
+	d := t.TempDir()
+	var mu sync.Mutex
+	refreshes := 0
+	at := func(up string) *updater {
+		os.WriteFile(filepath.Join(d, "uptime"), []byte(up+" 1.00\n"), 0o644)
+		u := testUpdater(t, map[string]string{"proc": d})
+		u.stub.refresh = func(bool) {
+			mu.Lock()
+			refreshes++
+			mu.Unlock()
+			u.refreshedAt = nowMs()
+		}
+		return u
+	}
+	count := func() int { mu.Lock(); defer mu.Unlock(); return refreshes }
+	start := func(u *updater) {
+		u.mu.Lock()
+		u.bootRefreshStart()
+		u.mu.Unlock()
+	}
+	start(at("120"))
+	time.Sleep(50 * time.Millisecond)
+	settled := count()
+	start(at("59.7"))
+	time.Sleep(50 * time.Millisecond)
+	before := count()
+	other := at("59.7")
+	start(other)
+	other.mu.Lock()
+	other.refreshedAt = 1
+	other.mu.Unlock()
+	time.Sleep(500 * time.Millisecond)
+	if settled != 1 || before != 1 || count() != 2 {
+		t.Errorf("boot refresh: at once on a unit up for a while; on one just started, once it has been up 60 s; none after another refresh: %d %d %d",
+			settled, before, count())
+	}
+}
+
+func TestNextNeedsSelf(t *testing.T) {
+	u := testUpdater(t, map[string]string{"deploy_tool": "mgu-deploy", "store_app": "robertn_store"})
+	u.src = map[string]*runtime{"s": {def: O{"id": "s"}, components: []O{
+		{"id": "mgu-updater", "kind": "tool", "version": "0.9.0", "requires": O{}},
+		{"id": "toolB", "kind": "tool", "version": "2.0.0", "requires": O{"mgu-updater": "0.9.0"}},
+		{"id": "appA", "kind": "app", "version": "1.0.0", "requires": O{"toolB": "2.0.0"}},
+		{"id": "plain", "kind": "app", "version": "1.0.0", "requires": O{}}}}}
+	u.queue = []O{{"op": "install", "id": "appA", "source": "s"}, {"op": "install", "id": "toolB", "source": "s"},
+		{"op": "install", "id": "mgu-updater", "source": "s"}, {"op": "install", "id": "plain", "source": "s"}}
+	var mu sync.Mutex
+	var order []string
+	u.stub.installedVersion = func(string) string { return "" }
+	u.stub.install = func(item O) bool {
+		mu.Lock()
+		order = append(order, str(item, "id"))
+		mu.Unlock()
+		return str(item, "id") == self
+	}
+	u.stub.handover = func() {
+		mu.Lock()
+		order = append(order, "handover")
+		mu.Unlock()
+	}
+	u.mu.Lock()
+	u.next()
+	u.mu.Unlock()
+	time.Sleep(200 * time.Millisecond)
+	u.mu.Lock()
+	var left []string
+	for _, q := range u.queue {
+		left = append(left, str(q, "id"))
+	}
+	u.mu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
+	if asJSON(order) != `["plain","mgu-updater","handover"]` || asJSON(left) != `["appA","toolB"]` {
+		t.Errorf("next: transitive needsSelf runs mgu-updater before dependent appA and toolB: %v %v", order, left)
+	}
+}
+
+func TestTakeQueue(t *testing.T) {
+	u := testUpdater(t, map[string]string{})
+	mkdirp(u.conf["state_dir"], 0o755)
+	os.WriteFile(filepath.Join(u.conf["state_dir"], "queue.json"), []byte(asJSON([]O{
+		{"op": "install", "id": "app@other-src", "source": "other-src", "listed": "app", "unit": "app"},
+		{"op": "install", "id": "app@usb:MY STICK/mgu-repo", "source": "usb:MY STICK/mgu-repo", "listed": "app", "unit": "app"},
+		{"op": "install", "id": "../evil", "source": "other-src"},
+		{"op": "install", "id": "app@", "source": "other-src"}})), 0o644)
+	u.mu.Lock()
+	u.takeQueue()
+	var ids []string
+	for _, q := range u.queue {
+		ids = append(ids, str(q, "id"))
+	}
+	u.mu.Unlock()
+	if asJSON(ids) != `["app@other-src","app@usb:MY STICK/mgu-repo"]` {
+		t.Errorf("takeQueue: keeps <id>@<source> (stored and USB) and rejects malformed ids: %v", ids)
+	}
+}
+
+func TestMainappProcess(t *testing.T) {
+	proc := t.TempDir()
+	put := func(pid, cmd, start string) {
+		os.MkdirAll(filepath.Join(proc, pid), 0o755)
+		os.WriteFile(filepath.Join(proc, pid, "cmdline"), []byte(cmd), 0o644)
+		os.WriteFile(filepath.Join(proc, pid, "stat"), []byte(pid+" (node) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 "+start+" 0 0"), 0o644)
+	}
+	conf := map[string]string{"proc": proc}
+	put("4201", "/usr/bin/node\x00/usr/lib/oap-mainapp/src/main.js\x00", "111")
+	a, b := mainappProcess(conf), mainappProcess(conf)
+	os.RemoveAll(filepath.Join(proc, "4201"))
+	put("4209", "/usr/bin/node\x00/usr/lib/oap-mainapp21/src/main.js\x00", "222")
+	c := mainappProcess(conf)
+	if a != "4201:111" || b != a || c != "4209:222" {
+		t.Errorf("mainappProcess: the app manager's process, found again once it has gone: %q %q %q", a, b, c)
+	}
+}
+
+func TestDeployToolLines(t *testing.T) {
+	d := t.TempDir()
+	tool := filepath.Join(d, "split-deploy.sh")
+	os.WriteFile(tool, []byte("#!/bin/sh\nprintf 'mgu-deploy: split ' >&2\nsleep 0.05\nprintf 'reason across chunks' >&2\nexit 1\n"), 0o755)
+	u := testUpdater(t, map[string]string{"deploy": tool, "deploy_timeout_s": "10"})
+	u.mu.Lock()
+	code := u.deployTool(nil)
+	why := u.deployError
+	u.mu.Unlock()
+	if code != 1 || why != "split reason across chunks" {
+		t.Errorf("deployTool: a line written in parts, its last without a newline, is its reason: %d %q", code, why)
+	}
+}
+
+func TestSourceParts(t *testing.T) {
+	d := t.TempDir()
+	// a blob read back is checked without its time on disk rewritten
+	data := []byte("hello-blob-no-utimes")
+	h := sha1.New()
+	fmt.Fprintf(h, "blob %d\x00", len(data))
+	h.Write(data)
+	id := hex.EncodeToString(h.Sum(nil))
+	blobs := filepath.Join(d, "blobs")
+	newBatchCache(blobs).keep(id, data, map[string]bool{id: true})
+	os.Chtimes(filepath.Join(blobs, id), time.UnixMilli(5000), time.UnixMilli(5000))
+	back := newBatchCache(blobs).blob(id)
+	st, _ := os.Stat(filepath.Join(blobs, id))
+	if !bytes.Equal(back, data) || st.ModTime().UnixMilli() != 5000 {
+		t.Errorf("batchCache: blob() verifies without rewriting mtime on disk: %q %d", back, st.ModTime().UnixMilli())
+	}
+
+	// an app package's HMIs, title and entry-point icon
+	icon := append([]byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}, bytes.Repeat([]byte{1}, 16)...)
+	pi, err := packageInfo([]tarFile{
+		{name: "package/package.json", data: []byte(`{"name":"demo","version":"1.0.0"}`)},
+		{name: "package/rhmiData/application.json", data: []byte(`{"application":{"uiDescriptions":[{"hmi":["ID7"]}],` +
+			`"entryPoints":[{"textId":"TITLE","icon":"app.png"}],"variantGroups":[{"stringsPath":"./variantGroups/Common/texts",` +
+			`"resourcesPath":"./variantGroups/Common/resources"}]}}`)},
+		{name: "package/rhmiData/variantGroups/Common/texts/en_GB.json", data: []byte(`{"TITLE":"Demo Title"}`)},
+		{name: "package/rhmiData/variantGroups/Common/resources/app.png", data: icon}})
+	sum := sha256.Sum256(icon)
+	if err != nil || pi.title != "Demo Title" || asJSON(pi.hmi) != `["ID7"]` || obj(pi.icon)["sha256"] != hex.EncodeToString(sum[:]) {
+		t.Errorf("packageInfo: extracts hmi, title and entry-point icon: %+v %v", pi, err)
+	}
+
+	// a file copied with its hash; links, FIFOs and oversize files refused
+	src := filepath.Join(d, "src.bin")
+	body := bytes.Repeat([]byte("0123456789"), 30000)
+	os.WriteFile(src, body, 0o644)
+	os.Symlink(src, filepath.Join(d, "src.link"))
+	syscall.Mkfifo(filepath.Join(d, "src.fifo"), 0o644)
+	to := func(name string) func(int64) (string, error) {
+		return func(int64) (string, error) { return filepath.Join(d, name), nil }
+	}
+	g, err := copyFileHashed(src, to("dst.bin"), int64(len(body)), false, "")
+	out, _ := os.ReadFile(filepath.Join(d, "dst.bin"))
+	sum = sha256.Sum256(body)
+	if err != nil || g.size != int64(len(body)) || g.sha != hex.EncodeToString(sum[:]) || !bytes.Equal(out, body) {
+		t.Errorf("copyFileHashed: copies the file and its sha256: %v", err)
+	}
+	_, e1 := copyFileHashed(filepath.Join(d, "src.link"), to("bad1"), 1<<20, false, "")
+	_, e2 := copyFileHashed(filepath.Join(d, "src.fifo"), to("bad2"), 1<<20, false, "")
+	_, e3 := copyFileHashed(src, to("bad3"), 100, false, "")
+	if e1 == nil || e2 == nil || e3 == nil || exists(filepath.Join(d, "bad3")) {
+		t.Errorf("copyFileHashed: refuses symlinks, FIFOs and oversize files: %v %v %v", e1, e2, e3)
+	}
+
+	// a repo's manifests read side by side, at most manifestParallel, in their order
+	var ids []any
+	for i := 0; i < 10; i++ {
+		ids = append(ids, O{"id": fmt.Sprintf("app%d", i), "kind": "app", "path": fmt.Sprintf("app%d", i)})
+	}
+	var mu sync.Mutex
+	in, most := 0, 0
+	read := func(rel string) ([]byte, error) {
+		if rel == "mgu-repo.json" {
+			return []byte(asJSON(O{"schema": 1, "components": ids})), nil
+		}
+		mu.Lock()
+		in++
+		if in > most {
+			most = in
+		}
+		mu.Unlock()
+		time.Sleep(25 * time.Millisecond)
+		mu.Lock()
+		in--
+		mu.Unlock()
+		if !strings.HasSuffix(rel, "/mgu-app.json") {
+			return nil, os.ErrNotExist
+		}
+		return []byte(asJSON(O{"id": strings.Split(rel, "/")[0], "version": "1.0.0"})), nil
+	}
+	cat, err := repoCatalog(read, "", "", nil, nil)
+	var got []string
+	if cat != nil {
+		for _, c := range cat.Components {
+			got = append(got, str(c, "id"))
+		}
+	}
+	if err != nil || most < 2 || most > manifestParallel || len(got) != 10 || got[0] != "app0" || got[9] != "app9" {
+		t.Errorf("repoCatalog: reads manifests in bounded parallel while preserving order: %d %v %v", most, got, err)
+	}
+}
+
+func TestQueueOrder(t *testing.T) {
+	u := testUpdater(t, map[string]string{"deploy_tool": "mgu-deploy", "store_app": "robertn_store"})
+	u.stub.installedVersion = func(string) string { return "" }
+	var mu sync.Mutex
+	var order []string
+	var handed []string
+	note := func(s string) { mu.Lock(); order = append(order, s); mu.Unlock() }
+	u.stub.install = func(item O) bool { note(str(item, "id")); return str(item, "id") == self }
+	u.stub.rollback = func(item O) bool { note("rollback:" + str(item, "id")); return false }
+	u.stub.handover = func() {
+		mu.Lock()
+		handed = nil
+		for _, q := range u.queue {
+			handed = append(handed, str(q, "id"))
+		}
+		mu.Unlock()
+	}
+	run := func(comps []O, queue []O) (string, string) {
+		mu.Lock()
+		order, handed = nil, nil
+		mu.Unlock()
+		u.mu.Lock()
+		u.src = map[string]*runtime{"s": {def: O{"id": "s"}, components: comps}}
+		u.queue = queue
+		u.next()
+		u.mu.Unlock()
+		time.Sleep(200 * time.Millisecond)
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Join(order, ","), strings.Join(handed, ",")
+	}
+	in := func(id string) O { return O{"op": "install", "id": id, "source": "s"} }
+	c := func(id string, req O) O { return O{"id": id, "requires": req} }
+
+	o, h := run([]O{c("mgu-uplink", O{"mgu-updater": "99.0.0"}), c("mgu-updater", O{}), c("other", O{})},
+		[]O{in("mgu-uplink"), in("other"), in("mgu-updater")})
+	if o != "other,mgu-updater" || h != "mgu-uplink" {
+		t.Errorf("queue: others first, then the updater before what needs it: %s / %s", o, h)
+	}
+	o, _ = run([]O{c("kit_app", O{}), c("mgu-deploy", O{})}, []O{in("kit_app"), in("mgu-deploy")})
+	if o != "mgu-deploy,kit_app" {
+		t.Errorf("queue: the deploy tool first, then the app: %s", o)
+	}
+	comps := []O{c("robertn_store", O{}), c("mgu-updater", O{}), c("app_a", O{}), c("app_b", O{}), c("mgu-uplink", O{"mgu-updater": "99.0.0"})}
+	o, h = run(comps, []O{in("robertn_store"), in("mgu-updater"), in("app_a"), {"op": "rollback", "id": "robertn_store"}, in("app_b"), in("mgu-uplink")})
+	if o != "app_a,rollback:robertn_store,app_b,mgu-updater" || h != "robertn_store,mgu-uplink" {
+		t.Errorf("queue: the Store's own install after the others and the updater's own update: %s / %s", o, h)
+	}
+	// the new version: what needed it, then the Store
+	comps[4]["requires"] = O{}
+	o, _ = run(comps, []O{in("robertn_store"), in("mgu-uplink")})
+	if o != "mgu-uplink,robertn_store" {
+		t.Errorf("queue: after the handover, what needed the new updater, then the Store: %s", o)
+	}
+}

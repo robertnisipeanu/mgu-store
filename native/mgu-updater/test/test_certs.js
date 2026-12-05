@@ -319,23 +319,6 @@ function testPython(python) {
     }), Promise.resolve());
 }
 
-function testLogOnce() {
-    const { Fetcher } = require('../js/updater');
-    const f = new Fetcher({ state_dir: path.join(T, 'state') });
-    const lines = [];
-    const log = console.log;
-    console.log = (l) => lines.push(l);
-    try {
-        f.datesIgnored('api.github.com', 'CERT_NOT_YET_VALID');
-        f.datesIgnored('api.github.com', 'CERT_NOT_YET_VALID');
-        f.datesIgnored('codeload.github.com', 'CERT_HAS_EXPIRED');
-    } finally {
-        console.log = log;
-    }
-    ok('log: once per host', lines.length === 2 && /api\.github\.com: CERT_NOT_YET_VALID ignored/.test(lines[0]) &&
-        /codeload\.github\.com: CERT_HAS_EXPIRED ignored/.test(lines[1]), JSON.stringify(lines));
-}
-
 /* A server of leaf's chain whose paths cut their answers (below); each
  * request's path, Range and If-Range in s.seen. */
 function cutServer(leaf, chain, payload) {
@@ -597,7 +580,6 @@ function testStalls() {
 }
 
 testDirect();
-testLogOnce();
 testFetch()
     .then(testCuts)
     .then(testStalls)
