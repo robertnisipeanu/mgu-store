@@ -1154,6 +1154,13 @@ function testRecoverUpdate() {
     check('recover: while the new install runs, status neither moves the data nor removes the old home',
         busy.status === 0 && fs.readFileSync(path.join(root.home(uid), 'data/note.txt'), 'utf8') === 'saved\n' &&
         fs.readFileSync(path.join(root.home(v), 'data/fresh.txt'), 'utf8') === 'new install\n', busy.out);
+    // out of time for the move: it stays due, and the new install keeps its own data meanwhile
+    const late = root.run(['status'], { MGU_DEPLOY_CARRY_BUDGET_MS: '-1' });
+    check('recover: a move out of time stays due for a later run, the new install keeping its own data meanwhile',
+        late.status === 0 && fs.readFileSync(path.join(root.home(uid), 'data/note.txt'), 'utf8') === 'saved\n' &&
+        fs.readFileSync(path.join(root.home(v), 'data/fresh.txt'), 'utf8') === 'new install\n' &&
+        JSON.stringify(root.state().homes_moving) === `{"${uid}":"fixture_app"}` && !('homes_kept' in root.state()) &&
+        !((root.state().displaced || {}).fixture_app || []).length, late.out);
     const idle = root.run(['status']);
     const st5 = root.state(), displaced = (st5.displaced || {}).fixture_app || [];
     check('recover: once it is idle, the data and the profile copies move to the new install',
@@ -1681,6 +1688,22 @@ function testGuardStash() {
     const tool = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
     check('stash: a changing run finds the app registered again and carries its folder in whole',
         tool.status === 0 && read(path.join(data, 'note.txt')) === 'old note\n' && !(root.state().data_stash || {}).fixture_app, tool.out);
+
+    // a changing run that first waits (here for the lock another run holds) longer than the handovers' whole budget:
+    // the time spent before the handover does not count, and the folder still goes in
+    root = stashed();
+    data = managerInstalls(root);
+    const other = root.state();
+    other.data_stash.fixture_app[0].uid = 13009; // handed over from another uid: a walk the budget holds
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(other));
+    const lock = root.p('var/opt/mgu-deploy/lock');
+    const holder = cp.spawn('sh', ['-c', `sleep 3; rm -f ${lock}`], { stdio: 'ignore' });
+    write(lock, `${holder.pid} ${fs.readFileSync(root.p('proc/boot_id'), 'utf8').trim()}\n`);
+    const t0 = Date.now();
+    const waited = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes'], { MGU_DEPLOY_CARRY_BUDGET_MS: '1500' });
+    check('stash: time a run spends before its handover (a lock wait longer than the budget) does not count against it',
+        waited.status === 0 && Date.now() - t0 >= 2500 && read(path.join(data, 'note.txt')) === 'old note\n' &&
+        !(root.state().data_stash || {}).fixture_app, waited.out);
 
     // removed on purpose once registered: nothing comes back into a later fresh install
     root = stashed();
@@ -10317,7 +10340,7 @@ function id8AsideRoot(files) {
  * mounted filesystem is neither emptied nor handed over, and a reinstall whose data folder cannot move
  * leaves nothing recorded. */
 function testId8Mounts() {
-    if (cp.spawnSync('sh', ['-c', 'd=$(mktemp -d) && mount -t tmpfs tmpfs "$d" && umount "$d"']).status !== 0) {
+    if (cp.spawnSync('sh', ['-c', 'd=$(mktemp -d) && { mount -t tmpfs tmpfs "$d" && umount "$d"; r=$?; rmdir "$d"; exit $r; }']).status !== 0) {
         console.log('ok 1 - # SKIP mounting a filesystem is not allowed here (run.sh needs CAP_SYS_ADMIN and no AppArmor profile)');
         n += 1;
         return;
