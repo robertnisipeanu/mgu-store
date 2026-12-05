@@ -704,7 +704,8 @@ function monoS() { var t = process.hrtime(); return t[0] + t[1] / 1e9; }
 function monoMs() { return monoS() * 1000; }
 /* The time this run has spent handing data over (monotonic), all of it within carryBudgetMs: well
  * under the start timeouts of the boot units that run handovers (mgu-deploy-apply's 120 s,
- * mgu-app-fallback's 90 s). carryLater: the last handover ran out of that time, and a later run
+ * mgu-app-fallback's 90 s). carryLater: the last handover did not finish (out of that time, cut off,
+ * its data folder made again meanwhile, or files left by a process of the old uid), and a later run
  * takes it up again. */
 var carrySpentMs = 0, carryLater = false;
 /* A process's start in epoch seconds: /proc/<pid>/stat field 22
@@ -5875,7 +5876,7 @@ function carryFromUid(state, id, oldUid) {
         }
         moved = ok;
     });
-    /* out of time: the move stays due, for a later run */
+    /* not finished: the move stays due, for a later run */
     if (later) { say(id + "'s data moves on at a later run"); return true; }
     unmarkHome(state, 'homes_moving', oldUid);
     if (moved) { unmarkHome(state, 'homes_kept', oldUid); return true; }
@@ -6319,7 +6320,9 @@ function handDataBy(fd, top, oldUid, newUid, deadline) {
     var r = walk(function (p, st) { return !opened(st) || !left(st) || chownNoFollow(p, st, owner(st)[0], owner(st)[1]); });
     if (r !== true) return r;
     try { if (left(top)) fchownMaybe(fd, owner(top)[0], owner(top)[1]); } catch (e) { return false; }
-    return walk(function (p, st) { return !opened(st) || !left(st); });
+    var done = walk(function (p, st) { return !opened(st) || !left(st); });
+    if (done === false) carryLater = true;
+    return done;
 }
 /* The handed-over folder at stash (top: its fstat) becomes dest: renamed
  * over an empty one, or for a reinstall's (fresh) in place of the one the
@@ -6443,7 +6446,7 @@ function settleStashes(state) {
         if (!installedApp(id) || guardWhy() || recovering.indexOf(id) >= 0) return;
         carryLater = false;
         if (takeNewestStash(state, id)) { changed = true; return; }
-        if (carryLater) return; // out of time: a later run takes it up
+        if (carryLater) { answerHoldsUntil(0); return; }      // not finished: a later run takes it up
         var d = there.filter(function (x) { return !x.drop; }).pop();
         if (d && !d.deep && !d.held) {
             d.held = true;
