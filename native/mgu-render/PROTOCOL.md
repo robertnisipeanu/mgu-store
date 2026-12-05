@@ -147,20 +147,31 @@ draws nothing. Videos have limits of their own (below).
 
 ### Room shared by all apps
 
-Glyph atlases (64 MiB), ramp rows (256), images (96 MiB) and video (32 MiB)
-are shared by all apps, in every dialect:
+Glyph atlases (64 MiB), ramp rows (256) and images (96 MiB) are shared by all
+apps, in every dialect. An app is on screen while the foreground gate has it in
+front (native, display-bridge and embed apps the gate covers, from their first
+message), or, any other app, while it asks to show and the gate does not hide
+it.
 
 - An app on screen gets all it sends within its own limits: when there is no
-  room, the apps seen least recently have everything they hold freed, then any
-  shown before it. A display-bridge app's pixels are never freed.
+  room, the apps seen least recently have everything they hold freed, then
+  apps that came on screen before it. A display-bridge app's picture is never
+  freed while the app is on screen.
 - An app whose resources were freed, or that found no room, holds nothing and
-  its uploads are ignored, without an ERROR. Once it is on screen it is
-  disconnected, at most once each time it comes on screen; every client
-  connects again and sends everything anew. Its next connection (by its uid) is
-  treated as on screen from its first message, ranked from when it came on
-  screen.
+  its uploads are ignored, without an ERROR; X_PNG still gets its X_PICTURE,
+  with the size the picture would have. It is disconnected as soon as it is on
+  screen, or, when an app that came on screen after it took the room, once that
+  app has left; every client connects again and sends everything anew. A
+  hidden display-bridge app whose picture was freed is disconnected at once
+  (it connects again when shown).
+- When the gate does not decide for the app, its next connection (the same
+  uid and app id, within 30 s) counts as on screen from its HELLO, until it
+  shows or 10 s pass.
 - An app on screen that fills the room by itself gets an ERROR for what does
   not fit.
+
+Video room (32 MiB) is taken from apps ranked below in the same way; with
+none, a new frame size is not shown (below).
 
 ## Video
 

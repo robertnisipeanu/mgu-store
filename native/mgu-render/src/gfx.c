@@ -49,13 +49,14 @@ static size_t glyph_bytes;
 static uint8_t ramp_used[RAMP_H];
 static char err[256];
 
-/* The pools: atlas pages (GLYPH_BYTES, GLYPH_TEXTURES atlases), ramp rows (RAMP_H), images (GFX_IMG_ALL) and videos
- * (GFX_VIDEO_ALL) are shared by all apps. When one is full for an app that is protected (gfx_client.rank at
- * GFX_PROTECTED or above, or keep), the app ranked lowest below it has everything it holds freed and is marked
- * dropped. An app that finds no room otherwise is marked dropped itself (no_room: but a protected one that fills the
- * pool by itself, and a keep one, are refused); a dropped app holds nothing and its uploads are ignored. Only a new
- * connection sends its resources again: the caller connects it anew once it is on screen (main.c). An app's own limits
- * are the same as when it had the pools to itself, so the app ranked highest gets all it sends that fits them.
+/* The pools: atlas pages (GLYPH_BYTES, GLYPH_TEXTURES atlases), ramp rows (RAMP_H) and images (GFX_IMG_ALL) are
+ * shared by all apps. When one is full for an app that is protected (gfx_client.rank at GFX_PROTECTED or above, or
+ * keep), the app ranked lowest below it that holds some of it has everything it holds freed and is marked dropped. An
+ * app that finds no room otherwise is marked dropped itself (no_room: but a protected one that fills the pool by
+ * itself, and a keep one, are refused); a dropped app holds nothing and its uploads are ignored. Only a new connection
+ * sends its resources again: the caller connects it anew (main.c, pools.h). An app's own limits are the same as when
+ * it had the pools to itself, so the app ranked highest gets all it sends that fits them. Video room (GFX_VIDEO_ALL)
+ * is taken from apps ranked below in the same way; with none, the app's new frame size is not shown.
  */
 static gfx_client *listed;                               /* the clients that hold something (gfx_client.gnext) */
 static void (*rank_hook)(void);
@@ -76,8 +77,8 @@ static int holds(const gfx_client *c, int pool) {
     }
 }
 
-/* everything c holds freed; it is marked dropped */
 static void drop(gfx_client *c) {
+    c->dropped_protected = rank_of(c) >= GFX_PROTECTED;  /* an app ranked above it took the room */
     release(c);
     c->dropped = 1;
 }
@@ -97,12 +98,9 @@ static int free_below(gfx_client *c, int pool) {
     return 1;
 }
 
-void gfx_free_below(gfx_client *c) { while (free_below(c, POOL_GPU)) {} }
-
 /* what (an upload of c's) found no room in pool, with nothing below c to free there. Refused (-1, as with the pools to
    itself): an app whose pixels exist nowhere else, and a protected one when no other app holds any of the pool (but
-   such apps). Any other has all it holds freed and is marked dropped (0); starved: it was protected, and an app ranked
-   above it holds room */
+   such apps). Any other has all it holds freed and is marked dropped (0) */
 static int no_room(gfx_client *c, int pool, const char *what, uint32_t id) {
     int others = 0;
     for (gfx_client *o = listed; o; o = o->gnext) others |= o != c && !o->keep && holds(o, pool);
@@ -111,7 +109,6 @@ static int no_room(gfx_client *c, int pool, const char *what, uint32_t id) {
         return -1;
     }
     log_warn("%s: no room for its %s %u: it connects again once shown", name_of(c), what, id);
-    if (rank_of(c) >= GFX_PROTECTED) c->starved = 1;
     drop(c);
     return 0;
 }
@@ -588,6 +585,7 @@ int gfx_pixmap_pixels(gfx_client *c, uint32_t id, const uint8_t *p, size_t len) 
     if (len < 4) return -1;
     uint32_t n; memcpy(&n, p, 4);
     if (n < 1 || n > GFX_PIXELS_RECTS || len < 4 + (size_t)n * 16) return -1;
+    if (c->dropped) return 0;                            /* its pixmap is gone: the sizes cannot be told */
     gfx_image *m = find_image(c, id);
     int bpp = m && m->format == PIX_INDEX8 ? 1 : 4;
     const uint8_t *rects = p + 4, *px = p + 4 + (size_t)n * 16;
@@ -599,7 +597,6 @@ int gfx_pixmap_pixels(gfx_client *c, uint32_t id, const uint8_t *p, size_t len) 
         need += (size_t)r[k][2] * r[k][3] * bpp;
     }
     if (len - 4 - (size_t)n * 16 < need) return -1;
-    if (c->dropped) return 0;
     if (!m || m->kind != IMG_PIXMAP) { snprintf(err, sizeof err, "pixels: no pixmap %u", id); return -2; }
     for (uint32_t k = 0; k < n; k++) {
         uint32_t x = r[k][0], y = r[k][1], w = r[k][2], h = r[k][3];
@@ -751,7 +748,6 @@ static void video_update(gfx_client *c, gfx_video *v) {
     }
 }
 
-/* everything c holds freed */
 static void release(gfx_client *c) {
     while (c->layers) gfx_layer_drop(c, c->layers->id);
     while (c->images) gfx_image_drop(c, c->images->id);
@@ -778,7 +774,7 @@ void gfx_client_free(gfx_client *c) {
     release(c);
     for (gfx_client **pp = &listed; *pp; pp = &(*pp)->gnext) if (*pp == c) { *pp = c->gnext; break; }
     c->listed = 0; c->gnext = NULL;
-    c->dropped = c->starved = 0;
+    c->dropped = c->dropped_protected = 0;
 }
 
 /* ---------------- batching ---------------- */

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "gfx.h"
+#include "pools.h"
 #include "proto.h"
 
 static int fails;
@@ -77,6 +78,33 @@ static int ramp_is(gfx_client *c, uint32_t id, uint32_t col) {
     return p[0] == col >> 24 && p[1] == ((col >> 16) & 255) && p[2] == ((col >> 8) & 255);
 }
 
+/* apps as main.c keeps them for the pools: on screen (the gate's say), ranked by pools.c each pass and before the
+   pools free anything; sim_pass disconnects (connects anew) what pools_recover says, and counts them */
+static struct { gfx_client g; struct pools_app pa; } sim[3];
+static int sim_on[3];
+static uint64_t sim_now = 1000000000ull, sim_top;
+static void sim_refresh(void) {
+    sim_top = 0;
+    for (int i = 0; i < 3; i++) {
+        sim[i].g.rank = pools_update(&sim[i].pa, sim_on[i], (unsigned)i, sim_now);
+        if (sim[i].g.rank >= GFX_PROTECTED && sim[i].g.rank > sim_top) sim_top = sim[i].g.rank;
+    }
+}
+static void sim_connect(int i) { pools_connect(&sim[i].pa, sim_now); gfx_rank_hook(sim_refresh); }
+static int sim_pass(void) {
+    int n = 0;
+    sim_now += 100000;
+    sim_refresh();
+    for (int i = 0; i < 3; i++)
+        if (pools_recover(&sim[i].pa, sim[i].g.dropped, sim[i].g.dropped_protected, sim[i].g.rank, sim_top)) {
+            gfx_client_free(&sim[i].g);                   /* it connects anew */
+            pools_connect(&sim[i].pa, sim_now);
+            n++;
+        }
+    sim_refresh();
+    return n;
+}
+
 int main(void) {
     EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     EGLint ca[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8,
@@ -90,7 +118,7 @@ int main(void) {
     if (!eglMakeCurrent(d, pb, pb, ctx) || gfx_init() < 0) return 1;
     int good;
 
-    /* --- the reported case: apps in the background fill the fonts (64 MiB), the ramp rows (256) and the images
+    /* --- apps in the background fill the fonts (64 MiB), the ramp rows (256) and the images
        (96 MiB) before the app on screen sends its own: it gets all of them, and they draw whole. The background apps
        seen least recently go first, and only as many as it needs */
     gfx_client fo[2], ra[4], im[3], app = {0};
@@ -124,7 +152,7 @@ int main(void) {
     late.rank = 40;
     good = !picture(&late, 1, 1);
     for (int i = 0; i < 6; i++) good &= !picture(&late, 2 + (uint32_t)i, 2 + i);
-    CHECK(good && late.dropped && !late.starved && !im[1].dropped && !im[2].dropped && !app.dropped,
+    CHECK(good && late.dropped && !late.dropped_protected && !im[1].dropped && !im[2].dropped && !app.dropped,
           "a background app that finds no room is marked dropped, and frees nothing");
     gfx_client_free(&late);
     for (int i = 0; i < 2; i++) gfx_client_free(&fo[i]);
@@ -144,7 +172,7 @@ int main(void) {
     gfx_client_free(&sh_bg); gfx_client_free(&sh_fg); gfx_client_free(&filler);
 
     /* --- two apps on screen that need more than the pools: the later one gets everything; the earlier one is freed
-       and, its own uploads finding no room below the later one, is marked starved (it connects anew once, pools.c) */
+       while protected, and so are its own uploads that find no room below the later one */
     gfx_client x = {0}, y = {0};
     x.rank = P + 1;
     good = 1;
@@ -155,13 +183,13 @@ int main(void) {
     gfx_client_free(&x);                                  /* x connects anew */
     x.rank = P + 1;
     for (int i = 0; i < 5; i++) good &= !gfx_pixmap_def(&x, 1 + (uint32_t)i, 2048, 2048, PIX_RGBA_PREMUL, 0);   /* 80 MiB */
-    good &= x.dropped && x.starved && !x.images && !y.dropped;
+    good &= x.dropped && x.dropped_protected && !x.images && !y.dropped;
     for (int i = 0; i < 8; i++) good &= image_region(&y, 1 + (uint32_t)i, 1024, 1024, 500, 300, 20 + i);
-    CHECK(good, "two apps on screen over the pools: the later draws whole, the earlier is freed (starved once it finds no room)");
+    CHECK(good, "two apps on screen over the pools: the later draws whole, the earlier is freed while protected");
     gfx_client_free(&x); gfx_client_free(&y);
 
     /* --- pixmaps: a background app's pixmap freed for the app on screen; what it writes after is ignored (no error)
-       until it connects anew, and a new connection's pixmap is written and drawn as ever */
+       until it connects anew, and a new connection's pixmap is written and drawn */
     gfx_client bgp = {0}, fgp = {0};
     bgp.rank = 5;
     good = !gfx_pixmap_def(&bgp, 1, 2048, 2048, PIX_RGBA_PREMUL, 0);
@@ -175,6 +203,9 @@ int main(void) {
     good &= bgp.dropped && gfx_pixmap_write(&bgp, 1, 0, 0, 64, 64, reg) == 0 && gfx_pixmap_pixels(&bgp, 1, rects, sizeof rects) == 0 &&
             !bgp.images;
     CHECK(good && image_whole(&fgp, 1, 1024, 1024, 3), "a freed pixmap's writes are ignored, without an error");
+    uint8_t ix8[4 + 16 + 64 * 64];                        /* INDEX8 regions: a byte a pixel */
+    memcpy(ix8, &one, 4); memcpy(ix8 + 4, rc, 16); memset(ix8 + 20, 7, 64 * 64);
+    CHECK(gfx_pixmap_pixels(&bgp, 1, ix8, sizeof ix8) == 0, "an INDEX8 pixmap's regions after it was freed are ignored, not a protocol error");
     gfx_client_free(&bgp);
     bgp.rank = P + 2;                                     /* connected anew, on screen */
     good = !gfx_pixmap_def(&bgp, 1, 64, 64, PIX_RGBA_OPAQUE, 0) && !gfx_pixmap_write(&bgp, 1, 0, 0, 64, 64, reg);
@@ -182,8 +213,9 @@ int main(void) {
     free(reg);
     gfx_client_free(&bgp); gfx_client_free(&fgp);
 
-    /* --- display-bridge apps (keep): their pixmap is never freed, even for the app on screen, which is refused what
-       would need it (as with the pools to itself); their own pixmap frees apps in the background */
+    /* --- display-bridge apps on screen (keep): their pixmap is never freed, even for another app on screen, which is
+       refused what would need it (as with the pools to itself); their own pixmap frees apps in the background. Hidden,
+       a display-bridge app is like any other: freed for the app on screen, and its own pixmap takes free room only */
     gfx_client k = {0}, bgk = {0}, fgk = {0};
     bgk.rank = 3;
     good = 1;
@@ -200,6 +232,14 @@ int main(void) {
     for (int i = 0; i < 9; i++) px_left += gfx_pixmap_def(&fgk, 20 + (uint32_t)i, 2048, 2048, PIX_RGBA_PREMUL, 0) == 0;
     CHECK(good && px_left == 3 && !k.dropped && image_whole(&k, 1, 1920, 720, 4),
           "the app on screen is refused what would need the display-bridge app's room; that pixmap draws whole");
+    k.keep = 0; k.rank = 4;                               /* its app hidden */
+    good = !gfx_pixmap_def(&fgk, 40, 2048, 2048, PIX_RGBA_PREMUL, 0);
+    CHECK(good && k.dropped && !k.dropped_protected && !k.images, "hidden, the display-bridge app's pixmap is freed for the app on screen");
+    gfx_client hk = {0};
+    hk.rank = 6;
+    CHECK(!gfx_pixmap_def(&hk, 1, 1920, 720, PIX_RGBA_OPAQUE, 0) && hk.dropped && !fgk.dropped,
+          "a hidden display-bridge app's pixmap takes free room only (dropped here, to connect again when shown)");
+    gfx_client_free(&hk);
     gfx_client_free(&k); gfx_client_free(&bgk); gfx_client_free(&fgk);
 
     /* --- layers: the app on screen bakes its layer with the pools full of others: the layer has its font and picture.
@@ -226,6 +266,41 @@ int main(void) {
     good = !gfx_layer_def(&lbg, 1, S, S, 1, lay_ops, sizeof lay_ops / 4);
     CHECK(good && !lbg.layers, "a dropped app's layer is not baked");
     gfx_client_free(&lbg); gfx_client_free(&lfg);
+
+    /* --- the pools with their policy (pools.c), pass by pass. X comes on screen, then Y; together they need more than
+       the pools. Y takes X's room; X waits while Y ranks above it, and recovers (connects anew) once Y leaves */
+    good = 1;
+    for (int i = 0; i < 3; i++) sim_connect(i);
+    sim_on[0] = 1; sim_pass();
+    for (int i = 0; i < 5; i++) good &= !gfx_pixmap_def(&sim[0].g, 1 + (uint32_t)i, 2048, 2048, PIX_RGBA_PREMUL, 0);   /* 80 MiB */
+    sim_on[1] = 1; sim_pass();
+    for (int i = 0; i < 8; i++) good &= !picture(&sim[1].g, 1 + (uint32_t)i, 40 + i);
+    good &= sim[0].g.dropped && sim[0].g.dropped_protected && !sim[1].g.dropped;
+    int early = 0;
+    for (int n = 0; n < 50; n++) early += sim_pass() != 0;
+    CHECK(good && !early, "the earlier app, freed by the later one, is not disconnected while the later one is on screen");
+    sim_on[1] = 0;
+    int rec = sim_pass();
+    for (int i = 0; i < 5; i++) good &= !gfx_pixmap_def(&sim[0].g, 1 + (uint32_t)i, 2048, 2048, PIX_RGBA_PREMUL, 0);
+    good &= !sim[0].g.dropped && sim[1].g.dropped;
+    for (int n = 0; n < 50; n++) good &= sim_pass() == 0;
+    CHECK(good && rec == 1, "the later one leaves: the earlier one connects anew once, and gets its room");
+    /* two apps that come on screen in the same pass: the tie decides, the other is not disconnected while the winner
+       is on screen, and nothing goes round */
+    for (int i = 0; i < 3; i++) gfx_client_free(&sim[i].g), sim_connect(i);
+    sim_on[0] = sim_on[1] = 1; sim_on[2] = 0;
+    sim_pass();
+    int reconnects = 0;
+    for (int n = 0; n < 100; n++) {
+        for (int i = 0; i < 2; i++)
+            if (!sim[i].g.dropped && !sim[i].g.images)
+                for (int k2 = 0; k2 < 4; k2++) gfx_pixmap_def(&sim[i].g, 1 + (uint32_t)k2, 2048, 2048, PIX_RGBA_PREMUL, 0);   /* 64 MiB each */
+        reconnects += sim_pass();
+    }
+    CHECK(reconnects == 0 && (sim[0].g.dropped ^ sim[1].g.dropped) && sim[1].g.images,
+          "two apps on screen from the same pass: the tie decides, no reconnects go round");
+    for (int i = 0; i < 3; i++) gfx_client_free(&sim[i].g);
+    gfx_rank_hook(NULL);
 
     CHECK(glGetError() == GL_NO_ERROR, "no GL errors");
     return fails ? 1 : 0;

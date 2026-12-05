@@ -3,10 +3,11 @@
 ## Unreleased
 
 - An app on screen draws all its text, ramps and pictures whatever other apps hold and in whatever order they
-  started. Glyph atlases, ramp rows, images and video are shared by all apps; when the app on screen needs room, the
-  apps seen least recently have everything freed. Those apps are disconnected once they come on screen and send
-  everything again (every client does on a new connection); their next connection counts as on screen from its first
-  message. Display-bridge apps are never freed. An app's own limits stay as they were.
+  started. Glyph atlases, ramp rows and images are shared by all apps; when the app on screen needs room, the apps
+  seen least recently have everything freed. Such an app is disconnected when it is next on screen (every client then
+  sends everything again); one freed by an app that came on screen after it waits until that app has left. A hidden
+  display-bridge app whose picture is freed is disconnected at once and connects again when shown. An app's own
+  limits stay as they were.
 
 ## 0.6.31
 

@@ -1,42 +1,47 @@
 /* pools.c - see pools.h */
 #include "pools.h"
 #include "gfx.h"
+#include <stdio.h>
 #include <string.h>
 
-int pools_connect(struct pools *p, struct pools_app *a, uint32_t uid, uint64_t now) {
+int pools_on_screen(int known, int gate, int in_front, int visible) {
+    if (!known) return 0;                                 /* before its HELLO */
+    return gate ? in_front : visible && in_front;
+}
+
+void pools_connect(struct pools_app *a, uint64_t now) {
     memset(a, 0, sizeof *a);
     a->last = now;
+}
+
+void pools_hello(struct pools *p, struct pools_app *a, uint32_t uid, const char *app, uint64_t now) {
     for (int i = 0; i < POOLS_GRANTS; i++) {
-        if (!p->grant[i].at || p->grant[i].uid != uid) continue;
-        int fresh = now - p->grant[i].at < POOLS_BACK_US, clean = p->grant[i].clean;
-        uint64_t from = p->grant[i].from;
+        if (!p->grant[i].at || p->grant[i].uid != uid || strcmp(p->grant[i].app, app)) continue;
+        if (now - p->grant[i].at < POOLS_BACK_US) { a->from = p->grant[i].from; a->until = now + POOLS_HOLD_US; }
         memset(&p->grant[i], 0, sizeof p->grant[i]);
-        if (!fresh) return 0;
-        a->back = now;
-        a->from = from;
-        a->returned = 1;
-        return clean;
+        return;
     }
-    return 0;
 }
 
-uint64_t pools_update(struct pools_app *a, int shown, uint64_t now) {
-    if (shown && !a->shown) a->since = now;
-    if (!shown && a->shown) a->returned = 0, a->back = 0;           /* its stretch on screen ended */
-    if (!shown && a->back && now - a->back >= POOLS_BACK_US) a->returned = 0, a->back = 0;   /* came back, never shown */
+uint64_t pools_update(struct pools_app *a, int shown, unsigned tie, uint64_t now) {
+    if (shown && !a->shown) a->since = a->until > now ? a->from : now;     /* came back: the same stretch on screen */
+    if (shown || now >= a->until) a->until = 0;
     a->shown = shown;
-    if (!shown && !a->back) return a->last;
+    if (!shown && !a->until) return a->last * 16 + tie;
     a->last = now;
-    return GFX_PROTECTED + (a->back ? a->from : a->since);
+    return GFX_PROTECTED + (shown ? a->since : a->from) * 16 + tie;
 }
 
-int pools_reconnect(struct pools *p, struct pools_app *a, uint32_t uid, int dropped, int starved, uint64_t now) {
-    if (!dropped || !a->shown || a->returned) return 0;
+int pools_recover(const struct pools_app *a, int dropped, int dropped_protected, uint64_t rank, uint64_t top) {
+    return a->shown && dropped && (!dropped_protected || rank >= top);
+}
+
+void pools_left(struct pools *p, const struct pools_app *a, uint32_t uid, const char *app, uint64_t now) {
     int k = 0;
     for (int i = 0; i < POOLS_GRANTS; i++) {
-        if (p->grant[i].at && p->grant[i].uid == uid) { k = i; break; }
+        if (p->grant[i].at && p->grant[i].uid == uid && !strcmp(p->grant[i].app, app)) { k = i; break; }
         if (p->grant[i].at < p->grant[k].at) k = i;
     }
-    p->grant[k].uid = uid; p->grant[k].at = now; p->grant[k].from = a->since; p->grant[k].clean = starved;
-    return 1;
+    p->grant[k].uid = uid; p->grant[k].at = now; p->grant[k].from = a->since;
+    snprintf(p->grant[k].app, sizeof p->grant[k].app, "%s", app);
 }

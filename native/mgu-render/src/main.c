@@ -386,7 +386,10 @@ static int covered(const client *c) {
     return c->uid && (gate_covered(c->uid) || c->deaf_until != 0);
 }
 
+/* freed while it was not protected: it is disconnected as soon as it is on screen, never shown as it is */
+static int awaits_new_connection(const client *c) { return c->g.dropped && !c->g.dropped_protected; }
 static int shown(const client *c) {
+    if (awaits_new_connection(c)) return 0;
     if (c->mode == MODE_EMBED) return c == embed_owner && embed_visible() && c->frames_shown > 0;
     return c->cl && c->visible && c->frames_shown > 0 && !c->stale && in_front(c) && !covered(c) && (!yielding || c->overlay);
 }
@@ -394,16 +397,22 @@ static int shown(const client *c) {
 /* touch on its claims and the controller go to it */
 static int takes_input(const client *c) { return shown(c) && !covered(c); }
 
-/* the pools (gfx.c, pools.h): an app is on screen for them while the gate has it in front (from its first message,
-   before it asks to show), or, one the gate does not cover, while it asks to show; a display-bridge app's pixels exist
-   nowhere else. Set as they are now whenever the pools pick an app to free. */
+/* The pools (gfx.c, pools.h). The gate decides whether a native, display-bridge or embed app it covers is on screen
+   (from the app's first message, before it asks to show); any other app is while it asks to show and the gate does
+   not hide it. A display-bridge app on screen is kept (its pixels exist nowhere else). Set as they are now whenever
+   the pools pick an app to free, and each pass. */
+static uint64_t pools_top;                                /* the highest rank of an app protected now */
+static int gate_decides(const client *c) { return gate_applies(c) && !legacy(c); }
 static void pools_refresh(void) {
     uint64_t now = now_us();
+    pools_top = 0;
     for (int i = 0; i < MAX_CLIENTS; i++) {
         client *c = clients[i];
         if (!c) continue;
-        c->g.rank = pools_update(&c->pa, gate_applies(c) ? in_front(c) : c->visible, now);
-        c->g.keep = c->dialect == DIALECT_DBR;
+        int on = pools_on_screen(c->app[0] != 0, gate_decides(c), in_front(c), c->visible);
+        c->g.rank = pools_update(&c->pa, on, (unsigned)c->slot, now);
+        c->g.keep = on && c->dialect == DIALECT_DBR;
+        if (c->g.rank >= GFX_PROTECTED && c->g.rank > pools_top) pools_top = c->g.rank;
     }
 }
 
@@ -477,13 +486,14 @@ static void embed_update(void) {
     client *best = NULL;
     for (int i = 0; i < MAX_CLIENTS; i++) {
         client *c = clients[i];
-        if (!c || c->mode != MODE_EMBED || !c->visible || !c->frame_words || !in_front(c) || c->stale) continue;
+        if (!c || c->mode != MODE_EMBED || !c->visible || !c->frame_words || !in_front(c) || c->stale || awaits_new_connection(c)) continue;
         if (!best || c->show_seq > best->show_seq) best = c;
     }
     if (!embed_connected()) best = NULL;
     if (best != embed_owner) {
         embed_discard();                                    /* what was drawn for the app before */
         embed_gl_cancel();
+        if (dpy) embed_gl_picture_free();                   /* a display-bridge app's picture is drawn again */
         if (embed_owner) log_info("%s: leaves the HMI's box", embed_owner->app);
         embed_owner = best;
         if (best) {
@@ -1036,7 +1046,6 @@ static void client_free(client *c) {
     log_info("%s: disconnected", c->app[0] ? c->app : "client");
     touch_forget(c->slot);
     if (c == embed_owner) embed_owner = NULL;
-    if (dpy && c->dialect == DIALECT_DBR && c->mode == MODE_EMBED) embed_gl_picture_free();
     if (dpy) {
         eglMakeCurrent(edpy, init_es, init_es, ectx);
         surface_destroy(c);
@@ -1079,6 +1088,7 @@ static void hello(client *c, const uint8_t *p, uint32_t len) {
         x[11] = GFX_PIXMAP_SIDE; x[12] = (uint32_t)refresh_mhz;
         send_msg(c, X_READY, x, 13 * 4);
     }
+    if (!gate_decides(c)) pools_hello(&pools, &c->pa, c->uid, c->app, now_us());   /* came back: protected before it shows */
     int listed_root = c->uid == 0 && listed(cfg.overlay_apps, c->app);
     c->overlay = listed_root && idrive8();
     log_info("%s: connected (uid %u%s%s)", c->app, c->uid, native ? ", mgu-render/1" : "",
@@ -1141,6 +1151,13 @@ static int png_picture(client *c, const uint8_t *p, uint32_t len) {
     char e[160];
     uint8_t *px;
     int w, h;
+    if (c->g.dropped) {                                   /* nothing kept: only the size it would have */
+        if (unpack_png(p + 8, len - 8, max > UNPACK_PNG_SIDE ? UNPACK_PNG_SIDE : (int)max, NULL, &w, &h, e, sizeof e) == 0) {
+            r[1] = (uint32_t)w; r[2] = (uint32_t)h;
+        }
+        send_msg(c, X_PICTURE, r, sizeof r);
+        return 0;
+    }
     if (unpack_png(p + 8, len - 8, max > UNPACK_PNG_SIDE ? UNPACK_PNG_SIDE : (int)max, &px, &w, &h, e, sizeof e) < 0) {
         char m[200];
         snprintf(m, sizeof m, "picture %u: png: %s", id, e);
@@ -1163,6 +1180,7 @@ static int atlas_z(client *c, const uint8_t *p, uint32_t len) {
     uint32_t w[3];
     memcpy(w, p, 12);
     if (w[1] < 1 || w[2] < 1 || w[1] > 4096 || w[2] > 4096) return -1;
+    if (c->g.dropped) return 0;                           /* nothing kept */
     char e[160];
     uint8_t *alpha;
     size_t n = (size_t)w[1] * w[2];
@@ -1651,10 +1669,7 @@ static void accept_client(void) {
         if (strikes == KIT_STRIKES) log_warn("uid %u: kit app came straight back %d times: it stays here", c->uid, KIT_STRIKES);
     }
     clients[slot] = c;
-    if (pools_connect(&pools, &c->pa, c->uid, now_us()) && dpy) {   /* it came back with no room before: all below goes */
-        eglMakeCurrent(edpy, init_es, init_es, ectx);
-        gfx_free_below(&c->g);
-    }
+    pools_connect(&c->pa, now_us());
 }
 
 /* ---------------- offscreen replay (testing on a PC) ---------------- */
@@ -1675,6 +1690,7 @@ static int replay(const char *in, const char *out, const char *raw, uint32_t uid
     fclose(f);
     client c; memset(&c, 0, sizeof c); c.fd = -1; c.xf.s = 1; c.mode = MODE_LAYER; strcpy(c.app, "replay");
     c.uid = uid; c.g.name = c.app;
+    c.g.rank = GFX_PROTECTED;                             /* on screen, the pools to itself: refused past them */
     GLuint tex = 0, fbo = 0;
     FILE *rf = raw ? fopen(raw, "wb") : NULL;
     uint8_t *rpx = NULL;
@@ -1909,8 +1925,14 @@ int main(int argc, char **argv) {
         for (int i = 0; i < MAX_CLIENTS; i++) {
             client *c = clients[i];
             if (!c) continue;
-            if (!c->g.keep && pools_reconnect(&pools, &c->pa, c->uid, c->g.dropped, c->g.starved, tnow)) {
+            if (c->dialect == DIALECT_DBR && c->g.dropped) {      /* it connects again when its app is shown next */
+                log_warn("%s: its picture was freed for other apps: disconnected", c->app);
+                client_free(c);
+                continue;
+            }
+            if (pools_recover(&c->pa, c->g.dropped, c->g.dropped_protected, c->g.rank, pools_top)) {
                 log_warn("%s: on screen without fonts or pictures freed for other apps: disconnected, to send them again", c->app);
+                if (!gate_decides(c)) pools_left(&pools, &c->pa, c->uid, c->app, tnow);
                 client_free(c);
                 continue;
             }
