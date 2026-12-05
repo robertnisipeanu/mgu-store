@@ -1,4 +1,4 @@
-# The head unit's userland: glibc 2.27, loader /lib/ld-linux-x86-64.so.2 (also in Ubuntu 18.04),
+# The head unit's userland: glibc 2.22 or newer (the binaries use no newer symbols), loader /lib/ld-linux-x86-64.so.2 (also in Ubuntu 18.04),
 # libwayland-client/-egl, libEGL, libGLESv2 from the system; zlib linked in (libz.a); g++ 7 for the foreground
 # gate, which uses only libstdc++ symbols GCC 5's 6.0.21 has (tools/check_target.sh).
 FROM ubuntu:18.04

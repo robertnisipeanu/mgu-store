@@ -1,7 +1,7 @@
 # mgu-render. See README.md.
 #
 #   make target         head-unit binaries build/target/mgu-render and build/target/foreground_gate:
-#                       x86-64, glibc 2.27, built in Ubuntu 18.04 (Docker)
+#                       x86-64, glibc 2.22 or newer, built in Ubuntu 18.04 (Docker)
 #   make check-target   their loader, libraries and glibc and libstdc++ versions
 #   make check-vsomeip  build/target/foreground_gate against COVESA vsomeip 2.10, 2.14 and 3.1 built from source, each
 #                       with a stand-in for the HMI's service on the same vsomeip (Docker; the first run builds them)

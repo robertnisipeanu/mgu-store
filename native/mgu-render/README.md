@@ -60,7 +60,8 @@ from the installed HmiMain3D.
 ## Install, files, units
 
 `/var/opt/mgu-render/current/`: `mgu-render`, `mgu-render.conf`,
-`foreground_gate` (on the unit's vsomeip: 3.1, or 2 from 2.10 on), `hmi_template.js`, `mgu-render-hmi.sh`,
+`foreground_gate` (on the unit's vsomeip: 3.1, or 2 from 2.10 on), `foreground_gate.js` (starts
+`foreground_gate`, for a configuration that names it), `hmi_template.js`, `mgu-render-hmi.sh`,
 `mgu_render_client.js` (for apps to copy), `LICENSE.mgu-renderd`.
 
 - `mgu-render.socket` (sockets.target): `/run/mgu-render/render.sock`,
@@ -279,7 +280,7 @@ keeps the rest. Elsewhere it holds all three.
 
 | Command | What |
 |---|---|
-| `make target` | `build/target/mgu-render`: x86-64, glibc 2.27, loader `/lib/ld-linux-x86-64.so.2`, built in Ubuntu 18.04 (Docker, linux/amd64), with Ubuntu's zlib linked in (pictures sent as PNG files, compressed atlases: `src/unpack.c`) |
+| `make target` | `build/target/mgu-render`: x86-64, glibc 2.22 or newer, loader `/lib/ld-linux-x86-64.so.2`, built in Ubuntu 18.04 (Docker, linux/amd64), with Ubuntu's zlib linked in (pictures sent as PNG files, compressed atlases: `src/unpack.c`) |
 | `make check-target` | the binary's architecture, loader, libraries (`libwayland-client`, `libwayland-egl`, `libEGL`, `libGLESv2`, libc, libm, libdl) and glibc versions |
 | `make test` | in Ubuntu 24.04 with Mesa's llvmpipe (Docker): the C tests, the page-template script's tests, and every recorded session in `test/sessions/` replayed through the original daemons (`test/reference/`) and mgu-render, every frame compared byte for byte |
 | `deploy/hu install mgu-render` | build and install on a unit (deploy/README.md) |
