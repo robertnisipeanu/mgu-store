@@ -1161,7 +1161,24 @@ function testRecoverUpdate() {
         fs.readFileSync(path.join(root.home(v), 'data/fresh.txt'), 'utf8') === 'new install\n' &&
         JSON.stringify(root.state().homes_moving) === `{"${uid}":"fixture_app"}` && !('homes_kept' in root.state()) &&
         !((root.state().displaced || {}).fixture_app || []).length, late.out);
-    const idle = root.run(['status']);
+    // the app makes its data folder again while its old data is handed over: the move still goes through
+    for (let i = 0; i < 2000; i++) write(path.join(root.home(uid), 'data', `f${i}`), 'x');
+    cp.execFileSync('chown', ['-R', `${uid}:${uid}`, path.join(root.home(uid), 'data')]);
+    const remake = `/tmp/mgu-deploy-racer-${process.pid}-remake`;
+    const maker = cp.spawn(process.execPath, ['-e', `const fs = require('fs'); let done = false;
+        const w = fs.watch('oap_${uid}/data', () => { if (done) return; done = true;
+            try { fs.mkdirSync('oap_${v}/data'); } catch (e) {} fs.writeFileSync('oap_${v}/data/made.txt', 'made'); fs.writeFileSync(${JSON.stringify(remake)} + '.fired', ''); w.close(); });
+        fs.writeFileSync(${JSON.stringify(remake)}, ''); setTimeout(() => process.exit(0), 30000);`], { cwd: root.p('var/opt/public/oap'), stdio: 'ignore' });
+    maker.unref();
+    for (let i = 0; i < 500 && !fs.existsSync(remake); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    if (!fs.existsSync(remake)) { maker.kill('SIGKILL'); throw new Error('the racer did not start'); }
+    const idle = root.run(['status'], { MGU_DEPLOY_FAKE_CHOWN: '1' });
+    maker.kill('SIGKILL');
+    const remade = fs.existsSync(`${remake}.fired`);
+    fs.rmSync(remake, { force: true });
+    fs.rmSync(`${remake}.fired`, { force: true });
+    check('recover: the app making its data folder again during the handover does not strand the move', remade &&
+        !('homes_kept' in root.state()), `${idle.out}\n${JSON.stringify(root.state().homes_kept)}`);
     const st5 = root.state(), displaced = (st5.displaced || {}).fixture_app || [];
     check('recover: once it is idle, the data and the profile copies move to the new install',
         idle.status === 0 && fs.readFileSync(path.join(root.home(v), 'data/note.txt'), 'utf8') === 'saved\n' &&
@@ -1704,6 +1721,19 @@ function testGuardStash() {
     check('stash: time a run spends before its handover (a lock wait longer than the budget) does not count against it',
         waited.status === 0 && Date.now() - t0 >= 2500 && read(path.join(data, 'note.txt')) === 'old note\n' &&
         !(root.state().data_stash || {}).fixture_app, waited.out);
+
+    // out of time handing a folder over into an empty data folder: not held, nothing said about data of its own
+    root = stashed();
+    data = managerInstalls(root);
+    const ot = root.state();
+    ot.data_stash.fixture_app[0].uid = 13009;
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(ot));
+    const otr = root.run(['status'], { MGU_DEPLOY_CARRY_BUDGET_MS: '-1' });
+    const otd = (root.state().data_stash || {}).fixture_app || [];
+    const otr2 = root.run(['status']);
+    check('stash: a handover out of time is neither held nor said to meet data of its own; a later run takes it',
+        otr.status === 0 && otd.length === 1 && !otd[0].held && !otr.out.includes('has data of its own') &&
+        otr2.status === 0 && read(path.join(data, 'note.txt')) === 'old note\n', `${otr.out}\n${JSON.stringify(otd)}`);
 
     // removed on purpose once registered: nothing comes back into a later fresh install
     root = stashed();
