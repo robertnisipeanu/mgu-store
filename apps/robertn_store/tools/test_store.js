@@ -50,6 +50,7 @@ const states = [];
 const sent = [];
 const spellerAnswers = [];              // per speller: text (OK), null (Back) or Error
 const spellerTitles = [];
+const spellerUseCases = [];
 
 /* iDrive 8's cells under iDrive 7's names, so one set of checks reads both. */
 const ID7_CELL = { FrequencyText: 'Text2ndCol' };
@@ -108,7 +109,8 @@ class Rhmi extends EventEmitter {
 
 function fakeFactory() {
     return {
-        create: () => {
+        create: (useCase) => {
+            spellerUseCases.push(useCase);
             let cb = null;
             const proxy = {
                 init: () => Promise.resolve(),
@@ -252,7 +254,7 @@ const ST = Object.assign({}, base, {
     web: { enabled: false, urls: [], error: null }
 });
 const last = (re) => writes.filter((w) => re.test(w)).pop();
-const reset = () => { writes.length = 0; states.length = 0; sent.length = 0; spellerTitles.length = 0; };
+const reset = () => { writes.length = 0; states.length = 0; sent.length = 0; spellerTitles.length = 0; spellerUseCases.length = 0; };
 const secretless = (req) => { const r = Object.assign({}, req); delete r.secret; return r; };
 let checks = 0;
 const eq = (got, want, msg) => { checks += 1; assert.deepStrictEqual(got, want, msg); };
@@ -444,6 +446,7 @@ function run() {
         return tick();
     }).then(() => {
         eq(spellerTitles, ['Add source']);
+        eq(spellerUseCases, [HMI === 'ID8' ? 'b67efc08-54bd-48e4-8e4b-4af3dc46b636' : '02076b22-d19b-4aef-9e8c-0d7305d8b88c']);
         eq(sent.map(secretless), [{ op: 'source-probe', repo: 'robertnisipeanu/new-repo' }]);
         eq(sent[0].secret, 'deadbeef');
         eq(last(/storeSourcesStatus\.0\.Text/), 'storeSourcesStatus.0.Text=Checking robertnisipeanu/new-repo');

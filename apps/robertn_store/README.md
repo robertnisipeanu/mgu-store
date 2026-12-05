@@ -270,10 +270,10 @@ large beside it, the code and the page's address as text, and the status
 (`Waiting for sign-in`, `Code expired`, `Sign-in failed: …`). The page
 closes itself once signed in.
 
-**Add source** opens the HMI's own full-screen speller (`src/speller.js`,
-the free-text speller use case `02076b22-…` that x_call uses; the
-manifest's usecasemanagement proxies let the app open it), titled *Add
-source*. On iDrive 8, while the renderer draws the Store, it opens the
+**Add source** opens the HMI's own full-screen speller (`src/speller.js`:
+on iDrive 7 the free-text speller use case `02076b22-…` that x_call uses,
+on iDrive 8 Hmi8's free text speller `b67efc08-…`; the manifest's
+usecasemanagement proxies let the app open it), titled *Add source*. On iDrive 8, while the renderer draws the Store, it opens the
 keyboard page instead: the title, the text and App Manager 2's on-screen
 keyboard (digits, letters with Shift, `. / - _ :`, `https://`,
 `github.com/`, `.com`, Delete, OK), a page of the drawn screens typed by
@@ -357,9 +357,9 @@ strongest first, then saved ones out of range, each with `Online` /
 `Connected` / `Connecting`, `Saved`, `Secured` or `Open` and its signal
 (`Strong`, `Good`, `Weak`). A press on a saved or open network joins it
 (`wifi-connect`); on a secured one not saved yet it opens the password:
-on iDrive 8 the keyboard page with word keys and the symbols page, titled
-with the network, whose **Connect** takes 8 to 63 characters; on iDrive 7
-the HMI's speller. The password goes to the updater in that request and
+on iDrive 8's drawn screens the keyboard page with word keys and the
+symbols page, titled with the network, whose **Connect** takes 8 to 63
+characters; otherwise the HMI's speller. The password goes to the updater in that request and
 is kept nowhere, logged nowhere. A saved network has **Forget** (a confirm
 step, `wifi-forget`). The panel shows the state, address and signal, the
 uplink's error (a join that failed) or the refusal of the last request,
@@ -385,8 +385,7 @@ uplink's error or the refusal of the last request, **Use Wi-Fi** (`On` /
 it), **Scan** (`Scanning` while it scans; also asked when the page opens)
 and a row per network (its name | its state and signal), whose press joins it
 or, for a secured one not saved yet, opens the HMI's speller for its
-password (iDrive 7; iDrive 8's HMI has no speller for it, so there an open or
-saved network, Phone over USB or Phone access gets the head unit online). **Preferred connection** (the group preferred) opens its page:
+password. **Preferred connection** (the group preferred) opens its page:
 what the uplink is online or connecting through (or the refusal), a row
 per group (`Preferred`, `In use`) and **Phone over USB** (`On` / `Off`,
 while the uplink has it). There is no Forget there. On iDrive 8, whose rows
