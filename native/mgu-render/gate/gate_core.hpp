@@ -44,6 +44,12 @@ extern const std::vector<std::string> INTERFACES;
  * with the most. */
 bool find_interface(const std::vector<std::string> &files, const std::string &apps_dir, std::string &file, Json &config);
 
+/* The vsomeip API of a library, by its real path: 3 for libvsomeip3.so.3.1.*, whose classes are vsomeip 3.1's
+ * (third_party/vsomeip); 2 for libvsomeip.so.2.<minor>.* from 2.10 on (COVESA's 2.10 to 2.14, and the 2.99 layer
+ * over vsomeip 3 that units with vsomeip 3 carry), whose classes begin as vsomeip 2.14's (third_party/vsomeip2);
+ * 0 for any other. */
+int vsomeip_api(const std::string &path);
+
 /* RHMI uuid -> uid of the installed apps. A uuid more than one folder claims goes to the one the app manager has
  * registered (<apps>/oap_12201/data/apps/<appId>.json), when exactly one of them is; else it is left out. */
 std::map<std::string, uint32_t> read_apps(const std::string &dir, const Log &log);

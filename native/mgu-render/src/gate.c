@@ -17,10 +17,6 @@
 
 static pid_t pid;
 static int out = -1, in = -1, reported, unavailable;
-/* A gate program that cannot run at all (127: it, or a library it needs such as a libstdc++ older than it
- * was built for, is missing) and said nothing: from then on the Node gate beside it, <program>.js. */
-static int heard, node_gate;
-static char program[470], node_cmd[500];
 static uint32_t front[MAX_FRONT], covered[MAX_FRONT];
 static int nfront, ncovered;
 static char line[256];
@@ -29,13 +25,6 @@ static size_t len;
 int gate_start(const char *command)
 {
     int o[2], i[2];
-    if (node_gate && !strcmp(command, program)) {
-        command = node_cmd;
-    } else {
-        node_gate = 0;
-        snprintf(program, sizeof program, "%s", !strchr(command, ' ') && strlen(command) < sizeof program ? command : "");
-    }
-    heard = 0;
     if (pipe2(o, O_CLOEXEC) || pipe2(i, O_CLOEXEC)) {
         log_error("foreground gate: pipe: %s", strerror(errno));
         return -1;
@@ -144,7 +133,6 @@ int gate_read(void)
             return -1;
         }
         len += (size_t)n;
-        heard = 1;
         char *nl;
         while ((nl = memchr(line, '\n', len))) {
             *nl = 0;
@@ -173,13 +161,10 @@ void gate_stop(void)
     in = out = -1;
     kill(pid, SIGTERM);
     int status = 0;
-    char js[sizeof program + 3];
-    snprintf(js, sizeof js, "%s.js", program);
-    if (waitpid(pid, &status, 0) == pid && !heard && !node_gate && WIFEXITED(status) && WEXITSTATUS(status) == 127 &&
-        program[0] && access(js, R_OK) == 0) {
-        node_gate = 1;
-        snprintf(node_cmd, sizeof node_cmd, "/usr/bin/node %s", js);
-        log_warn("foreground gate: it cannot run on this unit (127); the Node gate from now on");
+    if (waitpid(pid, &status, 0) == pid && !reported && WIFEXITED(status) && WEXITSTATUS(status) == 127) {
+        /* it cannot run on this unit (it, or a library it needs, is missing): as "unavailable" */
+        unavailable = 1;
+        log_warn("foreground gate: it cannot run on this unit (127); it is not started again");
     }
     pid = 0;
 }

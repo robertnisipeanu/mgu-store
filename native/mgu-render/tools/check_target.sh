@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks that each BINARY loads on the head unit: ELF64 x86-64, loader /lib/ld-linux-x86-64.so.2 (the
 # unit has no /lib64), only the unit's graphics libraries, libstdc++ and glibc, no glibc symbol newer than
-# 2.27 and no libstdc++ one newer than the unit's 6.0.24 (GLIBCXX_3.4.24, CXXABI_1.3.11).
+# 2.22 (the oldest software's glibc) and no libstdc++ one newer than GCC 5's 6.0.21 (GLIBCXX_3.4.21,
+# CXXABI_1.3.9): the oldest libstdc++ the units' vsomeip libraries are built for (theirs need GLIBCXX_3.4.21 too).
 set -eu
 fail=0
 # newest $2 version B needs is at most $3
@@ -21,9 +22,9 @@ for B in "$@"; do
         *) echo "FAIL  $B needs $n"; fail=1 ;;
         esac
     done
-    newest_ok "$B" GLIBC GLIBC_2.27
-    newest_ok "$B" GLIBCXX GLIBCXX_3.4.24
-    newest_ok "$B" CXXABI CXXABI_1.3.11
+    newest_ok "$B" GLIBC GLIBC_2.22
+    newest_ok "$B" GLIBCXX GLIBCXX_3.4.21
+    newest_ok "$B" CXXABI CXXABI_1.3.9
     [ $fail = 0 ] && echo "OK    $B: x86-64, $interp, needs $needed, glibc up to $(objdump -T "$B" | grep -o 'GLIBC_2\.[0-9.]*' | sort -uV | tail -1) ($(wc -c < "$B") bytes)"
 done
 exit $fail

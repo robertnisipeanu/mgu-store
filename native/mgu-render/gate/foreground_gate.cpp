@@ -31,13 +31,12 @@
  *   foreground_gate [--interface <RemoteHmiApplication interface json>] [--apps /var/opt/public/oap]
  *
  * Runs on the unit as root:root (the SOME/IP policy the HMI's service allows), as the vsomeip application
- * "oap-app" with the unit's vsomeip configuration, through the unit's libvsomeip3.so.3. Where that library is
- * missing or not vsomeip 3.1, the interface description is not one it reads, or vsomeip's application does not
- * start, it runs foreground_gate.js, beside it, on the unit's Node with the same arguments; the renderer runs that
- * one itself where this program cannot run at all (src/gate.c).
+ * "oap-app" with the unit's vsomeip configuration, through the unit's own vsomeip library: libvsomeip3.so.3 where
+ * it is vsomeip 3.1, else libvsomeip.so.2 where it is vsomeip 2 from 2.10 on (units with vsomeip 3 carry it as a
+ * layer over libvsomeip3; the unit's someip.node is built against it). Without either, or without a description
+ * it can read, it reports "unavailable"; where vsomeip's application does not start, it exits, and the renderer
+ * starts it again later.
  */
-#include <vsomeip/vsomeip.hpp>
-
 #include <cerrno>
 #include <climits>
 #include <chrono>
@@ -50,35 +49,24 @@
 #include <mutex>
 #include <poll.h>
 #include <string>
-#include <thread>
 #include <unistd.h>
 #include <vector>
 
 #include "gate_core.hpp"
-
-using namespace vsomeip_v3;
+#include "someip_client.hpp"
 
 static void log_line(const std::string &s) { fprintf(stderr, "foreground gate: %s\n", s.c_str()); }
 
-/* foreground_gate.js beside this binary, on the unit's Node, with this run's arguments */
-static void run_node_gate(char **argv)
+/* runtime::get (symbol) of the library soname, and the library's real path; nullptr when it has none, or when
+ * the library does not take std::string as this program passes it (the C++11 string layout: string_symbol) */
+static void *runtime_get(const char *soname, const char *symbol, const char *string_symbol, std::string &path)
 {
-    char self[4096];
-    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
-    std::string js = "foreground_gate.js";
-    if (n > 0) {
-        self[n] = 0;
-        char *slash = strrchr(self, '/');
-        if (slash)
-            js = std::string(self, (size_t)(slash + 1 - self)) + js;
-    }
-    std::vector<char *> args = {(char *)"node", (char *)js.c_str()};
-    for (char **a = argv + 1; *a; a++)
-        args.push_back(*a);
-    args.push_back(nullptr);
-    execv("/usr/bin/node", args.data());
-    log_line("/usr/bin/node: " + std::string(strerror(errno)));
-    _exit(127);
+    void *lib = dlopen(soname, RTLD_NOW | RTLD_GLOBAL);
+    void *get = lib && dlsym(lib, string_symbol) ? dlsym(lib, symbol) : nullptr;
+    Dl_info info = {};
+    char real[PATH_MAX];
+    path = get && dladdr(get, &info) && info.dli_fname && realpath(info.dli_fname, real) ? real : "";
+    return path.empty() ? nullptr : get;
 }
 
 int main(int argc, char **argv)
@@ -120,21 +108,31 @@ int main(int argc, char **argv)
     if (file != fg::INTERFACES[0])
         log_line("interface: " + file);
 
-    void *lib = dlopen("libvsomeip3.so.3", RTLD_NOW | RTLD_GLOBAL);
-    auto get_runtime = lib ? (std::shared_ptr<runtime> (*)())dlsym(lib, "_ZN10vsomeip_v37runtime3getEv") : nullptr;
-    if (!get_runtime) {
-        const char *e = dlerror();
-        log_line(std::string(e ? e : "libvsomeip3.so.3: no vsomeip_v3::runtime::get") + "; running foreground_gate.js");
-        run_node_gate(argv);
+    fg::Hmi hmi;
+    std::string error;
+    if (!hmi.load(config, error)) {
+        log_line(file + ": " + error);
+        write_report("unavailable\n");
+        return 0;
     }
-    /* the calls go through the classes of vsomeip 3.1 (third_party/vsomeip): another version runs the Node gate */
-    Dl_info info = {};
-    char real[PATH_MAX];
-    if (!dladdr((void *)get_runtime, &info) || !info.dli_fname || !realpath(info.dli_fname, real) ||
-        std::string(real).find("/libvsomeip3.so.3.1.") == std::string::npos) {
-        log_line(std::string("vsomeip ") + (info.dli_fname ? info.dli_fname : "?") + " is not 3.1; running foreground_gate.js");
-        run_node_gate(argv);
+    /* the calls go through vsomeip 3.1's classes or vsomeip 2's (fg::vsomeip_api) */
+    std::string v3_path, v2_path;
+    void *get = runtime_get("libvsomeip3.so.3", "_ZN10vsomeip_v37runtime3getEv",
+                            "_ZN10vsomeip_v37runtime12get_propertyERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", v3_path);
+    int api = get && fg::vsomeip_api(v3_path) == 3 ? 3 : 0;
+    if (!api) {
+        get = runtime_get("libvsomeip.so.2", "_ZN7vsomeip7runtime3getEv",
+                          "_ZN7vsomeip7runtime12get_propertyERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", v2_path);
+        api = get && fg::vsomeip_api(v2_path) == 2 ? 2 : 0;
     }
+    if (!api) {
+        log_line("no vsomeip 3.1 or vsomeip 2 it can use (libvsomeip3.so.3: " + (v3_path.empty() ? "none" : v3_path) +
+                 ", libvsomeip.so.2: " + (v2_path.empty() ? "none" : v2_path) + ")");
+        write_report("unavailable\n");
+        return 0;
+    }
+    if (api == 2)
+        log_line("vsomeip: " + v2_path);
 
     /* the settle timer: the main loop waits for it; wake makes it look again */
     int wake[2];
@@ -152,78 +150,11 @@ int main(int argc, char **argv)
             /* already woken */
         }
     };
-
-    fg::Hmi hmi;
-    std::string error;
-    bool usable = hmi.load(config, error);
     fg::Gate gate(hmi, opt["apps"], write_report, log_line, arm);
-    std::shared_ptr<runtime> rt;
-    std::shared_ptr<application> app;
-    /* nothing is reported until the description is read and vsomeip runs: otherwise the Node gate */
-    if (!usable) {
-        log_line(file + ": " + error + "; running foreground_gate.js");
-        run_node_gate(argv);
-    }
-    {
-        rt = get_runtime();
-        app = rt ? rt->create_application("oap-app") : nullptr;
-        if (!app || !app->init()) {
-            log_line("vsomeip: the application does not start; running foreground_gate.js");
-            run_node_gate(argv);
-        }
-        {
-            std::lock_guard<std::mutex> g(lock);
-            gate.start();
-        }
-        app->register_availability_handler(hmi.service, ANY_INSTANCE, [&](service_t, instance_t instance, bool up) {
-            if (!hmi.instances.count(instance))
-                return;
-            if (up) {
-                app->request_event(hmi.service, instance, hmi.stack_event, hmi.stack_groups, event_type_e::ET_FIELD);
-                app->request_event(hmi.service, instance, hmi.notify_event, hmi.notify_groups, event_type_e::ET_EVENT);
-                for (auto g : hmi.stack_groups)
-                    app->subscribe(hmi.service, instance, g, hmi.major);
-                for (auto g : hmi.notify_groups)
-                    app->subscribe(hmi.service, instance, g, hmi.major);
-                return;
-            }
-            std::lock_guard<std::mutex> g(lock);
-            gate.unavailable(instance);
-        }, hmi.major, hmi.minor);
-        app->register_message_handler(hmi.service, ANY_INSTANCE, ANY_METHOD, [&](const std::shared_ptr<message> &m) {
-            instance_t instance = m->get_instance();
-            std::shared_ptr<payload> p = m->get_payload();
-            if (!hmi.instances.count(instance) || !p)
-                return;
-            message_type_e type = m->get_message_type();
-            method_t method = m->get_method();
-            const byte_t *data = p->get_data();
-            length_t len = p->get_length();
-            bool read_uuid = false;
-            {
-                std::lock_guard<std::mutex> g(lock);
-                if (type == message_type_e::MT_NOTIFICATION && method == hmi.stack_event)
-                    read_uuid = gate.stack(instance, data, len);
-                else if (type == message_type_e::MT_NOTIFICATION && method == hmi.notify_event)
-                    gate.notify(instance, data, len);
-                else if (type == message_type_e::MT_RESPONSE && method == hmi.uuid_getter &&
-                         m->get_return_code() == return_code_e::E_OK)
-                    gate.uuid(instance, data, len);
-                else if (type == message_type_e::MT_ERROR || type == message_type_e::MT_RESPONSE)
-                    log_line("instance " + std::to_string(instance) + ": method " + std::to_string(method) +
-                             " answered with error " + std::to_string((int)m->get_return_code()));
-            }
-            if (read_uuid) {
-                std::shared_ptr<message> r = rt->create_request();
-                r->set_service(hmi.service);
-                r->set_instance(instance);
-                r->set_method(hmi.uuid_getter);
-                r->set_interface_version(hmi.major);
-                app->send(r);
-            }
-        });
-        app->request_service(hmi.service, ANY_INSTANCE, hmi.major, hmi.minor);
-        std::thread([app] { app->start(); }).detach();
+    if (!(api == 3 ? fg::start_vsomeip3(get, hmi, gate, lock, log_line)
+                   : fg::start_vsomeip2(get, hmi, gate, lock, log_line))) {
+        log_line("vsomeip: the application does not start");
+        _exit(1);
     }
 
     for (;;) {

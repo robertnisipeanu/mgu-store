@@ -139,6 +139,17 @@ int main()
     put(files[0], desc(512, "src-gen"));
     CHECK(found_tag(files, apps) == files[0] + " src-gen", "src-gen first, as on current firmware");
 
+    /* ---- which vsomeip classes a library takes ---- */
+    CHECK(vsomeip_api("/usr/lib/libvsomeip3.so.3.1.34") == 3 && vsomeip_api("/usr/lib/libvsomeip3.so.3.1.37") == 3,
+          "vsomeip 3.1: its classes");
+    CHECK(vsomeip_api("/usr/lib/libvsomeip3.so.3.4.10") == 0 && vsomeip_api("/usr/lib/libvsomeip3.so.3") == 0,
+          "another libvsomeip3: not");
+    CHECK(vsomeip_api("/usr/lib/libvsomeip.so.2.10.17") == 2 && vsomeip_api("/usr/lib/libvsomeip.so.2.14.11") == 2 &&
+          vsomeip_api("/usr/lib/libvsomeip.so.2.99.99") == 2, "vsomeip 2 from 2.10, and the layer over vsomeip 3");
+    CHECK(vsomeip_api("/usr/lib/libvsomeip.so.2.9.5") == 0 && vsomeip_api("/usr/lib/libvsomeip.so.2") == 0 &&
+          vsomeip_api("/usr/lib/libvsomeip.so.2.10") == 0 && vsomeip_api("/usr/lib/libvsomeip.so.3.1.1") == 0 &&
+          vsomeip_api("/usr/lib/libvsomeip.so.2.1x.1") == 0, "an older vsomeip 2, or a name it cannot read: not");
+
     /* ---- JSON as JSON.parse reads it ---- */
     Json j;
     auto parse = [&](const char *s) { return Json::parse(s, strlen(s), j); };
@@ -214,6 +225,16 @@ int main()
           hmi.notify_event == 0x8003 && hmi.stack_groups == std::set<uint16_t>{1} &&
           hmi.notify_groups == std::set<uint16_t>{3} && hmi.focus == 1 && hmi.visible == 3 &&
           hmi.instances.size() == 2 && hmi.instances.count(137), "its ids");
+    {
+        /* a description without the notify event: the app in front is still reported */
+        std::string bare(rha);
+        bare = bare.substr(0, bare.find(",\n        \"events\"")) + "}";
+        Json nc;
+        Hmi hn;
+        std::string err;
+        CHECK(Json::parse(bare.data(), bare.size(), nc) && hn.load(nc, err) && !hn.notify_schema && hn.stack_event == 0x8001,
+              "no notify event: usable, without covered reports");
+    }
     Value v;
     auto b = hex("00 00 00 18 00 00 00 0c ef bb bf 52 4f 4f 54 5f 41 50 50 00 00 00 00 04 00 00 00 36");
     CHECK(decode(*hmi.stack_schema, b.data(), b.size(), v) && v.type == Value::MAP && v.items.size() == 2 &&

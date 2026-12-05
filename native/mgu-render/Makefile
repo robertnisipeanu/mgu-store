@@ -1,8 +1,10 @@
 # mgu-render. See README.md.
 #
 #   make target         head-unit binaries build/target/mgu-render and build/target/foreground_gate:
-#                       x86-64, glibc 2.27, built in Ubuntu 18.04 (Docker)
+#                       x86-64, glibc 2.22 or newer, built in Ubuntu 18.04 (Docker)
 #   make check-target   their loader, libraries and glibc and libstdc++ versions
+#   make check-vsomeip  build/target/foreground_gate against COVESA vsomeip 2.10, 2.14 and 3.1 built from source, each
+#                       with a stand-in for the HMI's service on the same vsomeip (Docker; the first run builds them)
 #   make check-protocol IVI_LIB_DIR=<dir>   protocol/*.xml against the unit's libivi-*.so
 #   make test           protocol (all four dialects), foreground gate, compressed pictures and atlases, touch-routing, controller-gate-file, community-socket, kit-return, video-file, page-template-script, boot-count,
 #                       embed-buffer (a mock HMI compositor) and layer-list (a mock Winston) unit tests, and recorded sessions of both legacy kits replayed
@@ -14,8 +16,9 @@ DOCKER  ?= docker
 CFLAGS  ?= -O2 -g0 -Wall -Wextra -Wno-unused-parameter -Wno-misleading-indentation -Werror
 CFLAGS  += -std=gnu11 -Isrc -Ibuild/$(OUT)/protocol
 CXXFLAGS ?= -O2 -g0 -Wall -Wextra -Wno-unused-parameter -Werror
-CXXFLAGS += -std=c++14 -Igate -isystem third_party/vsomeip/interface
+CXXFLAGS += -std=c++14 -Igate
 GATE_SRC = gate/foreground_gate.cpp gate/gate_core.cpp
+GATE_HDR = gate/gate_core.hpp gate/someip_client.hpp
 LIBS     = -lwayland-client -lwayland-egl -lEGL -lGLESv2 -lm -ldl -Wl,-Bstatic -lz -Wl,-Bdynamic
 SRC      = $(wildcard src/*.c)
 HDR      = $(wildcard src/*.h)
@@ -28,10 +31,12 @@ GEN_C    = $(XML:protocol/%.xml=$(GEN_DIR)/%-protocol.c)
 SHA256  := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo 'shasum -a 256')
 TARGET_HASH := $(shell cd docker/target && find . -type f | LC_ALL=C sort | while read -r f; do echo "$$f"; cat "$$f"; done | $(SHA256) | cut -c1-16)
 TARGET_IMAGE = mgu-render-target:$(TARGET_HASH)
+VSOMEIP_HASH := $(shell cd docker/vsomeip && find . -type f | LC_ALL=C sort | while read -r f; do echo "$$f"; cat "$$f"; done | $(SHA256) | cut -c1-16)
+VSOMEIP_IMAGE = mgu-render-vsomeip:$(VSOMEIP_HASH)
 TEST_IMAGE   = mgu-render-test
 RUN = $(DOCKER) run --rm -v "$(CURDIR):/w" -w /w -u $$(id -u):$$(id -g)
 
-.PHONY: target check-target check-protocol test in-build in-check in-test clean
+.PHONY: target check-target check-vsomeip check-protocol test in-build in-check in-test clean
 
 check-protocol:
 	@test -n "$(IVI_LIB_DIR)" || { echo "set IVI_LIB_DIR to a directory with libivi-application.so.1.11.0 and libivi-controller.so.1.11.0"; exit 2; }
@@ -45,6 +50,10 @@ target:
 
 check-target: target
 	$(RUN) --platform linux/amd64 $(TARGET_IMAGE) sh tools/check_target.sh build/target/mgu-render build/target/foreground_gate
+
+check-vsomeip: target
+	$(DOCKER) build -q --platform linux/amd64 -t $(VSOMEIP_IMAGE) docker/vsomeip >/dev/null
+	$(RUN) --platform linux/amd64 $(VSOMEIP_IMAGE) sh test/test_vsomeip.sh build/target/foreground_gate
 
 test:
 	$(DOCKER) build -q -t $(TEST_IMAGE) docker/test >/dev/null
@@ -61,10 +70,16 @@ build/$(OUT)/mgu-render: $(SRC) $(HDR) $(GEN_H) $(GEN_C)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(SRC) $(GEN_C) $(LIBS)
 	strip $@
 
-# The unit's libvsomeip3 is loaded at run time (third_party/vsomeip/README.md).
-build/$(OUT)/foreground_gate: $(GATE_SRC) gate/gate_core.hpp
+# The unit's vsomeip is loaded at run time, through vsomeip 3.1's classes or vsomeip 2's (third_party/vsomeip,
+# third_party/vsomeip2): one object for each.
+build/$(OUT)/vsomeip3.o: gate/vsomeip3.cpp $(GATE_HDR)
 	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $(GATE_SRC) -ldl -pthread
+	$(CXX) $(CXXFLAGS) -isystem third_party/vsomeip/interface -c -o $@ $<
+build/$(OUT)/vsomeip2.o: gate/vsomeip2.cpp $(GATE_HDR)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -isystem third_party/vsomeip2/interface -c -o $@ $<
+build/$(OUT)/foreground_gate: $(GATE_SRC) $(GATE_HDR) build/$(OUT)/vsomeip3.o build/$(OUT)/vsomeip2.o
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $(GATE_SRC) build/$(OUT)/vsomeip3.o build/$(OUT)/vsomeip2.o -ldl -pthread
 	strip $@
 
 in-build: build/$(OUT)/mgu-render build/$(OUT)/foreground_gate
@@ -76,7 +91,6 @@ in-test: build/$(OUT)/mgu-render build/$(OUT)/foreground_gate
 	build/$(OUT)/test_config
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_gate test/test_gate.c src/gate.c src/log.c
 	build/$(OUT)/test_gate
-	node test/test_gate.js
 	$(CXX) $(CXXFLAGS) -o build/$(OUT)/test_foreground_gate test/test_foreground_gate.cpp gate/gate_core.cpp
 	build/$(OUT)/test_foreground_gate
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_ctlgate test/test_ctlgate.c src/ctlgate.c
