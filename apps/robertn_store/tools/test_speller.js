@@ -18,7 +18,7 @@ function params(entries) {
 /* A fake factory; `script(emit)` runs after start and drives notify. */
 function fakeApp(script, opts) {
     const o = opts || {};
-    const log = { created: [], started: null, unsubscribed: [] };
+    const log = { created: [], started: null, unsubscribed: [], aborted: [] };
     const proxy = {
         init: () => Promise.resolve(),
         waitUntilAvailable: () => Promise.resolve(),
@@ -33,6 +33,10 @@ function fakeApp(script, opts) {
             }
         },
         interactionState: { getValue: () => Promise.resolve(o.state || 'READY') },
+        abort: (args) => {
+            log.aborted.push(args.token);
+            return o.abortHangs ? new Promise(() => {}) : Promise.resolve({ UseCaseError: 'STATUS_OK' });
+        },
         start: (args) => {
             log.started = args;
             setTimeout(() => script((state, entries) => log.cb({ interactionState: state, interactionParameters: params(entries) })), 1);
@@ -66,6 +70,7 @@ cases.push((() => {
         assert.strictEqual(f.log.started.token, 'tok-1');
         assert.strictEqual(f.log.started.startParameters.get(4), 'Add source');
         assert.deepStrictEqual(f.log.unsubscribed, [7]);
+        assert.deepStrictEqual(f.log.aborted, []);
         return 'ok';
     });
 })());
@@ -94,6 +99,27 @@ cases.push((() => {
     });
 })()));
 
+// iDrive 8: Hmi8's free text speller, the same parameters; it stays open after OK, so it is ended
+cases.push((() => {
+    const f = fakeApp((emit) => emit('AWAITING_RESPONSE', [[102, 'o/r'], [105, true]]));
+    return spell(f.app, 'Add source', 'ID8').then((text) => {
+        assert.strictEqual(text, 'o/r');
+        assert.deepStrictEqual(f.log.created, ['b67efc08-54bd-48e4-8e4b-4af3dc46b636']);
+        assert.strictEqual(f.log.started.startParameters.get(4), 'Add source');
+        assert.deepStrictEqual(f.log.aborted, ['tok-1']);
+        assert.deepStrictEqual(f.log.unsubscribed, [7]);
+    });
+})());
+
+// iDrive 8, BACK: nothing to end
+cases.push((() => {
+    const f = fakeApp((emit) => emit('ABORTED', [[101, 'Hidden']]));
+    return spell(f.app, 'Add source', 'ID8').then((text) => {
+        assert.strictEqual(text, null);
+        assert.deepStrictEqual(f.log.aborted, []);
+    });
+})());
+
 // a speller that is not READY is not started
 cases.push((() => {
     const f = fakeApp(() => assert.fail('started'), { state: 'BUSY' });
@@ -104,17 +130,34 @@ cases.push((() => {
     });
 })());
 
-// no factory: rejects after the timeout (shortened through a fake clock)
-cases.push((() => {
-    const realSetTimeout = setTimeout;
-    global.setTimeout = (fn, ms) => realSetTimeout(fn, ms >= 10000 ? 5 : ms);
-    const f = fakeApp(() => {}, { noFactory: true });
-    const p = spell(f.app, 'Add source');
-    global.setTimeout = realSetTimeout;
-    return p.then(() => assert.fail('resolved'), (err) => assert(/timed out/.test(err.message)));
-})());
+/* Cases on a fake clock, each run alone after the others, the clock its
+ * own from its start until its end: ms at least long gives fn at 5 ms. */
+const realSetTimeout = setTimeout;
+const clocked = (long, run) => () => {
+    global.setTimeout = (fn, ms) => realSetTimeout(fn, ms >= long ? 5 : ms);
+    return Promise.resolve().then(run).then((v) => { global.setTimeout = realSetTimeout; return v; },
+        (err) => { global.setTimeout = realSetTimeout; throw err; });
+};
+const alone = [];
 
-Promise.all(cases).then(() => console.log(`speller: ${cases.length} cases pass`), (err) => {
-    console.error(err);
-    process.exit(1);
-});
+// iDrive 8: an end that does not answer is waited for a bounded time
+alone.push(clocked(3000, () => {
+    const f = fakeApp((emit) => emit('AWAITING_RESPONSE', [[102, 'o/r'], [105, true]]), { abortHangs: true });
+    return spell(f.app, 'Add source', 'ID8').then((text) => {
+        assert.strictEqual(text, 'o/r');
+        assert.deepStrictEqual(f.log.aborted, ['tok-1']);
+        assert.deepStrictEqual(f.log.unsubscribed, [7]);
+    });
+}));
+
+// no factory: rejects after the timeout
+alone.push(clocked(10000, () => {
+    const f = fakeApp(() => {}, { noFactory: true });
+    return spell(f.app, 'Add source').then(() => assert.fail('resolved'), (err) => assert(/timed out/.test(err.message)));
+}));
+
+Promise.all(cases).then(() => alone.reduce((p, c) => p.then(c), Promise.resolve()))
+    .then(() => console.log(`speller: ${cases.length + alone.length} cases pass`), (err) => {
+        console.error(err);
+        process.exit(1);
+    });

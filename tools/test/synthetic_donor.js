@@ -11,7 +11,7 @@
  *                             opts.main: its package.json main, javascript/entry.js holding ENTRY)
  *   donor.ENTRY               a stand-in entry point: runs the bundle runnerConfig.json names
  *   donor.fastTgz(file)       a donor with fastBundle(), a made-up oap-sdk shaped for a fast start
- *   donor.fastKnown([ids])    the KNOWN_SDK entries its modules would have
+ *   donor.fastKnown([ids], noStart)  the KNOWN_SDK entries its modules would have
  */
 const fs = require('fs');
 const { tgz } = require('../oap_pack.js');
@@ -124,14 +124,33 @@ const FAST = {
     32: ['"use strict";exports.deps=true;', {}]
 };
 
-function fastBundle() {
-    return `${PRELUDE}({${Object.keys(FAST).map((id) =>
-        `${id}:[function(require,module,exports){\n${FAST[id][0]}\n},${JSON.stringify(FAST[id][1])}]`).join(',')}},{},[1]);\n`;
+/* FAST with its generated enum in oap-sdk 50.24.2's shape: a class on
+ * joynr's JoynrEnum (super(name, value)), which extends JoynrObject. */
+const FAST50 = Object.assign({}, FAST, {
+    15: ['"use strict";const JoynrEnum=require("joynr/joynr/types/JoynrEnum");class EntryPointError extends JoynrEnum{' +
+        'constructor({name:name,value:value}){super(name,value),this._typeName="joynr.EntryPointError"}}' +
+        'EntryPointError._typeName="joynr.EntryPointError";EntryPointError.UNKNOWN_STATE_ID=new EntryPointError({name:"UNKNOWN_STATE_ID",value:"UNKNOWN_STATE_ID"});' +
+        'EntryPointError.INTERNAL_ERROR=new EntryPointError({name:"INTERNAL_ERROR",value:"INTERNAL_ERROR"});module.exports=EntryPointError;',
+    { 'joynr/joynr/types/JoynrEnum': 33 }],
+    33: ['"use strict";const JoynrObject=require("./JoynrObject");class JoynrEnum extends JoynrObject{constructor(name,value){super(),' +
+        'this.name=name,this.value=value}equals(other){return this===other||null!=other&&(void 0!==other._typeName&&' +
+        'this._typeName===other._typeName&&(this.name===other.name&&this.value===other.value))}}module.exports=JoynrEnum;',
+    { './JoynrObject': 34 }],
+    34: ['"use strict";require("../../libjoynr-deps");module.exports=class JoynrObject{};', { '../../libjoynr-deps': 32 }]
+});
+const SHAPES = { '24.10.2': FAST, '50.24.2': FAST50 };
+
+function fastBundle(shape) {
+    const mods = SHAPES[shape || '24.10.2'];
+    return `${PRELUDE}({${Object.keys(mods).map((id) =>
+        `${id}:[function(require,module,exports){\n${mods[id][0]}\n},${JSON.stringify(mods[id][1])}]`).join(',')}},{},[1]);\n`;
 }
 
 /* The KNOWN_SDK entries fastBundle()'s modules would have, by id: what a
- * test adds to tools/oap_link.js's to make it a known form. */
-function fastKnown(ids) {
+ * test adds to tools/oap_link.js's to make it a known form; noStart: its
+ * OnlineApp one FAST_START is not written for. */
+function fastKnown(ids, noStart, shape) {
+    const mods = SHAPES[shape || '24.10.2'];
     const crypto = require('crypto');
     const as = { 2: 'keep', 10: 'loadJoynr', 11: 'joynrFactory', 13: 'keep', 14: 'keep', 15: 'keep', 16: 'keep',
         17: ['keep', { lodash: ['get'] }] };
@@ -139,15 +158,16 @@ function fastKnown(ids) {
     const out = {};
     (ids || Object.keys(as)).forEach((id) => {
         const a = [].concat(as[id]);
-        out[crypto.createHash('sha256').update(`function(require,module,exports){\n${FAST[id][0]}\n}`).digest('hex')] =
-            Object.assign({ sdk: 'synthetic', path: paths[id] || `module ${id}`, as: a[0] }, a[1] ? { deps: a[1] } : {});
+        out[crypto.createHash('sha256').update(`function(require,module,exports){\n${mods[id][0]}\n}`).digest('hex')] =
+            Object.assign({ sdk: 'synthetic', path: paths[id] || `module ${id}`, as: a[0] }, a[1] ? { deps: a[1] } : {},
+                Number(id) === 2 && !noStart ? { start: true } : {});
     });
     return out;
 }
 
-function fastTgz(file) {
+function fastTgz(file, shape) {
     const pkg = { name: 'fast_donor', version: '1.0.0', dependencies: { 'oap-sdk': '9.9.9' } };
-    fs.writeFileSync(file, tgz([{ name: 'javascript/app.js', data: Buffer.from(fastBundle()), mode: 0o644 },
+    fs.writeFileSync(file, tgz([{ name: 'javascript/app.js', data: Buffer.from(fastBundle(shape)), mode: 0o644 },
         { name: 'package.json', data: Buffer.from(JSON.stringify(pkg)), mode: 0o644 }], 1700000000));
     return file;
 }

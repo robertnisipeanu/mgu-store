@@ -221,19 +221,20 @@ function testFastStart() {
         '    a.initialized().then(() => a.shutdown()).then(() => setTimeout(() => process.stdout.write(JSON.stringify({\n' +
         '        log: global.sdkLog, atInit, same: a.entry.same, error: a.entry.error instanceof Error && a.entry.error.name,\n' +
         '        detail: a.entry.error.detailMessage, factory: a.factory\n    })), 3200));\n});\na.start();\n';
-    const build = (extra, source) => {
+    const fastDonor50 = donor.fastTgz(path.join(tmp('donor'), 'fast_donor@1.0.0.tgz'), '50.24.2');
+    const build = (extra, source, from) => {
         const dir = sourceApp(Object.assign({ sdk: SDK, fastStart: true }, extra));
         write(path.join(dir, 'src', 'app.js'), source || APP);
         const out = path.join(tmp('out'), 'fast.tgz');
-        const r = link.build(dir, out, { donors: [fastDonor], epoch: 1700000000 });
+        const r = link.build(dir, out, { donors: [from || fastDonor], epoch: 1700000000 });
         const x = extract(out);
         const run = cp.spawnSync(process.execPath, [path.join(x, 'javascript', 'app.js'), '--startReason', 'ENTRY_POINT'], { encoding: 'utf8' });
         let res = null;
         try { res = JSON.parse(run.stdout); } catch (e) { res = { stdout: run.stdout, stderr: run.stderr }; }
         return { r, app: members(out)['javascript/app.js'].toString(), res, bj: JSON.parse(members(out)['javascript/build.json']) };
     };
-    const known = (ids) => {
-        const add = donor.fastKnown(ids);
+    const known = (ids, noStart, shape) => {
+        const add = donor.fastKnown(ids, noStart, shape);
         Object.assign(link.KNOWN_SDK, add);
         return () => Object.keys(add).forEach((k) => delete link.KNOWN_SDK[k]);
     };
@@ -284,6 +285,33 @@ function testFastStart() {
     check('fast start: a module that reaches joynr and is of no known form keeps joynr in, and no stand-in',
         reach.r.fastStart.joynr === true && ids(reach.app).indexOf(30) >= 0 && reach.res.same === true &&
         ids(reach.app).filter((id) => id > 10001).length === 1, JSON.stringify(reach.res));
+
+    forget = known(undefined, true);
+    const trimmed = build({});
+    forget();
+    const trimmedIds = ids(trimmed.app);
+    check('fast start: an OnlineApp FAST_START is not written for keeps its own steps, joynr out of the bundle',
+        JSON.stringify(trimmed.res.log) === '["start","status","rhmi ENTRY_POINT","units","started","initialized"]' &&
+        trimmed.res.same === true && trimmed.res.error === 'ApplicationException' && trimmed.r.fastStart.joynr === false &&
+        [10, 11, 21, 30, 31, 32].every((id) => trimmedIds.indexOf(id) < 0) && trimmedIds.filter((id) => id > 10001).length === 5,
+        `${trimmedIds.join(' ')} ${JSON.stringify(trimmed.res)}`);
+
+    // oap-sdk 50.24.2's generated enums: classes on joynr's JoynrEnum, which leaves the bundle for its stand-in
+    forget = known([2, 10, 11, 13, 14, 15, 16, 17], true, '50.24.2');
+    const fifty = build({}, undefined, fastDonor50);
+    forget();
+    const fiftyIds = ids(fifty.app);
+    check('fast start: oap-sdk 50.24.2\'s enums on the JoynrEnum stand-in: equal to themselves only, joynr and JoynrEnum out',
+        fifty.r.fastStart && fifty.r.fastStart.joynr === false && fifty.res.same === true && fifty.res.error === 'ApplicationException' &&
+        [30, 33, 34].every((id) => fiftyIds.indexOf(id) < 0) && /JoynrEnum, for the oap-sdk's generated enums/.test(fifty.app),
+        `${fiftyIds.join(' ')} ${JSON.stringify(fifty.res)}`);
+
+    forget = known(undefined, true);
+    const trimmedNamed = build({}, APP.replace('class App extends OnlineApp {}', 'class App extends OnlineApp { joynrNote() {} }'));
+    forget();
+    check('fast start: such an OnlineApp with an app that names joynr links the sdk as it is',
+        trimmedNamed.app === build({ fastStart: undefined }, APP.replace('class App extends OnlineApp {}', 'class App extends OnlineApp { joynrNote() {} }')).app &&
+        trimmedNamed.r.fastStart === null, JSON.stringify(trimmedNamed.r));
 
     forget = known([2, 10, 11, 14, 15, 16, 17]);
     const units = build({});

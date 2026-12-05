@@ -392,8 +392,14 @@ leaves that app's home and quota alone, and no restore or rollback puts
 back a registry entry whose uid another app holds.
 
 - **rollback <id>** switches a tool to its other kept version (an update
-  keeps the version before), or, on iDrive 7, an app to its kept older
-  package, carrying its data over. Refused on iDrive 8 apps.
+  keeps the version before), or an app to its kept older package, carrying
+  its data over. On iDrive 8 only while MainApp-21 makes app changes in
+  place, and every step in place: MainApp-21 uninstalls the app and
+  installs the older package. A step MainApp-21 does not take fails the
+  rollback: the app stays as it was, or its version is installed again in
+  place; when that cannot happen either, or the run is cut short, the app
+  comes back with its data at the next start of the head unit, or, when it
+  has to be installed again first, over the next two starts.
 - **backups** / **restore [name]**: every change is snapshotted first.
   `stock` is the first snapshot ever taken; the 10 newest others are kept.
   A restore puts back the files the snapshot recorded and keeps the deploy
@@ -689,8 +695,7 @@ changes wait for the next start of the head unit.
 ## Tests
 
 ```sh
-node deploy/test/run.js              # MGU_TEST_ONLY=testKit,... runs those test functions only; MGU_TEST_INSTALL_EXE=<file> runs an mgu-install executable in place of the script
-sh deploy/test/run.sh                # in Docker: the unit's code on Node 8.16.2 (MGU_TEST_UNIT_NODE)
+sh deploy/test/run.sh                # in Docker, as root: the unit's code on Node 8.16.2 (MGU_TEST_UNIT_NODE); MGU_TEST_ONLY=testKit,... runs those test functions only; MGU_TEST_INSTALL_EXE=<file> runs an mgu-install executable in place of the script
 node tools/test/run.js               # the linker and packer; sh tools/test/run.sh: on Node 8.16.2
 MGU_TEST_NODE_VERSION=8.9.4 sh deploy/test/run.sh   # both run.sh: on Node 8.9.4
 ```

@@ -160,8 +160,8 @@ const S = {
     prefer: 'ST_OnlineApps_StorePrefer'
 };
 const LISTS = {
-    app: { state: 'ST_OnlineApps_StoreApps', nav: 'storeNavApps', list: 'storeAppList' },
-    tool: { state: 'ST_OnlineApps_StoreTools', nav: 'storeNavTools', list: 'storeToolList' }
+    app: { state: 'ST_OnlineApps_StoreApps', nav: 'storeNavApps', list: 'storeAppList', label: 'Apps' },
+    tool: { state: 'ST_OnlineApps_StoreTools', nav: 'storeNavTools', list: 'storeToolList', label: 'Head-unit tools' }
 };
 const KINDS = Object.keys(LISTS);
 const C = { status: 'storeStatus', safeModeOff: 'storeSafeModeOff', check: 'storeCheck', progress: 'storeProgress', restart: 'storeRestart',
@@ -349,6 +349,7 @@ class Store extends OnlineApp {
          * token's status shows there until the next answer) }. */
         this._pick = null;
         this._spelling = false;         // the HMI's speller is up
+        this._spellerSeq = 0;           // the _spell whose HMI speller is up
         this._typing = null;            // the drawn keyboard's page up: { page, resolve, under (the page it took the place of) }
         this._uplinkNote = null;        // the refusal of the last Wi-Fi or preferred-connection request
         this._proxyNote = null;         // why the last proxy change was refused
@@ -1124,9 +1125,9 @@ class Store extends OnlineApp {
         }
     }
 
-    /* A secured network not saved yet: its password, typed (iDrive 8: the
-     * drawn keyboard's word keys and symbols; iDrive 7: the HMI's speller),
-     * goes to the updater and is not kept. */
+    /* A secured network not saved yet: its password, typed (iDrive 8's
+     * drawn screens: the drawn keyboard's word keys and symbols; else the
+     * HMI's speller), goes to the updater and is not kept. */
     _wifiPassword(ssid) {
         this._uplinkNote = null;
         this._spell(ssid, (m) => { this._uplinkNote = sourcesMessage(m); this._render(); },
@@ -1145,8 +1146,9 @@ class Store extends OnlineApp {
         });
     }
 
-    /* The proxy's address, typed (iDrive 8: the drawn keyboard; iDrive 7: the
-     * HMI's speller), checked here and by the updater, which keeps it. */
+    /* The proxy's address, typed (iDrive 8's drawn screens: the drawn
+     * keyboard; else the HMI's speller), checked here and by the updater,
+     * which keeps it. */
     _editProxy() {
         this._proxyNote = null;
         const p = proxyOf({ connected: this._connected, st: this._st });
@@ -1536,14 +1538,20 @@ class Store extends OnlineApp {
         // the speller is the HMI's: the renderer's layer is not drawn over it
         this._drawn.suspend(true);
         this._spelling = true;
+        this._spellerSeq = seq;
+        // only the speller up now gives the renderer's layer back
+        const closed = () => {
+            if (this._spellerSeq === seq) {
+                this._spelling = false;
+                this._drawn.suspend(false);
+            }
+        };
         // loaded with the first speller (mgu-app.json onDemand)
-        return require('./speller.js').spell(this, title).then((text) => {
-            this._spelling = false;
-            this._drawn.suspend(false);
+        return require('./speller.js').spell(this, title, this._hmi).then((text) => {
+            closed();
             return text;
         }, (err) => {
-            this._spelling = false;
-            this._drawn.suspend(false);
+            closed();
             throw err;
         }).catch((err) => {
             logger.warn(`speller: ${err && err.message}`);
@@ -2030,7 +2038,7 @@ class Store extends OnlineApp {
         KINDS.forEach((kind) => {
             const rows = connected ? withSources(st.components.filter(listed), st.sources).filter((c) => c.kind === kind) : [];
             const offered = connected ? withSources(offersOf(st), st.sources).filter((o) => o.kind === kind) : [];
-            this._set(LISTS[kind].nav, 'Text2ndCol', groupState(rows, busy), 'Text');
+            this._stateRow(LISTS[kind].nav, tr(LISTS[kind].label), groupState(rows, busy));
             this._show(LISTS[kind].nav, connected);
             this._renderList(LISTS[kind].list, rows.map((r) => [r.title, rowState(r, busy)])
                 .concat(offered.map((o) => [o.title, offerTag(o)])));
@@ -2046,11 +2054,11 @@ class Store extends OnlineApp {
         // an updater that reports no sources or web hides Sources and Phone access
         const sources = connected && Array.isArray(st.sources) ? st.sources : null;
         if (sources) {
-            this._set(C.navSources, 'Text2ndCol', sourcesState(sources), 'Text');
+            this._stateRow(C.navSources, tr("Sources"), sourcesState(sources));
         }
         this._show(C.navSources, !!sources);
         if (web) {
-            this._set(C.navPhone, 'Text2ndCol', phoneState(web), 'Text');
+            this._stateRow(C.navPhone, tr("Phone access"), phoneState(web));
         }
         this._show(C.navPhone, !!web);
         this._renderList(C.sourceList, (sources || []).map((s) => [sourceLabel(s), sourceState(s)]));
@@ -2061,7 +2069,7 @@ class Store extends OnlineApp {
         // an updater that reports no tokens hides Accounts
         const tokens = connected && Array.isArray(st.tokens) ? st.tokens : null;
         if (tokens) {
-            this._set(C.sourceAccounts, 'Text2ndCol', accountsState(tokens), 'Text');
+            this._stateRow(C.sourceAccounts, tr("Accounts"), accountsState(tokens));
         }
         this._show(C.sourceAccounts, !!tokens);
         this._renderList(C.accountList, (tokens || []).map((t) => [tokenLabel(t), tokenState(t)]));
@@ -2091,7 +2099,7 @@ class Store extends OnlineApp {
         if (w) {
             this._stateRow(C.navWifi, 'Wi-Fi', wifiLine(w).short);
             this._stateRow(C.navPrefer, tr("Preferred connection"), groupLabel(u.preferred || ''));
-            this._set(C.wifiPower, 'Text2ndCol', onOff(w.enabled), 'Text');
+            this._stateRow(C.wifiPower, tr("Use Wi-Fi"), onOff(w.enabled));
         }
         this._show(C.navWifi, !!w);
         this._show(C.navPrefer, !!w);
@@ -2101,7 +2109,7 @@ class Store extends OnlineApp {
         const on = !!w && w.enabled;
         const five = on && typeof w.allow5ghz === 'boolean';
         if (five) {
-            this._set(C.wifi5, 'Text2ndCol', onOff(w.allow5ghz), 'Text');
+            this._stateRow(C.wifi5, tr("Allow 5 GHz"), onOff(w.allow5ghz));
         }
         this._show(C.wifi5, five);
         const scanning = on && scanningOf(w);
@@ -2109,34 +2117,43 @@ class Store extends OnlineApp {
         this._show(C.wifiScan, on && w.link !== 'unavailable' && w.link !== 'failed');
         this._enable(C.wifiScan, !scanning);
         const nets = w ? wifiNets(w) : [];
-        this._renderList(C.wifiList, nets.map((n) => this._cols(n.ssid, netLine(w, n).short)));
+        this._renderList(C.wifiList, nets.map((n) => [n.ssid, netLine(w, n).short]));
         this._rows.wifi = nets.map((n) => n.ssid);
 
         this._text(C.preferStatus, u ? preferStatus(m) : tr("Waiting"));
         const using = groupInUse(m);
         const groups = u ? GROUPS : [];
-        this._renderList(C.preferList, groups.map(([group, label]) => this._cols(tr(label),
-            [group === (u.preferred || '') && tr("Preferred"), group && group === using && tr("In use")].filter(Boolean).join(' · '))));
+        this._renderList(C.preferList, groups.map(([group, label]) => [tr(label),
+            [group === (u.preferred || '') && tr("Preferred"), group && group === using && tr("In use")].filter(Boolean).join(' · ')]));
         this._rows.prefer = groups.map((g) => g[0]);
         const usbPhone = !!u && typeof u.usbPhone === 'boolean';
         if (usbPhone) {
-            this._set(C.preferUsbPhone, 'Text2ndCol', onOff(u.usbPhone), 'Text');
+            this._stateRow(C.preferUsbPhone, tr("Phone over USB"), onOff(u.usbPhone));
         }
         this._show(C.preferUsbPhone, usbPhone);
     }
 
     /* A row's name and state: iDrive 8's rows show a few characters of the
-     * second column, so there the state follows the name. */
+     * second column, and a list's only in its first row, so there the state
+     * follows the name. */
     _cols(name, state) {
         return this._hmi === 'ID8' ? [[name, state].filter(Boolean).join(' · '), ''] : [name, state];
     }
 
-    /* A row of its own whose state can be longer than On or Off (_cols). */
+    /* A row of its own with its label and state (_cols); on iDrive 7 the
+     * label is its own. */
     _stateRow(name, label, state) {
         const [first, second] = this._cols(label, state);
         if (this._hmi === 'ID8') {
             this._set(name, 'Text1stCol', first, 'Text');
         }
+        this._set(name, 'Text2ndCol', second, 'Text');
+    }
+
+    /* A row of its own whose name changes too (a source's, an offer's). */
+    _pair(name, label, state) {
+        const [first, second] = this._cols(label, state);
+        this._set(name, 'Text1stCol', first, 'Text');
         this._set(name, 'Text2ndCol', second, 'Text');
     }
 
@@ -2146,12 +2163,10 @@ class Store extends OnlineApp {
             this._leaveRemovedSource();
         }
         if (src) {
-            this._set(C.srcStatus, 'Text1stCol', sourceLabel(src), 'Text');
-            this._set(C.srcStatus, 'Text2ndCol', sourceState(src), 'Text');
-            this._set(C.srcChannel, 'Text2ndCol', sourceChannel(src), 'Text');
-            this._set(C.srcAccount, 'Text2ndCol', sourceAccount(src), 'Text');
-            this._set(C.srcComponents, 'Text2ndCol',
-                typeof src.components === 'number' ? String(src.components) : '', 'Text');
+            this._pair(C.srcStatus, sourceLabel(src), sourceState(src));
+            this._stateRow(C.srcChannel, tr("Channel"), sourceChannel(src));
+            this._stateRow(C.srcAccount, tr("Account"), sourceAccount(src));
+            this._stateRow(C.srcComponents, tr("Components"), typeof src.components === 'number' ? String(src.components) : '');
         }
         this._show(C.srcStatus, !!src);
         this._show(C.srcChannel, !!(src && sourceChannel(src)));
@@ -2189,8 +2204,7 @@ class Store extends OnlineApp {
         }
         const src = o && this._source(o.source);
         if (o) {
-            this._set(C.offerName, 'Text1stCol', o.title, 'Text');
-            this._set(C.offerName, 'Text2ndCol', o.status || tr("Not owned"), 'Text');
+            this._pair(C.offerName, o.title, o.status || tr("Not owned"));
         }
         this._show(C.offerName, !!o);
         this._show(C.offerCode, !!(src && !o.status && Array.isArray(src.codes)));
@@ -2248,7 +2262,7 @@ class Store extends OnlineApp {
     _renderPhone(web) {
         const address = web ? phoneAddress(web, web.enabled ? readFile(WEB_URL_FILE) : '') : { qr: '', text: '' };
         if (web) {
-            this._set(C.phoneToggle, 'Text2ndCol', phoneState(web), 'Text');
+            this._stateRow(C.phoneToggle, tr("Phone access"), phoneState(web));
         }
         this._text(C.phoneUrl, address.text);
         this._text(C.phoneError, web && web.error ? String(web.error) : '');
@@ -2269,10 +2283,10 @@ class Store extends OnlineApp {
         }
     }
 
-    /* A list's row count follows its rows ([1st column, 2nd column]). A cell
-     * written to a row past the count makes the SDK grow the list to that
-     * row, which would undo a larger count still being set; so cells wait
-     * until the count is set. */
+    /* A list's row count follows its rows ([name, state], in the columns
+     * _cols gives). A cell written to a row past the count makes the SDK
+     * grow the list to that row, which would undo a larger count still being
+     * set; so cells wait until the count is set. */
     _renderList(name, rows) {
         const comp = this._components[name];
         this._show(name, rows.length > 0);
@@ -2294,8 +2308,9 @@ class Store extends OnlineApp {
             return;
         }
         rows.forEach((r, i) => {
-            this._set(name, 'Text1stCol', r[0], 'Text', i);
-            this._set(name, 'Text2ndCol', r[1], 'Text', i);
+            const [first, second] = this._cols(r[0], r[1]);
+            this._set(name, 'Text1stCol', first, 'Text', i);
+            this._set(name, 'Text2ndCol', second, 'Text', i);
         });
     }
 

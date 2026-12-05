@@ -107,7 +107,9 @@ and the tile opens whichever set is in use (`mapEntryState`). The HMI keeps
 the entry state of the set left, so after such a switch BACK passes
 through it once. iDrive 8 has its own widget layout
 (`uiDescriptions/ID8`, `LT_State_Wide_List` with
-`LT_Button_MediaEntry_1Row` rows) and no embed host states.
+`LT_Button_MediaEntry_1Row` rows) and no embed host states. Its rows show
+only a few characters of a second column, so there a row's state follows
+its name (`Apps · 1 update`, `DOOM (robertnisipeanu) · Installed 1.0.1`).
 
 On iDrive 8 the deploy tool gives the Store the id its tile needs when it
 installs it; the same package runs on iDrive 7.
@@ -270,11 +272,12 @@ large beside it, the code and the page's address as text, and the status
 (`Waiting for sign-in`, `Code expired`, `Sign-in failed: …`). The page
 closes itself once signed in.
 
-**Add source** opens the HMI's own full-screen speller (`src/speller.js`,
-the free-text speller use case `02076b22-…` that x_call uses; the
-manifest's usecasemanagement proxies let the app open it), titled *Add
-source*. On iDrive 8, while the renderer draws the Store, it opens the
-keyboard page instead: the title, the text and App Manager 2's on-screen
+**Add source** opens the HMI's own full-screen speller (`src/speller.js`:
+on iDrive 7 the free-text speller use case `02076b22-…` that x_call uses,
+on iDrive 8 Hmi8's free text speller `b67efc08-…`; the manifest's
+usecasemanagement proxies let the app open it), titled *Add source*. On
+iDrive 8, while the renderer draws the Store, it opens the keyboard page
+instead: the title, the text and App Manager 2's on-screen
 keyboard (digits, letters with Shift, `. / - _ :`, `https://`,
 `github.com/`, `.com`, Delete, OK), a page of the drawn screens typed by
 touch; OK takes the text, BACK or a tab leaves it. The keyboard also has
@@ -357,12 +360,13 @@ strongest first, then saved ones out of range, each with `Online` /
 `Connected` / `Connecting`, `Saved`, `Secured` or `Open` and its signal
 (`Strong`, `Good`, `Weak`). A press on a saved or open network joins it
 (`wifi-connect`); on a secured one not saved yet it opens the password:
-on iDrive 8 the keyboard page with word keys and the symbols page, titled
-with the network, whose **Connect** takes 8 to 63 characters; on iDrive 7
-the HMI's speller. The password goes to the updater in that request and
-is kept nowhere, logged nowhere. A saved network has **Forget** (a confirm
-step, `wifi-forget`). The panel shows the state, address and signal, the
-uplink's error (a join that failed) or the refusal of the last request,
+on iDrive 8's drawn screens the keyboard page with word keys and the
+symbols page, titled with the network, whose **Connect** takes 8 to 63
+characters; otherwise the HMI's speller. The password goes to the updater
+in that request and is kept nowhere, logged nowhere. A saved network has
+**Forget** (a confirm step, `wifi-forget`). The panel shows the state,
+address and signal, the uplink's error (a join that failed) or the refusal
+of the last request,
 and **Use Wi-Fi** / **Don't use Wi-Fi** (`wifi-enable`: whether the uplink uses Wi-Fi; Use Wi-Fi unblocks a soft-blocked radio and leaves it on) and **Scan** (`wifi-scan`, also
 asked when the page opens).
 
@@ -385,13 +389,12 @@ uplink's error or the refusal of the last request, **Use Wi-Fi** (`On` /
 it), **Scan** (`Scanning` while it scans; also asked when the page opens)
 and a row per network (its name | its state and signal), whose press joins it
 or, for a secured one not saved yet, opens the HMI's speller for its
-password (iDrive 7; iDrive 8's HMI has no speller for it, so there an open or
-saved network, Phone over USB or Phone access gets the head unit online). **Preferred connection** (the group preferred) opens its page:
+password. **Preferred connection** (the group preferred) opens its page:
 what the uplink is online or connecting through (or the refusal), a row
 per group (`Preferred`, `In use`) and **Phone over USB** (`On` / `Off`,
-while the uplink has it). There is no Forget there. On iDrive 8, whose rows
-show only a few characters of their second column, the state of these rows
-follows the name (`Wi-Fi · Not used`, `Home · Secured · Strong`).
+while the uplink has it). There is no Forget there. On iDrive 8 the state
+of these rows follows the name (`Wi-Fi · Not used`, `Home · Secured ·
+Strong`).
 
 An app install can restart the head unit's app manager, which closes every
 running app, the Store included. When the Store closes this way, or is the
