@@ -1,17 +1,18 @@
 'use strict';
 /**
- * Certificate dates (js/certs.js and fetch.js): a valid chain is accepted at
+ * Certificate dates (go/certs.go and go/fetch.go): a valid chain is accepted at
  * any clock, and nothing but the dates is let go. A local PKI made with
  * openssl, one HTTPS server per chain on localhost; each chain is fetched
- * through fetch.js and checked with verifyChain directly, so a refusal never
- * rests on which error OpenSSL happened to report first.
+ * through the fetch child and checked with verifyChain directly
+ * (mgu-updaterd verify-chain), so a refusal never rests on which error the
+ * TLS library happened to report first.
  *
  *   node test/test_certs.js [dir]   (test/run.sh runs it on the unit's Node)
  *   dir: the PKI's folder, kept; its certificates are made only where
  *   missing, so a folder made elsewhere serves a unit without openssl's
  *   key generation
  *
- * Downloads cut mid-transfer (cut()): fetch.js tries again and asks for the
+ * Downloads cut mid-transfer (cut()): the fetch child tries again and asks for the
  * rest where the server takes ranges, through a redirect to a host whose
  * dates are let go too; the file comes out whole. Connections that go
  * quiet (testStalls()): no answer to the handshake or to the request, and a
@@ -32,9 +33,10 @@ const net = require('net');
 const https = require('https');
 const dgram = require('dgram');
 const crypto = require('crypto');
-const certs = require('../js/certs');
 
 const ROOT = path.join(__dirname, '..');
+// the native part (go/), built by test/run.sh
+const NATIVE = path.join(ROOT, 'build', 'target', 'mgu-updaterd');
 const T = process.argv[2] ? path.resolve(process.argv[2]) : fs.mkdtempSync(path.join(os.tmpdir(), 'certs-'));
 const DAY = 86400000;
 let failed = 0;
@@ -122,7 +124,16 @@ function issue(name, issuer, ext, from, to, cn, key) {
 }
 
 const pem = (name) => fs.readFileSync(path.join(T, `${name}.pem`), 'utf8');
-const der = (name) => certs.pemCerts(pem(name))[0];
+const pemCerts = (text) => (String(text).match(/-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----/g) || [])
+    .map((p) => Buffer.from(p.replace(/-----[A-Z ]+-----|\s/g, ''), 'base64'));
+const der = (name) => pemCerts(pem(name))[0];
+
+/* verifyChain(chain, anchors) of go/certs.go: { why: null | '<why not>', anchors: how many count }. */
+function verify(chain, anchors) {
+    const out = cp.execFileSync(NATIVE, ['verify-chain'], { input: JSON.stringify(Object.assign({ chain: chain.map((d) => d.toString('base64')) },
+        anchors ? { anchors: anchors.map((d) => d.toString('base64')) } : {})), encoding: 'utf8' });
+    return JSON.parse(out);
+}
 
 /* name's certificate with the last byte of its signature changed. */
 function tampered(name) {
@@ -171,7 +182,7 @@ for (let i = 0; i < 12; i++) {
 issue('loop-future', 'loop-0', 'leaf_ext', 2, 90);
 
 /* Each case: the server certificate, the chain it presents above it,
- * whether fetch.js takes it, and the error a refusal reports. */
+ * whether the fetch child takes it, and the error a refusal reports. */
 const CASES = [
     { name: 'a valid chain at the right clock', leaf: 'now', chain: ['inter'], accept: true },
     { name: 'a valid chain not yet valid (clock behind)', leaf: 'future', chain: ['inter-future'], accept: true, dates: 'CERT_NOT_YET_VALID' },
@@ -207,7 +218,7 @@ function serve(c) {
 
 function runFetch(job) {
     return new Promise((resolve) => {
-        const child = cp.spawn(process.execPath, [path.join(ROOT, 'js', 'fetch.js')], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
+        const child = cp.spawn(NATIVE, ['fetch'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
         let out = '';
         child.stdout.on('data', (d) => { out += d; });
         child.on('close', (code) => resolve({ code, events: out.split('\n').filter(Boolean).map((l) => JSON.parse(l)) }));
@@ -229,39 +240,22 @@ function testDirect() {
     CASES.forEach((c) => {
         const chain = [c.leaf].concat(c.chain).map(der);
         const t0 = Date.now();
-        const why = certs.verifyChain(chain, anchors);
+        const why = verify(chain, anchors).why;
         if (c.quick) {
             ok(`verifyChain: ${c.name}: settled within 2 s`, Date.now() - t0 < 2000, `${Date.now() - t0} ms`);
         }
-        // the host name is fetch.js's to check
+        // the host name is the fetch child's to check
         const expect = c.accept || /^wrong/.test(c.leaf);
         ok(`verifyChain: ${c.name}: ${expect ? 'accepted' : 'refused'}`, expect ? why === null : why !== null, why);
     });
     ok('verifyChain: an untrusted root named like the trusted one is not an anchor',
-        certs.verifyChain([der('now'), der('inter')], [der('other-root')]) !== null);
+        verify([der('now'), der('inter')], [der('other-root')]).why !== null);
     ok('verifyChain: a valid chain is refused without its root among the anchors',
-        certs.verifyChain([der('now'), der('inter'), der('root')], []) !== null);
-    ok('verifyChain: an intermediate given as an anchor is not one', certs.verifyChain([der('now')], [der('inter')]) !== null);
-    ok('verifyChain: garbage is refused', certs.verifyChain([Buffer.from('3003020100', 'hex')], anchors) !== null);
-    const roots = certs.nodeRoots();
-    ok('nodeRoots: the roots built into Node', roots.length > 100 && roots.every((r) => {
-        try {
-            return certs._parse(r).subject.length > 0;
-        } catch (e) {
-            return false;
-        }
-    }), roots.length);
-    const cacheFile = path.join(T, 'node-roots.pem');
-    const first = certs.nodeRoots(cacheFile);
-    ok('nodeRoots: writes PEM cache file matching scanned roots',
-        fs.existsSync(cacheFile) && first.length === roots.length && first[0].equals(roots[0]));
-    const second = certs.nodeRoots(cacheFile);
-    ok('nodeRoots: reloads identical roots from cache file',
-        second.length === roots.length && second.every((r, i) => r.equals(roots[i])));
-    fs.writeFileSync(cacheFile, '# stale\n');
-    const refreshed = certs.nodeRoots(cacheFile);
-    ok('nodeRoots: regenerates cache when execPath stamp is stale',
-        refreshed.length === roots.length && fs.readFileSync(cacheFile, 'latin1').indexOf('# stale\n') !== 0);
+        verify([der('now'), der('inter'), der('root')], []).why !== null);
+    ok('verifyChain: an intermediate given as an anchor is not one', verify([der('now')], [der('inter')]).why !== null);
+    ok('verifyChain: garbage is refused', verify([Buffer.from('3003020100', 'hex')], anchors).why !== null);
+    const builtIn = verify([der('now'), der('inter')]);
+    ok('roots: the roots built in, the test root not among them', builtIn.anchors > 100 && builtIn.why !== null, JSON.stringify(builtIn));
 }
 
 function testFetch() {
@@ -279,9 +273,9 @@ function testFetch() {
                 JSON.stringify(r.events));
         }
     }), Promise.resolve())
-        // Node's own roots: the test root is not one of them
+        // the built-in roots: the test root is not one of them
         .then(() => fetchCase(CASES[1], 'node', undefined))
-        .then((r) => ok('fetch: with Node\'s roots, a chain to an unknown root is refused, dates or not',
+        .then((r) => ok('fetch: with the built-in roots, a chain to an unknown root is refused, dates or not',
             r.code !== 0 && r.requests === 0, JSON.stringify(r.events)));
 }
 
@@ -517,7 +511,7 @@ function testStalls() {
     const run = (job, onEvent) => new Promise((resolve) => {
         const dest = path.join(T, `stall-${i++}`);
         const t0 = Date.now();
-        const child = cp.spawn(process.execPath, [path.join(ROOT, 'js', 'fetch.js')], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
+        const child = cp.spawn(NATIVE, ['fetch'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
         const events = [];
         let buf = '';
         child.stdout.on('data', (d) => {

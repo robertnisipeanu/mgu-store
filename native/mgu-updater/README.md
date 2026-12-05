@@ -563,8 +563,10 @@ js/catalog.js            catalog parsing (schema 1 and 2), installed-vs-source p
 js/tar.js                .tar.gz in memory: reading a repo tarball, packing a component
 js/build.js              a repo's build script, as the build uid
 js/login.js              GitHub device-flow sign-in
-js/fetch.js              downloads, as the fetch uid
-js/certs.js              a server's certificate chain checked without its dates
+go/                      mgu-updater-fetch (make target): downloads (fetch.go, certs.go:
+                         certificates checked without their dates; tunnel.go, dns.go)
+                         and a network build's proxy (proxy.go), as the fetch uid
+js/tunnel.js             the proxy setting read for the state
 js/py/sitecustomize.py   a Python build's TLS: certificates checked without their dates
 js/client.js             socket client (Store app, command line)
 js/web.js                the phone page
@@ -577,8 +579,9 @@ component.json           the tool component (deploy tool format); its unit runs 
 ## Tests
 
 ```sh
-sh test/run.sh                          # Node 8.16.2 in Docker
+sh test/run.sh                          # Node 8.16.2 in Docker; builds go/ first
 MGU_TEST_NODE_VERSION=8.9.4 sh test/run.sh
+make test                               # go/'s unit tests
 ```
 
 They run offline, against a local HTTPS server standing in for GitHub and

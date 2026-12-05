@@ -16,7 +16,7 @@
  * (py/sitecustomize.py). A build with `sdk` finds the oap-sdk module the
  * deploy tool generates from the donor (index.js, package.json) in that
  * folder of the repo copy. A build with `network` gets the internet through
- * an HTTP proxy the fetch uid runs for it alone (proxy.js; http_proxy and
+ * an HTTP proxy the fetch uid runs for it alone (mgu-updater-fetch proxy; http_proxy and
  * https_proxy), and fails without the uplink. It is stopped past
  * build_timeout_s, or once its folder holds more than build_max_bytes
  * (opts.maxBytes when given: a build stopped for that, or failing with
@@ -35,6 +35,11 @@ const path = require('path');
 const crypto = require('crypto');
 const cp = require('child_process');
 const { copyFileHashed } = require('./sources');
+
+// The native downloads and build proxy (go/): beside this file once
+// installed, built into build/target in the repo.
+const NATIVE = fs.existsSync(path.join(__dirname, 'mgu-updater-fetch')) ? path.join(__dirname, 'mgu-updater-fetch')
+    : path.join(__dirname, '..', 'build', 'target', 'mgu-updaterd');
 
 const MAX_LOG_LINES = 2000;
 const MAX_LOG_BYTES = 256 << 10;
@@ -149,7 +154,7 @@ function startProxy(conf, lease, log, id) {
     const token = crypto.randomBytes(16).toString('hex');
     const asRoot = process.getuid() === 0;
     return new Promise((resolve, reject) => {
-        const child = cp.spawn(process.execPath, [path.join(__dirname, 'proxy.js')], Object.assign({
+        const child = cp.spawn(NATIVE, ['proxy'], Object.assign({
             stdio: ['pipe', 'pipe', 'inherit'], env: {}
         }, asRoot ? { uid: Number(conf.fetch_uid), gid: Number(conf.fetch_gid) } : {}));
         let buf = '';
@@ -485,4 +490,4 @@ function cleanBuilds(conf, dirs) {
     return Promise.all(found.map(removeBuild));
 }
 
-module.exports = { runBuild, cleanBuilds, startProxy };
+module.exports = { runBuild, cleanBuilds, startProxy, NATIVE };

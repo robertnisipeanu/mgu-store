@@ -1,7 +1,7 @@
 'use strict';
 /**
- * The proxy setting (js/tunnel.js) on the head unit's Node 8.16.2
- * (test/run.sh): fetch.js through a local HTTP CONNECT proxy and a local
+ * The proxy setting (js/tunnel.js, go/tunnel.go) on the head unit's Node 8.16.2
+ * (test/run.sh): the fetch child (go/fetch.go) through a local HTTP CONNECT proxy and a local
  * SOCKS5 proxy, each with and without a user name and password, against an
  * HTTPS origin with its own CA:
  *  - a download, a redirect to another host and a resume (Range) through
@@ -12,7 +12,7 @@
  *  - a wrong password (407, SOCKS5 refusal), a proxy that is down and one
  *    that never answers end with an error naming the proxy by host:port;
  *  - a setting that is not a proxy address is refused, never ignored;
- *  - the build proxy (proxy.js) reaches its upstreams through the proxy;
+ *  - the build proxy (go/proxy.go) reaches its upstreams through the proxy;
  *  - without a proxy, nothing changes.
  *
  *   node test/test_proxy.js
@@ -30,6 +30,8 @@ const cp = require('child_process');
 const tunnel = require('../js/tunnel');
 
 const ROOT = path.join(__dirname, '..');
+// the native part (go/), built by test/run.sh
+const NATIVE = path.join(ROOT, 'build', 'target', 'mgu-updaterd');
 const T = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-proxy-test-'));
 const TOKEN = 'tok-never-to-a-proxy';
 let failed = 0;
@@ -182,7 +184,7 @@ function socksProxy(user, pass) {
 function runFetch(job) {
     return new Promise((resolve) => {
         const t0 = Date.now();
-        const child = cp.spawn(process.execPath, [path.join(ROOT, 'js', 'fetch.js')], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
+        const child = cp.spawn(NATIVE, ['fetch'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
         let out = '';
         child.stdout.on('data', (d) => { out += d; });
         child.on('close', (code) => {
@@ -318,7 +320,7 @@ function testFetch(pki) {
     });
 }
 
-/* The build proxy (proxy.js) with an upstream proxy: a CONNECT and a plain GET go through it. */
+/* The build proxy (mgu-updaterd proxy) with an upstream proxy: a CONNECT and a plain GET go through it. */
 function testBuildProxy() {
     const web = http.createServer((req, res) => res.end(`got ${req.headers.host}${req.url}\n`));
     const echo = net.createServer((c) => c.end('through\n'));
@@ -329,7 +331,7 @@ function testBuildProxy() {
     const token = 'build-secret';
     const auth = { 'Proxy-Authorization': `Basic ${Buffer.from(`mgu:${token}`).toString('base64')}` };
     const start = (proxy, extra) => new Promise((resolve, reject) => {
-        const child = cp.spawn(process.execPath, [path.join(ROOT, 'js', 'proxy.js')], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
+        const child = cp.spawn(NATIVE, ['proxy'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
         let buf = '';
         child.stdout.on('data', (d) => {
             buf += d;
@@ -379,7 +381,7 @@ function testBuildProxy() {
             ok('build proxy: an http GET goes through a SOCKS5 upstream', g1.code === 200 && g1.body === `got web.test:${web.address().port}/x?y\n`,
                 JSON.stringify(g1));
             ok('build proxy: a CONNECT and an http GET go through an HTTP upstream', c2.code === 200 && c2.body === 'through\n' && g2.code === 200 &&
-                hp.log.map((e) => e.target).join(' ') === `up.test:${echo.address().port} web.test:${web.address().port}`,
+                hp.log.map((e) => e.target).sort().join(' ') === `up.test:${echo.address().port} web.test:${web.address().port}`,
             JSON.stringify([c2, g2, hp.log.map((e) => e.target)]));
             ok('build proxy: its own password never reaches the upstream', socks.log.concat(hp.log).every((e) => e.bytes.indexOf(token) < 0 &&
                 String(e.auth || '').indexOf(Buffer.from(`mgu:${token}`).toString('base64')) < 0));
@@ -467,7 +469,7 @@ function testBuildProxy() {
         });
 }
 
-/* fetch.js serve reuses a pooled keep-alive https.Agent across sequential jobs
+/* The fetch child's serve reuses kept-open connections across sequential jobs
  * with matching connection settings and exits cleanly when stdin closes. */
 function testServeAgentPool(pki) {
     let connections = 0;
@@ -478,7 +480,7 @@ function testServeAgentPool(pki) {
     });
     srv.on('secureConnection', () => { connections++; });
     return listen(srv).then((port) => new Promise((resolve) => {
-        const child = cp.spawn(process.execPath, [path.join(ROOT, 'js', 'fetch.js'), 'serve'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
+        const child = cp.spawn(NATIVE, ['fetch', 'serve'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
         let buf = '';
         const done = new Map();
         const waitJob = (id, job) => new Promise((res) => {

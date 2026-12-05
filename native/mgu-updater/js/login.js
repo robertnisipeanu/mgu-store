@@ -4,7 +4,7 @@
  * README.md, "Signing in to GitHub"). The Store shows the code and the
  * address; the owner enters the code on a phone; the token the flow ends
  * with becomes one of the updater's tokens. Every request goes through the
- * updater's fetcher (fetch.js as the fetch uid). github.com gets the client
+ * updater's fetcher (go/fetch.go, as the fetch uid). github.com gets the client
  * id with the device code, or with the refresh token when an expired token
  * is renewed; a token goes to the API host only (/user, which also checks a
  * pasted one). Node 8.

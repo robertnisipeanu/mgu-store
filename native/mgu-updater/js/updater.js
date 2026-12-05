@@ -11,7 +11,7 @@
  * The daemon reads its sources (sources.json, USB media; sources.js),
  * compares what they list with what is installed (apps: MainApp's
  * registry; tools: /var/opt/<id>/current/component.json), downloads through
- * an unprivileged child (fetch.js), builds what a repo builds on the unit
+ * an unprivileged child (mgu-updater-fetch, go/fetch.go), builds what a repo builds on the unit
  * (build.js) and installs with the deploy tool's `install --artifact`, the
  * same path every install takes. Updating itself, it hands over to the new
  * version through the supervisor, which returns to the previous one if the
@@ -30,7 +30,7 @@ const sourcesLib = require('./sources');
 const { DeviceLogin } = require('./login');
 const { Tokens, TOKEN } = require('./tokens');
 const { Codes, MAX: CODES_MAX } = require('./codes');
-const { runBuild, cleanBuilds } = require('./build');
+const { runBuild, cleanBuilds, NATIVE } = require('./build');
 const { ServiceUids, retireOld } = require('./uids');
 const { UpdaterClient } = require('./client');
 const tunnel = require('./tunnel');
@@ -841,7 +841,7 @@ class Scratch {
     }
 }
 
-/* The fetch child (fetch.js serve) the downloads of a burst share, as one
+/* The fetch child (mgu-updater-fetch fetch serve) the downloads of a burst share, as one
  * uid: started for the first, ended FETCH_IDLE_MS after the last.
  * run(msg, onEvent, onEnd): onEvent(ev) for each of the job's events
  * until onEnd(final event); onEnd(null, error or null) when the child
@@ -856,7 +856,7 @@ class FetchWorker {
         this.ended = false;
         this.idle = null;
         this.onOther = () => {};
-        this.child = cp.spawn(process.execPath, [path.join(HERE, 'fetch.js'), 'serve'],
+        this.child = cp.spawn(NATIVE, ['fetch', 'serve'],
             Object.assign({ stdio: ['pipe', 'pipe', 'inherit'], cwd: '/', env: {} }, opts));
         let buf = '';
         this.child.stdout.setEncoding('utf8');
@@ -940,7 +940,7 @@ class Fetcher {
         // url -> { etag, body }: the answers cached() asks for again, oldest first
         this.etags = new Map();
         this.etagBytes = 0;
-        // hosts whose certificate dates fetch.js has ignored, logged once each
+        // hosts whose certificate dates the fetch child has ignored, logged once each
         this.datesLogged = new Set();
         // the last download's failure at the proxy (tunnel.js), until one gets through; onProxy() on a change
         this.proxyError = null;
@@ -958,13 +958,6 @@ class Fetcher {
         if (!this.datesLogged.has(host)) {
             this.datesLogged.add(host);
             console.log(`fetch: ${host}: ${error} ignored; chain, signatures and host name verified (the clock may be off)`);
-            if (!this.rootsCached && process.getuid() === 0) {
-                this.rootsCached = true;
-                try {
-                    mkdirp('/run/mgu-updater', 0o755);
-                    require('./certs').nodeRoots();
-                } catch (e) { /* worker scans on its own */ }
-            }
         }
     }
 
@@ -1061,7 +1054,7 @@ class Fetcher {
     }
 
     /* keep: the response headers (lower case) to give as the bytes' .headers;
-     * opts: { immutable, fresh } (fetch.js). The bytes' .resumed says a cut
+     * opts: { immutable, fresh } (go/fetch.go). The bytes' .resumed says a cut
      * download went on from where it stopped. */
     get(url, headers, name, maxBytes, onProgress, keep, opts) {
         return this.request(Object.assign({ url, headers, name, maxBytes, onProgress, keep }, opts || {}));

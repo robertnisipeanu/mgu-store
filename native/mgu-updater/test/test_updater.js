@@ -8,7 +8,7 @@
  *    package of each id kept, what each one is remembered, the cap;
  *  - build folders removed as the uid that owns each part (root's too, after
  *    a build and at a start), and a build's output in the log bounded;
- *  - fetch.js: HTTPS through a given DNS server, redirects that drop the
+ *  - the fetch child (go/fetch.go): HTTPS through a given DNS server, redirects that drop the
  *    token, size limits, running as the fetch uid, a set of files over
  *    connections kept open and a set's failure;
  *  - the daemon under its supervisor, against an HTTPS catalog and a stand-in
@@ -46,7 +46,7 @@
  *    connection, none, and a name server or an upstream that stays silent;
  *  - the proxy setting: set and cleared through proxy-set, kept in
  *    updater.local.conf, a source read through it (test_proxy.js covers
- *    fetch.js and the build proxy through each kind of proxy).
+ *    the fetch child and the build proxy through each kind of proxy).
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -63,6 +63,8 @@ const catalogLib = require('../js/catalog');
 const { UpdaterClient } = require('../js/client');
 
 const ROOT = path.join(__dirname, '..');
+// the native part (go/), built by test/run.sh
+const NATIVE = path.join(ROOT, 'build', 'target', 'mgu-updaterd');
 const T = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-updater-test-'));
 fs.chmodSync(T, 0o755); // the fetch uid reaches its folder through it, as through /var/opt
 const FETCH_UID = 12990;
@@ -446,7 +448,7 @@ function ghApi(req, res, auth) {
         const page = Number(u.searchParams.get('page')) || 1;
         send(200, Object.keys(repo.branches).sort().slice((page - 1) * n, page * n).map((name) => ({ name, commit: { sha: repo.branches[name] } })));
     } else if (rest.indexOf('/contents/') === 0) {
-        // a read that fails once with an answer fetch.js does not try again
+        // a read that fails once with an answer the fetch child does not try again
         if (repo.failOnce === decodeURIComponent(rest.slice('/contents/'.length))) {
             repo.failOnce = null;
             send(400, { message: 'Bad Request' });
@@ -635,7 +637,8 @@ function updaterKit(dir, version, variant) {
     } else if (variant === 'hang') {
         fs.writeFileSync(path.join(files, 'updater.js'), 'setInterval(() => {}, 1000);\n');
     } else if (variant === 'nofetch') {
-        fs.writeFileSync(path.join(files, 'fetch.js'), 'process.exit(1);\n');
+        fs.writeFileSync(path.join(files, 'mgu-updater-fetch'), '#!/bin/sh\nexit 1\n');
+        c.files.find((f) => f.path === 'mgu-updater-fetch').sha256 = sha256(fs.readFileSync(path.join(files, 'mgu-updater-fetch')));
     }
     fs.writeFileSync(path.join(src, 'component.json'), JSON.stringify(c, null, 2));
     const out = path.join(dir, `mgu-updater@${version}.tgz`);
@@ -695,9 +698,10 @@ function testShipped() {
         (text.match(/path\.join\((?:HERE|__dirname), '([a-z_]+\.js)'\)/g) || []).forEach((r) => needed.push(/'([a-z_]+\.js)'/.exec(r)[1]));
     });
     ok('shipped: component.json installs every module the updater loads or runs (the phone page\'s web.js is optional), ' +
-        'and the Python builds\' sitecustomize beside build.js',
-        needed.filter((n) => n !== 'web.js').every((n) => shipped.indexOf(n) >= 0) && needed.indexOf('proxy.js') >= 0 &&
-        shipped.indexOf('py/sitecustomize.py') >= 0, JSON.stringify(needed));
+        'the native part it builds and the Python builds\' sitecustomize beside build.js',
+        needed.filter((n) => n !== 'web.js').every((n) => shipped.indexOf(n) >= 0) && shipped.indexOf('py/sitecustomize.py') >= 0 &&
+        component.files.some((f) => f.path === 'mgu-updater-fetch' && f.from === 'build/target/mgu-updaterd' && f.mode === '0755') &&
+        JSON.stringify(component.build) === '["make","target"]', JSON.stringify(needed));
     ok('shipped: component.json installs each file it names (web.js once the phone page is in this tree)',
         component.files.every((f) => f.path === 'web.js' || fs.existsSync(path.join(ROOT, f.from))) && shipped.indexOf('web.js') >= 0);
     ok('shipped: the mgu-store GitHub App\'s client id and page', conf.github_client_id === 'Iv23li9nab1iob4a6eyC' &&
@@ -1414,11 +1418,11 @@ function testBuildDisk() {
         }));
 }
 
-/* ---- fetch.js ----------------------------------------------------------------- */
+/* ---- the fetch child (go/fetch.go) ------------------------------------------------- */
 
 function runFetch(job, uid) {
     return new Promise((resolve) => {
-        const child = cp.spawn(process.execPath, [path.join(ROOT, 'js', 'fetch.js')],
+        const child = cp.spawn(NATIVE, ['fetch'],
             { uid, gid: uid, stdio: ['pipe', 'pipe', 'inherit'], env: {} });
         let out = '';
         child.stdout.on('data', (d) => { out += d; });
@@ -1505,10 +1509,10 @@ function testFetch(certs, pubDir) {
         });
 }
 
-/* fetch.js serve: jobs written at once, then remove once they have ended, then stdin closed. */
+/* The fetch child's serve: jobs written at once, then remove once they have ended, then stdin closed. */
 function serveFetch(jobs, remove, uid) {
     return new Promise((resolve) => {
-        const child = cp.spawn(process.execPath, [path.join(ROOT, 'js', 'fetch.js'), 'serve'],
+        const child = cp.spawn(NATIVE, ['fetch', 'serve'],
             { uid, gid: uid, stdio: ['pipe', 'pipe', 'inherit'], env: {}, cwd: '/' });
         let out = '';
         const events = () => out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
@@ -5469,7 +5473,6 @@ function testPythonRepo() {
     const { Updater } = require('../js/updater');
     const sourcesLib = require('../js/sources');
     const { startProxy } = require('../js/build');
-    const { isPublic } = require('../js/proxy');
     const M = path.join(T, 'py');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -5601,9 +5604,6 @@ function testPythonRepo() {
         (comp(id).status === 'installed' || !!comp(id).error), 60000, `${id} settled`);
     const deployed = () => fs.readFileSync(deployLog, 'utf8').split('\n').filter((l) => /^install/.test(l));
 
-    ok('proxy: public IPv4 addresses only', isPublic('140.82.121.4') && !isPublic('127.0.0.1') && !isPublic('10.1.2.3') &&
-        !isPublic('172.20.0.1') && !isPublic('192.168.1.1') && !isPublic('169.254.0.1') && !isPublic('100.64.0.1') &&
-        !isPublic('0.0.0.0') && !isPublic('224.0.0.1') && !isPublic('::1') && !isPublic('example.com'));
     return u.serve()
         .then(() => u.check())
         .then(() => {
@@ -5811,7 +5811,7 @@ function testProxyLease() {
         });
         return Promise.all([listen(upstream), listen(quiet), listen(web)]);
     }).then(() => new Promise((resolve, reject) => {
-        child = cp.spawn(process.execPath, [path.join(ROOT, 'js', 'proxy.js')], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
+        child = cp.spawn(NATIVE, ['proxy'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
         let buf = '';
         child.stdout.on('data', (d) => {
             buf += d;
