@@ -22,6 +22,7 @@ const SPELLERS = {
 const PARAM = { title: 4, input: 102, confirmed: 105 };
 const FINAL = ['ABORTED', 'FAILED', 'COMPLETED'];
 const FACTORY_TIMEOUT_MS = 10000;
+const END_TIMEOUT_MS = 3000;
 
 function withTimeout(promise, ms, what) {
     let timer = null;
@@ -52,7 +53,8 @@ function spell(app, title, hmi) {
             }
             done = true;
             Promise.resolve()
-                .then(() => (end ? inst.proxy.abort({ token: inst.token, abortParameters: new Map() }) : undefined))
+                .then(() => (end ? withTimeout(Promise.resolve().then(() => inst.proxy.abort({ token: inst.token, abortParameters: new Map() })),
+                    END_TIMEOUT_MS, 'ending the speller') : undefined))
                 .catch(() => { /* the speller has closed already */ })
                 .then(() => (inst && subscription !== null ? inst.proxy.notify.unsubscribe(subscription) : undefined))
                 .catch(() => { /* the instance is gone with the speller */ })
@@ -95,4 +97,4 @@ function spell(app, title, hmi) {
     });
 }
 
-module.exports = { spell, SPELLERS };
+module.exports = { spell };

@@ -35,7 +35,7 @@ function fakeApp(script, opts) {
         interactionState: { getValue: () => Promise.resolve(o.state || 'READY') },
         abort: (args) => {
             log.aborted.push(args.token);
-            return Promise.resolve({ UseCaseError: 'STATUS_OK' });
+            return o.abortHangs ? new Promise(() => {}) : Promise.resolve({ UseCaseError: 'STATUS_OK' });
         },
         start: (args) => {
             log.started = args;
@@ -109,6 +109,20 @@ cases.push((() => {
         assert.deepStrictEqual(f.log.aborted, ['tok-1']);
         assert.deepStrictEqual(f.log.unsubscribed, [7]);
     });
+})());
+
+// iDrive 8: an end that does not answer is waited for a bounded time
+cases.push((() => {
+    const realSetTimeout = setTimeout;
+    global.setTimeout = (fn, ms) => realSetTimeout(fn, ms >= 3000 ? 5 : ms);
+    const f = fakeApp((emit) => emit('AWAITING_RESPONSE', [[102, 'o/r'], [105, true]]), { abortHangs: true });
+    const p = spell(f.app, 'Add source', 'ID8');
+    return p.then((text) => {
+        global.setTimeout = realSetTimeout;
+        assert.strictEqual(text, 'o/r');
+        assert.deepStrictEqual(f.log.aborted, ['tok-1']);
+        assert.deepStrictEqual(f.log.unsubscribed, [7]);
+    }, (err) => { global.setTimeout = realSetTimeout; throw err; });
 })());
 
 // iDrive 8, BACK: nothing to end

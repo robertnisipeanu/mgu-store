@@ -349,6 +349,7 @@ class Store extends OnlineApp {
          * token's status shows there until the next answer) }. */
         this._pick = null;
         this._spelling = false;         // the HMI's speller is up
+        this._spellerSeq = 0;           // the _spell whose HMI speller is up
         this._typing = null;            // the drawn keyboard's page up: { page, resolve, under (the page it took the place of) }
         this._uplinkNote = null;        // the refusal of the last Wi-Fi or preferred-connection request
         this._proxyNote = null;         // why the last proxy change was refused
@@ -1537,14 +1538,20 @@ class Store extends OnlineApp {
         // the speller is the HMI's: the renderer's layer is not drawn over it
         this._drawn.suspend(true);
         this._spelling = true;
+        this._spellerSeq = seq;
+        // only the speller up now gives the renderer's layer back
+        const closed = () => {
+            if (this._spellerSeq === seq) {
+                this._spelling = false;
+                this._drawn.suspend(false);
+            }
+        };
         // loaded with the first speller (mgu-app.json onDemand)
         return require('./speller.js').spell(this, title, this._hmi).then((text) => {
-            this._spelling = false;
-            this._drawn.suspend(false);
+            closed();
             return text;
         }, (err) => {
-            this._spelling = false;
-            this._drawn.suspend(false);
+            closed();
             throw err;
         }).catch((err) => {
             logger.warn(`speller: ${err && err.message}`);
@@ -2143,7 +2150,7 @@ class Store extends OnlineApp {
         this._set(name, 'Text2ndCol', second, 'Text');
     }
 
-    /* A row of its own with a name and state both written (_cols). */
+    /* A row of its own whose name changes too (a source's, an offer's). */
     _pair(name, label, state) {
         const [first, second] = this._cols(label, state);
         this._set(name, 'Text1stCol', first, 'Text');
