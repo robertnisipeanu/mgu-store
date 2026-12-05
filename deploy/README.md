@@ -394,8 +394,11 @@ back a registry entry whose uid another app holds.
 - **rollback <id>** switches a tool to its other kept version (an update
   keeps the version before), or an app to its kept older package, carrying
   its data over. On iDrive 8 only while MainApp-21 makes app changes in
-  place: it uninstalls the app and installs the older package, with no
-  restart; otherwise it is refused.
+  place, and only in place: MainApp-21 uninstalls the app and installs the
+  older package, with no restart. When it does not take a step, the
+  rollback fails: the app stays, or is installed again, as it was; when the
+  app is gone meanwhile, or the run is cut short, the next start of the
+  head unit puts it back, with its data.
 - **backups** / **restore [name]**: every change is snapshotted first.
   `stock` is the first snapshot ever taken; the 10 newest others are kept.
   A restore puts back the files the snapshot recorded and keeps the deploy

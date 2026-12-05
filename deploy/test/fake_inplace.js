@@ -28,6 +28,9 @@
  * a request, "late" announces it 1.5 s after the start.
  * $FAKE_MGR_PASS_MS: the start-up provisioning pass that many ms after the
  * start (fake_manager.js startupPass).
+ * $FAKE_INPLACE_FOR: the methods (install, update, uninstall) the mode
+ * applies to, comma-separated; all without it. $FAKE_INPLACE_GONE_AFTER: once
+ * an operation of that method has run, the manager is gone (no manager runs).
  * $FAKE_INPLACE_PROVISIONED: an update of an app that neither
  * custom_apps.json nor $FAKE_MGR_SECTIONS listed at this start is refused
  * as MainApp refuses a disabled app's.
@@ -42,7 +45,9 @@ const path = require('path');
 const fake = require('./fake_manager.js');
 
 const env = process.env;
-const mode = env.FAKE_INPLACE || '';
+const allMode = env.FAKE_INPLACE || '';
+const modeFor = (m) => (!env.FAKE_INPLACE_FOR || env.FAKE_INPLACE_FOR.split(',').indexOf(m) >= 0 ? allMode : '');
+let mode = allMode;
 const btime = Number(/btime (\d+)/.exec(fs.readFileSync(env.MGU_DEPLOY_PROC_STAT, 'utf8'))[1]);
 const stat = path.join(env.MGU_DEPLOY_PROC, String(process.pid), 'stat');
 fs.mkdirSync(path.dirname(stat), { recursive: true });
@@ -62,14 +67,14 @@ const listedAtStart = (() => {
 })();
 const appRegistry = {
     getById: (id) => {
-        if (mode === 'self' && !fs.existsSync(entry(id)) && listed(id) && fake.install(id, ' on its own', null)) {
+        if (modeFor('install') === 'self' && !fs.existsSync(entry(id)) && listed(id) && fake.install(id, ' on its own', null)) {
             setTimeout(() => {
                 const e = JSON.parse(fs.readFileSync(entry(id), 'utf8'));
                 fs.writeFileSync(entry(id), JSON.stringify(Object.assign(e, { installationSource: 'PREINSTALLED' })));
                 fake.log(`finished ${id} on its own`);
             }, 1500);
         }
-        return mode === 'refuse' || fs.existsSync(entry(id)) ? { id } : null;
+        return modeFor('install') === 'refuse' || fs.existsSync(entry(id)) ? { id } : null;
     }
 };
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -147,7 +152,18 @@ stub[`${u}fork`] = function () {
     return this[`${u}forkPromise`];
 };
 stub[`${u}callMethod`] = function (m, id, ...args) {
-    return this[`${u}fork`]().then(() => work[m](id, ...args));
+    return this[`${u}fork`]().then(() => {
+        mode = modeFor(m);
+        return work[m](id, ...args);
+    }).then((v) => {
+        if (env.FAKE_INPLACE_GONE_AFTER === m) {
+            setTimeout(() => {
+                fs.writeFileSync(env.FAKE_MGR_PIDFILE, '');
+                process.exit(0);
+            }, 300);
+        }
+        return v;
+    });
 };
 ['install', 'update', 'uninstall', 'other'].forEach((m) => {
     stub[m] = function (id, ...args) {

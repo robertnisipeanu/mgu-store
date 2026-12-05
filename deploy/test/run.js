@@ -10242,50 +10242,146 @@ function testId8Inplace() {
 }
 
 /* An app's rollback on iDrive 8: MainApp-21 uninstalls it and installs
- * the kept older package in place, its data carried over; refused while
- * MainApp-21 makes no app changes in place. */
+ * the kept older package in place, its data carried over; every step in
+ * place or the rollback fails, the app back, now or at the next start, with
+ * its data. */
 function testId8Rollback() {
-    const { root } = id8LiveRoot();
     const pkg = (v) => rhmiApp('live8', v, ['ID8'], { npm: true, acl: ACL, marked: true });
-    const first = root.run(['install', '--artifact', pkg('1.0.0'), '--yes']);
-    const up = root.run(['install', '--artifact', pkg('1.1.0'), '--yes']);
-    if (!fs.existsSync(root.entry('live8'))) throw new Error(`${first.out}\n${up.out}`);
-    const uid = readJson(root.entry('live8')).userId;
-    write(root.p(`var/opt/public/oap/oap_${uid}/data/settings.json`), '{"kept":true}');
-    const app = () => root.status().components.filter((c) => c.id === 'live8')[0] || {};
-    check('id8 rollback: an update keeps the version before, which status names', up.status === 0 && up.out.includes('updated in place') &&
-        app().version === '1.1.0' && app().previous === '1.0.0', `${up.out}\n${JSON.stringify(app())}`);
-    const rb = root.run(['rollback', 'live8', '--yes']);
-    const now = readJsonOrNull(root.entry('live8')) || {};
-    check('id8 rollback: MainApp-21 uninstalls the app and installs the version before in place, its data carried over, no restart',
-        rb.status === 0 && rb.out.includes('live8 uninstalled in place') && rb.out.includes('installed in place') &&
-        rb.out.includes('live8 rolled back to 1.0.0') && app().version === '1.0.0' && root.kills().length === 0 &&
-        fs.existsSync(root.pre21('live8', '1.0.0')) && !fs.existsSync(root.pre21('live8', '1.1.0')) &&
-        fs.readFileSync(root.p(`var/opt/public/oap/oap_${now.userId}/data/settings.json`), 'utf8') === '{"kept":true}', rb.out);
-
-    // no in-place changes: refused, nothing changed
-    const seed = (r) => {
-        write(r.entry('live8'), JSON.stringify({ userId: 13006, installationSource: 'PREINSTALLED' }));
-        write(r.p('var/opt/public/oap/oap_13006/source/package.json'), JSON.stringify({ name: 'live8', version: '1.1.0' }));
-        write(r.p('var/opt/public/oap/oap_13006/data/settings.json'), '{"kept":true}');
-        write(r.p('var/opt/mgu-deploy/kept/live8/live8@1.0.0.tgz'), fs.readFileSync(pkg('1.0.0')));
+    const pendingOf = (root) => readJsonOrNull(root.p('var/opt/mgu-deploy/id8/pending.json')) || {};
+    const stashes = (root) => ((readJsonOrNull(root.p('var/opt/mgu-deploy/state.json')) || {}).data_stash || {}).live8 || [];
+    const app = (root) => root.status().components.filter((c) => c.id === 'live8')[0] || {};
+    const dataOf = (root) => {
+        const e = readJsonOrNull(root.entry('live8'));
+        const f = e && root.p(`var/opt/public/oap/oap_${e.userId}/data/settings.json`);
+        return f && fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null;
     };
-    const off = id8Root();
-    seed(off);
-    const or = off.run(['rollback', 'live8', '--yes']);
-    check('id8 rollback: refused while the app manager makes no app changes in place, the app left as it was', or.status === 2 &&
-        or.out.includes('goes back to an earlier version once the app manager makes app changes in place (') &&
-        readJson(off.entry('live8')).userId === 13006 && fs.existsSync(off.p('var/opt/public/oap/oap_13006/data/settings.json')), or.out);
+    /* live8 1.0.0 then 1.1.0 in place, with data; mode/env: the fake manager for the rollback */
+    const updated = (mode, env) => {
+        const { root, mgr } = id8LiveRoot();
+        root.run(['install', '--artifact', pkg('1.0.0'), '--yes']);
+        const up = root.run(['install', '--artifact', pkg('1.1.0'), '--yes']);
+        if (!fs.existsSync(root.entry('live8'))) throw new Error(up.out);
+        const uid = readJson(root.entry('live8')).userId;
+        write(root.p(`var/opt/public/oap/oap_${uid}/data/settings.json`), '{"kept":true}');
+        let m = mgr;
+        if (mode || env) {
+            mgr.kill('SIGKILL');
+            // a manager of this start's own, not one restarted by a crash (its guard)
+            fs.rmSync(root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-guard.json`), { force: true });
+            m = startInplace(root, mode, env);
+        }
+        return { root, up, uid, mgr: m };
+    };
+    /* the next start: MainApp-21 not running yet, the queued changes applied */
+    const nextStart = (root, mgr) => {
+        mgr.kill('SIGKILL');
+        root.noManager();
+        return root.run(['apply-pending']);
+    };
 
-    // an uninstall the hook does not take: the rollback fails, the app and its data stay
-    const deaf = id8LiveRoot('deaf', { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
-    seed(deaf.root);
-    const dr = deaf.root.run(['rollback', 'live8', '--yes'], { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
-    check('id8 rollback: an uninstall MainApp-21 does not take fails the rollback, nothing queued, the app and its data left as they were',
+    const ok = updated('', { FAKE_MGR_SKIP_UIDS: '13001' });
+    check('id8 rollback: an update in place keeps the version before, which status names while MainApp-21 changes apps in place',
+        ok.up.status === 0 && ok.up.out.includes('updated in place') && app(ok.root).version === '1.1.0' &&
+        app(ok.root).previous === '1.0.0', `${ok.up.out}\n${JSON.stringify(app(ok.root))}`);
+    const rb = ok.root.run(['rollback', 'live8', '--yes']);
+    const now = readJsonOrNull(ok.root.entry('live8')) || {};
+    check('id8 rollback: MainApp-21 uninstalls the app and installs the version before in place, its data carried over to its new uid, no restart',
+        rb.status === 0 && rb.out.includes('live8 uninstalled in place') && rb.out.includes('installed in place') &&
+        rb.out.includes('live8 rolled back to 1.0.0') && app(ok.root).version === '1.0.0' && ok.root.kills().length === 0 &&
+        now.userId !== ok.uid && dataOf(ok.root) === '{"kept":true}' &&
+        fs.existsSync(ok.root.pre21('live8', '1.0.0')) && !fs.existsSync(ok.root.pre21('live8', '1.1.0')), rb.out);
+    check('id8 rollback: nothing of it is left recorded (no data set aside, no recovery for the next start)',
+        stashes(ok.root).length === 0 && !(pendingOf(ok.root).recover || []).length &&
+        !fs.readdirSync(ok.root.p('var/opt/public/oap')).some((n) => n.startsWith('.mgu-deploy-data-')), JSON.stringify(pendingOf(ok.root)));
+    const un = ok.root.run(['uninstall', 'live8', '--yes']);
+    check('id8 uninstall: the app\'s kept packages and data set aside go with it', un.status === 0 &&
+        !fs.existsSync(ok.root.p('var/opt/mgu-deploy/kept/live8')) && stashes(ok.root).length === 0, un.out);
+
+    // the install step after a successful uninstall: refused, failed, or MainApp-21 taking no more requests
+    [['refused', 'refuse', { FAKE_INPLACE_FOR: 'install' }],
+        ['failed', 'fail', { FAKE_INPLACE_FOR: 'install', FAKE_INPLACE_REASON: 'APP_INSTALLATION_FAILED' }],
+        ['not taken (no manager)', '', { FAKE_INPLACE_GONE_AFTER: 'uninstall' }]].forEach(([what, mode, env]) => {
+        const c = updated(mode, env);
+        const r = c.root.run(['rollback', 'live8', '--yes']);
+        const rec = (pendingOf(c.root).recover || [])[0] || {};
+        check(`id8 rollback: an install ${what} after the uninstall fails the rollback, nothing queued for an install, ` +
+            '1.1.0 and its data recorded to come back at the next start', r.status === 1 && r.out.includes('did not install either') &&
+            r.out.includes('1.1.0 comes back, with its data, at the next start') && !fs.existsSync(c.root.entry('live8')) &&
+            !(pendingOf(c.root).changes || []).some((x) => x.id === 'live8') && rec.id === 'live8' && rec.version === '1.1.0' &&
+            fs.existsSync(rec.file) && stashes(c.root).length === 1 && stashes(c.root)[0].fresh === true &&
+            fs.existsSync(path.join(stashes(c.root)[0].path, 'settings.json')) &&
+            fs.existsSync(c.root.p('var/opt/mgu-deploy/kept/live8/live8@1.1.0.tgz')) &&
+            !Object.keys((readJsonOrNull(c.root.p('var/opt/mgu-deploy/state.json')) || {}).held || {}).length, r.out);
+        if (what !== 'refused') return;
+        const b1 = nextStart(c.root, c.mgr);
+        check('id8 rollback cut short: the next start places 1.1.0 for MainApp-21, its data still set aside', b1.status === 0 &&
+            fs.existsSync(c.root.pre21('live8', '1.1.0')) && id8Das(c.root).every((t) => t.includes(dasLine('live8'))) &&
+            (pendingOf(c.root).recover || []).length === 1 && stashes(c.root).length === 1, b1.out);
+        // MainApp-21 installs it at that start, under a new uid
+        write(c.root.entry('live8'), JSON.stringify({ userId: 13020, installationSource: 'PREINSTALLED' }));
+        write(c.root.p('var/opt/public/oap/oap_13020/source/package.json'), JSON.stringify({ name: 'live8', version: '1.1.0' }));
+        write(c.root.p('var/opt/public/oap/oap_13020/data/made.json'), '{}');
+        // the start after: what the app made at the last start is older than it; the updater has written the Store's secret since
+        const btime = Number(/btime (\d+)/.exec(fs.readFileSync(c.root.env.MGU_DEPLOY_PROC_STAT, 'utf8'))[1]);
+        fs.utimesSync(c.root.p('var/opt/public/oap/oap_13020/data/made.json'), btime - 60, btime - 60);
+        write(c.root.p('var/opt/public/oap/oap_13020/data/updater-secret'), 'new secret');
+        const b2 = c.root.run(['apply-pending']);
+        check('id8 rollback cut short: the start after puts its data back into its new home, with what root wrote there at this start, ' +
+            'and nothing is left recorded', b2.status === 0 && dataOf(c.root) === '{"kept":true}' &&
+            !fs.existsSync(c.root.p('var/opt/public/oap/oap_13020/data/made.json')) &&
+            fs.readFileSync(c.root.p('var/opt/public/oap/oap_13020/data/updater-secret'), 'utf8') === 'new secret' &&
+            stashes(c.root).length === 0 && !fs.existsSync(c.root.p('var/opt/mgu-deploy/id8/pending.json')), b2.out);
+    });
+
+    // an uninstall MainApp-21 took and failed: it may have removed some of it, so the data stays set aside
+    const f = updated('fail', { FAKE_INPLACE_FOR: 'uninstall', FAKE_INPLACE_REASON: 'APP_UNINSTALL_FAILED' });
+    const fr = f.root.run(['rollback', 'live8', '--yes']);
+    check('id8 rollback: an uninstall MainApp-21 took and failed fails the rollback, the data kept aside for the next start',
+        fr.status === 1 && fr.out.includes('the app manager may still be uninstalling live8') && fs.existsSync(f.root.entry('live8')) &&
+        stashes(f.root).length === 1 && (pendingOf(f.root).recover || []).length === 1 && dataOf(f.root) === null, fr.out);
+    const fb = nextStart(f.root, f.mgr);
+    check('id8 rollback cut short: with the app still there at the next start, its data goes back before MainApp-21 starts',
+        fb.status === 0 && dataOf(f.root) === '{"kept":true}' && stashes(f.root).length === 0 &&
+        !fs.existsSync(f.root.p('var/opt/mgu-deploy/id8/pending.json')), fb.out);
+
+    // an uninstall the hook does not take: refused cleanly, the data back where it was
+    const d = updated('deaf', { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
+    const dr = d.root.run(['rollback', 'live8', '--yes'], { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
+    check('id8 rollback: an uninstall MainApp-21 does not take fails the rollback, the app and its data as they were, nothing recorded',
         dr.status === 1 && dr.out.includes('live8 is not uninstalled in place') && !dr.out.includes('removed at the next start') &&
-        readJson(deaf.root.entry('live8')).userId === 13006 &&
-        fs.readFileSync(deaf.root.p('var/opt/public/oap/oap_13006/data/settings.json'), 'utf8') === '{"kept":true}' &&
-        !(readJsonOrNull(deaf.root.p('var/opt/mgu-deploy/id8/pending.json')) || { changes: [] }).changes.some((c) => c.id === 'live8'), dr.out);
+        readJson(d.root.entry('live8')).userId === d.uid && dataOf(d.root) === '{"kept":true}' && stashes(d.root).length === 0 &&
+        !(pendingOf(d.root).recover || []).length && !(pendingOf(d.root).changes || []).some((x) => x.id === 'live8'), `${dr.out}\n${JSON.stringify([dr.status, dataOf(d.root),
+        stashes(d.root), pendingOf(d.root)])}`);
+
+    // a data folder that is a link: refused, nothing followed or moved
+    const ln = updated();
+    const lhome = ln.root.p(`var/opt/public/oap/oap_${ln.uid}`);
+    fs.renameSync(path.join(lhome, 'data'), path.join(lhome, 'data.real'));
+    fs.symlinkSync(ln.root.p('etc'), path.join(lhome, 'data'));
+    const lr = ln.root.run(['rollback', 'live8', '--yes']);
+    check('id8 rollback: an app whose data folder is a link is refused, the link left alone',
+        lr.status === 2 && lr.out.includes('is not a folder') && fs.lstatSync(path.join(lhome, 'data')).isSymbolicLink() &&
+        readJson(ln.root.entry('live8')).userId === ln.uid && stashes(ln.root).length === 0, lr.out);
+
+    // no in-place changes: refused before anything changes, and status offers no rollback
+    const off = id8Root();
+    write(off.entry('live8'), JSON.stringify({ userId: 13006, installationSource: 'PREINSTALLED' }));
+    write(off.p('var/opt/public/oap/oap_13006/source/package.json'), JSON.stringify({ name: 'live8', version: '1.1.0' }));
+    write(off.p('var/opt/public/oap/oap_13006/data/settings.json'), '{"kept":true}');
+    write(off.p('var/opt/mgu-deploy/kept/live8/live8@1.0.0.tgz'), fs.readFileSync(pkg('1.0.0')));
+    const or = off.run(['rollback', 'live8', '--yes']);
+    check('id8 rollback: refused while the app manager makes no app changes in place, the app left as it was, no rollback offered',
+        or.status === 2 && or.out.includes('goes back to an earlier version once the app manager makes app changes in place (') &&
+        readJson(off.entry('live8')).userId === 13006 && fs.existsSync(off.p('var/opt/public/oap/oap_13006/data/settings.json')) &&
+        app(off).previous === null, or.out);
+
+    // a queued update keeps the installed version's rollback target
+    const q = updated('deaf', { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
+    const qr = q.root.run(['install', '--artifact', pkg('1.2.0'), '--yes'], { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
+    check('id8: an update queued for the next start keeps the installed version and the one before it',
+        qr.status === 0 && qr.out.includes('next start') && fs.existsSync(q.root.p('var/opt/mgu-deploy/kept/live8/live8@1.0.0.tgz')) &&
+        fs.existsSync(q.root.p('var/opt/mgu-deploy/kept/live8/live8@1.1.0.tgz')) &&
+        !fs.existsSync(q.root.p('var/opt/mgu-deploy/kept/live8/live8@1.2.0.tgz')), `${qr.out}\n${fs.readdirSync(q.root.p('var/opt/mgu-deploy/kept/live8'))}`);
 }
 
 /* After a deploy tool update the updater's status check turns live app
