@@ -392,8 +392,10 @@ leaves that app's home and quota alone, and no restore or rollback puts
 back a registry entry whose uid another app holds.
 
 - **rollback <id>** switches a tool to its other kept version (an update
-  keeps the version before), or, on iDrive 7, an app to its kept older
-  package, carrying its data over. Refused on iDrive 8 apps.
+  keeps the version before), or an app to its kept older package, carrying
+  its data over. On iDrive 8 only while MainApp-21 makes app changes in
+  place: it uninstalls the app and installs the older package, with no
+  restart; otherwise it is refused.
 - **backups** / **restore [name]**: every change is snapshotted first.
   `stock` is the first snapshot ever taken; the 10 newest others are kept.
   A restore puts back the files the snapshot recorded and keeps the deploy

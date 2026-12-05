@@ -10241,6 +10241,53 @@ function testId8Inplace() {
     });
 }
 
+/* An app's rollback on iDrive 8: MainApp-21 uninstalls it and installs
+ * the kept older package in place, its data carried over; refused while
+ * MainApp-21 makes no app changes in place. */
+function testId8Rollback() {
+    const { root } = id8LiveRoot();
+    const pkg = (v) => rhmiApp('live8', v, ['ID8'], { npm: true, acl: ACL, marked: true });
+    const first = root.run(['install', '--artifact', pkg('1.0.0'), '--yes']);
+    const up = root.run(['install', '--artifact', pkg('1.1.0'), '--yes']);
+    if (!fs.existsSync(root.entry('live8'))) throw new Error(`${first.out}\n${up.out}`);
+    const uid = readJson(root.entry('live8')).userId;
+    write(root.p(`var/opt/public/oap/oap_${uid}/data/settings.json`), '{"kept":true}');
+    const app = () => root.status().components.filter((c) => c.id === 'live8')[0] || {};
+    check('id8 rollback: an update keeps the version before, which status names', up.status === 0 && up.out.includes('updated in place') &&
+        app().version === '1.1.0' && app().previous === '1.0.0', `${up.out}\n${JSON.stringify(app())}`);
+    const rb = root.run(['rollback', 'live8', '--yes']);
+    const now = readJsonOrNull(root.entry('live8')) || {};
+    check('id8 rollback: MainApp-21 uninstalls the app and installs the version before in place, its data carried over, no restart',
+        rb.status === 0 && rb.out.includes('live8 uninstalled in place') && rb.out.includes('installed in place') &&
+        rb.out.includes('live8 rolled back to 1.0.0') && app().version === '1.0.0' && root.kills().length === 0 &&
+        fs.existsSync(root.pre21('live8', '1.0.0')) && !fs.existsSync(root.pre21('live8', '1.1.0')) &&
+        fs.readFileSync(root.p(`var/opt/public/oap/oap_${now.userId}/data/settings.json`), 'utf8') === '{"kept":true}', rb.out);
+
+    // no in-place changes: refused, nothing changed
+    const seed = (r) => {
+        write(r.entry('live8'), JSON.stringify({ userId: 13006, installationSource: 'PREINSTALLED' }));
+        write(r.p('var/opt/public/oap/oap_13006/source/package.json'), JSON.stringify({ name: 'live8', version: '1.1.0' }));
+        write(r.p('var/opt/public/oap/oap_13006/data/settings.json'), '{"kept":true}');
+        write(r.p('var/opt/mgu-deploy/kept/live8/live8@1.0.0.tgz'), fs.readFileSync(pkg('1.0.0')));
+    };
+    const off = id8Root();
+    seed(off);
+    const or = off.run(['rollback', 'live8', '--yes']);
+    check('id8 rollback: refused while the app manager makes no app changes in place, the app left as it was', or.status === 2 &&
+        or.out.includes('goes back to an earlier version once the app manager makes app changes in place (') &&
+        readJson(off.entry('live8')).userId === 13006 && fs.existsSync(off.p('var/opt/public/oap/oap_13006/data/settings.json')), or.out);
+
+    // an uninstall the hook does not take: the rollback fails, the app and its data stay
+    const deaf = id8LiveRoot('deaf', { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
+    seed(deaf.root);
+    const dr = deaf.root.run(['rollback', 'live8', '--yes'], { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
+    check('id8 rollback: an uninstall MainApp-21 does not take fails the rollback, nothing queued, the app and its data left as they were',
+        dr.status === 1 && dr.out.includes('live8 is not uninstalled in place') && !dr.out.includes('removed at the next start') &&
+        readJson(deaf.root.entry('live8')).userId === 13006 &&
+        fs.readFileSync(deaf.root.p('var/opt/public/oap/oap_13006/data/settings.json'), 'utf8') === '{"kept":true}' &&
+        !(readJsonOrNull(deaf.root.p('var/opt/mgu-deploy/id8/pending.json')) || { changes: [] }).changes.some((c) => c.id === 'live8'), dr.out);
+}
+
 /* After a deploy tool update the updater's status check turns live app
  * changes on: the boot unit only, the copy bound at the next start. */
 function testId8LiveOn() {
@@ -11854,6 +11901,7 @@ const SUITES = [
     testId8RejectedUpdate,
     testId8UpdateWaitsForHook,
     testId8Inplace,
+    testId8Rollback,
     testId8Guard,
     testId8Listing,
     testId8Unprovisioned,
