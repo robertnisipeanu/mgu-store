@@ -22,7 +22,9 @@ class ServiceUids {
     }
 
     ensure() {
-        const r = JSON.parse(cp.execFileSync(BIN, ['test-uids', JSON.stringify({ init: this.init, conf: this.conf })], { encoding: 'utf8' }));
+        const r = JSON.parse(cp.execFileSync(BIN, ['test-uids', JSON.stringify({ init: this.init, conf: this.conf, started: !!this.started })],
+            { encoding: 'utf8' }));
+        this.started = true;
         Object.keys(this.conf).forEach((k) => {
             if (!(k in r.conf)) {
                 delete this.conf[k];

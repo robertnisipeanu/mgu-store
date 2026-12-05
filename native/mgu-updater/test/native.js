@@ -549,7 +549,7 @@ function lines(args, onLine) {
 function runBuild(o) {
     return new Promise((resolve, reject) => {
         const files = (o.files || []).map((f) => ({ name: f.name, data: Buffer.from(f.data).toString('base64'), mode: f.mode }));
-        const c = lines(['test-build', JSON.stringify({ conf: o.conf, entry: o.entry, files, donor: o.donor || '' })], (m) => {
+        const c = lines(['test-build'], (m) => {
             if (m.log !== undefined) {
                 (o.log || (() => {}))(m.log);
             } else if (m.error !== undefined) {
@@ -558,7 +558,7 @@ function runBuild(o) {
                 resolve(Buffer.from(m.data, 'base64'));
             }
         });
-        c.stdin.end();
+        c.stdin.end(JSON.stringify({ conf: o.conf, entry: o.entry, files, donor: o.donor || '' }));
     });
 }
 

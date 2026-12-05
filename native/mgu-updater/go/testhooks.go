@@ -964,14 +964,16 @@ func confOf(v any) map[string]string {
 	return c
 }
 
-// testUidsMain: test-uids <json {init, conf}>: the uids picked for conf by
-// an updater started with init: {conf, changed, said}.
+// testUidsMain: test-uids <json {init, conf, started}>: the uids picked for
+// conf by an updater started with init (started: one that picked them
+// before): {conf, changed, said}.
 func testUidsMain(args []string) int {
 	v, _ := parseJSON([]byte(args[0]))
 	in := obj(v)
 	var said []any
 	s := newServiceUids(confOf(in["init"]), func(l string) { said = append(said, l) })
 	s.conf = confOf(in["conf"])
+	s.started = in["started"] == true
 	changed := []any{}
 	for _, c := range s.ensure() {
 		changed = append(changed, O{"role": c.role, "from": float64(c.from)})
@@ -999,10 +1001,11 @@ func testRetireMain(args []string) int {
 	return 0
 }
 
-// testBuildMain: test-build <json {conf, entry, files: [{name, data (base64), mode}], donor}>:
+// testBuildMain: test-build, stdin {conf, entry, files: [{name, data (base64), mode}], donor}:
 // runBuild, its log lines and then {data (base64)} or {error} on stdout, one JSON line each.
 func testBuildMain(args []string) int {
-	v, _ := parseJSON([]byte(args[0]))
+	b, _ := io.ReadAll(os.Stdin)
+	v, _ := parseJSON(b)
 	in := obj(v)
 	var files []tarFile
 	for _, x := range arr(in["files"]) {
