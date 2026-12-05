@@ -46,6 +46,7 @@ int pools_recover(const struct pools *p, struct pools_app *const *apps, int n, i
     if (!a->shown || !a->g->dropped) return 0;
     if (!a->g->dropped_protected) return 1;
     uint64_t took = number(a->g->dropped_for);      /* the app that took the room: above it on screen, or coming back */
+    /* the waiter's own rank, not gfx_rank: it was dropped while not kept, and a kept one would rank above every app */
     for (int j = 0; j < n; j++)
         if (j != i && gfx_rank(apps[j]->g) > a->g->rank && number(apps[j]->g->rank) == took) return 0;
     for (int k = 0; k < POOLS_GRANTS; k++)
