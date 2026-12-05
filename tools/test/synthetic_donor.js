@@ -11,7 +11,7 @@
  *                             opts.main: its package.json main, javascript/entry.js holding ENTRY)
  *   donor.ENTRY               a stand-in entry point: runs the bundle runnerConfig.json names
  *   donor.fastTgz(file)       a donor with fastBundle(), a made-up oap-sdk shaped for a fast start
- *   donor.fastKnown([ids])    the KNOWN_SDK entries its modules would have
+ *   donor.fastKnown([ids], noStart)  the KNOWN_SDK entries its modules would have
  */
 const fs = require('fs');
 const { tgz } = require('../oap_pack.js');
@@ -130,8 +130,9 @@ function fastBundle() {
 }
 
 /* The KNOWN_SDK entries fastBundle()'s modules would have, by id: what a
- * test adds to tools/oap_link.js's to make it a known form. */
-function fastKnown(ids) {
+ * test adds to tools/oap_link.js's to make it a known form; noStart: its
+ * OnlineApp one FAST_START is not written for. */
+function fastKnown(ids, noStart) {
     const crypto = require('crypto');
     const as = { 2: 'keep', 10: 'loadJoynr', 11: 'joynrFactory', 13: 'keep', 14: 'keep', 15: 'keep', 16: 'keep',
         17: ['keep', { lodash: ['get'] }] };
@@ -140,7 +141,8 @@ function fastKnown(ids) {
     (ids || Object.keys(as)).forEach((id) => {
         const a = [].concat(as[id]);
         out[crypto.createHash('sha256').update(`function(require,module,exports){\n${FAST[id][0]}\n}`).digest('hex')] =
-            Object.assign({ sdk: 'synthetic', path: paths[id] || `module ${id}`, as: a[0] }, a[1] ? { deps: a[1] } : {});
+            Object.assign({ sdk: 'synthetic', path: paths[id] || `module ${id}`, as: a[0] }, a[1] ? { deps: a[1] } : {},
+                Number(id) === 2 && !noStart ? { start: true } : {});
     });
     return out;
 }

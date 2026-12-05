@@ -659,8 +659,8 @@ function link(donor, modules, sdk, external, fast) {
  * be one of KNOWN_SDK, by the sha256 of its text; otherwise the oap-sdk is
  * linked as it is.
  *
- * - The app's OnlineApp is FAST_START's subclass of it (OnlineApp and
- *   CurrentVehicleUnits known).
+ * - The app's OnlineApp is FAST_START's subclass of it where that OnlineApp
+ *   is one FAST_START is written for (`start`; CurrentVehicleUnits known).
  * - joynr stays out of the bundle when the app requires only FAST_SDK_NAMES
  *   and its code never names joynr: the app's SOME/IP services and proxies
  *   need none of it. Every module of the closure that reaches joynr is then
@@ -673,7 +673,7 @@ function link(donor, modules, sdk, external, fast) {
  * Each entry is { sdk: the oap-sdk version it was seen in, path, as }. */
 const KNOWN_SDK = {
     '6527467ad9f897aaba21a2a1468e9a390d79cd9cba00baa231465be947eae56a':
-        { sdk: '24.10.2', path: 'src/core/OnlineApp.js', as: 'keep' },
+        { sdk: '24.10.2', path: 'src/core/OnlineApp.js', as: 'keep', start: true },
     '6bd3dba93cc07ad3fcdec668aa3f9c7d814625d138c7b399b15fe03bb0b84782':
         { sdk: '24.10.2', path: 'src/core/WakeUpOnDemandProxy.js', as: 'keep' },
     '43197ffd75d005b42b43e6de1d249a87c4e17ff9582b1f52cbdb5654f236af7f':
@@ -710,11 +710,34 @@ const KNOWN_SDK = {
     'a18890f030e6e3534a1a5213f3a03a4d389aac7110b89a2ca3aafb4567d436d6':
         { sdk: '24.10.2', path: 'src/rhmi/RhmiApplicationFactory.js', as: 'keep', deps: { lodash: ['get'] } },
     'afdb65ddac337ace94d245d81d93f65ab359f16e2004000fc4b14894c98d9613':
-        { sdk: '24.10.2', path: 'src/rhmi/ResourceBundle.js', as: 'keep', deps: { lodash: ['mapKeys', 'omit', 'pick', 'values', 'zipObject'] } }
+        { sdk: '24.10.2', path: 'src/rhmi/ResourceBundle.js', as: 'keep', deps: { lodash: ['mapKeys', 'omit', 'pick', 'values', 'zipObject'] } },
+    /* iDrive 8's: joynr out only; its OnlineApp makes its start-up steps
+     * through async factories, which FAST_START does not know */
+    'dc9ac74ed993fb84b125112124dc16b6d7733ddb0d5334e527a7bd8a5dabccc4':
+        { sdk: '50.24.2', path: 'src/core/OnlineApp.js', as: 'keep' },
+    '819b833875fa1fd050f107d38b5772c7d432fdd3f94d2fe4b1d025fc95a714d3':
+        { sdk: '50.24.2', path: 'src/core/WakeUpOnDemandProxy.js', as: 'keep' },
+    'b290bb0fd72b119df75e240a4db1deb5ddbac7bc68e7efe4888666ada7822eb5':
+        { sdk: '50.24.2', path: 'src/utils/joynrUtils.js', as: 'keep' },
+    '8918b77fa0914ddee44bd783997a05e75c5c72a384161c697ad3d8be36fec384':
+        { sdk: '50.24.2', path: 'src-gen/joynr/de/bmw/infotainment/telematic/oap/wakeupondemand/WakeUpOnDemandTypes/RegisterParticipantError.js', as: 'keep' },
+    '0ddfc144940cbae94a5cbd1ae20f6ef445c06c78b5360acb1e3c8002e626d9aa':
+        { sdk: '50.24.2', path: 'src-gen/joynr/de/bmw/infotainment/telematic/oap/wakeupondemand/WakeUpOnDemandTypes/UnregisterParticipantError.js', as: 'keep' },
+    'd51041c6acab64878b8e4ede53317066c1be178cd9edc2b2ba02d752269c167b':
+        { sdk: '50.24.2', path: 'src/joynr/loadJoynr.js', as: 'loadJoynr' },
+    '103650547647d3186184c047068c503c4cf21fcda7e122a69df642f42b7982c6':
+        { sdk: '50.24.2', path: 'src/joynr/JoynrProxyFactory.js', as: 'joynrFactory' },
+    'd56c70a4270cad2088e312da73df242dc246899af587a6390937710280c973b8':
+        { sdk: '50.24.2', path: 'src/joynr/JoynrProxy.js', as: 'notLinked' },
+    'c4f1ec545677b44be67f3cdc400a88c4a906a6f9d50c5166472e049b64ffc7f0':
+        { sdk: '50.24.2', path: 'src/joynr/JoynrProviderFactory.js', as: 'joynrFactory' },
+    'c3830b7b3179fa3d6597ffdd8dff6b24d9294bb9a3f8465849f511af6dda5fb4':
+        { sdk: '50.24.2', path: 'src/joynr/JoynrProvider.js', as: 'notLinked' }
 };
 const FAST_SDK_NAMES = ['oap-sdk/src/core/OnlineApp.js', 'oap-sdk/src/logging/logging', 'oap-sdk/src/someip/someipBuilders'];
 /* joynr's own modules a keep module may require, by require name */
-const JOYNR_NAMES = { joynr: 'joynrTypes', 'joynr/joynr/exceptions/ApplicationException': 'applicationException' };
+const JOYNR_NAMES = { joynr: 'joynrTypes', 'joynr/joynr/exceptions/ApplicationException': 'applicationException',
+    'joynr/joynr/types/JoynrEnum': 'joynrEnum' };
 
 /* Our stand-ins, as { source, deps: { require name: where its id comes from } }. */
 const STAND_INS = {
@@ -730,6 +753,20 @@ const STAND_INS = {
             "    Object.defineProperty(type.prototype, 'equals', { value: equals });\n" +
             '} } };\n' +
             'exports.addType = function () {};\n'
+    },
+    joynrEnum: {
+        source: "'use strict';\n/* joynr's JoynrEnum, for the oap-sdk's generated enums in an app linked without joynr. */\n" +
+            'class JoynrEnum {\n' +
+            '    constructor(name, value) {\n' +
+            '        this.name = name;\n' +
+            '        this.value = value;\n' +
+            '    }\n' +
+            '    equals(other) {\n' +
+            '        return this === other || (other !== null && other !== undefined && other._typeName !== undefined &&\n' +
+            '            this._typeName === other._typeName && this.name === other.name && this.value === other.value);\n' +
+            '    }\n' +
+            '}\n' +
+            'module.exports = JoynrEnum;\n'
     },
     applicationException: {
         source: "'use strict';\n/* joynr's ApplicationException, for the oap-sdk's errors in an app linked without joynr. */\n" +
@@ -864,9 +901,10 @@ function reachedBy(mods, re) {
 }
 
 /* The fast start of app modules `modules` (requiring sdk) from donor, or
- * null when the donor's OnlineApp is no known form: { app, deps, extra,
- * closure, joynr: whether joynr stays in }. Stand-ins and FAST_START take
- * the ids after the app's modules. */
+ * null when the donor's OnlineApp is no known form, or neither FAST_START
+ * nor leaving joynr out applies: { app, deps, extra, closure, joynr:
+ * whether joynr stays in }. Stand-ins and FAST_START take the ids after the
+ * app's modules. */
 function fastSdk(donor, modules, sdk) {
     const mods = donor.mods;
     const hashes = {};
@@ -876,23 +914,27 @@ function fastSdk(donor, modules, sdk) {
         return null;
     }
     const oaDeps = mods[onlineApp][1];
-    const startReason = oaDeps['../internal/StartReason'];
-    if (typeof startReason !== 'number') {
-        return null;
-    }
-    const units = oaDeps['../core/CurrentVehicleUnits'];
-    const deferUnits = typeof units === 'number' && !!known(units) && known(units).path === 'src/core/CurrentVehicleUnits.js';
     let next = ENTRY_ID + modules.length;
     const extra = [];
-    const fast = { id: next++, source: FAST_START.replace('__DEFER_UNITS__', String(deferUnits)),
-        deps: { './OnlineApp': onlineApp, './StartReason': startReason } };
-    extra.push(fast);
-    const plan = { app: { [FAST_SDK_NAMES[0]]: fast.id }, deps: {}, extra, closure: donor.closure, joynr: true };
+    const plan = { app: {}, deps: {}, extra, closure: donor.closure, joynr: true };
+    if (known(onlineApp).start) {
+        const startReason = oaDeps['../internal/StartReason'];
+        if (typeof startReason !== 'number') {
+            return null;
+        }
+        const units = oaDeps['../core/CurrentVehicleUnits'];
+        const deferUnits = typeof units === 'number' && !!known(units) && known(units).path === 'src/core/CurrentVehicleUnits.js';
+        const fast = { id: next++, source: FAST_START.replace('__DEFER_UNITS__', String(deferUnits)),
+            deps: { './OnlineApp': onlineApp, './StartReason': startReason } };
+        extra.push(fast);
+        plan.app[FAST_SDK_NAMES[0]] = fast.id;
+    }
+    const unchanged = () => (extra.length ? plan : null);
 
     const usesJoynr = sdk.some((n) => FAST_SDK_NAMES.indexOf(n) < 0) || modules.some((m) => /joynr/i.test(m.source));
     const joynr = reachedBy(mods, /^joynr(\/|$)/);
     if (usesJoynr || !joynr.size) {
-        return plan;
+        return unchanged();
     }
     const standIn = {};
     const standIns = [];
@@ -949,7 +991,7 @@ function fastSdk(donor, modules, sdk) {
             deps[id] = cleanDeps(out);
         });
     } catch (e) {
-        return plan;
+        return unchanged();
     }
     const linked = Object.assign({}, mods);
     Object.keys(deps).forEach((id) => { linked[id] = [mods[id][0], deps[id]]; });
@@ -957,7 +999,7 @@ function fastSdk(donor, modules, sdk) {
     const roots = sdk.map((n) => (plan.app[n] !== undefined ? plan.app[n] : donor.ids[n]));
     const closure = closureOf(linked, roots).filter((id) => id < ENTRY_ID);
     if (closure.some((id) => joynr.has(id) || (reaches.has(id) && (!known(id) || known(id).as !== 'keep')))) {
-        return plan;
+        return unchanged();
     }
     return Object.assign(plan, { deps, closure, extra: extra.concat(standIns), joynr: false });
 }
