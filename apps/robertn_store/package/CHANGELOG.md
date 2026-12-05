@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- iDrive 8: each row of the lists on the screens the Store shows without the renderer (apps, tools, sources, accounts) shows its state after its name.
+- iDrive 8: on the screens the Store shows without the renderer, every row shows its whole state after its name (`Apps · 1 update`), in lists too.
 - iDrive 8: Add source, Add token, Enter licence code, the proxy and a Wi-Fi password open the head unit's own speller on the screens the Store shows without the renderer.
 
 ## 0.9.51

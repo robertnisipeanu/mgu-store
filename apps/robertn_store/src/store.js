@@ -160,8 +160,8 @@ const S = {
     prefer: 'ST_OnlineApps_StorePrefer'
 };
 const LISTS = {
-    app: { state: 'ST_OnlineApps_StoreApps', nav: 'storeNavApps', list: 'storeAppList' },
-    tool: { state: 'ST_OnlineApps_StoreTools', nav: 'storeNavTools', list: 'storeToolList' }
+    app: { state: 'ST_OnlineApps_StoreApps', nav: 'storeNavApps', list: 'storeAppList', label: 'Apps' },
+    tool: { state: 'ST_OnlineApps_StoreTools', nav: 'storeNavTools', list: 'storeToolList', label: 'Head-unit tools' }
 };
 const KINDS = Object.keys(LISTS);
 const C = { status: 'storeStatus', safeModeOff: 'storeSafeModeOff', check: 'storeCheck', progress: 'storeProgress', restart: 'storeRestart',
@@ -2031,7 +2031,7 @@ class Store extends OnlineApp {
         KINDS.forEach((kind) => {
             const rows = connected ? withSources(st.components.filter(listed), st.sources).filter((c) => c.kind === kind) : [];
             const offered = connected ? withSources(offersOf(st), st.sources).filter((o) => o.kind === kind) : [];
-            this._set(LISTS[kind].nav, 'Text2ndCol', groupState(rows, busy), 'Text');
+            this._stateRow(LISTS[kind].nav, tr(LISTS[kind].label), groupState(rows, busy));
             this._show(LISTS[kind].nav, connected);
             this._renderList(LISTS[kind].list, rows.map((r) => [r.title, rowState(r, busy)])
                 .concat(offered.map((o) => [o.title, offerTag(o)])));
@@ -2047,11 +2047,11 @@ class Store extends OnlineApp {
         // an updater that reports no sources or web hides Sources and Phone access
         const sources = connected && Array.isArray(st.sources) ? st.sources : null;
         if (sources) {
-            this._set(C.navSources, 'Text2ndCol', sourcesState(sources), 'Text');
+            this._stateRow(C.navSources, tr("Sources"), sourcesState(sources));
         }
         this._show(C.navSources, !!sources);
         if (web) {
-            this._set(C.navPhone, 'Text2ndCol', phoneState(web), 'Text');
+            this._stateRow(C.navPhone, tr("Phone access"), phoneState(web));
         }
         this._show(C.navPhone, !!web);
         this._renderList(C.sourceList, (sources || []).map((s) => [sourceLabel(s), sourceState(s)]));
@@ -2062,7 +2062,7 @@ class Store extends OnlineApp {
         // an updater that reports no tokens hides Accounts
         const tokens = connected && Array.isArray(st.tokens) ? st.tokens : null;
         if (tokens) {
-            this._set(C.sourceAccounts, 'Text2ndCol', accountsState(tokens), 'Text');
+            this._stateRow(C.sourceAccounts, tr("Accounts"), accountsState(tokens));
         }
         this._show(C.sourceAccounts, !!tokens);
         this._renderList(C.accountList, (tokens || []).map((t) => [tokenLabel(t), tokenState(t)]));
@@ -2092,7 +2092,7 @@ class Store extends OnlineApp {
         if (w) {
             this._stateRow(C.navWifi, 'Wi-Fi', wifiLine(w).short);
             this._stateRow(C.navPrefer, tr("Preferred connection"), groupLabel(u.preferred || ''));
-            this._set(C.wifiPower, 'Text2ndCol', onOff(w.enabled), 'Text');
+            this._stateRow(C.wifiPower, tr("Use Wi-Fi"), onOff(w.enabled));
         }
         this._show(C.navWifi, !!w);
         this._show(C.navPrefer, !!w);
@@ -2102,7 +2102,7 @@ class Store extends OnlineApp {
         const on = !!w && w.enabled;
         const five = on && typeof w.allow5ghz === 'boolean';
         if (five) {
-            this._set(C.wifi5, 'Text2ndCol', onOff(w.allow5ghz), 'Text');
+            this._stateRow(C.wifi5, tr("Allow 5 GHz"), onOff(w.allow5ghz));
         }
         this._show(C.wifi5, five);
         const scanning = on && scanningOf(w);
@@ -2121,23 +2121,32 @@ class Store extends OnlineApp {
         this._rows.prefer = groups.map((g) => g[0]);
         const usbPhone = !!u && typeof u.usbPhone === 'boolean';
         if (usbPhone) {
-            this._set(C.preferUsbPhone, 'Text2ndCol', onOff(u.usbPhone), 'Text');
+            this._stateRow(C.preferUsbPhone, tr("Phone over USB"), onOff(u.usbPhone));
         }
         this._show(C.preferUsbPhone, usbPhone);
     }
 
     /* A row's name and state: iDrive 8's rows show a few characters of the
-     * second column, so there the state follows the name. */
+     * second column, and a list's only in its first row, so there the state
+     * follows the name. */
     _cols(name, state) {
         return this._hmi === 'ID8' ? [[name, state].filter(Boolean).join(' · '), ''] : [name, state];
     }
 
-    /* A row of its own whose state can be longer than On or Off (_cols). */
+    /* A row of its own with its label and state (_cols); on iDrive 7 the
+     * label is its own. */
     _stateRow(name, label, state) {
         const [first, second] = this._cols(label, state);
         if (this._hmi === 'ID8') {
             this._set(name, 'Text1stCol', first, 'Text');
         }
+        this._set(name, 'Text2ndCol', second, 'Text');
+    }
+
+    /* A row of its own with a name and state both written (_cols). */
+    _pair(name, label, state) {
+        const [first, second] = this._cols(label, state);
+        this._set(name, 'Text1stCol', first, 'Text');
         this._set(name, 'Text2ndCol', second, 'Text');
     }
 
@@ -2147,12 +2156,10 @@ class Store extends OnlineApp {
             this._leaveRemovedSource();
         }
         if (src) {
-            this._set(C.srcStatus, 'Text1stCol', sourceLabel(src), 'Text');
-            this._set(C.srcStatus, 'Text2ndCol', sourceState(src), 'Text');
-            this._set(C.srcChannel, 'Text2ndCol', sourceChannel(src), 'Text');
-            this._set(C.srcAccount, 'Text2ndCol', sourceAccount(src), 'Text');
-            this._set(C.srcComponents, 'Text2ndCol',
-                typeof src.components === 'number' ? String(src.components) : '', 'Text');
+            this._pair(C.srcStatus, sourceLabel(src), sourceState(src));
+            this._stateRow(C.srcChannel, tr("Channel"), sourceChannel(src));
+            this._stateRow(C.srcAccount, tr("Account"), sourceAccount(src));
+            this._stateRow(C.srcComponents, tr("Components"), typeof src.components === 'number' ? String(src.components) : '');
         }
         this._show(C.srcStatus, !!src);
         this._show(C.srcChannel, !!(src && sourceChannel(src)));
@@ -2190,8 +2197,7 @@ class Store extends OnlineApp {
         }
         const src = o && this._source(o.source);
         if (o) {
-            this._set(C.offerName, 'Text1stCol', o.title, 'Text');
-            this._set(C.offerName, 'Text2ndCol', o.status || tr("Not owned"), 'Text');
+            this._pair(C.offerName, o.title, o.status || tr("Not owned"));
         }
         this._show(C.offerName, !!o);
         this._show(C.offerCode, !!(src && !o.status && Array.isArray(src.codes)));
@@ -2249,7 +2255,7 @@ class Store extends OnlineApp {
     _renderPhone(web) {
         const address = web ? phoneAddress(web, web.enabled ? readFile(WEB_URL_FILE) : '') : { qr: '', text: '' };
         if (web) {
-            this._set(C.phoneToggle, 'Text2ndCol', phoneState(web), 'Text');
+            this._stateRow(C.phoneToggle, tr("Phone access"), phoneState(web));
         }
         this._text(C.phoneUrl, address.text);
         this._text(C.phoneError, web && web.error ? String(web.error) : '');
