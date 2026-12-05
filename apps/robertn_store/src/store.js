@@ -2110,14 +2110,14 @@ class Store extends OnlineApp {
         this._show(C.wifiScan, on && w.link !== 'unavailable' && w.link !== 'failed');
         this._enable(C.wifiScan, !scanning);
         const nets = w ? wifiNets(w) : [];
-        this._renderList(C.wifiList, nets.map((n) => this._cols(n.ssid, netLine(w, n).short)));
+        this._renderList(C.wifiList, nets.map((n) => [n.ssid, netLine(w, n).short]));
         this._rows.wifi = nets.map((n) => n.ssid);
 
         this._text(C.preferStatus, u ? preferStatus(m) : tr("Waiting"));
         const using = groupInUse(m);
         const groups = u ? GROUPS : [];
-        this._renderList(C.preferList, groups.map(([group, label]) => this._cols(tr(label),
-            [group === (u.preferred || '') && tr("Preferred"), group && group === using && tr("In use")].filter(Boolean).join(' · '))));
+        this._renderList(C.preferList, groups.map(([group, label]) => [tr(label),
+            [group === (u.preferred || '') && tr("Preferred"), group && group === using && tr("In use")].filter(Boolean).join(' · ')]));
         this._rows.prefer = groups.map((g) => g[0]);
         const usbPhone = !!u && typeof u.usbPhone === 'boolean';
         if (usbPhone) {
@@ -2270,10 +2270,10 @@ class Store extends OnlineApp {
         }
     }
 
-    /* A list's row count follows its rows ([1st column, 2nd column]). A cell
-     * written to a row past the count makes the SDK grow the list to that
-     * row, which would undo a larger count still being set; so cells wait
-     * until the count is set. */
+    /* A list's row count follows its rows ([name, state], in the columns
+     * _cols gives). A cell written to a row past the count makes the SDK
+     * grow the list to that row, which would undo a larger count still being
+     * set; so cells wait until the count is set. */
     _renderList(name, rows) {
         const comp = this._components[name];
         this._show(name, rows.length > 0);
@@ -2295,8 +2295,9 @@ class Store extends OnlineApp {
             return;
         }
         rows.forEach((r, i) => {
-            this._set(name, 'Text1stCol', r[0], 'Text', i);
-            this._set(name, 'Text2ndCol', r[1], 'Text', i);
+            const [first, second] = this._cols(r[0], r[1]);
+            this._set(name, 'Text1stCol', first, 'Text', i);
+            this._set(name, 'Text2ndCol', second, 'Text', i);
         });
     }
 

@@ -254,6 +254,15 @@ const ST = Object.assign({}, base, {
     web: { enabled: false, urls: [], error: null }
 });
 const last = (re) => writes.filter((w) => re.test(w)).pop();
+/* A list row's name and state as written: on iDrive 8 the state follows the name in its one column. */
+const listRow = (name, row) => {
+    const cell = (col) => (last(new RegExp(`^${name}\\.${row}\\.Text${col}Col=`)) || '=').replace(/^[^=]*=/, '');
+    if (HMI !== 'ID8') {
+        return [cell('1st'), cell('2nd')];
+    }
+    const t = (last(new RegExp(`^${name}\\.${row}\\.Text=`)) || '=').replace(/^[^=]*=/, ''), i = t.indexOf(' · ');
+    return i < 0 ? [t, ''] : [t.slice(0, i), t.slice(i + 3)];
+};
 const reset = () => { writes.length = 0; states.length = 0; sent.length = 0; spellerTitles.length = 0; spellerUseCases.length = 0; };
 const secretless = (req) => { const r = Object.assign({}, req); delete r.secret; return r; };
 let checks = 0;
@@ -330,26 +339,22 @@ function run() {
         eq(last(/storeSourcePhone\.Visible/), 'storeSourcePhone.Visible=1', 'Phone access linked from Sources');
         eq(last(/storeSourcesStatus\.Visible/), 'storeSourcesStatus.Visible=0', 'no Sources status');
         // each source with the account that reads it, or what it needs
-        eq([last(/storeSourceList\.0\.Text2ndCol/), last(/storeSourceList\.1\.Text2ndCol/)],
-            ['storeSourceList.0.Text2ndCol=rn', 'storeSourceList.1.Text2ndCol=Sign in']);
+        eq([listRow('storeSourceList', 0)[1], listRow('storeSourceList', 1)[1]], ['rn', 'Sign in']);
         // Accounts: one row per token, with the sources it reads
         eq(last(/storeSourceAccounts\.Visible/), 'storeSourceAccounts.Visible=1');
         eq(last(/storeSourceAccounts\.0\.Text2ndCol/), 'storeSourceAccounts.0.Text2ndCol=2 accounts');
-        eq(writes.filter((w) => /^storeAccountList\.[01]\./.test(w)).slice(-4), ['storeAccountList.0.Text1stCol=rn',
-            'storeAccountList.0.Text2ndCol=1 source', 'storeAccountList.1.Text1stCol=0badc0de', 'storeAccountList.1.Text2ndCol=Rejected']);
+        eq([listRow('storeAccountList', 0), listRow('storeAccountList', 1)], [['rn', '1 source'], ['0badc0de', 'Rejected']]);
         eq(writes.filter((w) => /storeSrcSignIn/.test(w)), [], 'no sign-in on a source');
         // each app's row titled with its source's author; one author's two DOOMs with owner/repo
         app._client.emit('state', Object.assign({}, ST, { components: [comp({ source: 'mgu-store' }), comp({ id: 'quake', title: 'Quake', source: 'idrive7-apps' })] }));
         return tick();
     }).then(() => {
-        eq([last(/storeAppList\.0\.Text1stCol/), last(/storeAppList\.1\.Text1stCol/)],
-            ['storeAppList.0.Text1stCol=DOOM (robertnisipeanu)', 'storeAppList.1.Text1stCol=Quake (someone)']);
+        eq([listRow('storeAppList', 0)[0], listRow('storeAppList', 1)[0]], ['DOOM (robertnisipeanu)', 'Quake (someone)']);
         app._client.emit('state', Object.assign({}, ST, { sources: ST.sources.concat([Object.assign({}, ST.sources[0], { id: 'more', label: 'robertnisipeanu/more' })]),
             components: [comp({ source: 'mgu-store' }), comp({ id: 'doom2', source: 'more' })] }));
         return tick();
     }).then(() => {
-        eq([last(/storeAppList\.0\.Text1stCol/), last(/storeAppList\.1\.Text1stCol/)],
-            ['storeAppList.0.Text1stCol=DOOM (robertnisipeanu/mgu-store)', 'storeAppList.1.Text1stCol=DOOM (robertnisipeanu/more)']);
+        eq([listRow('storeAppList', 0)[0], listRow('storeAppList', 1)[0]], ['DOOM (robertnisipeanu/mgu-store)', 'DOOM (robertnisipeanu/more)']);
         app._client.emit('state', ST);
         return tick();
     }).then(() => {
@@ -462,8 +467,7 @@ function run() {
         eq(last(/storeSourcesStatus\.Visible/), 'storeSourcesStatus.Visible=0', 'status cleared');
         eq(last(/storePickStatus\.0\.Text/), 'storePickStatus.0.Text=robertnisipeanu/new-repo');
         eq(last(/storePickList\.rows/), 'storePickList.rows=4');
-        eq([0, 1, 2, 3].map((i) => [last(new RegExp(`storePickList\\.${i}\\.Text1stCol`)), last(new RegExp(`storePickList\\.${i}\\.Text2ndCol`))]
-            .map((w) => w.split('=')[1]).join('|')), ['Releases|', 'main|Branch', 'dev|Default branch', 'feature|Branch'],
+        eq([0, 1, 2, 3].map((i) => listRow('storePickList', i).join('|')), ['Releases|', 'main|Branch', 'dev|Default branch', 'feature|Branch'],
             'Releases (no Tags), then main, the default branch, the rest');
         eq(['storePickSignIn', 'storePickAddToken', 'storePickRetry'].map((n) => app._written[`${n}.visible`]), [false, false, false]);
         reset();
@@ -999,7 +1003,7 @@ function runWidgetsExtra() {
     app._client.emit('state', st);
     return tick().then(() => {
         eq(app._rows.app, ['doom', 'vitals'], 'one for another head unit only is listed only while installed');
-        eq(last(/storeAppList\.1\.Text2ndCol/), 'storeAppList.1.Text2ndCol=Not for this head unit', 'installed, not for this unit: says so');
+        eq(listRow('storeAppList', 1)[1], 'Not for this head unit', 'installed, not for this unit: says so');
         eq(last(/storeNavApps\.0\.Text2ndCol/), 'storeNavApps.0.Text2ndCol=', 'and not counted as an update');
         app._onRow('app', 1);
         eq([sent, states.length], [[], 1], 'and is not updated: its Remove? opens');
@@ -1033,7 +1037,7 @@ function runWidgetsExtra() {
             nextStart: 'install' }), id8only, id8installed, renderer, held] }));
         return tick();
     }).then(() => {
-        eq(last(/storeAppList\.0\.Text2ndCol/), 'storeAppList.0.Text2ndCol=Restart pending');
+        eq(listRow('storeAppList', 0)[1], 'Restart pending');
         app._onRow('app', 0);
         return tick();
     }).then(() => {
@@ -1108,9 +1112,9 @@ function runWidgetsUplink() {
     const press = (name, row) => { app._lastPress = {}; app._components[name].emit('action', { row: row || 0 }); };
     const uplink = (u) => app._client.emit('state', Object.assign({}, ST, { uplink: u }));
     const UPLINK = { device: null, state: 'searching', error: null, preferred: '', usbPhone: false, wifi: WIFI };
-    // a row's name and state as written: on iDrive 8 the state follows the name in the first column
+    // a list row's name and state as written: on iDrive 8 the state follows the name in its one column
     const cols = (name, row, first, second) => (HMI === 'ID8'
-        ? [`${name}.${row}.Text1stCol=${[first, second].filter(Boolean).join(' · ')}`, `${name}.${row}.Text2ndCol=`]
+        ? [`${name}.${row}.Text=${[first, second].filter(Boolean).join(' · ')}`, `${name}.${row}.Text2ndCol=`]
         : [`${name}.${row}.Text1stCol=${first}`, `${name}.${row}.Text2ndCol=${second}`]);
     const stateOf = (name, label, state) => (HMI === 'ID8' ? last(new RegExp(`^${name}\\.0\\.Text1stCol`)) === `${name}.0.Text1stCol=${label} · ${state}`
         : last(new RegExp(`^${name}\\.0\\.Text2ndCol`)) === `${name}.0.Text2ndCol=${state}`);
@@ -1174,7 +1178,7 @@ function runWidgetsUplink() {
             ssid: 'Home', freq: 2437, saved: ['Home'], scanning: true, networks: [Object.assign({}, WIFI.networks[0], { saved: true, current: true }), WIFI.networks[1]] }) }));
         return tick();
     }).then(() => {
-        eq([last(/storeWifiStatus\.0\.Text/), stateOf('storeWifiList', 'Home', 'Online · Strong'), stateOf('storeNavWifi', 'Wi-Fi', 'Online · Home'),
+        eq([last(/storeWifiStatus\.0\.Text/), listRow('storeWifiList', 0)[1] === 'Online · Strong', stateOf('storeNavWifi', 'Wi-Fi', 'Online · Home'),
             last(/storeWifiScan\.0\.Text=/), last(/storeWifiScan\.Enabled/)],
         ['storeWifiStatus.0.Text=Online · Home · 2.4 GHz', true, true, 'storeWifiScan.0.Text=Scanning', 'storeWifiScan.Enabled=0'],
         'joined: the band on the page\'s status line only, not in the rows');
