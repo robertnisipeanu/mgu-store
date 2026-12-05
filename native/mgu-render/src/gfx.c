@@ -64,7 +64,6 @@ static void release(gfx_client *c);
 
 void gfx_rank_hook(void (*refresh)(void)) { rank_hook = refresh; }
 static void list_client(gfx_client *c) { if (!c->listed) { c->listed = 1; c->gnext = listed; listed = c; } }
-static uint64_t rank_of(const gfx_client *c) { return gfx_rank(c); }
 static const char *name_of(const gfx_client *c) { return c->name && c->name[0] ? c->name : "app"; }
 enum { POOL_FONT, POOL_RAMP, POOL_IMAGE, POOL_VIDEO, POOL_GPU };   /* POOL_GPU: the GPU refused a texture */
 static int holds(const gfx_client *c, int pool) {
@@ -78,7 +77,7 @@ static int holds(const gfx_client *c, int pool) {
 }
 
 static void drop(gfx_client *c, uint64_t took) {
-    c->dropped_protected = rank_of(c) >= GFX_PROTECTED;  /* an app ranked above it took the room */
+    c->dropped_protected = gfx_rank(c) >= GFX_PROTECTED;  /* an app ranked above it took the room */
     c->dropped_for = took;
     release(c);
     c->dropped = 1;
@@ -88,11 +87,11 @@ static void drop(gfx_client *c, uint64_t took) {
    was; 0: none */
 static int free_below(gfx_client *c, int pool) {
     if (rank_hook) rank_hook();
-    uint64_t r = rank_of(c);
+    uint64_t r = gfx_rank(c);
     if (r < GFX_PROTECTED) return 0;
     gfx_client *v = NULL;
     for (gfx_client *o = listed; o; o = o->gnext)
-        if (o != c && !o->keep && holds(o, pool) && rank_of(o) < r && (!v || rank_of(o) < rank_of(v))) v = o;
+        if (o != c && !o->keep && holds(o, pool) && gfx_rank(o) < r && (!v || gfx_rank(o) < gfx_rank(v))) v = o;
     if (!v) return 0;
     log_warn("%s: its fonts and pictures freed for %s: it connects again once shown", name_of(v), name_of(c));
     drop(v, c->rank);
@@ -108,9 +107,9 @@ static int no_room(gfx_client *c, int pool, const char *what, uint32_t id) {
     for (gfx_client *o = listed; o; o = o->gnext) {
         if (o == c || !holds(o, pool)) continue;
         others |= !o->keep;
-        if (rank_of(o) > rank_of(c) && o->rank > took) took = o->rank;
+        if (gfx_rank(o) > gfx_rank(c) && o->rank > took) took = o->rank;
     }
-    if (c->keep || (rank_of(c) >= GFX_PROTECTED && !others)) {
+    if (c->keep || (gfx_rank(c) >= GFX_PROTECTED && !others)) {
         snprintf(err, sizeof err, "%s %u: no room on the GPU", what, id);
         return -1;
     }

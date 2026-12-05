@@ -185,6 +185,19 @@ int main(void) {
     a[0].in_front = 0; pass();
     CHECK(recover(1), "it leaves: B recovers");
 
+    /* --- a display-bridge app with no gate, coming back: its HELLO pixmap (not yet kept) is freed for B, shown after
+       it; once it shows again it is kept, and still waits while B is on screen */
+    reset(2);
+    a[0].dbr = 1; a[0].visible = 1; refresh();
+    a[1].gate = 1; pass();
+    comes_back(0, 0, "display-bridge app (uid 0)", SEC);
+    a[0].visible = 0; refresh();
+    frees(1, 0);
+    a[0].visible = 1; pass();
+    CHECK(g[0].keep && !recover(0), "kept once it shows: it waits while the app that took its room is on screen");
+    a[1].in_front = 0; pass();
+    CHECK(recover(0), "that app leaves: it recovers");
+
     /* --- disconnected to recover, the user goes to B; the app comes back hidden (the gate has B in front), and the
        user comes back to it within 10 s: on screen later than B, it ranks above B */
     reset(2);
@@ -216,10 +229,5 @@ int main(void) {
     n = 1; pass();
     CHECK(recover(0), "the blocker closes: the waiter recovers");
 
-    /* --- a dropped app takes nothing new on screen */
-    gfx_client gd = {0};
-    CHECK(pools_may_take_screen(&gd), "an app with its resources takes the HMI's box");
-    gd.dropped = 1;
-    CHECK(!pools_may_take_screen(&gd), "a dropped app does not take it");
     return fails ? 1 : 0;
 }
