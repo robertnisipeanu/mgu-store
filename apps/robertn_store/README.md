@@ -107,7 +107,9 @@ and the tile opens whichever set is in use (`mapEntryState`). The HMI keeps
 the entry state of the set left, so after such a switch BACK passes
 through it once. iDrive 8 has its own widget layout
 (`uiDescriptions/ID8`, `LT_State_Wide_List` with
-`LT_Button_MediaEntry_1Row` rows) and no embed host states.
+`LT_Button_MediaEntry_1Row` rows) and no embed host states. Its rows show
+only a few characters of their second column, so there a list row's state
+follows its name (`DOOM (robertnisipeanu) · Installed 1.0.1`).
 
 On iDrive 8 the deploy tool gives the Store the id its tile needs when it
 installs it; the same package runs on iDrive 7.
@@ -388,9 +390,8 @@ or, for a secured one not saved yet, opens the HMI's speller for its
 password. **Preferred connection** (the group preferred) opens its page:
 what the uplink is online or connecting through (or the refusal), a row
 per group (`Preferred`, `In use`) and **Phone over USB** (`On` / `Off`,
-while the uplink has it). There is no Forget there. On iDrive 8, whose rows
-show only a few characters of their second column, the state of these rows
-follows the name (`Wi-Fi · Not used`, `Home · Secured · Strong`).
+while the uplink has it). There is no Forget there. On iDrive 8 the state of these rows follows
+the name (`Wi-Fi · Not used`, `Home · Secured · Strong`).
 
 An app install can restart the head unit's app manager, which closes every
 running app, the Store included. When the Store closes this way, or is the
