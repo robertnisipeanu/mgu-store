@@ -13,6 +13,9 @@ int main(void)
 {
     struct cfg c;
     cfg_defaults(&c);
+    CHECK(!strcmp(c.embed_page, "player") && c.embed_area[0] == 104 && c.embed_area[1] == 88 && c.embed_area[2] == 1796 && c.embed_area[3] == 632, "the page template: the published box and kind");
+    CHECK(cfg_set_pair(&c, "embed_page = fullscreen") == 0 && !strcmp(c.embed_page, "fullscreen"), "the page kind is a key (only the build script reads it)");
+    CHECK(cfg_set_pair(&c, "embed_area = 0,76,1920,644") == 0 && c.embed_area[0] == 0 && c.embed_area[1] == 76 && c.embed_area[2] == 1920 && c.embed_area[3] == 644, "the box");
     CHECK(cfg_fps(&c, "robertn_store") == 0, "the default: each app its own rate");
     CHECK(cfg_set_pair(&c, "fps.robertn_store = 60") == 0 && cfg_fps(&c, "robertn_store") == 60, "an app's own");
     CHECK(cfg_fps(&c, "doom") == 0, "the others keep theirs");

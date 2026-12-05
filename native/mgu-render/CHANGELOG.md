@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In-page drawing: the page template follows `embed_area` (the box ends at the screen's bottom edge) and the new `embed_page = fullscreen` makes the page without the line under its title bar. Set them in the unit's local configuration; both take effect when the page template is made again. The defaults are the published box and the player page.
+
 ## 0.6.31
 
 - The native foreground gate runs on every head unit software: on vsomeip 3.1, and on vsomeip 2 from 2.10 on (the

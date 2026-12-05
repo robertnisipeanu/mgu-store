@@ -27,6 +27,7 @@ void cfg_defaults(struct cfg *c)
     snprintf(c->hmi_display, sizeof c->hmi_display, "wayland-1");
     c->embed_surface_id = 0x500;
     c->embed_area[0] = 104; c->embed_area[1] = 88; c->embed_area[2] = 1796; c->embed_area[3] = 632;
+    snprintf(c->embed_page, sizeof c->embed_page, "player");
     snprintf(c->embed_marker, sizeof c->embed_marker, "/run/mgu-render/hmi-template");
     snprintf(c->hmi_process, sizeof c->hmi_process, "HmiMain3D");
     snprintf(c->local_conf, sizeof c->local_conf, "/var/opt/mgu-render/mgu-render.local.conf");
@@ -81,6 +82,7 @@ int cfg_set(struct cfg *c, const char *key, const char *value)
     STR("bridge_path", bridge_path);
     STR("wayland_display", wayland_display);
     STR("hmi_display", hmi_display);
+    STR("embed_page", embed_page);
     STR("embed_marker", embed_marker);
     STR("hmi_process", hmi_process);
     STR("local_conf", local_conf);
