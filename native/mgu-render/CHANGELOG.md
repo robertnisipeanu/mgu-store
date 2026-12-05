@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.32
+
 - An app on screen draws all its text, ramps and pictures whatever other apps hold and in whatever order they
   started. Glyph atlases, ramp rows and images are shared by all apps; when the app on screen needs room, the apps
   seen least recently have everything freed. Such an app keeps its last frame on screen and is disconnected once it is
