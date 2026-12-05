@@ -295,14 +295,14 @@ void embed_gl_end(int gpu, uint8_t *px, int w, int h)
 
 /* the picture is an image of a private client, drawn to the nearest pixel over opaque black: the GL driver writes
    the dmabuf, so it need not be mappable, and the compositor gets a finished frame as from a GL draw */
+static gfx_client pc;                                    /* its pixels exist nowhere else on the GPU: kept */
 int embed_gl_picture(int gpu, const uint8_t *rgba, int pw, int ph, const int img[4], int w, int h)
 {
-    static gfx_client pc;
     if (gpu < 0 || gpu >= nbuf) return -1;
     current();
     setup();
     for (int k = 0; k < 8 && glGetError() != GL_NO_ERROR; k++) {}   /* only this picture's errors count below */
-    pc.upstream_ops = 1;
+    pc.upstream_ops = 1; pc.keep = 1; pc.name = "display-bridge picture";
     if (gfx_image_upstream(&pc, 1, pw, ph, rgba) < 0) { log_warn("embed: %s", gfx_error()); return -1; }
     float f[4] = { (float)img[0], (float)img[1], (float)img[2], (float)img[3] };
     uint32_t ops[9] = { OP_CLEAR, 0x000000ffu, OP_IMAGE, 1, 0 };
@@ -314,6 +314,13 @@ int embed_gl_picture(int gpu, const uint8_t *rgba, int pw, int ph, const int img
     GLenum e = glGetError();
     if (e != GL_NO_ERROR) log_warn("embed: drawing pixels into a GPU buffer: GL error 0x%x", e);
     return e == GL_NO_ERROR ? 0 : -1;
+}
+
+void embed_gl_picture_free(void)
+{
+    if (!pc.images) return;
+    current();
+    gfx_client_free(&pc);
 }
 
 void embed_gl_resolve(void)

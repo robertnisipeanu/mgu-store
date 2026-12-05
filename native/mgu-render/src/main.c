@@ -59,6 +59,7 @@
 #include "gate.h"
 #include "gfx.h"
 #include "kit.h"
+#include "pools.h"
 #include "log.h"
 #include "trace.h"
 #include "proto.h"
@@ -181,10 +182,12 @@ typedef struct client {
     } dbr;
     /* stats */
     uint64_t stat_t0; uint32_t stat_frames; uint64_t stat_sum, stat_max;
+    struct pools_app pa;    /* its place in the pools (pools.h) */
 } client;
 
 static client *clients[MAX_CLIENTS];
 static struct kit kit;
+static struct pools pools;
 static int listen_fd = -1, own_socket;
 static uint64_t show_counter;
 static client *embed_owner;
@@ -390,6 +393,19 @@ static int shown(const client *c) {
 
 /* touch on its claims and the controller go to it */
 static int takes_input(const client *c) { return shown(c) && !covered(c); }
+
+/* the pools (gfx.c, pools.h): an app is on screen for them while the gate has it in front (from its first message,
+   before it asks to show), or, one the gate does not cover, while it asks to show; a display-bridge app's pixels exist
+   nowhere else. Set as they are now whenever the pools pick an app to free. */
+static void pools_refresh(void) {
+    uint64_t now = now_us();
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client *c = clients[i];
+        if (!c) continue;
+        c->g.rank = pools_update(&c->pa, gate_applies(c) ? in_front(c) : c->visible, now);
+        c->g.keep = c->dialect == DIALECT_DBR;
+    }
+}
 
 static uint64_t frame_hash(const client *c) {
     uint64_t h = 1469598103934665603ull;
@@ -1020,6 +1036,7 @@ static void client_free(client *c) {
     log_info("%s: disconnected", c->app[0] ? c->app : "client");
     touch_forget(c->slot);
     if (c == embed_owner) embed_owner = NULL;
+    if (dpy && c->dialect == DIALECT_DBR && c->mode == MODE_EMBED) embed_gl_picture_free();
     if (dpy) {
         eglMakeCurrent(edpy, init_es, init_es, ectx);
         surface_destroy(c);
@@ -1634,6 +1651,10 @@ static void accept_client(void) {
         if (strikes == KIT_STRIKES) log_warn("uid %u: kit app came straight back %d times: it stays here", c->uid, KIT_STRIKES);
     }
     clients[slot] = c;
+    if (pools_connect(&pools, &c->pa, c->uid, now_us()) && dpy) {   /* it came back with no room before: all below goes */
+        eglMakeCurrent(edpy, init_es, init_es, ectx);
+        gfx_free_below(&c->g);
+    }
 }
 
 /* ---------------- offscreen replay (testing on a PC) ---------------- */
@@ -1644,6 +1665,7 @@ static int replay(const char *in, const char *out, const char *raw, uint32_t uid
     EGLSurface pb = eglCreatePbufferSurface(edpy, ecfg, pa);
     if (!eglMakeCurrent(edpy, pb, pb, ectx)) { log_error("eglMakeCurrent failed 0x%x", eglGetError()); return 1; }
     if (gfx_init() < 0) { log_error("gfx_init: %s", gfx_error()); return 1; }
+    gfx_rank_hook(pools_refresh);
     FILE *f = fopen(in, "rb");
     if (!f) { perror(in); return 1; }
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
@@ -1869,6 +1891,7 @@ int main(int argc, char **argv) {
     init_es = eglCreateWindowSurface(edpy, ecfg, (EGLNativeWindowType)tw, NULL);
     eglMakeCurrent(edpy, init_es, init_es, ectx);
     if (gfx_init() < 0) { log_error("gfx_init: %s", gfx_error()); return 1; }
+    gfx_rank_hook(pools_refresh);
     embed_gl_init(edpy, init_es, ectx, cfg.readback_pbo, cfg.embed_finish);
     log_info("GL: %s / %s", (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION));
 
@@ -1882,9 +1905,15 @@ int main(int argc, char **argv) {
     while (!quit) {
         uint64_t tnow = now_us();
         int video_on = 0;
+        pools_refresh();
         for (int i = 0; i < MAX_CLIENTS; i++) {
             client *c = clients[i];
             if (!c) continue;
+            if (!c->g.keep && pools_reconnect(&pools, &c->pa, c->uid, c->g.dropped, c->g.starved, tnow)) {
+                log_warn("%s: on screen without fonts or pictures freed for other apps: disconnected, to send them again", c->app);
+                client_free(c);
+                continue;
+            }
             /* apps send something at least every second while shown; 3 s of silence = hung */
             if (shown(c) && !c->stale && c->last_msg && tnow - c->last_msg > WATCHDOG_US) {
                 c->stale = 1; log_warn("%s: no frames for 3 s - hidden", c->app); update_all();

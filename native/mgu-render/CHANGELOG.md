@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- An app on screen draws all its text, ramps and pictures whatever other apps hold and in whatever order they
+  started. Glyph atlases, ramp rows, images and video are shared by all apps; when the app on screen needs room, the
+  apps seen least recently have everything freed. Those apps are disconnected once they come on screen and send
+  everything again (every client does on a new connection); their next connection counts as on screen from its first
+  message. Display-bridge apps are never freed. An app's own limits stay as they were.
+
 ## 0.6.31
 
 - The native foreground gate runs on every head unit software: on vsomeip 3.1, and on vsomeip 2 from 2.10 on (the
