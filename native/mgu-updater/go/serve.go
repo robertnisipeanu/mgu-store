@@ -840,6 +840,14 @@ func (u *updater) run() error {
 	}
 	u.running = true
 	u.writeSecrets()
+	// a version before this one may still finish writing its own secret as it hands over
+	for _, d := range []time.Duration{2 * time.Second, 5 * time.Second} {
+		u.after(d, func() {
+			if uid := storeUID(u.conf); uid == u.storeSecretU && u.storeSecretOther(uid) {
+				u.writeSecrets()
+			}
+		})
+	}
 	if u.web.has() {
 		u.web.apply(u.webEnabled)
 		u.syncWebURL(false)
