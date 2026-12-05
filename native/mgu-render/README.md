@@ -49,19 +49,18 @@ The sources come from both renderers this replaces:
 |---|---|
 | idrive7-apps `kit/renderd` (MIT, `LICENSE.mgu-renderd`) | `src/gfx.c` (GLES2 executor), the main loop, layer surfaces, `--replay`, the wire protocol |
 | IterioDev's mgu-renderd | touch routing (`src/touch.c`), pictures (IMAGE, DROP_IMAGE, limits), the frame cap (FPS), video (VIDEO, DROP_VIDEO, op 19: frames from a player's file, YUV to RGB in the shader), the client's picture cache (`js/mgu_render_client.js`) |
-| display-bridge | the embed placement (`src/embed.c`, `js/hmi_template.js`, `systemd/mgu-render-hmi.sh`), the foreground gate (`src/gate.c`, `gate/`, `js/foreground_gate.js`), yield surfaces |
+| display-bridge | the embed placement (`src/embed.c`, `js/hmi_template.js`, `systemd/mgu-render-hmi.sh`), the foreground gate (`src/gate.c`, `gate/`), yield surfaces |
 
 The ivi protocol files (`protocol/*.xml`) are COVESA wayland-ivi-extension's,
 MIT (DENSO CORPORATION, BMW Car IT GmbH, notice in each file). The foreground
-gate uses COVESA vsomeip's public headers (`third_party/vsomeip`, MPL-2.0). Nothing from the
+gate uses COVESA vsomeip's public headers (`third_party/vsomeip`, `third_party/vsomeip2`, MPL-2.0). Nothing from the
 firmware is in this folder: the page template is made on the unit, at install,
 from the installed HmiMain3D.
 
 ## Install, files, units
 
 `/var/opt/mgu-render/current/`: `mgu-render`, `mgu-render.conf`,
-`foreground_gate` (and `foreground_gate.js`, which runs in its place on units
-without vsomeip 3.1's libvsomeip3 or where the native gate cannot run), `hmi_template.js`, `mgu-render-hmi.sh`,
+`foreground_gate` (on the unit's vsomeip: 3.1, or 2 from 2.10 on), `hmi_template.js`, `mgu-render-hmi.sh`,
 `mgu_render_client.js` (for apps to copy), `LICENSE.mgu-renderd`.
 
 - `mgu-render.socket` (sockets.target): `/run/mgu-render/render.sock`,

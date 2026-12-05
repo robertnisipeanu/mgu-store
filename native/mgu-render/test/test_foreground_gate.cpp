@@ -139,6 +139,17 @@ int main()
     put(files[0], desc(512, "src-gen"));
     CHECK(found_tag(files, apps) == files[0] + " src-gen", "src-gen first, as on current firmware");
 
+    /* ---- which vsomeip classes a library takes ---- */
+    CHECK(vsomeip_api("/usr/lib/libvsomeip3.so.3.1.34") == 3 && vsomeip_api("/usr/lib/libvsomeip3.so.3.1.37") == 3,
+          "vsomeip 3.1: its classes");
+    CHECK(vsomeip_api("/usr/lib/libvsomeip3.so.3.4.10") == 0 && vsomeip_api("/usr/lib/libvsomeip3.so.3") == 0,
+          "another libvsomeip3: not");
+    CHECK(vsomeip_api("/usr/lib/libvsomeip.so.2.10.17") == 2 && vsomeip_api("/usr/lib/libvsomeip.so.2.14.11") == 2 &&
+          vsomeip_api("/usr/lib/libvsomeip.so.2.99.99") == 2, "vsomeip 2 from 2.10, and the layer over vsomeip 3");
+    CHECK(vsomeip_api("/usr/lib/libvsomeip.so.2.9.5") == 0 && vsomeip_api("/usr/lib/libvsomeip.so.2") == 0 &&
+          vsomeip_api("/usr/lib/libvsomeip.so.2.10") == 0 && vsomeip_api("/usr/lib/libvsomeip.so.3.1.1") == 0 &&
+          vsomeip_api("/usr/lib/libvsomeip.so.2.1x.1") == 0, "an older vsomeip 2, or a name it cannot read: not");
+
     /* ---- JSON as JSON.parse reads it ---- */
     Json j;
     auto parse = [&](const char *s) { return Json::parse(s, strlen(s), j); };

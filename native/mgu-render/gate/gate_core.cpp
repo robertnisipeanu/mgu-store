@@ -341,6 +341,19 @@ bool find_interface(const std::vector<std::string> &files, const std::string &ap
     return best > 0;
 }
 
+int vsomeip_api(const std::string &path)
+{
+    std::string name = path.substr(path.rfind('/') + 1);
+    const std::string v3 = "libvsomeip3.so.3.1.", v2 = "libvsomeip.so.2.";
+    if (!name.compare(0, v3.size(), v3))
+        return 3;
+    if (name.compare(0, v2.size(), v2))
+        return 0;
+    size_t digits = strspn(name.c_str() + v2.size(), "0123456789");
+    return digits >= 2 && digits <= 3 && name[v2.size() + digits] == '.' &&
+           atoi(name.c_str() + v2.size()) >= 10 ? 2 : 0;
+}
+
 /* the uids the app manager has registered: its registry, <apps>/oap_12201/data/apps/<appId>.json (its own folder:
  * an app cannot write there), each with the app's userId */
 static std::set<uint32_t> registered_uids(const std::string &dir)
