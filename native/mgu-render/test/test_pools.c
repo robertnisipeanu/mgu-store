@@ -80,25 +80,27 @@ static int ramp_is(gfx_client *c, uint32_t id, uint32_t col) {
 
 /* apps as main.c keeps them for the pools: on screen (the gate's say), ranked by pools.c each pass and before the
    pools free anything; sim_pass disconnects (connects anew) what pools_recover says, and counts them */
-static struct { gfx_client g; struct pools_app pa; } sim[3];
+static gfx_client sim_g[3];
+static struct pools_app sim_a[3], *sim_v[3] = { &sim_a[0], &sim_a[1], &sim_a[2] };
+static struct pools sim_p;
 static int sim_on[3];
-static uint64_t sim_now = 1000000000ull, sim_top;
+static uint64_t sim_now = 1000000000ull;
 static void sim_refresh(void) {
-    sim_top = 0;
-    for (int i = 0; i < 3; i++) {
-        sim[i].g.rank = pools_update(&sim[i].pa, sim_on[i], (unsigned)i, sim_now);
-        if (sim[i].g.rank >= GFX_PROTECTED && sim[i].g.rank > sim_top) sim_top = sim[i].g.rank;
-    }
+    for (int i = 0; i < 3; i++) { sim_a[i].known = 1; sim_a[i].gate = 1; sim_a[i].in_front = sim_on[i]; }
+    pools_refresh(&sim_p, sim_v, 3, sim_now);
 }
-static void sim_connect(int i) { pools_connect(&sim[i].pa, sim_now); gfx_rank_hook(sim_refresh); }
+static void sim_connect(int i) { pools_connect(&sim_p, &sim_a[i], &sim_g[i]); gfx_rank_hook(sim_refresh); }
 static int sim_pass(void) {
     int n = 0;
     sim_now += 100000;
     sim_refresh();
     for (int i = 0; i < 3; i++)
-        if (pools_recover(&sim[i].pa, sim[i].g.dropped, sim[i].g.dropped_protected, sim[i].g.rank, sim_top)) {
-            gfx_client_free(&sim[i].g);                   /* it connects anew */
-            pools_connect(&sim[i].pa, sim_now);
+        if (pools_recover(&sim_p, sim_v, 3, i, sim_now)) {
+            char app[8]; snprintf(app, sizeof app, "app%d", i);
+            pools_left(&sim_p, &sim_a[i], 0, app, sim_now);
+            gfx_client_free(&sim_g[i]);                   /* it connects anew */
+            pools_connect(&sim_p, &sim_a[i], &sim_g[i]);
+            pools_hello(&sim_p, &sim_a[i], 0, app, sim_now);
             n++;
         }
     sim_refresh();
@@ -272,34 +274,34 @@ int main(void) {
     good = 1;
     for (int i = 0; i < 3; i++) sim_connect(i);
     sim_on[0] = 1; sim_pass();
-    for (int i = 0; i < 5; i++) good &= !gfx_pixmap_def(&sim[0].g, 1 + (uint32_t)i, 2048, 2048, PIX_RGBA_PREMUL, 0);   /* 80 MiB */
+    for (int i = 0; i < 5; i++) good &= !gfx_pixmap_def(&sim_g[0], 1 + (uint32_t)i, 2048, 2048, PIX_RGBA_PREMUL, 0);   /* 80 MiB */
     sim_on[1] = 1; sim_pass();
-    for (int i = 0; i < 8; i++) good &= !picture(&sim[1].g, 1 + (uint32_t)i, 40 + i);
-    good &= sim[0].g.dropped && sim[0].g.dropped_protected && !sim[1].g.dropped;
+    for (int i = 0; i < 8; i++) good &= !picture(&sim_g[1], 1 + (uint32_t)i, 40 + i);
+    good &= sim_g[0].dropped && sim_g[0].dropped_protected && !sim_g[1].dropped;
     int early = 0;
     for (int n = 0; n < 50; n++) early += sim_pass() != 0;
     CHECK(good && !early, "the earlier app, freed by the later one, is not disconnected while the later one is on screen");
     sim_on[1] = 0;
     int rec = sim_pass();
-    for (int i = 0; i < 5; i++) good &= !gfx_pixmap_def(&sim[0].g, 1 + (uint32_t)i, 2048, 2048, PIX_RGBA_PREMUL, 0);
-    good &= !sim[0].g.dropped && sim[1].g.dropped;
+    for (int i = 0; i < 5; i++) good &= !gfx_pixmap_def(&sim_g[0], 1 + (uint32_t)i, 2048, 2048, PIX_RGBA_PREMUL, 0);
+    good &= !sim_g[0].dropped && sim_g[1].dropped;
     for (int n = 0; n < 50; n++) good &= sim_pass() == 0;
     CHECK(good && rec == 1, "the later one leaves: the earlier one connects anew once, and gets its room");
     /* two apps that come on screen in the same pass: the tie decides, the other is not disconnected while the winner
        is on screen, and nothing goes round */
-    for (int i = 0; i < 3; i++) gfx_client_free(&sim[i].g), sim_connect(i);
+    for (int i = 0; i < 3; i++) gfx_client_free(&sim_g[i]), sim_connect(i);
     sim_on[0] = sim_on[1] = 1; sim_on[2] = 0;
     sim_pass();
     int reconnects = 0;
     for (int n = 0; n < 100; n++) {
         for (int i = 0; i < 2; i++)
-            if (!sim[i].g.dropped && !sim[i].g.images)
-                for (int k2 = 0; k2 < 4; k2++) gfx_pixmap_def(&sim[i].g, 1 + (uint32_t)k2, 2048, 2048, PIX_RGBA_PREMUL, 0);   /* 64 MiB each */
+            if (!sim_g[i].dropped && !sim_g[i].images)
+                for (int k2 = 0; k2 < 4; k2++) gfx_pixmap_def(&sim_g[i], 1 + (uint32_t)k2, 2048, 2048, PIX_RGBA_PREMUL, 0);   /* 64 MiB each */
         reconnects += sim_pass();
     }
-    CHECK(reconnects == 0 && (sim[0].g.dropped ^ sim[1].g.dropped) && sim[1].g.images,
+    CHECK(reconnects == 0 && (sim_g[0].dropped ^ sim_g[1].dropped) && sim_g[1].images,
           "two apps on screen from the same pass: the tie decides, no reconnects go round");
-    for (int i = 0; i < 3; i++) gfx_client_free(&sim[i].g);
+    for (int i = 0; i < 3; i++) gfx_client_free(&sim_g[i]);
     gfx_rank_hook(NULL);
 
     CHECK(glGetError() == GL_NO_ERROR, "no GL errors");

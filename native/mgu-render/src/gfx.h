@@ -76,8 +76,10 @@ typedef struct gfx_client {
     uint64_t rank;
     int keep;
     /* everything it held was freed for a protected app, or found no room: its uploads are ignored and only a new
-       connection sends them again. dropped_protected: that happened while it was protected */
+       connection sends them again. dropped_protected: that happened while it was protected; dropped_for: the rank of
+       the app that took the room then (the one that freed it, or the highest that held what it found no room in) */
     int dropped, dropped_protected;
+    uint64_t dropped_for;
     struct gfx_client *gnext;             /* gfx.c's list of the clients that hold something */
     int listed;
 } gfx_client;

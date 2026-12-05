@@ -395,25 +395,34 @@ static int shown(const client *c) {
 }
 
 /* touch on its claims and the controller go to it */
-static int takes_input(const client *c) { return shown(c) && !covered(c); }
+static int takes_input(const client *c) { return shown(c) && !covered(c) && !c->g.dropped; }
 
-/* The pools (gfx.c, pools.h). The gate decides whether a native, display-bridge or embed app it covers is on screen
-   (from the app's first message, before it asks to show); any other app is while it asks to show and the gate does
-   not hide it. A display-bridge app on screen is kept (its pixels exist nowhere else). Set as they are now whenever
-   the pools pick an app to free, and each pass. */
-static uint64_t pools_top;                                /* the highest rank of an app protected now */
-static int gate_decides(const client *c) { return gate_applies(c) && !legacy(c); }
-static void pools_refresh(void) {
-    uint64_t now = now_us();
-    pools_top = 0;
+/* The pools (gfx.c, pools.h): what is known of each app now, its rank and keep set from it. Called whenever the pools
+   pick an app to free, and each pass. */
+static int pools_view(struct pools_app **v, client **of) {
+    int n = 0;
     for (int i = 0; i < MAX_CLIENTS; i++) {
         client *c = clients[i];
         if (!c) continue;
-        int on = pools_on_screen(c->app[0] != 0, gate_decides(c), in_front(c), c->visible);
-        c->g.rank = pools_update(&c->pa, on, (unsigned)c->slot, now);
-        c->g.keep = on && c->dialect == DIALECT_DBR;
-        if (c->g.rank >= GFX_PROTECTED && c->g.rank > pools_top) pools_top = c->g.rank;
+        c->pa.known = c->started;
+        c->pa.gate = gate_applies(c) && !legacy(c);
+        c->pa.in_front = in_front(c);
+        c->pa.visible = c->visible;
+        c->pa.dbr = c->dialect == DIALECT_DBR;
+        if (of) of[n] = c;
+        v[n++] = &c->pa;
     }
+    pools_refresh(&pools, v, n, now_us());
+    return n;
+}
+static void pools_now(void) { struct pools_app *v[MAX_CLIENTS]; pools_view(v, NULL); }
+
+static uint64_t tick_us(const client *c);
+/* an app missing freed resources keeps its last frame on screen, as drawn before; it gets its TICKs as for a frame
+   like the one on screen */
+static void hold_frame(client *c) {
+    c->dirty = 0;
+    if (c->want_tick && !c->tick_at) c->tick_at = now_us() + tick_us(c);
 }
 
 static uint64_t frame_hash(const client *c) {
@@ -493,7 +502,6 @@ static void embed_update(void) {
     if (best != embed_owner) {
         embed_discard();                                    /* what was drawn for the app before */
         embed_gl_cancel();
-        if (dpy) embed_gl_picture_free();                   /* a display-bridge app's picture is drawn again */
         if (embed_owner) log_info("%s: leaves the HMI's box", embed_owner->app);
         embed_owner = best;
         if (best) {
@@ -697,6 +705,7 @@ static uint64_t cap_wait(const client *c, uint64_t now) {
 
 static void render_layer(client *c) {
     if (!c->es || !c->dirty || c->frame_cb) return;
+    if (c->g.dropped) { hold_frame(c); return; }
     uint64_t t0 = now_us();
     if (cap_wait(c, t0)) return;                          /* too early for its cap: stays dirty, drawn later */
     c->last_draw = t0;
@@ -743,6 +752,7 @@ static void render_embed(void) {
     if (!c) return;
     uint64_t t0 = now_us();
     int dbr = c->dialect == DIALECT_DBR;
+    if (c->g.dropped && c->dirty) hold_frame(c);
     int draw = c->dirty && !cap_wait(c, t0) &&
                (dbr || !embed_waiting() || (cfg.tick_early && embed_ready() < 0));
     int b = draw ? embed_buffer(embed_zero_copy()) : -1;
@@ -760,7 +770,7 @@ static void render_embed(void) {
                 uint8_t *rgba = dbr_scratch((size_t)pw * ph * 4);
                 if (!rgba) return;
                 dbr_rgba(rgba, c->dbr.px, pw, ph, c->dbr.format, c->dbr.lut);
-                if (embed_gl_picture(gpu, rgba, pw, ph, img, w, h) < 0) { embed_readback("pixels could not be drawn into a GPU buffer"); return; }
+                if (embed_gl_picture(&c->g, gpu, rgba, pw, ph, img, w, h) < 0) { embed_readback("pixels could not be drawn into a GPU buffer"); return; }
             } else {
                 dbr_blit(embed_pixels(b), w, h, img, c->dbr.px, pw, ph, c->dbr.format, c->dbr.lut);
             }
@@ -1088,7 +1098,7 @@ static void hello(client *c, const uint8_t *p, uint32_t len) {
         x[11] = GFX_PIXMAP_SIDE; x[12] = (uint32_t)refresh_mhz;
         send_msg(c, X_READY, x, 13 * 4);
     }
-    if (!gate_decides(c)) pools_hello(&pools, &c->pa, c->uid, c->app, now_us());   /* came back: protected before it shows */
+    pools_hello(&pools, &c->pa, c->uid, c->app, now_us());
     int listed_root = c->uid == 0 && listed(cfg.overlay_apps, c->app);
     c->overlay = listed_root && idrive8();
     log_info("%s: connected (uid %u%s%s)", c->app, c->uid, native ? ", mgu-render/1" : "",
@@ -1150,15 +1160,15 @@ static int png_picture(client *c, const uint8_t *p, uint32_t len) {
     r[0] = id;
     char e[160];
     uint8_t *px;
-    int w, h;
-    if (c->g.dropped) {                                   /* nothing kept: only the size it would have */
-        if (unpack_png(p + 8, len - 8, max > UNPACK_PNG_SIDE ? UNPACK_PNG_SIDE : (int)max, NULL, &w, &h, e, sizeof e) == 0) {
+    int w, h, side = max > UNPACK_PNG_SIDE ? UNPACK_PNG_SIDE : (int)max;
+    if (c->g.dropped) {                                   /* only the size it would have */
+        if (unpack_png(p + 8, len - 8, side, NULL, &w, &h, e, sizeof e) == 0) {
             r[1] = (uint32_t)w; r[2] = (uint32_t)h;
         }
         send_msg(c, X_PICTURE, r, sizeof r);
         return 0;
     }
-    if (unpack_png(p + 8, len - 8, max > UNPACK_PNG_SIDE ? UNPACK_PNG_SIDE : (int)max, &px, &w, &h, e, sizeof e) < 0) {
+    if (unpack_png(p + 8, len - 8, side, &px, &w, &h, e, sizeof e) < 0) {
         char m[200];
         snprintf(m, sizeof m, "picture %u: png: %s", id, e);
         log_warn("%s: %s", c->app, m); send_error(c, m);
@@ -1180,7 +1190,7 @@ static int atlas_z(client *c, const uint8_t *p, uint32_t len) {
     uint32_t w[3];
     memcpy(w, p, 12);
     if (w[1] < 1 || w[2] < 1 || w[1] > 4096 || w[2] > 4096) return -1;
-    if (c->g.dropped) return 0;                           /* nothing kept */
+    if (c->g.dropped) return 0;
     char e[160];
     uint8_t *alpha;
     size_t n = (size_t)w[1] * w[2];
@@ -1432,6 +1442,7 @@ static int dbr_hello(client *c, const uint8_t *p) {
     size_t bpp = dbr_bpp(h.format);
     if (h.version > DBR_VERSION || !bpp || h.width < 1 || h.height < 1 || h.width > DBR_MAX_WIDTH || h.height > DBR_MAX_HEIGHT)
         return dbr_fail(c, DBR_ERR_UNSUPPORTED, "unsupported version, format or size");
+    pools_hello(&pools, &c->pa, c->uid, c->app, now_us());   /* before its pixmap takes room */
     int emb = embed_available(), area[4], r[4];
     if (emb && !(c->dbr.px = calloc((size_t)h.width * h.height, bpp))) return dbr_fail(c, DBR_ERR_DISPLAY, "out of memory");
     uint8_t gray[DBR_PALETTE_SIZE];                      /* until a PALETTE: index i is grey i, as display-bridge's */
@@ -1669,7 +1680,7 @@ static void accept_client(void) {
         if (strikes == KIT_STRIKES) log_warn("uid %u: kit app came straight back %d times: it stays here", c->uid, KIT_STRIKES);
     }
     clients[slot] = c;
-    pools_connect(&c->pa, now_us());
+    pools_connect(&pools, &c->pa, &c->g);
 }
 
 /* ---------------- offscreen replay (testing on a PC) ---------------- */
@@ -1680,7 +1691,7 @@ static int replay(const char *in, const char *out, const char *raw, uint32_t uid
     EGLSurface pb = eglCreatePbufferSurface(edpy, ecfg, pa);
     if (!eglMakeCurrent(edpy, pb, pb, ectx)) { log_error("eglMakeCurrent failed 0x%x", eglGetError()); return 1; }
     if (gfx_init() < 0) { log_error("gfx_init: %s", gfx_error()); return 1; }
-    gfx_rank_hook(pools_refresh);
+    gfx_rank_hook(pools_now);
     FILE *f = fopen(in, "rb");
     if (!f) { perror(in); return 1; }
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
@@ -1907,7 +1918,7 @@ int main(int argc, char **argv) {
     init_es = eglCreateWindowSurface(edpy, ecfg, (EGLNativeWindowType)tw, NULL);
     eglMakeCurrent(edpy, init_es, init_es, ectx);
     if (gfx_init() < 0) { log_error("gfx_init: %s", gfx_error()); return 1; }
-    gfx_rank_hook(pools_refresh);
+    gfx_rank_hook(pools_now);
     embed_gl_init(edpy, init_es, ectx, cfg.readback_pbo, cfg.embed_finish);
     log_info("GL: %s / %s", (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION));
 
@@ -1921,21 +1932,20 @@ int main(int argc, char **argv) {
     while (!quit) {
         uint64_t tnow = now_us();
         int video_on = 0;
-        pools_refresh();
+        {
+            struct pools_app *pv[MAX_CLIENTS];
+            client *of[MAX_CLIENTS], *gone[MAX_CLIENTS];
+            int pn = pools_view(pv, of), ng = 0;
+            for (int k = 0; k < pn; k++) if (pools_recover(&pools, pv, pn, k, tnow)) gone[ng++] = of[k];
+            for (int k = 0; k < ng; k++) {
+                log_warn("%s: on screen without fonts or pictures freed for other apps: disconnected, to send them again", gone[k]->app);
+                pools_left(&pools, &gone[k]->pa, gone[k]->uid, gone[k]->app, tnow);
+                client_free(gone[k]);
+            }
+        }
         for (int i = 0; i < MAX_CLIENTS; i++) {
             client *c = clients[i];
             if (!c) continue;
-            if (c->dialect == DIALECT_DBR && c->g.dropped) {      /* it connects again when its app is shown next */
-                log_warn("%s: its picture was freed for other apps: disconnected", c->app);
-                client_free(c);
-                continue;
-            }
-            if (pools_recover(&c->pa, c->g.dropped, c->g.dropped_protected, c->g.rank, pools_top)) {
-                log_warn("%s: on screen without fonts or pictures freed for other apps: disconnected, to send them again", c->app);
-                if (!gate_decides(c)) pools_left(&pools, &c->pa, c->uid, c->app, tnow);
-                client_free(c);
-                continue;
-            }
             /* apps send something at least every second while shown; 3 s of silence = hung */
             if (shown(c) && !c->stale && c->last_msg && tnow - c->last_msg > WATCHDOG_US) {
                 c->stale = 1; log_warn("%s: no frames for 3 s - hidden", c->app); update_all();

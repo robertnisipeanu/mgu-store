@@ -77,8 +77,9 @@ static int holds(const gfx_client *c, int pool) {
     }
 }
 
-static void drop(gfx_client *c) {
+static void drop(gfx_client *c, uint64_t took) {
     c->dropped_protected = rank_of(c) >= GFX_PROTECTED;  /* an app ranked above it took the room */
+    c->dropped_for = took;
     release(c);
     c->dropped = 1;
 }
@@ -94,7 +95,7 @@ static int free_below(gfx_client *c, int pool) {
         if (o != c && !o->keep && holds(o, pool) && rank_of(o) < r && (!v || rank_of(o) < rank_of(v))) v = o;
     if (!v) return 0;
     log_warn("%s: its fonts and pictures freed for %s: it connects again once shown", name_of(v), name_of(c));
-    drop(v);
+    drop(v, c->rank);
     return 1;
 }
 
@@ -103,13 +104,18 @@ static int free_below(gfx_client *c, int pool) {
    such apps). Any other has all it holds freed and is marked dropped (0) */
 static int no_room(gfx_client *c, int pool, const char *what, uint32_t id) {
     int others = 0;
-    for (gfx_client *o = listed; o; o = o->gnext) others |= o != c && !o->keep && holds(o, pool);
+    uint64_t took = 0;                                   /* the highest-ranked app above c that holds some of it */
+    for (gfx_client *o = listed; o; o = o->gnext) {
+        if (o == c || !holds(o, pool)) continue;
+        others |= !o->keep;
+        if (rank_of(o) > rank_of(c) && o->rank > took) took = o->rank;
+    }
     if (c->keep || (rank_of(c) >= GFX_PROTECTED && !others)) {
         snprintf(err, sizeof err, "%s %u: no room on the GPU", what, id);
         return -1;
     }
     log_warn("%s: no room for its %s %u: it connects again once shown", name_of(c), what, id);
-    drop(c);
+    drop(c, took);
     return 0;
 }
 
@@ -775,6 +781,7 @@ void gfx_client_free(gfx_client *c) {
     for (gfx_client **pp = &listed; *pp; pp = &(*pp)->gnext) if (*pp == c) { *pp = c->gnext; break; }
     c->listed = 0; c->gnext = NULL;
     c->dropped = c->dropped_protected = 0;
+    c->dropped_for = 0;
 }
 
 /* ---------------- batching ---------------- */

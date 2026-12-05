@@ -151,7 +151,7 @@ Glyph atlases (64 MiB), ramp rows (256) and images (96 MiB) are shared by all
 apps, in every dialect. An app is on screen while the foreground gate has it in
 front (native, display-bridge and embed apps the gate covers, from their first
 message), or, any other app, while it asks to show and the gate does not hide
-it.
+it. Nothing counts before an app's first message (its HELLO, whatever its id).
 
 - An app on screen gets all it sends within its own limits: when there is no
   room, the apps seen least recently have everything they hold freed, then
@@ -159,14 +159,15 @@ it.
   freed while the app is on screen.
 - An app whose resources were freed, or that found no room, holds nothing and
   its uploads are ignored, without an ERROR; X_PNG still gets its X_PICTURE,
-  with the size the picture would have. It is disconnected as soon as it is on
-  screen, or, when an app that came on screen after it took the room, once that
-  app has left; every client connects again and sends everything anew. A
-  hidden display-bridge app whose picture was freed is disconnected at once
-  (it connects again when shown).
-- When the gate does not decide for the app, its next connection (the same
-  uid and app id, within 30 s) counts as on screen from its HELLO, until it
-  shows or 10 s pass.
+  with the size the picture would have. Its last frame stays on screen as it
+  was drawn, its TICKs keep coming, and touch and the controller do not go to
+  it.
+- It is disconnected once it is on screen: at once when it was freed while
+  not on screen, otherwise once the app that took the room no longer ranks
+  above it on screen. Every client connects again and sends everything anew;
+  its next connection (the same uid and app id, within 30 s) keeps the place it
+  had: on screen at once, or, before it asks to show, while the gate does not
+  hide it, for up to 10 s.
 - An app on screen that fills the room by itself gets an ERROR for what does
   not fit.
 

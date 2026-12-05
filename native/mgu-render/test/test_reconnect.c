@@ -1,5 +1,7 @@
-/* The pools' policy (pools.c): which apps are on screen, how they rank, when one whose resources were freed is
- * disconnected to send them again, and what its next connection gets. */
+/* The pools' policy (pools.c): which apps are on screen and protected, how they rank, when one whose resources were
+ * freed is disconnected to send them again, and what its next connection gets. Apps here are what main.c tells
+ * pools.c of each client; the pools' own freeing (gfx.c) is stood in for by setting dropped, dropped_protected and
+ * dropped_for as gfx.c sets them. */
 #include <stdio.h>
 #include <string.h>
 #include "gfx.h"
@@ -9,88 +11,168 @@ static int fails;
 #define CHECK(c, msg) do { printf("%s %s\n", (c) ? "ok" : (fails++, "FAIL"), msg); } while (0)
 #define SEC 1000000ull
 
+static struct pools p;
+static gfx_client g[6];
+static struct pools_app a[6];
+static struct pools_app *v[6];
+static int n;
+static uint64_t now = 100 * SEC;
+
+static void connect_(int i) { memset(&g[i], 0, sizeof g[i]); pools_connect(&p, &a[i], &g[i]); a[i].known = 1; a[i].in_front = 1; }
+static void refresh(void) { pools_refresh(&p, v, n, now); }
+static void pass(void) { now += SEC; refresh(); }
+static int recover(int i) { return pools_recover(&p, v, n, i, now); }
+/* i frees j for its room, as gfx.c does */
+static void frees(int i, int j) { g[j].dropped = 1; g[j].dropped_protected = g[j].rank >= GFX_PROTECTED; g[j].dropped_for = g[i].rank; }
+/* i disconnects to recover and its next connection says HELLO after `after` */
+static void comes_back(int i, uint32_t uid, const char *app, uint64_t after) {
+    pools_left(&p, &a[i], uid, app, now);
+    int gate = a[i].gate, front = a[i].in_front, vis = a[i].visible, dbr = a[i].dbr;
+    now += after;
+    connect_(i);
+    a[i].gate = gate; a[i].in_front = front; a[i].visible = vis; a[i].dbr = dbr;
+    pools_hello(&p, &a[i], uid, app, now);
+}
+static void reset(int count) {
+    memset(&p, 0, sizeof p);
+    n = count;
+    for (int i = 0; i < n; i++) { v[i] = &a[i]; connect_(i); }
+}
+
 int main(void) {
     /* --- on screen. A legacy layer app (a kit app in the upstream dialect) is on screen only while it asks to show and
-       the gate does not hide it: with no app in front (home, navigation, before the gate's first report) the gate
-       hides nothing, and a hidden app stays hidden. An app the gate decides for is on screen while in front, from
-       its first message. Nothing is on screen before its HELLO */
-    CHECK(!pools_on_screen(1, 0, 1, 0), "a legacy app hidden with no app in front is not on screen");
-    CHECK(pools_on_screen(1, 0, 1, 1) && !pools_on_screen(1, 0, 0, 1), "a legacy app is on screen while it shows and the gate does not hide it");
-    CHECK(pools_on_screen(1, 1, 1, 0) && !pools_on_screen(1, 1, 0, 1), "an app the gate decides for is on screen while in front, before it shows");
-    CHECK(!pools_on_screen(0, 0, 1, 1) && !pools_on_screen(0, 1, 1, 1), "nothing is on screen before its HELLO");
+       the gate does not hide it: with no app in front the gate hides nothing, and a hidden app stays hidden. An app
+       the gate decides for is on screen while in front, from its first message. Nothing is before its first message */
+    reset(3);
+    a[0].visible = 0;                                     /* legacy, hidden, no app in front */
+    a[1].gate = 1; a[1].in_front = 1;                     /* native, in front, not yet asked to show */
+    a[2].gate = 1; a[2].known = 0;                        /* nothing said yet */
+    refresh();
+    CHECK(g[0].rank < GFX_PROTECTED, "a hidden legacy app with no app in front is not protected");
+    CHECK(g[1].rank >= POOLS_ON_SCREEN, "an app the gate has in front is on screen before it asks to show");
+    CHECK(g[2].rank < GFX_PROTECTED, "nothing is on screen before its first message (its HELLO)");
+    a[0].visible = 1; a[0].in_front = 0; pass();
+    CHECK(g[0].rank < GFX_PROTECTED, "a legacy app the gate hides is not on screen though it asks to show");
 
-    /* --- ranks: on screen later ranks higher; equal times are told apart by the tie; hidden ones by when last shown */
-    struct pools p;
-    memset(&p, 0, sizeof p);
-    uint64_t t = 100 * SEC;
-    struct pools_app a, b, c, d;
-    pools_connect(&a, t); pools_connect(&b, t); pools_connect(&c, t); pools_connect(&d, t);
-    uint64_t ra = pools_update(&a, 1, 3, t + SEC), rb = pools_update(&b, 1, 5, t + SEC);
-    CHECK(ra >= GFX_PROTECTED && rb >= GFX_PROTECTED && ra != rb && rb > ra, "two apps shown in the same pass rank apart (by their tie)");
-    uint64_t rc = pools_update(&c, 1, 1, t + 2 * SEC);
-    CHECK(rc > rb, "the app shown later ranks above");
-    pools_update(&d, 1, 2, t + SEC / 2);
-    uint64_t rd = pools_update(&d, 0, 2, t + 3 * SEC);
-    struct pools_app e; pools_connect(&e, t);
-    CHECK(rd < GFX_PROTECTED && rd > pools_update(&e, 0, 4, t + 3 * SEC), "hidden apps rank by when they were last shown");
-    CHECK(pools_update(&a, 1, 3, t + 9 * SEC) == ra, "an app's rank holds while it stays on screen");
+    /* --- ranks: from one sequence, all apart; on screen later ranks higher; hidden ones by when last on screen */
+    reset(4);
+    a[0].gate = a[1].gate = 1;
+    refresh();                                            /* both come on screen in one pass */
+    CHECK(g[0].rank != g[1].rank && g[0].rank >= POOLS_ON_SCREEN && g[1].rank >= POOLS_ON_SCREEN, "apps on screen from one pass rank apart");
+    a[2].gate = 1; pass();
+    CHECK(g[2].rank > g[1].rank && g[2].rank > g[0].rank, "the app on screen later ranks above");
+    uint64_t r0 = g[0].rank;
+    pass(); pass();
+    CHECK(g[0].rank == r0, "an app's rank holds while it stays on screen");
+    a[1].in_front = 0; pass();
+    CHECK(g[1].rank < GFX_PROTECTED && g[1].rank > g[3].rank, "one that left ranks above one never on screen");
 
-    /* --- recovery. Freed while not protected: disconnected as soon as it is on screen. Freed while protected (an
-       app on screen later took the room): disconnected once it ranks highest on screen */
-    CHECK(!pools_recover(&d, 1, 0, rd, rc), "freed in the background: not disconnected while hidden");
-    uint64_t rd2 = pools_update(&d, 1, 2, t + 4 * SEC);
-    CHECK(pools_recover(&d, 1, 0, rd2, rd2), "freed in the background, then shown: disconnected at once");
-    CHECK(pools_recover(&a, 1, 0, ra, rc), "...even when another app on screen ranks above it");
-    CHECK(!pools_recover(&a, 1, 1, ra, rc), "freed by an app on screen later: not while that app ranks above it");
-    CHECK(pools_recover(&a, 1, 1, ra, ra), "...but once it ranks highest on screen (the later app left)");
-    CHECK(!pools_recover(&a, 0, 0, ra, ra), "nothing freed: nothing to do");
+    /* --- display-bridge: kept only while on screen; one freed before it ever showed (its HELLO pixmap, hidden) is not
+       disconnected while hidden, and is, once on screen; its next connection is protected from HELLO */
+    reset(2);
+    a[0].dbr = 1; a[0].visible = 0;                       /* uid 0: no gate; HELLO came, SHOW not yet */
+    a[1].gate = 1; refresh();
+    CHECK(!g[0].keep && g[0].rank < GFX_PROTECTED, "a display-bridge app before its SHOW is neither kept nor protected");
+    frees(1, 0); pass();
+    CHECK(!recover(0), "its HELLO pixmap freed: nothing while hidden");
+    a[0].visible = 1; pass();
+    CHECK(g[0].keep && recover(0), "it shows: kept from now on, and disconnected to send everything again");
+    uint64_t rd = g[0].rank;
+    comes_back(0, 0, "display-bridge app (uid 0)", SEC);
+    a[0].visible = 0; refresh();
+    CHECK(g[0].rank == rd && !g[0].keep, "its next connection keeps its place from HELLO, before it shows again");
 
-    /* --- coming back. The grant is the same uid's and app id's, within 30 s: protected from HELLO, ranked from when it
-       came on screen, until it shows (then on screen from that time) or 10 s pass */
-    pools_left(&p, &a, 0, "game", t + 10 * SEC);
-    struct pools_app probe, other, back;
-    pools_connect(&probe, t + 11 * SEC);
-    pools_hello(&p, &probe, 0, "mgu-render-check", t + 11 * SEC);
-    CHECK(pools_update(&probe, 0, 7, t + 11 * SEC) < GFX_PROTECTED, "another app of the same uid takes nothing of it");
-    pools_connect(&other, t + 11 * SEC);
-    pools_hello(&p, &other, 1000, "game", t + 11 * SEC);
-    CHECK(pools_update(&other, 0, 8, t + 11 * SEC) < GFX_PROTECTED, "the same app id from another uid takes nothing of it");
-    pools_connect(&back, t + 13 * SEC);
-    pools_hello(&p, &back, 0, "game", t + 13 * SEC);
-    uint64_t rback = pools_update(&back, 0, 3, t + 13 * SEC);
-    CHECK(rback == ra && rback < rc, "its own next connection is protected from HELLO, ranked from when it came on screen");
-    CHECK(pools_update(&back, 1, 3, t + 14 * SEC) == ra, "it shows: the same stretch on screen, the same rank");
-    struct pools_app late;
-    pools_left(&p, &a, 0, "game", t + 20 * SEC);
-    pools_connect(&late, t + 51 * SEC);
-    pools_hello(&p, &late, 0, "game", t + 51 * SEC);
-    CHECK(pools_update(&late, 0, 3, t + 51 * SEC) < GFX_PROTECTED, "a connection after 30 s is a new app");
-    struct pools_app slow;
-    pools_left(&p, &a, 0, "game", t + 60 * SEC);
-    pools_connect(&slow, t + 61 * SEC);
-    pools_hello(&p, &slow, 0, "game", t + 61 * SEC);
-    CHECK(pools_update(&slow, 0, 3, t + 61 * SEC + POOLS_HOLD_US) < GFX_PROTECTED, "back but never shown: protected for 10 s only");
+    /* --- recovery waits for the app that took the room, nothing else: another app ranked higher that stays on
+       screen (an overlay, a tool holding nothing) does not hold it back once that one left */
+    reset(3);
+    a[0].gate = 1; refresh();                             /* X */
+    a[1].gate = 1; pass();                                /* Y */
+    a[2].gate = 1; pass();                                /* an overlay above both, holding nothing */
+    frees(1, 0); pass();
+    CHECK(!recover(0), "freed by an app on screen later: not while that app is on screen");
+    a[1].in_front = 0; pass();
+    CHECK(recover(0), "that app leaves: disconnected to recover, though the overlay ranks above");
 
-    /* --- leaving during the reconnect and coming back: the app is disconnected on screen, the user goes to another app
-       before it is back; its new connection comes in hidden and is freed by the app in front (while its grant still
-       protects it, or after); the user comes back to it: it is disconnected again, to send everything */
-    struct pools_app st, y;
-    pools_connect(&y, t + 70 * SEC);
-    pools_left(&p, &a, 0, "game", t + 70 * SEC);
-    pools_connect(&st, t + 73 * SEC);
-    pools_hello(&p, &st, 0, "game", t + 73 * SEC);
-    uint64_t rst = pools_update(&st, 0, 1, t + 73 * SEC), ry = pools_update(&y, 1, 2, t + 73 * SEC);
-    CHECK(rst >= GFX_PROTECTED && rst < ry && !pools_recover(&st, 1, 1, rst, ry), "it comes back hidden and is freed by the app in front: nothing while hidden");
-    pools_update(&y, 0, 2, t + 80 * SEC);                 /* the user leaves that app */
-    rst = pools_update(&st, 1, 1, t + 80 * SEC);
-    CHECK(pools_recover(&st, 1, 1, rst, rst), "the user comes back to it: disconnected again");
-    struct pools_app st2;
-    pools_left(&p, &st, 0, "game", t + 90 * SEC);
-    pools_connect(&st2, t + 93 * SEC);
-    pools_hello(&p, &st2, 0, "game", t + 93 * SEC);
-    uint64_t r2 = pools_update(&st2, 0, 1, t + 93 * SEC + POOLS_HOLD_US);        /* its grant over: freed unprotected */
-    CHECK(r2 < GFX_PROTECTED && !pools_recover(&st2, 1, 0, r2, ry), "freed after its grant ended: nothing while hidden");
-    r2 = pools_update(&st2, 1, 1, t + 120 * SEC);
-    CHECK(pools_recover(&st2, 1, 0, r2, ry), "shown again: disconnected again at once");
+    /* --- an app coming back keeps its place before it shows while nothing hides it; when the gate has another app in
+       front (a legacy app it hides) it has none */
+    reset(3);
+    a[1].gate = 1; refresh();                             /* an app on screen first */
+    a[0].visible = 1; pass();                             /* a legacy app shows after it */
+    uint64_t rl = g[0].rank;
+    comes_back(0, 0, "game", SEC);
+    a[0].visible = 0; refresh();
+    CHECK(g[0].rank == rl && g[0].rank > g[1].rank, "coming back, its place is kept before it shows (above the app shown before it)");
+    a[0].in_front = 0; pass();
+    CHECK(g[0].rank < GFX_PROTECTED, "the gate has another app in front: it has no place on screen");
+
+    /* --- an app freed by another, shown again later than that one: it recovers though that one is still on screen */
+    reset(2);
+    a[0].gate = 1; refresh();
+    a[1].gate = 1; pass();
+    frees(1, 0);
+    a[0].in_front = 0; pass();                            /* the user leaves it ... */
+    a[0].in_front = 1; pass();                            /* ... and comes back: on screen after the other */
+    CHECK(g[0].rank > g[1].rank && recover(0), "shown again after the app that freed it: disconnected to recover");
+
+    /* --- no inversion: B, on screen after A, freed A, and is itself disconnected to recover (freed before it showed).
+       A waits while B is coming back; B comes back with the rank of when it came on screen. Once B leaves, A recovers,
+       and comes back (on screen at once, the gate deciding) with its own rank */
+    reset(2);
+    a[0].gate = 1; refresh();                             /* A */
+    a[1].gate = 1; pass();                                /* B */
+    uint64_t ra = g[0].rank, rb = g[1].rank;
+    frees(1, 0);
+    g[1].dropped = 1; g[1].dropped_protected = 0;
+    pass();
+    CHECK(recover(1), "B, freed before it showed, is disconnected at once");
+    pools_left(&p, &a[1], 2000, "b", now);
+    n = 1;                                                /* B is gone for now */
+    pass();
+    CHECK(!recover(0), "A does not recover while B is coming back");
+    n = 2;
+    connect_(1); a[1].gate = 1; pools_hello(&p, &a[1], 2000, "b", now);
+    pass();
+    CHECK(g[1].rank == rb && !recover(0), "B comes back with its rank, above A, which still waits");
+    a[1].in_front = 0; pass();
+    CHECK(recover(0), "B leaves: A recovers");
+    comes_back(0, 1000, "a", SEC);
+    refresh();
+    CHECK(g[0].rank == ra, "A comes back on screen with the rank of when it came on screen");
+
+    /* --- the room taken by a display-bridge app on screen (kept): recovery once it leaves, not before */
+    reset(2);
+    a[0].gate = 1; refresh();
+    a[1].gate = 1; a[1].dbr = 1; pass();
+    frees(1, 0); pass();
+    CHECK(g[1].keep && !recover(0), "freed for a display-bridge app on screen: not while it is on screen");
+    a[1].in_front = 0; pass();
+    CHECK(!g[1].keep && recover(0), "it leaves: disconnected to recover");
+
+    /* --- the same app id and uid only, within 30 s; protected hidden for 10 s; leaving during the reconnect */
+    reset(3);
+    a[0].visible = 1; refresh();
+    uint64_t r = g[0].rank;
+    pools_left(&p, &a[0], 0, "game", now);
+    struct pools_app probe; gfx_client gp = {0};
+    pools_connect(&p, &probe, &gp); probe.known = 1;
+    pools_hello(&p, &probe, 0, "mgu-render-check", now + SEC);
+    pools_hello(&p, &probe, 1000, "game", now + SEC);
+    CHECK(!probe.until, "another app of the uid, or the app id from another uid, takes nothing of it");
+    comes_back(0, 0, "game", 2 * SEC);
+    a[0].visible = 0; refresh();
+    CHECK(g[0].rank == r, "its own next connection: its place kept from HELLO");
+    a[0].visible = 1; pass();
+    CHECK(g[0].rank == r, "it shows: the same stretch on screen, the same rank");
+    pools_left(&p, &a[0], 0, "game", now);
+    comes_back(0, 0, "game", POOLS_BACK_US);
+    a[0].visible = 0; refresh();
+    CHECK(g[0].rank < GFX_PROTECTED, "a connection after 30 s is a new app");
+    a[0].visible = 1; refresh();
+    pools_left(&p, &a[0], 0, "game", now);
+    comes_back(0, 0, "game", SEC);
+    a[0].visible = 0; now += POOLS_HOLD_US; refresh();
+    CHECK(g[0].rank < GFX_PROTECTED, "back but not shown: protected for 10 s only");
+    frees(1, 0); now += 20 * SEC; a[0].visible = 1; refresh();
+    CHECK(recover(0), "freed while hidden after that, the user comes back to it: disconnected again");
     return fails ? 1 : 0;
 }

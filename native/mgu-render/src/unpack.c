@@ -79,7 +79,7 @@ int unpack_zlib(const uint8_t *p, size_t len, size_t n, uint8_t **out, char *err
 
 static const uint8_t SIG[8] = { 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a };
 
-/* the size a w x h picture is scaled down to so neither side is over max */
+/* scaled down, never up, to max a side (at least 1 px); max outside 1..UNPACK_PNG_SIDE is UNPACK_PNG_SIDE */
 static void png_fit(uint32_t w, uint32_t h, int max, uint32_t *nw, uint32_t *nh) {
     if (max < 1 || max > UNPACK_PNG_SIDE) max = UNPACK_PNG_SIDE;
     double k = (double)max / (double)(w > h ? w : h);
