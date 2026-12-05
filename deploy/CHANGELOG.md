@@ -3,7 +3,8 @@
 ## Unreleased
 
 - iDrive 8: the Store and Maps on cluster are built without joynr there too (iDrive 8's oap-sdk 50.24.2), which they do not use: about 30% less code to load at each start.
-- iDrive 8: an app update keeps the version before, and `rollback` puts an app back to it in place, its data carried over, as on iDrive 7. The updater's Store trial then puts back a Store update that does not start, and the Store offers Undo update for apps on iDrive 8 too.
+- iDrive 8: an app update keeps the version before, and `rollback` puts an app back to it in place, its data carried over, as on iDrive 7. The updater's Store trial then puts back a Store update that does not start, and the Store offers Undo update for apps on iDrive 8 while the app manager changes apps in place. A rollback the app manager does not go through fails with the app as it was; one cut short by the head unit going off is put back, with the app's data, at the next start.
+- An app's data folder set aside by a reinstall is recorded before it moves, never moved when it is a link, and handed to the app's new uid without following links.
 
 ## 0.8.38
 

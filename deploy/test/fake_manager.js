@@ -127,7 +127,9 @@ function install(id, how, source) {
     const used = new Set(entries().map((e) => e.entry && e.entry.userId));
     let uid = range.min;
     // $FAKE_MGR_HOMES_HELD: a uid whose home is there is held (repquota lists it)
-    while (used.has(uid) || (env.FAKE_MGR_HOMES_HELD && fs.existsSync(home(uid)))) uid += 1;
+    // $FAKE_MGR_SKIP_UIDS: uids it gives no app (comma-separated)
+    const skip = (env.FAKE_MGR_SKIP_UIDS || '').split(',').map(Number);
+    while (used.has(uid) || skip.indexOf(uid) >= 0 || (env.FAKE_MGR_HOMES_HELD && fs.existsSync(home(uid)))) uid += 1;
     if (uid > range.max) {
         log(`no free uid for ${id}`);
         return null;
