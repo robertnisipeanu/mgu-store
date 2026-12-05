@@ -363,9 +363,10 @@ strongest first, then saved ones out of range, each with `Online` /
 on iDrive 8's drawn screens the keyboard page with word keys and the
 symbols page, titled with the network, whose **Connect** takes 8 to 63
 characters; otherwise the HMI's speller. The password goes to the updater
-in that request and is kept nowhere, logged nowhere. A saved network has **Forget** (a confirm
-step, `wifi-forget`). The panel shows the state, address and signal, the
-uplink's error (a join that failed) or the refusal of the last request,
+in that request and is kept nowhere, logged nowhere. A saved network has
+**Forget** (a confirm step, `wifi-forget`). The panel shows the state,
+address and signal, the uplink's error (a join that failed) or the refusal
+of the last request,
 and **Use Wi-Fi** / **Don't use Wi-Fi** (`wifi-enable`: whether the uplink uses Wi-Fi; Use Wi-Fi unblocks a soft-blocked radio and leaves it on) and **Scan** (`wifi-scan`, also
 asked when the page opens).
 
