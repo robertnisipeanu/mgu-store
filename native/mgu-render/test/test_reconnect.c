@@ -174,5 +174,52 @@ int main(void) {
     CHECK(g[0].rank < GFX_PROTECTED, "back but not shown: protected for 10 s only");
     frees(1, 0); now += 20 * SEC; a[0].visible = 1; refresh();
     CHECK(recover(0), "freed while hidden after that, the user comes back to it: disconnected again");
+
+    /* --- a display-bridge app on screen first, then B; the display-bridge app's picture takes B's room (it is kept:
+       above every rank): B waits while it is on screen, and recovers once it leaves */
+    reset(2);
+    a[0].gate = 1; a[0].dbr = 1; refresh();
+    a[1].gate = 1; pass();
+    frees(0, 1); pass();
+    CHECK(g[0].keep && !recover(1), "freed for a display-bridge app on screen before it: B waits while it is there");
+    a[0].in_front = 0; pass();
+    CHECK(recover(1), "it leaves: B recovers");
+
+    /* --- disconnected to recover, the user goes to B; the app comes back hidden (the gate has B in front), and the
+       user comes back to it within 10 s: on screen later than B, it ranks above B */
+    reset(2);
+    a[0].gate = 1; refresh();
+    pools_left(&p, &a[0], 1000, "a", now);
+    a[1].gate = 1; now += SEC; connect_(0); a[0].gate = 1; a[0].in_front = 0;
+    pools_hello(&p, &a[0], 1000, "a", now);
+    refresh();                                            /* B in front, A back but hidden */
+    uint64_t rbf = g[1].rank;
+    a[0].in_front = 1; a[1].in_front = 0; pass();
+    CHECK(g[0].rank > rbf, "back on screen after B: it ranks above where B was");
+
+    /* --- the app that took the room is freed in turn by a third, later app: it stays on screen (its frame held), so
+       the first waits until it leaves */
+    reset(3);
+    a[0].gate = 1; refresh();
+    a[1].gate = 1; pass();
+    a[2].gate = 1; pass();
+    frees(1, 0); frees(2, 1); pass();
+    CHECK(!recover(0) && !recover(1), "the blocker freed by a third app: both wait while the third is on screen");
+    a[2].in_front = 0; pass();
+    CHECK(recover(1) && !recover(0), "the third leaves: the blocker recovers, the first still waits for it");
+
+    /* --- the app that took the room goes away for good (no pools_left): the waiter recovers at once */
+    reset(2);
+    a[0].gate = 1; refresh();
+    a[1].gate = 1; pass();
+    frees(1, 0); pass();
+    n = 1; pass();
+    CHECK(recover(0), "the blocker closes: the waiter recovers");
+
+    /* --- a dropped app takes nothing new on screen */
+    gfx_client gd = {0};
+    CHECK(pools_may_take_screen(&gd), "an app with its resources takes the HMI's box");
+    gd.dropped = 1;
+    CHECK(!pools_may_take_screen(&gd), "a dropped app does not take it");
     return fails ? 1 : 0;
 }

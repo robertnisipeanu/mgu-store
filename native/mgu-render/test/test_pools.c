@@ -181,11 +181,13 @@ int main(void) {
     for (int i = 0; i < 6; i++) good &= !gfx_pixmap_def(&x, 1 + (uint32_t)i, 2048, 2048, PIX_RGBA_PREMUL, 0);   /* 96 MiB */
     y.rank = P + 2;
     for (int i = 0; i < 8; i++) good &= !picture(&y, 1 + (uint32_t)i, 20 + i);
-    good &= x.dropped && !y.dropped && !x.images;
+    good &= x.dropped && !y.dropped && !x.images && x.dropped_for == y.rank;
     gfx_client_free(&x);                                  /* x connects anew */
     x.rank = P + 1;
     for (int i = 0; i < 5; i++) good &= !gfx_pixmap_def(&x, 1 + (uint32_t)i, 2048, 2048, PIX_RGBA_PREMUL, 0);   /* 80 MiB */
-    good &= x.dropped && x.dropped_protected && !x.images && !y.dropped;
+    good &= x.dropped && x.dropped_protected && !x.images && !y.dropped && x.dropped_for == y.rank;
+    gfx_client_resize(&x);                                /* a new size: it stays dropped */
+    good &= x.dropped && x.dropped_protected && x.dropped_for == y.rank;
     for (int i = 0; i < 8; i++) good &= image_region(&y, 1 + (uint32_t)i, 1024, 1024, 500, 300, 20 + i);
     CHECK(good, "two apps on screen over the pools: the later draws whole, the earlier is freed while protected");
     gfx_client_free(&x); gfx_client_free(&y);

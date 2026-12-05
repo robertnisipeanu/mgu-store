@@ -495,7 +495,8 @@ static void embed_update(void) {
     client *best = NULL;
     for (int i = 0; i < MAX_CLIENTS; i++) {
         client *c = clients[i];
-        if (!c || c->mode != MODE_EMBED || !c->visible || !c->frame_words || !in_front(c) || c->stale || awaits_new_connection(c)) continue;
+        if (!c || c->mode != MODE_EMBED || !c->visible || !c->frame_words || !in_front(c) || c->stale) continue;
+        if (c != embed_owner && !pools_may_take_screen(&c->g)) continue;
         if (!best || c->show_seq > best->show_seq) best = c;
     }
     if (!embed_connected()) best = NULL;
@@ -1160,7 +1161,7 @@ static int png_picture(client *c, const uint8_t *p, uint32_t len) {
     r[0] = id;
     char e[160];
     uint8_t *px;
-    int w, h, side = max > UNPACK_PNG_SIDE ? UNPACK_PNG_SIDE : (int)max;
+    int w, h, side = (int)max;                            /* past 1..UNPACK_PNG_SIDE: UNPACK_PNG_SIDE */
     if (c->g.dropped) {                                   /* only the size it would have */
         if (unpack_png(p + 8, len - 8, side, NULL, &w, &h, e, sizeof e) == 0) {
             r[1] = (uint32_t)w; r[2] = (uint32_t)h;
@@ -1310,7 +1311,7 @@ static int handle(client *c, uint32_t type, const uint8_t *p, uint32_t len) {
         if (resize) {
             /* layers were rendered at the old scale: the app re-sends them */
             make_current_any(c);
-            gfx_client_free(&c->g);
+            gfx_client_resize(&c->g);
             c->frames_shown = 0;
             if (c->mode == MODE_LAYER && surface_create(c) < 0) { send_error(c, "surface"); return -1; }
         } else if (c->mode == MODE_LAYER) {

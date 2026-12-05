@@ -28,7 +28,7 @@ void pools_refresh(struct pools *p, struct pools_app *const *apps, int n, uint64
         struct pools_app *a = apps[i];
         int shown = on_screen(a), back = !shown && a->until > now && a->in_front;   /* coming back, nothing hides it */
         if (shown && !a->shown) a->since = a->until > now ? a->from : ++p->seq;
-        if (shown || a->until <= now) a->until = 0;
+        if (shown || !a->in_front || a->until <= now) a->until = 0;    /* shows, the gate hides it, or its time is up */
         if (!shown && a->shown) a->last = ++p->seq;                  /* it leaves the screen */
         a->shown = shown;
         a->g->rank = shown ? POOLS_ON_SCREEN + a->since : back ? POOLS_ON_SCREEN + a->from : a->last;
@@ -37,9 +37,9 @@ void pools_refresh(struct pools *p, struct pools_app *const *apps, int n, uint64
 }
 
 /* the sequence number a rank carries */
-static uint64_t number(uint64_t rank) {
-    return rank >= POOLS_ON_SCREEN ? rank - POOLS_ON_SCREEN : rank >= GFX_PROTECTED ? rank - GFX_PROTECTED : rank;
-}
+static uint64_t number(uint64_t rank) { return rank >= POOLS_ON_SCREEN ? rank - POOLS_ON_SCREEN : rank; }
+
+int pools_may_take_screen(const gfx_client *g) { return !g->dropped; }
 
 int pools_recover(const struct pools *p, struct pools_app *const *apps, int n, int i, uint64_t now) {
     const struct pools_app *a = apps[i];
@@ -47,7 +47,7 @@ int pools_recover(const struct pools *p, struct pools_app *const *apps, int n, i
     if (!a->g->dropped_protected) return 1;
     uint64_t took = number(a->g->dropped_for);      /* the app that took the room: above it on screen, or coming back */
     for (int j = 0; j < n; j++)
-        if (j != i && apps[j]->g->rank > a->g->rank && number(apps[j]->g->rank) == took) return 0;
+        if (j != i && gfx_rank(apps[j]->g) > gfx_rank(a->g) && number(apps[j]->g->rank) == took) return 0;
     for (int k = 0; k < POOLS_GRANTS; k++)
         if (p->grant[k].at && now - p->grant[k].at < POOLS_BACK_US && p->grant[k].from == took && took > number(a->g->rank)) return 0;
     return 1;

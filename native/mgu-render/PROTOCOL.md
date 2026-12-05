@@ -163,8 +163,9 @@ it. Nothing counts before an app's first message (its HELLO, whatever its id).
   was drawn, its TICKs keep coming, and touch and the controller do not go to
   it.
 - It is disconnected once it is on screen: at once when it was freed while
-  not on screen, otherwise once the app that took the room no longer ranks
-  above it on screen. Every client connects again and sends everything anew;
+  not on screen, otherwise when the app that took the room is not on screen
+  above it (a display-bridge app on screen is above every app); while it is,
+  the app stays frozen, even if room frees up meanwhile. Every client connects again and sends everything anew;
   its next connection (the same uid and app id, within 30 s) keeps the place it
   had: on screen at once, or, before it asks to show, while the gate does not
   hide it, for up to 10 s.

@@ -64,7 +64,7 @@ static void release(gfx_client *c);
 
 void gfx_rank_hook(void (*refresh)(void)) { rank_hook = refresh; }
 static void list_client(gfx_client *c) { if (!c->listed) { c->listed = 1; c->gnext = listed; listed = c; } }
-static uint64_t rank_of(const gfx_client *c) { return c->keep ? UINT64_MAX : c->rank; }
+static uint64_t rank_of(const gfx_client *c) { return gfx_rank(c); }
 static const char *name_of(const gfx_client *c) { return c->name && c->name[0] ? c->name : "app"; }
 enum { POOL_FONT, POOL_RAMP, POOL_IMAGE, POOL_VIDEO, POOL_GPU };   /* POOL_GPU: the GPU refused a texture */
 static int holds(const gfx_client *c, int pool) {
@@ -775,6 +775,8 @@ static void release(gfx_client *c) {
     for (int i = 0; i < c->nramp; i++) ramp_used[c->ramp[i].row] = 0;
     c->natlas = c->nramp = 0;
 }
+
+void gfx_client_resize(gfx_client *c) { release(c); }
 
 void gfx_client_free(gfx_client *c) {
     release(c);

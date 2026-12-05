@@ -5,8 +5,8 @@
 - An app on screen draws all its text, ramps and pictures whatever other apps hold and in whatever order they
   started. Glyph atlases, ramp rows and images are shared by all apps; when the app on screen needs room, the apps
   seen least recently have everything freed. Such an app keeps its last frame on screen and is disconnected once it is
-  on screen (every client then sends everything again): at once if it was freed in the background, otherwise once the
-  app that took its room no longer ranks above it. Display-bridge apps included; their picture is never freed while they are on
+  on screen (every client then sends everything again): at once if it was freed in the background, otherwise when the
+  app that took its room is not on screen above it. Display-bridge apps included; their picture is never freed while they are on
   screen. An app's own limits stay as they were.
 
 ## 0.6.31
