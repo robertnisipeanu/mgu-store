@@ -38,8 +38,8 @@
  * Every absolute root and external command can be overridden through
  * MGU_DEPLOY_* environment variables (see CFG below).
  * MGU_DEPLOY_FAKE_ROOT=1 runs against plain directories: no mount
- * remounts, no bind mounts (but MGU_DEPLOY_FAKE_BINDS's), no chown to unit uids (but a data
- * folder's handover under MGU_DEPLOY_FAKE_CHOWN=1, for tests run as root); the app manager is
+ * remounts, no bind mounts (but MGU_DEPLOY_FAKE_BINDS's), no chown to unit uids (but under
+ * MGU_DEPLOY_FAKE_CHOWN=1, for tests run as root); the app manager is
  * whatever MGU_DEPLOY_PS and MGU_DEPLOY_KILL show and kill. The
  * production paths are the defaults.
  */
@@ -126,6 +126,7 @@ var CFG = {
     dropCaches: env('MGU_DEPLOY_DROP_CACHES', '/proc/sys/vm/drop_caches'),
     homesBudgetMs: Number(env('MGU_DEPLOY_HOMES_BUDGET_MS', '20000')),
     discardBudgetMs: Number(env('MGU_DEPLOY_DISCARD_BUDGET_MS', '20000')),
+    carryBudgetMs: Number(env('MGU_DEPLOY_CARRY_BUDGET_MS', '60000')),
     codeCacheMs: Number(env('MGU_DEPLOY_CODE_CACHE_MS', '120000'))
 };
 var FAKE = process.env.MGU_DEPLOY_FAKE_ROOT === '1', FAKE_CHOWN = process.env.MGU_DEPLOY_FAKE_CHOWN === '1';
@@ -250,7 +251,7 @@ function discardDir() { return path.join(CFG.oap, '.mgu-deploy-discard'); }
 function asideDir() { return path.join(CFG.oap, '.mgu-deploy-aside'); }
 function rootDirOk(dir) {
     var st = lstatOrNull(dir);
-    return st && st.isDirectory() && (FAKE || (st.uid === 0 && !(st.mode & 0o077))) ? dir : null;
+    return st && st.isDirectory() && st.uid === 0 && !(st.mode & 0o077) ? dir : null;
 }
 function discardDirOk() { return rootDirOk(discardDir()); }
 function rootDirMade(dir) {
@@ -260,41 +261,55 @@ function rootDirMade(dir) {
 }
 /* Folders an app can change are walked by root only through descriptors:
  * a folder is held open (O_NOFOLLOW) and what is in it is reached as
- * /proc/self/fd/<fd>/<name>, so each step starts in the very folder that
- * was opened and none follows a link, whatever is moved or swapped
- * meanwhile. Nothing outside reaches into such a folder except what a
- * process with a hold on it moves in, which it could change itself. */
+ * /proc/self/fd/<fd>/<name> (the name's own bytes), so each step starts
+ * in the very folder that was opened and none follows a link, whatever is
+ * moved or swapped meanwhile. Moving a folder in needs write access to it
+ * and to its folder; a folder of another filesystem (a mount point) is not
+ * entered. */
 var SELF_FD = '/proc/self/fd/', AT_DEPTH_MAX = 256;
 function openDir(p) { var C = fs.constants; return fs.openSync(p, C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW); }
-/* visit(p, st) for each entry under the folder held open as fd (st: its
- * lstat; p: the entry through its folder's descriptor), what is in a
- * folder before the folder. False when a folder was not walked. Throws
- * past deadline. */
-function atWalk(fd, deadline, visit, depth) {
-    var whole = true, names;
+function atPath(fd, name) { return Buffer.concat([Buffer.from(SELF_FD + fd + '/'), name]); }
+/* w.visit(p, st) for each entry under the folder held open as fd that is
+ * on filesystem w.dev (st: its lstat; p: the entry through its folder's
+ * descriptor), what is in a folder before the folder; a visit that returns
+ * false leaves the walk not whole. A folder AT_DEPTH_MAX deep goes to
+ * w.deep(p) when given, else the walk is too deep. w.whole: false when
+ * something was not walked or visited. Throws past w.deadline. */
+function atWalk(fd, w, depth) {
+    var names;
     depth = depth || 0;
-    try { names = fs.readdirSync(SELF_FD + fd); } catch (e) { return false; }
+    try { names = fs.readdirSync(SELF_FD + fd, { encoding: 'buffer' }); } catch (e) { w.whole = false; return; }
     names.forEach(function (n) {
-        if (Date.now() > deadline) throw fail('out of time');
-        var p = SELF_FD + fd + '/' + n, st = lstatOrNull(p), sub = null;
+        if (Date.now() > w.deadline) throw fail('out of time');
+        var p = atPath(fd, n), st = lstatOrNull(p), sub = null;
         if (!st) return;
+        if (st.dev !== w.dev) { w.whole = false; return; }
         if (st.isDirectory()) {
-            try { if (depth < AT_DEPTH_MAX) sub = openDir(p); } catch (e) { /* not walked */ }
-            if (sub === null) whole = false;
-            else try { whole = atWalk(sub, deadline, visit, depth + 1) && whole; } finally { fs.closeSync(sub); }
+            if (depth >= AT_DEPTH_MAX) {
+                w.whole = false;
+                if (w.deep) w.deep(p); else w.tooDeep = true;
+                return;
+            }
+            try { sub = openDir(p); } catch (e) { w.whole = false; return; }
+            try { atWalk(sub, w, depth + 1); } finally { fs.closeSync(sub); }
         }
-        visit(p, st);
+        if (w.visit(p, st) === false) w.whole = false;
     });
-    return whole;
 }
 /* An app's folder (or what is in its place) goes in two steps: renamed
  * into the discard folder (rename moves the entry itself, a link
- * included), then emptied there by atWalk (sweepDiscarded). */
+ * included), then emptied there by atWalk (sweepDiscarded). Returns where
+ * it went, or null when nothing was there. */
 function discardTree(p) {
-    if (!lstatOrNull(p)) return;
+    if (!lstatOrNull(p)) return null;
+    var to = discardName();
+    fs.renameSync(p, to);
+    return to;
+}
+function discardName() {
     var dir = rootDirMade(discardDir()), to = path.join(dir, process.pid + '-' + Date.now()), n = 1;
     while (lstatOrNull(to)) to = path.join(dir, process.pid + '-' + Date.now() + '-' + n++);
-    fs.renameSync(p, to);
+    return to;
 }
 /* discardTree for a caller that goes on whatever happens: false when p stays. */
 function discardOrKeep(p) {
@@ -306,9 +321,10 @@ function sweepDiscarded() {
     if (!dir) return;
     try { fd = openDir(dir); } catch (e) { return; }
     try {
-        atWalk(fd, Date.now() + CFG.discardBudgetMs, function (p, st) {
-            try { if (st.isDirectory()) fs.rmdirSync(p); else fs.unlinkSync(p); } catch (e) { /* stays */ }
-        });
+        atWalk(fd, { dev: fs.fstatSync(fd).dev, deadline: Date.now() + CFG.discardBudgetMs,
+            visit: function (p, st) { try { if (st.isDirectory()) fs.rmdirSync(p); else fs.unlinkSync(p); } catch (e) { /* stays */ } },
+            /* a folder nested deeper goes up into the discard folder, for a later sweep */
+            deep: function (p) { try { fs.renameSync(p, discardName()); } catch (e) { /* stays */ } } });
     } catch (e) { /* out of time */ } finally { fs.closeSync(fd); }
 }
 /* remove-all: the discard folder, emptied, goes, and the aside folder once empty. */
@@ -390,7 +406,7 @@ function copyFileMode(src, dest, mode) {
     }
 }
 function chownMaybe(p, uid, gid) {
-    if (FAKE) return;
+    if (FAKE && !FAKE_CHOWN) return;
     fs.chownSync(p, uid, gid);
 }
 /* fn(fd) on the file or folder lstat found at p (st), through a
@@ -407,10 +423,11 @@ function onSameFile(p, st, fn) {
     } finally { fs.closeSync(fd); }
 }
 function chownNoFollow(p, st, uid, gid) {
-    return onSameFile(p, st, function (fd) { fchownMaybe(fd, uid, gid); });
+    try { return onSameFile(p, st, function (fd) { fchownMaybe(fd, uid, gid); }); } catch (e) { return false; }
 }
 function fchownMaybe(fd, uid, gid) {
-    if (!FAKE || FAKE_CHOWN) fs.fchownSync(fd, uid, gid);
+    if (FAKE && !FAKE_CHOWN) return;
+    fs.fchownSync(fd, uid, gid);
 }
 /* Blocks for ms. Node before 8.10 (the 2019 MGU's 8.9.4) has no Atomics:
  * there a sleep child waits, killed at the timeout, so the wait takes no
@@ -5999,15 +6016,23 @@ function codeCacheOf(uid) {
     }
     return { pkg: pkg, main: main, js: path.join(path.dirname(main), jsRel), cache: cache, dir: dir, owner: st };
 }
+/* The cache is reached from the app's home through descriptors (atPath),
+ * one folder at a time: a folder swapped for a link meanwhile leads
+ * nowhere else. */
 function clearCodeCache(id, uid) {
-    var c = codeCacheOf(uid), st = c && lstatOrNull(c.cache);
-    if (!st || !st.isFile()) return;
+    var c = codeCacheOf(uid), fd = null;
+    if (!c) return;
+    var parts = path.relative(appHome(uid), c.cache).split(path.sep), name = Buffer.from(parts.pop());
     try {
-        fs.unlinkSync(c.cache);
+        fd = openDir(appHome(uid));
+        parts.forEach(function (n) { var sub = openDir(atPath(fd, Buffer.from(n))); fs.closeSync(fd); fd = sub; });
+        var p = atPath(fd, name), st = lstatOrNull(p);
+        if (!st || !st.isFile()) return;
+        fs.unlinkSync(p);
         say(id + ': its code cache goes (' + c.cache + ')');
     } catch (e) {
-        warn(id + ': its code cache ' + c.cache + ' stays: ' + e.message + '; the app may run its earlier code until it is removed');
-    }
+        if (fd !== null) warn(id + ': its code cache ' + c.cache + ' stays: ' + e.message + '; the app may run its earlier code until it is removed');
+    } finally { if (fd !== null) fs.closeSync(fd); }
 }
 /* The code cache the stock entry point would make at the app's first start
  * (runner.js, which compiles the bundle in a child process: a second Node
@@ -6212,10 +6237,12 @@ function setUpElsewhere(a, existing, stage) {
     return why ? { why: why, artifact: a.prepare ? prepareApp(a) : a } : null;
 }
 /* Moves the data folder set aside at stash into app id's home as installed
- * now, what was oldUid's becoming the new uid's. A reinstall's own (fresh true) replaces the data
- * folder the new install has; one recorded earlier goes in only while the
- * app has no data folder or an empty one, else it stays where it is. The
- * home and its data folder are lstat'ed, never followed. True when moved. */
+ * now, what was oldUid's becoming the new uid's. A reinstall's own (fresh
+ * true) replaces the data folder the new install has; one recorded
+ * earlier goes in only while the app has no data folder or an empty one,
+ * else it stays where it is. True when moved; false when not now (a later
+ * run takes it up again); null when it never can be (folders nested
+ * deeper than AT_DEPTH_MAX). */
 function carryData(id, stash, oldUid, fresh) {
     var now = installedApp(id), ss = lstatOrNull(stash);
     if (!now || !ss || !ss.isDirectory()) return false;
@@ -6227,40 +6254,68 @@ function carryData(id, stash, oldUid, fresh) {
     try { fd = openDir(stash); } catch (e) { return false; }
     try {
         var top = fs.fstatSync(fd);
-        /* Under another uid (not while the old app is seen running, so its
-         * data is whole), through descriptors (atWalk), while the folder is
-         * out of the new home: the old uid's files go to the new uid, and
-         * what has the old app's own group to the new app's own group. A
-         * walk cut short is taken up again from the start. */
         if (now.uid !== oldUid) {
-            var oldGid = appGid(oldUid), newGid = appGid(now.uid);
-            var owner = function (st) {
-                return [st.uid === oldUid ? now.uid : st.uid, oldGid !== null && st.gid === oldGid ? newGid : st.gid];
-            };
-            var whole = atWalk(fd, Infinity, function (p, st) {
-                var o = owner(st);
-                if (!st.isSymbolicLink() && (o[0] !== st.uid || o[1] !== st.gid)) chownNoFollow(p, st, o[0], o[1]);
-            });
-            if (!whole) return false;
-            var o = owner(top);
-            if (o[0] !== top.uid || o[1] !== top.gid) fchownMaybe(fd, o[0], o[1]);
+            var handed = handData(fd, top, oldUid, now.uid);
+            if (handed !== true) return handed;
         }
-        if (fresh) { if (!discardOrKeep(dest)) return false; }
-        else if (cur) fs.rmdirSync(dest);
-        fs.renameSync(stash, dest);
-        /* the new home's data is the very folder handed over; whatever was put in its place goes */
-        var moved = lstatOrNull(dest);
-        if (!moved || !moved.isDirectory() || moved.ino !== top.ino || moved.dev !== top.dev) {
-            discardOrKeep(dest);
-            return false;
-        }
+        return placeData(id, now.uid, stash, dest, cur, fresh, top);
     } finally { fs.closeSync(fd); }
+}
+/* The folder held open as fd (top: its fstat) and what is in it under
+ * another uid, through descriptors (atWalk), while the folder is out of
+ * the new home: the old uid's files go to the new uid, and what has the
+ * old app's own group to the new app's own group. Links, sockets and
+ * device nodes are left as they are (never opened). A second walk finds
+ * what a process of the old uid made meanwhile, which leaves it to a
+ * later run, as does a walk cut short (out of time, cut off): each run
+ * takes up what is left. True when done, false or null as carryData. */
+function handData(fd, top, oldUid, newUid) {
+    var oldGid = appGid(oldUid), newGid = appGid(newUid), deadline = Date.now() + CFG.carryBudgetMs;
+    var owner = function (st) { return [st.uid === oldUid ? newUid : st.uid, oldGid !== null && st.gid === oldGid ? newGid : st.gid]; };
+    var left = function (st) { var o = owner(st); return o[0] !== st.uid || o[1] !== st.gid; };
+    var opened = function (st) { return st.isFile() || st.isDirectory() || st.isFIFO(); };
+    var walk = function (visit) {
+        var w = { dev: top.dev, deadline: deadline, visit: visit, whole: true };
+        try { atWalk(fd, w); } catch (e) { return false; }
+        return w.tooDeep ? null : w.whole;
+    };
+    var r = walk(function (p, st) { return !opened(st) || !left(st) || chownNoFollow(p, st, owner(st)[0], owner(st)[1]); });
+    if (r !== true) return r;
+    try { if (left(top)) fchownMaybe(fd, owner(top)[0], owner(top)[1]); } catch (e) { return false; }
+    return walk(function (p, st) { return !opened(st) || !left(st); });
+}
+/* The handed-over folder at stash (top: its fstat) becomes dest: renamed
+ * over an empty one, or for a reinstall's (fresh) in place of the one the
+ * new install made, which goes, or comes back when the rename fails. The
+ * new home's data is the very folder handed over; whatever was put in its
+ * place goes, and the home keeps a data folder. */
+function placeData(id, uid, stash, dest, cur, fresh, top) {
+    var gone = null;
+    try { if (fresh && cur) gone = discardTree(dest); } catch (e) { warn(dest + ' stays: ' + e.message); return false; }
+    try { fs.renameSync(stash, dest); } catch (e) {
+        if (gone && !lstatOrNull(dest)) tryRename(gone, dest);
+        return false;
+    }
+    var moved = lstatOrNull(dest);
+    if (!moved || !moved.isDirectory() || moved.ino !== top.ino || moved.dev !== top.dev) {
+        discardOrKeep(dest);
+        if (!(gone && tryRename(gone, dest)) && cur) remakeDir(dest, cur);
+        return false;
+    }
     say(id + "'s data carried over");
     var again = reinstalling[id];
     delete reinstalling[id];
-    freshCodeCache(id, now.uid);
+    freshCodeCache(id, uid);
     if (again) reinstalling[id] = again;
     return true;
+}
+/* An empty folder at p with the mode and owner st had. */
+function remakeDir(p, st) {
+    try {
+        fs.mkdirSync(p, 0o700);
+        var fd = openDir(p);
+        try { fchownMaybe(fd, st.uid, st.gid); fs.fchmodSync(fd, st.mode & 0o7777); } finally { fs.closeSync(fd); }
+    } catch (e) { warn(p + ': ' + e.message); }
 }
 /* state.json data_stash, {<id>: [{path, uid, gid}, ...]}, oldest first:
  * the data folders this tool set aside for the app and did not put back.
@@ -6275,7 +6330,7 @@ function stashesOf(state, id) {
     return d;
 }
 function keepStash(id, stash, uid, gid) {
-    if (!fs.existsSync(stash)) return;
+    if (!lstatOrNull(stash)) return;
     recordStash(id, stash, uid, gid, false);
     say(id + "'s data is kept in " + stash + ' for its next install');
 }
@@ -6302,11 +6357,21 @@ var reinstalling = {};
  * reinstall of the app puts the folder it set aside in this run back. True
  * when state changed. */
 function takeNewestStash(state, id) {
-    var list = stashesOf(state, id), d = list.filter(function (x) { return !x.drop; }).pop();
-    if (!d || reinstalling[id] || !carryData(id, d.path, d.uid, false)) return false;
+    var list = stashesOf(state, id), d = list.filter(function (x) { return !x.drop && !x.deep; }).pop(), r;
+    if (!d || reinstalling[id]) return false;
+    r = carryData(id, d.path, d.uid, false);
+    if (r === null) { tooDeep(id, d); return true; }
+    if (!r) return false;
     list = list.filter(function (x) { return x !== d; });
     if (list.length) state.data_stash[id] = list; else delete state.data_stash[id];
     return true;
+}
+/* A folder set aside (d, a record in state) that can never be handed over
+ * stays set aside, recorded (deep), and is not tried again. */
+function tooDeep(id, d) {
+    if (!d) return;
+    d.deep = true; d.held = true; delete d.fresh;
+    say(id + ': its data stays set aside in ' + d.path + ': its folders are nested deeper than ' + AT_DEPTH_MAX);
 }
 /* One that cannot go stays recorded (drop), never to be put back, and
  * goes at a later status (settleStashes). */
@@ -6327,7 +6392,7 @@ function settleStashes(state) {
     var changed = false;
     var recovering = readRecover().map(function (r) { return r.id; });
     Object.keys(state.data_stash || {}).forEach(function (id) {
-        var list = stashesOf(state, id), there = list.filter(function (d) { return d && fs.existsSync(d.path); });
+        var list = stashesOf(state, id), there = list.filter(function (d) { return d && lstatOrNull(d.path); });
         if (there.length !== list.length) changed = true;
         there = there.filter(function (d) { if (d.drop && discardOrKeep(d.path)) { changed = true; return false; } return true; });
         if (!there.length) { delete state.data_stash[id]; return; }
@@ -6335,7 +6400,7 @@ function settleStashes(state) {
         /* while a reinstall is under way or cut short (recover), its folder is the start's to put back */
         if (!installedApp(id) || guardWhy() || recovering.indexOf(id) >= 0) return;
         if (takeNewestStash(state, id)) { changed = true; return; }
-        var d = there.filter(function (x) { return !x.drop; }).pop();
+        var d = there.filter(function (x) { return !x.drop && !x.deep; }).pop();
         if (d && !d.held) {
             d.held = true;
             changed = true;
@@ -6363,7 +6428,13 @@ function reinstallApp(app, file, again, version) {
     var oldGid = dataSt ? dataSt.gid : undefined;
     if (dataSt) recordStash(id, stash, app.uid, oldGid, id8);
     if (id8) recoverId8Put(id, app.version, again);
-    if (dataSt) fs.renameSync(data, stash);
+    if (dataSt) {
+        try { fs.renameSync(data, stash); } catch (e) {
+            dropStash(id, stash);
+            if (id8) recoverId8Drop(id);
+            throw e;
+        }
+    }
     /* true once the data is in the app's home (or there was none) */
     var putBack = function () {
         if (!lstatOrNull(stash) || carryData(id, stash, app.uid, true)) {
@@ -7665,13 +7736,13 @@ function recoverId8(r, bin) {
         if (installedApp(r.id)) {
             var d = stashesOf(loadState(), r.id).filter(function (x) { return x.fresh && !x.drop; }).pop();
             if (d && lstatOrNull(d.path)) {
-                if (!carryData(r.id, d.path, d.uid, true)) throw fail('its data stays in ' + d.path);
-                dropUpdaterSecret(r.id, installedApp(r.id).uid);
-                res.log.push(d.path);
-            }
-            if (d) dropStash(r.id, d.path);
+                var c = carryData(r.id, d.path, d.uid, true), s;
+                if (c === null) { s = loadState(); tooDeep(r.id, stashesOf(s, r.id).filter(function (x) { return x.path === d.path; })[0]); saveState(s); }
+                else if (!c) throw fail('its data stays in ' + d.path);
+                else { dropUpdaterSecret(r.id, installedApp(r.id).uid); res.log.push(d.path); dropStash(r.id, d.path); }
+            } else if (d) dropStash(r.id, d.path);
             recoverId8Drop(r.id);
-            say(r.id + ': back, with its data');
+            if (c !== null) say(r.id + ': back, with its data');
         } else {
             if (!fs.existsSync(r.file) || sha256File(r.file) !== r.sha256) throw fail('its kept package is missing or changed');
             applyId8({ action: 'install', id: r.id, version: r.version, file: r.file, sha256: r.sha256 }, bin,

@@ -327,7 +327,6 @@ function fakeRoot(opts) {
     fs.mkdirSync(units);
     const env = Object.assign({}, process.env, {
         MGU_DEPLOY_FAKE_ROOT: '1',
-        MGU_DEPLOY_FAKE_CHOWN: '1',
         MGU_DEPLOY_VAR_OPT: p('var/opt'),
         MGU_DEPLOY_SYSTEMD: p('etc/systemd/system'),
         MGU_DEPLOY_RECMGR: p('etc/recmgr-restartlist.conf'),
@@ -10272,6 +10271,91 @@ function testId8Inplace() {
     });
 }
 
+/* iDrive 8: app id 1.0.0 then 1.1.0 in place, with data; mode/env: the fake manager for a rollback.
+ * Owners change for real, as on the unit. */
+function id8Updated(mode, env, id) {
+    id = id || 'live8';
+    const pkg = (i, v) => rhmiApp(i, v, ['ID8'], { npm: true, acl: ACL, marked: true });
+    const { root, mgr } = id8LiveRoot();
+    root.env.MGU_DEPLOY_FAKE_CHOWN = '1';
+    root.run(['install', '--artifact', pkg(id, '1.0.0'), '--yes']);
+    const up = root.run(['install', '--artifact', pkg(id, '1.1.0'), '--yes']);
+    if (!fs.existsSync(root.entry(id))) throw new Error(up.out);
+    const uid = readJson(root.entry(id)).userId;
+    write(root.p(`var/opt/public/oap/oap_${uid}/data/settings.json`), '{"kept":true}');
+    let m = mgr;
+    if (mode || env) {
+        mgr.kill('SIGKILL');
+        // a manager of this start's own, not one restarted by a crash (its guard)
+        fs.rmSync(root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-guard.json`), { force: true });
+        m = startInplace(root, mode, env);
+    }
+    return { root, up, uid, mgr: m };
+}
+/* id8Updated's live8 with an empty data folder and data set aside for it in root's own folder (uid 13009's);
+ * files(stash) adds to it. */
+function id8AsideRoot(files) {
+    const a = id8Updated('');
+    const nu = readJson(a.root.entry('live8')).userId, h = a.root.p(`var/opt/public/oap/oap_${nu}`), data = path.join(h, 'data');
+    fs.rmSync(data, { recursive: true });
+    fs.mkdirSync(data);
+    cp.execFileSync('chown', [`${nu}:${nu}`, data]);
+    const aside = a.root.p('var/opt/public/oap/.mgu-deploy-aside');
+    fs.mkdirSync(aside, { recursive: true });
+    fs.chmodSync(aside, 0o700);
+    const st = path.join(aside, 'live8-t');
+    write(path.join(st, 'settings.json'), '{"kept":true}');
+    if (files) files(st);
+    cp.execFileSync('chown', ['-R', '13009:13009', st]);
+    const s = readJson(a.root.p('var/opt/mgu-deploy/state.json'));
+    s.data_stash = { live8: [{ path: st, uid: 13009, gid: 13009 }] };
+    write(a.root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s));
+    return { root: a.root, stash: st, data, nu };
+}
+
+/* iDrive 8, with filesystems mounted (run.sh runs it alone, with CAP_SYS_ADMIN: MGU_TEST_MOUNTS=1): a
+ * mounted filesystem is neither emptied nor handed over, and a reinstall whose data folder cannot move
+ * leaves nothing recorded. */
+function testId8Mounts() {
+    const updated = id8Updated, asideRoot = id8AsideRoot;
+    const owner = (q) => { const t = fs.lstatSync(q); return `${t.uid}:${t.gid}`; };
+    const mount = (dir) => cp.spawnSync('mount', ['-t', 'tmpfs', 'tmpfs', dir]).status === 0;
+    const homeOf = (root) => root.p(`var/opt/public/oap/oap_${readJson(root.entry('live8')).userId}`);
+    const stashes = (root) => ((readJsonOrNull(root.p('var/opt/mgu-deploy/state.json')) || {}).data_stash || {}).live8 || [];
+    const recoverOf = (root) => readJsonOrNull(root.p('var/opt/mgu-deploy/id8/recover.json')) || [];
+    // 1. a filesystem mounted in a tree: neither emptied by a sweep nor handed over
+    const m = updated('');
+    const mdir = m.root.p('var/opt/public/oap/.mgu-deploy-discard/mnt/m');
+    fs.mkdirSync(mdir, { recursive: true });
+    fs.chmodSync(m.root.p('var/opt/public/oap/.mgu-deploy-discard'), 0o700);
+    const mounted = mount(mdir);
+    if (mounted) write(path.join(mdir, 'keep'), 'x');
+    const ms = m.root.run(['status']);
+    check('id8 discard: a filesystem mounted in an entry is not emptied (needs CAP_SYS_ADMIN, which run.sh grants)',
+        mounted && ms.status === 0 && fs.existsSync(path.join(mdir, 'keep')), ms.out);
+    if (mounted) cp.spawnSync('umount', [mdir]);
+    const mc = asideRoot((st) => fs.mkdirSync(path.join(st, 'm')));
+    const cmounted = mount(path.join(mc.stash, 'm'));
+    if (cmounted) { write(path.join(mc.stash, 'm', 'f'), 'x'); cp.execFileSync('chown', ['13009:13009', path.join(mc.stash, 'm', 'f')]); }
+    const mcs = mc.root.run(['status']);
+    check('id8 stash: data with a filesystem mounted in it is not handed over across it', cmounted && mcs.status === 0 &&
+        owner(path.join(mc.stash, 'm', 'f')) === '13009:13009' && fs.existsSync(mc.stash), mcs.out);
+    if (cmounted) cp.spawnSync('umount', [path.join(mc.stash, 'm')]);
+
+    // 8. a reinstall whose data folder cannot move (a mount point): nothing recorded to come back
+    const r8 = updated('', { FAKE_MGR_SKIP_UIDS: '13001', FAKE_MGR_MAKES_DATA: '1' }), r8d = path.join(homeOf(r8.root), 'data');
+    const r8mounted = mount(r8d);
+    if (r8mounted) write(path.join(r8d, 'settings.json'), '{"kept":true}');
+    const r8r = r8.root.run(['rollback', 'live8', '--yes']);
+    const r8st = r8.root.status();
+    if (r8mounted) cp.spawnSync('umount', [r8d]);
+    check('id8 rollback: a data folder that cannot move fails it with nothing recorded to come back, nor data set aside',
+        r8mounted && r8r.status !== 0 && !recoverOf(r8.root).length && stashes(r8.root).length === 0 &&
+        !fs.readdirSync(r8.root.p('var/opt/mgu-deploy/id8/queue')).some((n) => /recover/.test(n)) &&
+        !(r8st.pending_reboot || []).some((x) => x.id === 'live8'), r8r.out);
+
+}
+
 /* An app's rollback on iDrive 8: MainApp-21 uninstalls it and installs
  * the kept older package in place, its data carried over; every step in
  * place or the rollback fails, the app back, now or at the next start, with
@@ -10290,24 +10374,7 @@ function testId8Rollback() {
     };
     const discarded = (root) => (fs.existsSync(root.p('var/opt/public/oap/.mgu-deploy-discard')) ?
         fs.readdirSync(root.p('var/opt/public/oap/.mgu-deploy-discard')) : []);
-    /* id 1.0.0 then 1.1.0 in place, with data; mode/env: the fake manager for the rollback */
-    const updated = (mode, env, id) => {
-        id = id || 'live8';
-        const { root, mgr } = id8LiveRoot();
-        root.run(['install', '--artifact', pkg(id, '1.0.0'), '--yes']);
-        const up = root.run(['install', '--artifact', pkg(id, '1.1.0'), '--yes']);
-        if (!fs.existsSync(root.entry(id))) throw new Error(up.out);
-        const uid = readJson(root.entry(id)).userId;
-        write(root.p(`var/opt/public/oap/oap_${uid}/data/settings.json`), '{"kept":true}');
-        let m = mgr;
-        if (mode || env) {
-            mgr.kill('SIGKILL');
-            // a manager of this start's own, not one restarted by a crash (its guard)
-            fs.rmSync(root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-guard.json`), { force: true });
-            m = startInplace(root, mode, env);
-        }
-        return { root, up, uid, mgr: m };
-    };
+    const updated = id8Updated;
     /* the next start: MainApp-21 not running yet, the queued changes applied */
     const nextStart = (root, mgr) => {
         mgr.kill('SIGKILL');
@@ -10361,17 +10428,20 @@ function testId8Rollback() {
         fs.chmodSync(top, 0o770);
         const ready = `/tmp/mgu-deploy-racer-${process.pid}`;
         const racer = cp.spawn(process.execPath, ['-e', `const fs = require('fs'); let done = false;
-            const w = fs.watch('sub', () => { if (done) return; done = true; try { fs.renameSync('sub', 'sub.real'); fs.symlinkSync(${JSON.stringify(outside)}, 'sub'); } catch (e) {} w.close(); });
+            const w = fs.watch('sub', () => { if (done) return; done = true; try { fs.renameSync('sub', 'sub.real'); fs.symlinkSync(${JSON.stringify(outside)}, 'sub'); fs.writeFileSync(${JSON.stringify(ready)} + '.swapped', ''); } catch (e) {} w.close(); });
             fs.writeFileSync(${JSON.stringify(ready)}, ''); setTimeout(() => process.exit(0), 30000);`], { cwd: top, uid: 13003, gid: 0, stdio: 'ignore' });
+        racer.unref();
         for (let i = 0; i < 500 && !fs.existsSync(ready); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
         if (!fs.existsSync(ready)) throw new Error('the racer did not start');
         const rs = ok.root.run(['status']);
         racer.kill('SIGKILL');
+        const swapped = fs.existsSync(`${ready}.swapped`);
         fs.rmSync(ready, { force: true });
+        fs.rmSync(`${ready}.swapped`, { force: true });
         const left = names.filter((n) => fs.existsSync(path.join(outside, n))).length;
         const rs2 = ok.root.run(['status']);
         check('id8 discard: a folder swapped for a link while it is emptied leads nowhere outside (a folder of root\'s the app can change, as by an ACL or a group)',
-            rs.status === 0 && left === names.length && rs2.status === 0 && !fs.existsSync(top) && fs.readdirSync(outside).length === names.length,
+            swapped && rs.status === 0 && left === names.length && rs2.status === 0 && !fs.existsSync(top) && fs.readdirSync(outside).length === names.length,
             `${left} of ${names.length} left outside\n${rs.out}`);
     }
     {
@@ -10409,12 +10479,20 @@ function testId8Rollback() {
         const ls = readJson(l.root.p('var/opt/mgu-deploy/state.json'));
         ls.data_stash = { live8: [{ path: legacy, uid: 13009, gid: 13009 }] };
         write(l.root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(ls));
-        const racer = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), p = ${JSON.stringify(legacy)};
-            for (;;) { try { fs.renameSync(p, p + '.real'); fs.symlinkSync(${JSON.stringify(outside)}, p); fs.unlinkSync(p); fs.renameSync(p + '.real', p); } catch (e) {} }`],
-        { stdio: 'ignore' });
+        // the app's uid, with write access to the folder beside the homes (as by a group it has)
+        fs.chmodSync(l.root.p('var/opt/public/oap'), 0o775);
+        const lready = `/tmp/mgu-deploy-racer-${process.pid}-l`;
+        const racer = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), p = ${JSON.stringify(path.basename(legacy))}; let n = 0;
+            for (;;) { try { fs.renameSync(p, p + '.real'); fs.symlinkSync(${JSON.stringify(outside)}, p); fs.unlinkSync(p); fs.renameSync(p + '.real', p); if (++n === 10) fs.writeFileSync(${JSON.stringify(lready)}, ''); } catch (e) {} }`],
+        { stdio: 'ignore', uid: 13009, gid: 0, cwd: path.dirname(legacy) });
+        racer.unref();
+        for (let i = 0; i < 500 && !fs.existsSync(lready); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        if (!fs.existsSync(lready)) { racer.kill('SIGKILL'); throw new Error('the racer did not start'); }
+        fs.rmSync(lready, { force: true });
         const outs = [];
         for (let i = 0; i < 6; i++) outs.push(l.root.run(['status']).out);
         racer.kill('SIGKILL');
+        fs.chmodSync(l.root.p('var/opt/public/oap'), 0o755);
         const moved = fs.readdirSync(outside).filter((n) => fs.lstatSync(path.join(outside, n)).uid !== 13009), d = fs.lstatSync(path.join(lh, 'data'));
         check('id8 stash: data set aside swapped for a link meanwhile: nothing outside changes hands, the data folder is no link',
             moved.length === 0 && d.isDirectory() && !d.isSymbolicLink(), `${moved.length} outside changed hands\n${outs.join('\n')}`);
@@ -10426,6 +10504,155 @@ function testId8Rollback() {
         const lf = l.root.run(['status']), nu = readJson(l.root.entry('live8')).userId, kept = path.join(lh, 'data', 'settings.json');
         check('id8 stash: then it goes in, handed to the new app', lf.status === 0 && fs.existsSync(kept) &&
             fs.readFileSync(kept, 'utf8') === '{"kept":true}' && fs.lstatSync(kept).uid === nu && noneAside(l.root), `${lf.out}\n${outs.join('\n')}`);
+    }
+    {
+        // data set aside in root's own folder, for an app installed with an empty data folder; files(stash) adds to it
+        const ready = (n) => `/tmp/mgu-deploy-racer-${process.pid}-${n}`;
+        const waitFor = (f) => {
+            for (let i = 0; i < 500 && !fs.existsSync(f); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+            if (!fs.existsSync(f)) throw new Error(`${f}: the racer did not start`);
+        };
+        const asideRoot = id8AsideRoot;
+        const owner = (q) => { const t = fs.lstatSync(q); return `${t.uid}:${t.gid}`; };
+        const odd = Buffer.from([0x6f, 0xff, 0xfe]);
+        const oddPath = (dir) => Buffer.concat([Buffer.from(`${dir}/`), odd]);
+
+        // 2. the app writes into its empty data folder while its data is handed over: not now, nothing lost, no error
+        const w2 = asideRoot((st) => Array.from({ length: 300 }, (_, i) => write(path.join(st, `f${i}`), 'x')));
+        fs.chmodSync(w2.stash, 0o755);
+        const w2fd = fs.openSync(w2.data, 'r');
+        const wr = cp.spawn(process.execPath, ['-e', `const fs = require('fs'); let done = false;
+            const w = fs.watch('.', () => { if (done) return; done = true; fs.writeFileSync('/proc/self/fd/3/mine.txt', 'x');
+                fs.writeFileSync(${JSON.stringify(ready('w2'))} + '.fired', ''); w.close(); });
+            fs.writeFileSync(${JSON.stringify(ready('w2'))}, ''); setTimeout(() => process.exit(0), 30000);`], { cwd: w2.stash, uid: w2.nu, gid: w2.nu, stdio: ['ignore', 'ignore', 'ignore', w2fd] });
+        wr.unref();
+        waitFor(ready('w2'));
+        const w2s = w2.root.run(['status']);
+        wr.kill('SIGKILL');
+        fs.closeSync(w2fd);
+        const fired = fs.existsSync(`${ready('w2')}.fired`);
+        fs.rmSync(ready('w2'), { force: true });
+        fs.rmSync(`${ready('w2')}.fired`, { force: true });
+        check('id8 stash: the app writing into its data folder meanwhile: not handed over now, its file kept, the data still set aside, no error',
+            fired && w2s.status === 0 && !/ENOTEMPTY|EEXIST/.test(w2s.out) && fs.existsSync(path.join(w2.data, 'mine.txt')) &&
+            fs.existsSync(path.join(w2.stash, 'settings.json')) && stashes(w2.root).length === 1, w2s.out);
+
+        // 3. a device node in the data: never opened, left as it is; the rest is handed over
+        const d3 = asideRoot((st) => cp.execFileSync('mknod', [path.join(st, 'dev'), 'c', '1', '3']));
+        const d3s = d3.root.run(['status']);
+        check('id8 stash: a device node in the data is left as it is, never opened; the rest goes to the new app', d3s.status === 0 &&
+            owner(path.join(d3.data, 'dev')) === '13009:13009' && owner(path.join(d3.data, 'settings.json')) === `${d3.nu}:${d3.nu}`, d3s.out);
+
+        // 4. names that are not UTF-8: emptied by a sweep, handed over
+        const o4 = updated('');
+        const oentry = o4.root.p('var/opt/public/oap/.mgu-deploy-discard/odd');
+        fs.mkdirSync(oentry, { recursive: true });
+        fs.chmodSync(o4.root.p('var/opt/public/oap/.mgu-deploy-discard'), 0o700);
+        fs.writeFileSync(oddPath(oentry), 'x');
+        const o4s = o4.root.run(['status']);
+        check('id8 discard: a name that is not UTF-8 goes too', o4s.status === 0 && !fs.existsSync(oentry), o4s.out);
+        const o4c = asideRoot((st) => fs.writeFileSync(oddPath(st), 'x'));
+        const o4cs = o4c.root.run(['status']);
+        check('id8 stash: a name that is not UTF-8 is handed over too', o4cs.status === 0 && fs.existsSync(oddPath(o4c.data)) &&
+            owner(oddPath(o4c.data)) === `${o4c.nu}:${o4c.nu}`, o4cs.out);
+
+        // 5. folders nested deeper than a walk holds: a sweep takes them over passes; data that deep stays set aside, said once
+        const deep = (dir) => fs.mkdirSync(path.join(dir, ...Array.from({ length: 300 }, () => 'd')), { recursive: true });
+        const p5 = updated('');
+        deep(p5.root.p('var/opt/public/oap/.mgu-deploy-discard/deep'));
+        fs.chmodSync(p5.root.p('var/opt/public/oap/.mgu-deploy-discard'), 0o700);
+        let passes = 0;
+        for (; passes < 4 && discarded(p5.root).length; passes++) p5.root.run(['status']);
+        check('id8 discard: folders nested deeper than a walk holds go over passes', discarded(p5.root).length === 0, `${passes} passes`);
+        const c5 = asideRoot(deep);
+        const c5s = c5.root.run(['status']), c5t = c5.root.run(['status']);
+        check('id8 stash: data nested too deep stays set aside, recorded as such, said once, not tried again',
+            c5s.status === 0 && (stashes(c5.root)[0] || {}).deep === true && c5s.out.includes('nested deeper than') &&
+            !c5t.out.includes('nested deeper than') && fs.existsSync(c5.stash), `${c5s.out}\n${c5t.out}`);
+
+        // 6. a handover out of time: not now, taken up by the next run
+        const t6 = asideRoot((st) => Array.from({ length: 50 }, (_, i) => write(path.join(st, `f${i}`), 'x')));
+        const t6a = t6.root.run(['status'], { MGU_DEPLOY_CARRY_BUDGET_MS: '-1' });
+        const t6notYet = !fs.existsSync(path.join(t6.data, 'settings.json')) && stashes(t6.root).length === 1;
+        const t6b = t6.root.run(['status']);
+        check('id8 stash: a handover out of time waits for the next run, which takes it up', t6a.status === 0 && t6notYet && t6b.status === 0 &&
+            owner(path.join(t6.data, 'f49')) === `${t6.nu}:${t6.nu}` && stashes(t6.root).length === 0, `${t6a.out}\n${t6b.out}`);
+
+        // 7. a process of the old uid, in the data, makes a file during the handover: not now; the next run hands it over
+        const p7 = asideRoot((st) => Array.from({ length: 300 }, (_, i) => write(path.join(st, `f${i}`), 'x')));
+        const late = cp.spawn(process.execPath, ['-e', `const fs = require('fs'); let done = false;
+            const w = fs.watch('.', () => { if (done) return; done = true; fs.writeFileSync('late.txt', 'x'); fs.writeFileSync(${JSON.stringify(ready('p7'))} + '.fired', ''); w.close(); });
+            fs.writeFileSync(${JSON.stringify(ready('p7'))}, ''); setTimeout(() => process.exit(0), 30000);`], { cwd: p7.stash, uid: 13009, gid: 13009, stdio: 'ignore' });
+        late.unref();
+        waitFor(ready('p7'));
+        const p7a = p7.root.run(['status']);
+        late.kill('SIGKILL');
+        const p7fired = fs.existsSync(`${ready('p7')}.fired`);
+        fs.rmSync(ready('p7'), { force: true });
+        fs.rmSync(`${ready('p7')}.fired`, { force: true });
+        const p7old = fs.existsSync(path.join(p7.data, 'late.txt')) && owner(path.join(p7.data, 'late.txt')) === '13009:13009';
+        const p7b = p7.root.run(['status']);
+        check('id8 stash: a file the old uid makes during the handover leaves it to the next run, which hands it over too',
+            p7fired && !p7old && p7b.status === 0 && owner(path.join(p7.data, 'late.txt')) === `${p7.nu}:${p7.nu}`, `${p7a.out}\n${p7b.out}`);
+
+        // 9. a folder set aside that is a dangling link: still recorded
+        const l9 = asideRoot();
+        fs.rmSync(l9.stash, { recursive: true });
+        fs.symlinkSync('/nonexistent-mgu', l9.stash);
+        const l9s = l9.root.run(['status']);
+        check('id8 stash: a folder set aside that is a dangling link stays recorded', l9s.status === 0 && stashes(l9.root).length === 1 &&
+            !!lstatOrNullT(l9.stash), l9s.out);
+
+        // 10. the code cache cleared after a handover: a folder swapped for a link leads nowhere else
+        const c10 = updated(''), h10 = homeOf(c10.root), u10 = readJson(c10.root.entry('live8')).userId;
+        const pkg10 = readJson(path.join(h10, 'source', 'package.json'));
+        const main10 = path.join(h10, 'source', typeof pkg10.main === 'string' ? pkg10.main : 'javascript/runner.js');
+        write(path.join(path.dirname(main10), 'runnerConfig.json'), JSON.stringify({
+            DATA_RELATIVE_PATH: path.relative(path.dirname(main10), path.join(h10, 'data', 'sub')), JS_RELATIVE_PATH: './app.js' }));
+        const out10 = c10.root.p('var/opt/outside-cache');
+        write(path.join(out10, 'app.js.bytecode'), 'root\'s');
+        const aside10 = c10.root.p('var/opt/public/oap/.mgu-deploy-aside');
+        fs.mkdirSync(aside10, { recursive: true });
+        fs.chmodSync(aside10, 0o700);
+        const r10 = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), p = 'data/sub';
+            fs.writeFileSync(${JSON.stringify(ready('c10'))}, '');
+            for (;;) { try { fs.renameSync(p, p + '.r'); fs.symlinkSync(${JSON.stringify(out10)}, p); fs.unlinkSync(p); fs.renameSync(p + '.r', p); } catch (e) {} }`],
+        { uid: u10, gid: u10, stdio: 'ignore', cwd: h10 });
+        r10.unref();
+        waitFor(ready('c10'));
+        fs.rmSync(ready('c10'), { force: true });
+        let cleared = 0;
+        for (let k = 0; k < 30; k++) {
+            if (fs.existsSync(path.join(h10, 'data'))) fs.renameSync(path.join(h10, 'data'), path.join(h10, `data.old${k}`));
+            fs.mkdirSync(path.join(h10, 'data'));
+            cp.execFileSync('chown', [`${u10}:${u10}`, path.join(h10, 'data')]);
+            const st10 = path.join(aside10, `live8-${k}`);
+            write(path.join(st10, 'sub', 'app.js.bytecode'), 'x');
+            cp.execFileSync('chown', ['-R', `${u10}:${u10}`, st10]);
+            const s10 = readJson(c10.root.p('var/opt/mgu-deploy/state.json'));
+            s10.data_stash = { live8: [{ path: st10, uid: u10, gid: u10 }] };
+            write(c10.root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s10));
+            if (c10.root.run(['status']).out.includes('its code cache goes')) cleared++;
+        }
+        r10.kill('SIGKILL');
+        check('id8 stash: the code cache cleared after a handover is never one a link leads to', cleared > 0 &&
+            fs.existsSync(path.join(out10, 'app.js.bytecode')), `cleared in ${cleared} of 30`);
+
+        // root's own folders: one others can enter, or not root's, is not used
+        const g13 = updated('');
+        fs.mkdirSync(g13.root.p('var/opt/public/oap/.mgu-deploy-aside'), { recursive: true });
+        cp.execFileSync('chown', ['13002:13002', g13.root.p('var/opt/public/oap/.mgu-deploy-aside')]);
+        fs.chmodSync(g13.root.p('var/opt/public/oap/.mgu-deploy-aside'), 0o700);
+        const g13r = g13.root.run(['rollback', 'live8', '--yes']);
+        check('id8 rollback: an aside folder that is not root\'s is not used; the app stays as it was', g13r.status !== 0 &&
+            g13r.out.includes('is not root\'s own folder') && dataOf(g13.root) === '{"kept":true}' && stashes(g13.root).length === 0, g13r.out);
+        const g14 = updated('');
+        const d14 = g14.root.p('var/opt/public/oap/.mgu-deploy-discard');
+        write(path.join(d14, 'left', 'f'), 'x');
+        fs.chmodSync(d14, 0o755);
+        const g14s = g14.root.run(['status']);
+        check('id8 discard: a discard folder others can enter is neither swept nor used', g14s.status === 0 &&
+            fs.existsSync(path.join(d14, 'left', 'f')), g14s.out);
     }
     const un = ok.root.run(['uninstall', 'live8', '--yes']);
     check('id8 uninstall: the app\'s kept packages and data set aside go with it', un.status === 0 &&
@@ -12292,7 +12519,9 @@ if (process.getuid() !== 0) {
     console.log('not ok 1 - the deploy tests run as root, as deploy/test/run.sh runs them in Docker');
     process.exit(1);
 }
-const ONLY = (process.env.MGU_TEST_ONLY || '').split(',').filter(Boolean);
+const MOUNTS = process.env.MGU_TEST_MOUNTS === '1';
+if (MOUNTS) SUITES.push(testId8Mounts);
+const ONLY = MOUNTS ? ['testId8Mounts'] : (process.env.MGU_TEST_ONLY || '').split(',').filter(Boolean);
 let crashed = null;
 try {
     SUITES.filter((f) => !ONLY.length || ONLY.indexOf(f.name) >= 0).forEach((f) => f());
