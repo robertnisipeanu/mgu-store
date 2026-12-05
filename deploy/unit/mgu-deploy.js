@@ -126,7 +126,7 @@ var CFG = {
     dropCaches: env('MGU_DEPLOY_DROP_CACHES', '/proc/sys/vm/drop_caches'),
     homesBudgetMs: Number(env('MGU_DEPLOY_HOMES_BUDGET_MS', '20000')),
     discardBudgetMs: Number(env('MGU_DEPLOY_DISCARD_BUDGET_MS', '20000')),
-    carryBudgetMs: Number(env('MGU_DEPLOY_CARRY_BUDGET_MS', '60000')),
+    carryBudgetMs: Number(env('MGU_DEPLOY_CARRY_BUDGET_MS', '40000')),
     codeCacheMs: Number(env('MGU_DEPLOY_CODE_CACHE_MS', '120000'))
 };
 var FAKE = process.env.MGU_DEPLOY_FAKE_ROOT === '1', FAKE_CHOWN = process.env.MGU_DEPLOY_FAKE_CHOWN === '1';
@@ -273,21 +273,23 @@ function atPath(fd, name) { return Buffer.concat([Buffer.from(SELF_FD + fd + '/'
  * on filesystem w.dev (st: its lstat; p: the entry through its folder's
  * descriptor), what is in a folder before the folder; a visit that returns
  * false leaves the walk not whole. A folder AT_DEPTH_MAX deep goes to
- * w.deep(p) when given, else the walk is too deep. w.whole: false when
- * something was not walked or visited. Throws past w.deadline. */
+ * w.deep(p) when given, else the walk stops there (w.tooDeep, thrown).
+ * w.whole: false when something was not walked or visited. Throws past
+ * w.deadline (monoMs). */
 function atWalk(fd, w, depth) {
     var names;
     depth = depth || 0;
     try { names = fs.readdirSync(SELF_FD + fd, { encoding: 'buffer' }); } catch (e) { w.whole = false; return; }
     names.forEach(function (n) {
-        if (Date.now() > w.deadline) throw fail('out of time');
+        if (monoMs() > w.deadline) throw fail('out of time');
         var p = atPath(fd, n), st = lstatOrNull(p), sub = null;
         if (!st) return;
         if (st.dev !== w.dev) { w.whole = false; return; }
         if (st.isDirectory()) {
             if (depth >= AT_DEPTH_MAX) {
                 w.whole = false;
-                if (w.deep) w.deep(p); else w.tooDeep = true;
+                if (!w.deep) { w.tooDeep = true; throw fail('folders nested deeper than ' + AT_DEPTH_MAX); }
+                w.deep(p);
                 return;
             }
             try { sub = openDir(p); } catch (e) { w.whole = false; return; }
@@ -321,9 +323,8 @@ function sweepDiscarded() {
     if (!dir) return;
     try { fd = openDir(dir); } catch (e) { return; }
     try {
-        atWalk(fd, { dev: fs.fstatSync(fd).dev, deadline: Date.now() + CFG.discardBudgetMs,
+        atWalk(fd, { dev: fs.fstatSync(fd).dev, deadline: monoMs() + CFG.discardBudgetMs,
             visit: function (p, st) { try { if (st.isDirectory()) fs.rmdirSync(p); else fs.unlinkSync(p); } catch (e) { /* stays */ } },
-            /* a folder nested deeper goes up into the discard folder, for a later sweep */
             deep: function (p) { try { fs.renameSync(p, discardName()); } catch (e) { /* stays */ } } });
     } catch (e) { /* out of time */ } finally { fs.closeSync(fd); }
 }
@@ -700,6 +701,11 @@ function workerRunning() {
 }
 function nowS() { return Date.now() / 1000; }
 function monoS() { var t = process.hrtime(); return t[0] + t[1] / 1e9; }
+function monoMs() { return monoS() * 1000; }
+/* This run's handovers end by one deadline (monotonic, from the run's start), well under the start
+ * timeouts of the boot units that run them (mgu-deploy-apply's 120 s, mgu-app-fallback's 90 s). */
+var RUN_START_MS = monoMs();
+function carryDeadline() { return RUN_START_MS + CFG.carryBudgetMs; }
 /* A process's start in epoch seconds: /proc/<pid>/stat field 22
  * (clock ticks after boot, USER_HZ 100) plus the boot time, to the 10 ms
  * of /proc/uptime (btime, whole seconds, when that is unreadable). */
@@ -6270,14 +6276,14 @@ function carryData(id, stash, oldUid, fresh) {
  * later run, as does a walk cut short (out of time, cut off): each run
  * takes up what is left. True when done, false or null as carryData. */
 function handData(fd, top, oldUid, newUid) {
-    var oldGid = appGid(oldUid), newGid = appGid(newUid), deadline = Date.now() + CFG.carryBudgetMs;
+    var oldGid = appGid(oldUid), newGid = appGid(newUid), deadline = carryDeadline();
     var owner = function (st) { return [st.uid === oldUid ? newUid : st.uid, oldGid !== null && st.gid === oldGid ? newGid : st.gid]; };
     var left = function (st) { var o = owner(st); return o[0] !== st.uid || o[1] !== st.gid; };
     var opened = function (st) { return st.isFile() || st.isDirectory() || st.isFIFO(); };
     var walk = function (visit) {
         var w = { dev: top.dev, deadline: deadline, visit: visit, whole: true };
-        try { atWalk(fd, w); } catch (e) { return false; }
-        return w.tooDeep ? null : w.whole;
+        try { atWalk(fd, w); } catch (e) { return w.tooDeep ? null : false; }
+        return w.whole;
     };
     var r = walk(function (p, st) { return !opened(st) || !left(st) || chownNoFollow(p, st, owner(st)[0], owner(st)[1]); });
     if (r !== true) return r;
@@ -6309,7 +6315,6 @@ function placeData(id, uid, stash, dest, cur, fresh, top) {
     if (again) reinstalling[id] = again;
     return true;
 }
-/* An empty folder at p with the mode and owner st had. */
 function remakeDir(p, st) {
     try {
         fs.mkdirSync(p, 0o700);
@@ -6357,8 +6362,8 @@ var reinstalling = {};
  * reinstall of the app puts the folder it set aside in this run back. True
  * when state changed. */
 function takeNewestStash(state, id) {
-    var list = stashesOf(state, id), d = list.filter(function (x) { return !x.drop && !x.deep; }).pop(), r;
-    if (!d || reinstalling[id]) return false;
+    var list = stashesOf(state, id), d = list.filter(function (x) { return !x.drop; }).pop(), r;
+    if (!d || d.deep || reinstalling[id]) return false;
     r = carryData(id, d.path, d.uid, false);
     if (r === null) { tooDeep(id, d); return true; }
     if (!r) return false;
@@ -6400,8 +6405,8 @@ function settleStashes(state) {
         /* while a reinstall is under way or cut short (recover), its folder is the start's to put back */
         if (!installedApp(id) || guardWhy() || recovering.indexOf(id) >= 0) return;
         if (takeNewestStash(state, id)) { changed = true; return; }
-        var d = there.filter(function (x) { return !x.drop && !x.deep; }).pop();
-        if (d && !d.held) {
+        var d = there.filter(function (x) { return !x.drop; }).pop();
+        if (d && !d.deep && !d.held) {
             d.held = true;
             changed = true;
             say(id + ' has data of its own: the data folder set aside for it stays in ' + d.path);
@@ -6430,14 +6435,21 @@ function reinstallApp(app, file, again, version) {
     if (id8) recoverId8Put(id, app.version, again);
     if (dataSt) {
         try { fs.renameSync(data, stash); } catch (e) {
-            dropStash(id, stash);
-            if (id8) recoverId8Drop(id);
+            try { if (id8) recoverId8Drop(id); } catch (e2) { warn(id + ': ' + e2.message); }
+            try { dropStash(id, stash); } catch (e2) { warn(id + ': ' + e2.message); }
             throw e;
         }
     }
-    /* true once the data is in the app's home (or there was none) */
+    /* true once the data is in the app's home (or there was none), or can never go there (tooDeep) */
     var putBack = function () {
-        if (!lstatOrNull(stash) || carryData(id, stash, app.uid, true)) {
+        var r = lstatOrNull(stash) ? carryData(id, stash, app.uid, true) : true;
+        if (r === null) {
+            var s = loadState();
+            tooDeep(id, stashesOf(s, id).filter(function (x) { return x.path === stash; })[0]);
+            saveState(s);
+            return true;
+        }
+        if (r) {
             dropStash(id, stash);
             return true;
         }

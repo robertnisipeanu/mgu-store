@@ -10310,20 +10310,25 @@ function id8AsideRoot(files) {
     const s = readJson(a.root.p('var/opt/mgu-deploy/state.json'));
     s.data_stash = { live8: [{ path: st, uid: 13009, gid: 13009 }] };
     write(a.root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s));
-    return { root: a.root, stash: st, data, nu };
+    return { root: a.root, stash: st, data, nu, mgr: a.mgr };
 }
 
 /* iDrive 8, with filesystems mounted (run.sh runs it alone, with CAP_SYS_ADMIN: MGU_TEST_MOUNTS=1): a
  * mounted filesystem is neither emptied nor handed over, and a reinstall whose data folder cannot move
  * leaves nothing recorded. */
 function testId8Mounts() {
+    if (cp.spawnSync('sh', ['-c', 'd=$(mktemp -d) && mount -t tmpfs tmpfs "$d" && umount "$d"']).status !== 0) {
+        console.log('ok 1 - # SKIP mounting a filesystem is not allowed here (run.sh needs CAP_SYS_ADMIN and no AppArmor profile)');
+        n += 1;
+        return;
+    }
     const updated = id8Updated, asideRoot = id8AsideRoot;
     const owner = (q) => { const t = fs.lstatSync(q); return `${t.uid}:${t.gid}`; };
     const mount = (dir) => cp.spawnSync('mount', ['-t', 'tmpfs', 'tmpfs', dir]).status === 0;
     const homeOf = (root) => root.p(`var/opt/public/oap/oap_${readJson(root.entry('live8')).userId}`);
     const stashes = (root) => ((readJsonOrNull(root.p('var/opt/mgu-deploy/state.json')) || {}).data_stash || {}).live8 || [];
     const recoverOf = (root) => readJsonOrNull(root.p('var/opt/mgu-deploy/id8/recover.json')) || [];
-    // 1. a filesystem mounted in a tree: neither emptied by a sweep nor handed over
+    // a filesystem mounted in a tree: neither emptied by a sweep nor handed over
     const m = updated('');
     const mdir = m.root.p('var/opt/public/oap/.mgu-deploy-discard/mnt/m');
     fs.mkdirSync(mdir, { recursive: true });
@@ -10342,7 +10347,7 @@ function testId8Mounts() {
         owner(path.join(mc.stash, 'm', 'f')) === '13009:13009' && fs.existsSync(mc.stash), mcs.out);
     if (cmounted) cp.spawnSync('umount', [path.join(mc.stash, 'm')]);
 
-    // 8. a reinstall whose data folder cannot move (a mount point): nothing recorded to come back
+    // a reinstall whose data folder cannot move (a mount point): nothing recorded to come back
     const r8 = updated('', { FAKE_MGR_SKIP_UIDS: '13001', FAKE_MGR_MAKES_DATA: '1' }), r8d = path.join(homeOf(r8.root), 'data');
     const r8mounted = mount(r8d);
     if (r8mounted) write(path.join(r8d, 'settings.json'), '{"kept":true}');
@@ -10354,6 +10359,27 @@ function testId8Mounts() {
         !fs.readdirSync(r8.root.p('var/opt/mgu-deploy/id8/queue')).some((n) => /recover/.test(n)) &&
         !(r8st.pending_reboot || []).some((x) => x.id === 'live8'), r8r.out);
 
+    // a handover at the next start whose last rename fails (the data set aside on another filesystem): the new install's
+    // data folder comes back as it was
+    const x = asideRoot();
+    const aside = path.dirname(x.stash), keep = path.join(x.root.p('var/opt'), 'aside-keep');
+    fs.renameSync(x.stash, keep);
+    const xm = mount(aside);
+    if (xm) { fs.chmodSync(aside, 0o700); cp.execFileSync('cp', ['-a', keep, x.stash]); }
+    const xs = readJson(x.root.p('var/opt/mgu-deploy/state.json'));
+    xs.data_stash.live8[0].fresh = true;
+    write(x.root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(xs));
+    write(path.join(x.data, 'made.json'), '{}');
+    const ino = fs.lstatSync(x.data).ino;
+    write(x.root.p('var/opt/mgu-deploy/id8/recover.json'), JSON.stringify([{ id: 'live8', version: '1.1.0', file: x.root.p('none.tgz'), sha256: '0' }]));
+    x.mgr.kill('SIGKILL');
+    x.root.noManager();
+    const xa = x.root.run(['apply-pending']);
+    const xd = lstatOrNullT(x.data);
+    check('id8 recover: a handover whose last rename fails gives the new install\'s data folder back as it was, the data still set aside',
+        xm && !!xd && xd.ino === ino && fs.existsSync(path.join(x.data, 'made.json')) && fs.existsSync(path.join(x.stash, 'settings.json')) &&
+        stashes(x.root).length === 1, xa.out);
+    if (xm) cp.spawnSync('umount', [aside]);
 }
 
 /* An app's rollback on iDrive 8: MainApp-21 uninstalls it and installs
@@ -10517,7 +10543,7 @@ function testId8Rollback() {
         const odd = Buffer.from([0x6f, 0xff, 0xfe]);
         const oddPath = (dir) => Buffer.concat([Buffer.from(`${dir}/`), odd]);
 
-        // 2. the app writes into its empty data folder while its data is handed over: not now, nothing lost, no error
+        // the app writes into its empty data folder while its data is handed over: not now, nothing lost, no error
         const w2 = asideRoot((st) => Array.from({ length: 300 }, (_, i) => write(path.join(st, `f${i}`), 'x')));
         fs.chmodSync(w2.stash, 0o755);
         const w2fd = fs.openSync(w2.data, 'r');
@@ -10537,13 +10563,13 @@ function testId8Rollback() {
             fired && w2s.status === 0 && !/ENOTEMPTY|EEXIST/.test(w2s.out) && fs.existsSync(path.join(w2.data, 'mine.txt')) &&
             fs.existsSync(path.join(w2.stash, 'settings.json')) && stashes(w2.root).length === 1, w2s.out);
 
-        // 3. a device node in the data: never opened, left as it is; the rest is handed over
+        // a device node in the data: never opened, left as it is; the rest is handed over
         const d3 = asideRoot((st) => cp.execFileSync('mknod', [path.join(st, 'dev'), 'c', '1', '3']));
         const d3s = d3.root.run(['status']);
         check('id8 stash: a device node in the data is left as it is, never opened; the rest goes to the new app', d3s.status === 0 &&
             owner(path.join(d3.data, 'dev')) === '13009:13009' && owner(path.join(d3.data, 'settings.json')) === `${d3.nu}:${d3.nu}`, d3s.out);
 
-        // 4. names that are not UTF-8: emptied by a sweep, handed over
+        // names that are not UTF-8: emptied by a sweep, handed over
         const o4 = updated('');
         const oentry = o4.root.p('var/opt/public/oap/.mgu-deploy-discard/odd');
         fs.mkdirSync(oentry, { recursive: true });
@@ -10556,7 +10582,7 @@ function testId8Rollback() {
         check('id8 stash: a name that is not UTF-8 is handed over too', o4cs.status === 0 && fs.existsSync(oddPath(o4c.data)) &&
             owner(oddPath(o4c.data)) === `${o4c.nu}:${o4c.nu}`, o4cs.out);
 
-        // 5. folders nested deeper than a walk holds: a sweep takes them over passes; data that deep stays set aside, said once
+        // folders nested deeper than a walk holds: a sweep takes them over passes; data that deep stays set aside, said once
         const deep = (dir) => fs.mkdirSync(path.join(dir, ...Array.from({ length: 300 }, () => 'd')), { recursive: true });
         const p5 = updated('');
         deep(p5.root.p('var/opt/public/oap/.mgu-deploy-discard/deep'));
@@ -10570,7 +10596,7 @@ function testId8Rollback() {
             c5s.status === 0 && (stashes(c5.root)[0] || {}).deep === true && c5s.out.includes('nested deeper than') &&
             !c5t.out.includes('nested deeper than') && fs.existsSync(c5.stash), `${c5s.out}\n${c5t.out}`);
 
-        // 6. a handover out of time: not now, taken up by the next run
+        // a handover out of time: not now, taken up by the next run
         const t6 = asideRoot((st) => Array.from({ length: 50 }, (_, i) => write(path.join(st, `f${i}`), 'x')));
         const t6a = t6.root.run(['status'], { MGU_DEPLOY_CARRY_BUDGET_MS: '-1' });
         const t6notYet = !fs.existsSync(path.join(t6.data, 'settings.json')) && stashes(t6.root).length === 1;
@@ -10578,7 +10604,7 @@ function testId8Rollback() {
         check('id8 stash: a handover out of time waits for the next run, which takes it up', t6a.status === 0 && t6notYet && t6b.status === 0 &&
             owner(path.join(t6.data, 'f49')) === `${t6.nu}:${t6.nu}` && stashes(t6.root).length === 0, `${t6a.out}\n${t6b.out}`);
 
-        // 7. a process of the old uid, in the data, makes a file during the handover: not now; the next run hands it over
+        // a process of the old uid, in the data, makes a file during the handover: not now; the next run hands it over
         const p7 = asideRoot((st) => Array.from({ length: 300 }, (_, i) => write(path.join(st, `f${i}`), 'x')));
         const late = cp.spawn(process.execPath, ['-e', `const fs = require('fs'); let done = false;
             const w = fs.watch('.', () => { if (done) return; done = true; fs.writeFileSync('late.txt', 'x'); fs.writeFileSync(${JSON.stringify(ready('p7'))} + '.fired', ''); w.close(); });
@@ -10595,7 +10621,7 @@ function testId8Rollback() {
         check('id8 stash: a file the old uid makes during the handover leaves it to the next run, which hands it over too',
             p7fired && !p7old && p7b.status === 0 && owner(path.join(p7.data, 'late.txt')) === `${p7.nu}:${p7.nu}`, `${p7a.out}\n${p7b.out}`);
 
-        // 9. a folder set aside that is a dangling link: still recorded
+        // a folder set aside that is a dangling link: still recorded
         const l9 = asideRoot();
         fs.rmSync(l9.stash, { recursive: true });
         fs.symlinkSync('/nonexistent-mgu', l9.stash);
@@ -10603,7 +10629,57 @@ function testId8Rollback() {
         check('id8 stash: a folder set aside that is a dangling link stays recorded', l9s.status === 0 && stashes(l9.root).length === 1 &&
             !!lstatOrNullT(l9.stash), l9s.out);
 
-        // 10. the code cache cleared after a handover: a folder swapped for a link leads nowhere else
+        // the newest folder set aside nested too deep: no older one goes in instead
+        const n3 = asideRoot();
+        const older3 = path.join(path.dirname(n3.stash), 'live8-older');
+        write(path.join(older3, 'settings.json'), '{"older":true}');
+        const s3 = readJson(n3.root.p('var/opt/mgu-deploy/state.json'));
+        s3.data_stash.live8 = [{ path: older3, uid: 13009, gid: 13009 }, Object.assign(s3.data_stash.live8[0], { deep: true, held: true })];
+        write(n3.root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s3));
+        const n3s = n3.root.run(['status']);
+        check('id8 stash: with the newest folder set aside too deep, no older one goes in', n3s.status === 0 &&
+            !fs.existsSync(path.join(n3.data, 'settings.json')) && stashes(n3.root).length === 2, n3s.out);
+
+        // a rollback in place whose data is nested too deep: the data stays set aside, said, nothing left for the next start
+        const r2 = updated('', { FAKE_MGR_SKIP_UIDS: '13001', FAKE_MGR_MAKES_DATA: '1' });
+        deep(path.join(homeOf(r2.root), 'data'));
+        const r2r = r2.root.run(['rollback', 'live8', '--yes']);
+        const r2st = r2.root.status();
+        check('id8 rollback: data nested too deep stays set aside, said, with nothing left for the next start',
+            r2r.out.includes('nested deeper than') && !r2r.out.includes('back at the next start') && !recoverOf(r2.root).length &&
+            (stashes(r2.root)[0] || {}).deep === true && !(stashes(r2.root)[0] || {}).fresh &&
+            !(r2st.pending_reboot || []).some((x) => x.id === 'live8'), r2r.out);
+
+        // data set aside swapped for another folder during its handover: that one goes, the app keeps a data folder as it was
+        const i7 = asideRoot((st) => Array.from({ length: 300 }, (_, i) => write(path.join(st, `f${i}`), 'x')));
+        const oap7 = i7.root.p('var/opt/public/oap'), legacy7 = path.join(oap7, '.mgu-deploy-data-live8-7');
+        fs.renameSync(i7.stash, legacy7);
+        fs.chmodSync(legacy7, 0o755);
+        const s7 = readJson(i7.root.p('var/opt/mgu-deploy/state.json'));
+        s7.data_stash.live8[0].path = legacy7;
+        write(i7.root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s7));
+        fs.chmodSync(i7.data, 0o750);
+        const before7 = fs.lstatSync(i7.data);
+        fs.chmodSync(oap7, 0o775);
+        const imp = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), p = ${JSON.stringify(path.basename(legacy7))}; let done = false;
+            const w = fs.watch(p, () => { if (done) return; done = true; fs.renameSync(p, p + '.real'); fs.mkdirSync(p); fs.writeFileSync(p + '/impostor', 'x');
+                fs.writeFileSync(${JSON.stringify(ready('i7'))} + '.fired', ''); w.close(); });
+            fs.writeFileSync(${JSON.stringify(ready('i7'))}, ''); setTimeout(() => process.exit(0), 30000);`], { cwd: oap7, uid: 13009, gid: 0, stdio: 'ignore' });
+        imp.unref();
+        waitFor(ready('i7'));
+        const i7s = i7.root.run(['status']);
+        imp.kill('SIGKILL');
+        fs.chmodSync(oap7, 0o755);
+        const i7fired = fs.existsSync(`${ready('i7')}.fired`);
+        fs.rmSync(ready('i7'), { force: true });
+        fs.rmSync(`${ready('i7')}.fired`, { force: true });
+        const after7 = lstatOrNullT(i7.data);
+        check('id8 stash: data set aside swapped for another folder during its handover: that one goes, the app keeps an empty data folder as it was',
+            i7fired && i7s.status === 0 && !!after7 && after7.isDirectory() && fs.readdirSync(i7.data).length === 0 &&
+            after7.uid === before7.uid && after7.gid === before7.gid && (after7.mode & 0o7777) === 0o750 &&
+            fs.existsSync(path.join(`${legacy7}.real`, 'settings.json')), `${i7s.out}\n${after7 ? fs.readdirSync(i7.data) : 'no data folder'}`);
+
+        // the code cache cleared after a handover: a folder swapped for a link leads nowhere else
         const c10 = updated(''), h10 = homeOf(c10.root), u10 = readJson(c10.root.entry('live8')).userId;
         const pkg10 = readJson(path.join(h10, 'source', 'package.json'));
         const main10 = path.join(h10, 'source', typeof pkg10.main === 'string' ? pkg10.main : 'javascript/runner.js');
