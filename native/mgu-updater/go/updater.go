@@ -242,6 +242,7 @@ type updater struct {
 	web               *webCtl
 	webURLQueue       sync.Mutex
 	handingOver       bool
+	secretWrites      sync.WaitGroup
 	stub              stubs
 }
 

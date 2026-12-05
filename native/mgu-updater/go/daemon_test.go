@@ -677,3 +677,20 @@ func TestQueueOrder(t *testing.T) {
 		t.Errorf("queue: after the handover, what needed the new updater, then the Store: %s", o)
 	}
 }
+
+func TestStoreSecretOther(t *testing.T) {
+	oap := t.TempDir()
+	u := testUpdater(t, map[string]string{"oap_root": oap})
+	data := filepath.Join(oap, "oap_12204", "data")
+	os.MkdirAll(data, 0o755)
+	file := filepath.Join(data, "updater-secret")
+	none := u.storeSecretOther(12204)
+	os.WriteFile(file, []byte(strings.Repeat("a", 64)), 0o400)
+	other := u.storeSecretOther(12204)
+	os.Remove(file)
+	os.WriteFile(file, []byte(u.secret), 0o400)
+	own := u.storeSecretOther(12204)
+	if none || !other || own {
+		t.Errorf("secret: rewritten when the Store's file holds another updater's secret, not when it holds this one's or none: %v %v %v", none, other, own)
+	}
+}

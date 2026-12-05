@@ -103,8 +103,10 @@ func (u *updater) writeSecrets() {
 	}
 	u.storeSecretU = store.uid
 	secret := u.secret
+	u.secretWrites.Add(1)
 	go func() {
 		err := writeAs(filepath.Join(store.data, "updater-secret"), secret, store.uid, store.gid, store.groups)
+		u.secretWrites.Done()
 		u.locked(func() {
 			if err != nil {
 				u.storeSecretU = 0
@@ -113,6 +115,16 @@ func (u *updater) writeSecrets() {
 			u.syncWebURL(true)
 		})
 	}()
+}
+
+// storeSecretOther: the Store's secret file holds another secret (one an
+// updater before this one wrote as it handed over).
+func (u *updater) storeSecretOther(uid int) bool {
+	if uid == 0 {
+		return false
+	}
+	b, err := readSmall(filepath.Join(u.conf["oap_root"], fmt.Sprintf("oap_%d", uid), "data", "updater-secret"), 4096)
+	return err == nil && string(b) != u.secret
 }
 
 // storeSecretGone: the Store has a data folder without the secret in it.
@@ -718,6 +730,8 @@ func (u *updater) handover() {
 	}
 	u.handingOver = true
 	u.log("handing over to the new version")
+	// the Store's secret written before the new version writes its own
+	u.unlocked(func() { waitTimeout(&u.secretWrites, 10*time.Second) })
 	if len(u.queue) > 0 {
 		mkdirp(u.conf["state_dir"], 0o755)
 		writeAtomic(filepath.Join(u.conf["state_dir"], "queue.json"), toJSON(u.queue))
@@ -898,7 +912,7 @@ func (u *updater) run() error {
 			}
 		}
 		uid := storeUID(u.conf)
-		if uid != u.storeSecretU || u.storeSecretGone(uid) {
+		if uid != u.storeSecretU || u.storeSecretGone(uid) || u.storeSecretOther(uid) {
 			u.writeSecrets()
 		}
 		u.watchLost()
