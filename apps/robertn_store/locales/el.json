@@ -200,6 +200,18 @@
     "Share usage statistics": "Κοινοποίηση στατιστικών χρήσης",
     "Share anonymous usage statistics": "Κοινοποίηση ανώνυμων στατιστικών χρήσης",
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Το Store στέλνει μία φορά την ημέρα ανώνυμα στατιστικά χρήσης, όπως ποιες εφαρμογές και δημόσιες πηγές χρησιμοποιούνται και την έκδοση λογισμικού της μονάδας, για να βελτιωθεί. Δεν συλλέγεται τίποτα που να ταυτοποιεί εσάς ή το αυτοκίνητό σας.",
-    "You can turn this off here. Questions: {0}": "Μπορείτε να το απενεργοποιήσετε εδώ. Ερωτήσεις: {0}"
+    "You can turn this off here. Questions: {0}": "Μπορείτε να το απενεργοποιήσετε εδώ. Ερωτήσεις: {0}",
+    "Not owned": "Δεν ανήκει σε εσάς",
+    "Accepted": "Αποδεκτός",
+    "Not accepted": "Μη αποδεκτός",
+    "Scan to buy": "Σάρωση για αγορά",
+    "Enter licence code": "Εισαγωγή κωδικού άδειας",
+    "Add licence code": "Προσθήκη κωδικού άδειας",
+    "Remove licence code?": "Κατάργηση κωδικού άδειας;",
+    "Checking licence code": "Έλεγχος κωδικού άδειας",
+    "Licence code added": "Ο κωδικός άδειας προστέθηκε",
+    "A licence code is 4 to 64 letters, digits or -": "Ο κωδικός άδειας έχει 4 έως 64 γράμματα, ψηφία ή -",
+    "Add licence code failed: {0}": "Αποτυχία προσθήκης κωδικού άδειας: {0}",
+    "Pending": "Σε εκκρεμότητα"
   }
 }

@@ -113,9 +113,11 @@ func TestProcParse(t *testing.T) {
 	}
 }
 
-// A session needs both: the projection daemon connected to the phone, and
-// a P2P group receiving. Wired CarPlay, a loopback connection or a group
-// that stopped receiving is none.
+// The car's Wi-Fi is in use while a P2P group receives; a session needs the
+// projection daemon connected to the phone too. Wired CarPlay or a group
+// that stopped receiving is neither; with a loopback connection the group
+// is in use without a session. A group the car took down stays in use until
+// its quiet is over; one that came up counts from zero.
 func TestProjection(t *testing.T) {
 	gap := projectionGap
 	projectionGap = time.Hour // the ticks between the looks below
@@ -145,7 +147,7 @@ func TestProjection(t *testing.T) {
 	look(projSession{}, "the groups quiet")
 	rx["p2p-wlan0-1"]++
 	fakeProc(t, proc, rx, tcpRow{"127.0.0.1", "127.0.0.1", "01", uidCarPlay}, tcpRow{"fe80::1", "fe80::2", "01", 1000})
-	look(projSession{}, "no projection connection")
+	look(projSession{ifaces: []string{"p2p-wlan0-1"}}, "no projection connection: in use")
 	rx["p2p-wlan0-1"]++
 	fakeProc(t, proc, rx, tcpRow{"192.168.200.1", "192.168.200.7", "01", uidAndroidAuto})
 	look(projSession{kind: projAndroidAuto, ifaces: []string{"p2p-wlan0-1"}}, "Android Auto")
@@ -153,14 +155,21 @@ func TestProjection(t *testing.T) {
 	now = now.Add(projectionQuiet)
 	fakeProc(t, proc, rx, phone)
 	look(projSession{}, "wired CarPlay")
-	// a group gone and back counts from its new counter
+	// a quiet group gone, and back: its new counter counts from zero
 	delete(rx, "p2p-wlan0-0")
 	fakeProc(t, proc, rx, phone)
 	look(projSession{}, "a group gone")
 	rx["p2p-wlan0-0"] = 10
 	fakeProc(t, proc, rx, phone)
-	look(projSession{}, "a group back")
+	look(projSession{kind: projCarPlay, ifaces: []string{"p2p-wlan0-0"}}, "a group back, received")
+	// a group in use gone: in use until its quiet is over
+	delete(rx, "p2p-wlan0-0")
+	fakeProc(t, proc, rx, phone)
+	now = now.Add(projectionQuiet / 2)
+	look(projSession{kind: projCarPlay, ifaces: []string{"p2p-wlan0-0"}}, "a group in use gone")
 	os.RemoveAll(filepath.Join(proc, "net"))
+	look(projSession{ifaces: []string{"p2p-wlan0-0"}}, "no /proc/net, the group's quiet not over")
+	now = now.Add(projectionQuiet / 2)
 	look(projSession{}, "no /proc/net")
 
 	// after a gap (Wi-Fi off), what the counters grew by meanwhile is no
@@ -198,6 +207,9 @@ func carSession(t *testing.T) (*wifiProvider, *fakeCar, func(on bool, groups ...
 		}
 	})
 	p.car.writeSaved([]savedNet{{ssid: "Home", psk: "homepass1", priority: 5}})
+	for _, g := range []string{"p2p-wlanc0-0", "p2p-wlanc0-1"} {
+		os.MkdirAll(filepath.Join(p.sys, g), 0755)
+	}
 	rx := map[string]uint64{"p2p-wlanc0-0": 100, "p2p-wlanc0-1": 100}
 	fakeProc(t, p.proc, rx)
 	set := make(chan []string, 1)
@@ -265,11 +277,13 @@ func oursAre(f *fakeCar, key, val string, on bool) func(wifiStatus) bool {
 	}
 }
 
-// During wireless CarPlay the car's supplicant scans on its own only on the
-// band the phone is not on; with the band not known it does not scan on
-// its own at all, and status.json says so; a scan request and a join the
-// owner asks for still cover every channel; an association stays; when
-// the session ends, the scans are as before.
+// During wireless CarPlay the car's supplicant makes no scans of its own
+// while it searches (ours off); with the phone on 2.4 GHz and no channel the
+// saved networks were last joined on off that band the search makes none
+// either: status.json says paused. A joined network's scans keep to the band the
+// phone is not on (every channel with the band not known); a scan request
+// and a join the owner asks for still cover every channel; an association
+// stays; when the session ends, the scans are as before.
 func TestCarWiFiSession(t *testing.T) {
 	p, f, phone := carSession(t)
 	shown := scanShown
@@ -280,14 +294,17 @@ func TestCarWiFiSession(t *testing.T) {
 	defer p.stop()
 	waitWiFi(t, p, "scanning for Home", func(st wifiStatus) bool { return st.Link == "scanning" && oursAre(f, "scan_freq", "", true)(st) })
 
-	// the phone on the 2.4 GHz group: our scans keep to 5 GHz
+	// the phone on the 2.4 GHz group: ours off, 5 GHz for a join; paused
 	phone(true, "p2p-wlanc0-1")
-	waitWiFi(t, p, "5 GHz only", func(st wifiStatus) bool {
-		return st.Paused == "" && st.Link == "scanning" && oursAre(f, "scan_freq", freqList(freqs5), true)(st)
+	waitWiFi(t, p, "off, 5 GHz", func(st wifiStatus) bool {
+		return st.Paused == projCarPlay && oursAre(f, "scan_freq", freqList(freqs5), false)(st)
 	})
-	// then on the 5 GHz group: 2.4 GHz only, each group's frequency read once
+	// then on the 5 GHz group: 2.4 GHz, each group's frequency read once;
+	// the search probes channels 1, 6 and 11
 	phone(true, "p2p-wlanc0-0")
-	waitWiFi(t, p, "2.4 GHz only", oursAre(f, "scan_freq", freqList(freqs24), true))
+	waitWiFi(t, p, "off, 2.4 GHz", func(st wifiStatus) bool {
+		return st.Paused == "" && oursAre(f, "scan_freq", freqList(freqs24), false)(st)
+	})
 	gets := f.called("Get")
 	time.Sleep(10 * wifiEvery)
 	if f.called("Get") != gets {
@@ -340,6 +357,56 @@ func TestCarWiFiSession(t *testing.T) {
 	})
 }
 
+// During wireless CarPlay on 5 GHz the search scans only the channel the
+// saved network was last joined on and channels 1, 6 and 11, on its cadence
+// and never a whole band, also after a join that did not work; ours stay
+// off; a saved network it finds there is joined.
+func TestCarWiFiSessionProbe(t *testing.T) {
+	p, f, phone := carSession(t)
+	first, every, settle, poll, shown := autoScanFirst, autoScanEvery, autoScanSettle, autoScanPoll, scanShown
+	autoScanFirst, autoScanEvery, autoScanSettle, autoScanPoll = 100*time.Millisecond, 400*time.Millisecond, 100*time.Millisecond, 20*time.Millisecond
+	scanShown = 300 * time.Millisecond
+	t.Cleanup(func() {
+		autoScanFirst, autoScanEvery, autoScanSettle, autoScanPoll, scanShown = first, every, settle, poll, shown
+	})
+	p.auto.joinedOn("Home", 2427)
+	p.start()
+	defer p.stop()
+	phone(true, "p2p-wlanc0-0")
+	time.Sleep(10 * wifiEvery) // the session known before Wi-Fi is on
+	p.setEnabled(true)
+	waitWiFi(t, p, "the switch-on scan", func(wifiStatus) bool { return f.called("Scan") >= 1 })
+	f.do(func() {
+		if strings.Contains(f.scans[0], "Channels") {
+			t.Errorf("switch-on scan: %s", f.scans[0])
+		}
+	})
+	waitWiFi(t, p, "probing, ours off", func(st wifiStatus) bool {
+		return f.called("Scan") >= 5 && st.Paused == "" && oursAre(f, "scan_freq", freqList(freqs24), false)(st)
+	})
+	probes := func() {
+		t.Helper()
+		f.do(func() {
+			for _, sc := range f.scans[1:] {
+				if !strings.Contains(sc, "Channels:{a(uu) [[2412 20] [2427 20] [2437 20] [2462 20]]}") {
+					t.Errorf("a scan during CarPlay that is not the probe: %s", sc)
+				}
+			}
+		})
+	}
+	probes()
+	// found, but the join does not work: the search goes on with probes
+	f.do(func() { f.bss = append(f.bss, fakeBSS{"Home", -50, "otherpass1", 2462}) })
+	waitWiFi(t, p, "joining Home", func(st wifiStatus) bool { return st.Link == "connecting" })
+	n := f.called("Scan")
+	waitWiFi(t, p, "searching after the failed join", func(st wifiStatus) bool {
+		return st.Link != "connecting" && f.called("Scan") >= n+2
+	})
+	probes()
+	f.do(func() { f.bss[len(f.bss)-1].psk = "homepass1" })
+	waitWiFi(t, p, "joined Home", func(st wifiStatus) bool { return st.Link == "connected" && st.SSID == "Home" })
+}
+
 // With Allow 5 GHz the scans during wireless CarPlay also cover the phone's
 // own channel: a station there shares it (an access point on the group's
 // channel is found, not only one on the other band); without, the other
@@ -384,9 +451,9 @@ func TestDBusNoAutoStart(t *testing.T) {
 	}
 }
 
-// A car supplicant that refuses scan_freq: no scans of its own during the
-// session instead, while the uplink's search goes on (not paused); one that
-// refuses to clear it gets the network added again without it.
+// A car supplicant that refuses scan_freq: ours off during the session, and
+// not asked again; one that refuses to clear it gets the network
+// added again without it.
 func TestCarWiFiSessionRefused(t *testing.T) {
 	p, f, phone := carSession(t)
 	shown := scanShown
@@ -398,7 +465,7 @@ func TestCarWiFiSessionRefused(t *testing.T) {
 	defer p.stop()
 	waitWiFi(t, p, "scanning for Home", func(st wifiStatus) bool { return st.Link == "scanning" })
 	phone(true, "p2p-wlanc0-0")
-	waitWiFi(t, p, "off instead", func(st wifiStatus) bool { return st.Paused == "" && oursAre(f, "scan_freq", "", false)(st) })
+	waitWiFi(t, p, "off", func(st wifiStatus) bool { return st.Paused == "" && oursAre(f, "scan_freq", "", false)(st) })
 	phone(false)
 	waitWiFi(t, p, "as before", func(st wifiStatus) bool { return st.Paused == "" && oursAre(f, "scan_freq", "", true)(st) })
 
@@ -410,7 +477,7 @@ func TestCarWiFiSessionRefused(t *testing.T) {
 	p.car.mu.Unlock()
 	p.reqMu.Unlock()
 	phone(true, "p2p-wlanc0-0")
-	waitWiFi(t, p, "2.4 GHz only", oursAre(f, "scan_freq", freqList(freqs24), true))
+	waitWiFi(t, p, "off, 2.4 GHz", oursAre(f, "scan_freq", freqList(freqs24), false))
 	f.do(func() { f.refuse = "scan_freq" })
 	before := f.called("AddNetwork")
 	phone(false)
@@ -422,9 +489,48 @@ func TestCarWiFiSessionRefused(t *testing.T) {
 	}
 }
 
+// pump keeps proc's net/dev and net/tcp as a phone would: set gives the
+// connections and the groups receiving (every 50 ms, until the next call).
+func pump(t *testing.T, proc string, rx map[string]uint64) (set func(rows []tcpRow, groups ...string)) {
+	quiet := projectionQuiet
+	projectionQuiet = 300 * time.Millisecond
+	t.Cleanup(func() { projectionQuiet = quiet })
+	type state struct {
+		rows   []tcpRow
+		groups []string
+	}
+	ch := make(chan state, 1)
+	done, stopped := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(done); <-stopped })
+	go func() {
+		defer close(stopped)
+		var cur state
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case cur = <-ch:
+			case <-tick.C:
+			}
+			for _, g := range cur.groups {
+				rx[g] += 1500
+			}
+			tmp := t.TempDir()
+			fakeProc(t, tmp, rx, cur.rows...)
+			for _, n := range []string{"dev", "tcp", "tcp6"} {
+				os.Rename(filepath.Join(tmp, "net", n), filepath.Join(proc, "net", n))
+			}
+		}
+	}()
+	return func(rows []tcpRow, groups ...string) { ch <- state{rows, groups} }
+}
+
 // mgu-wpa (wlan1, a radio every interface may share): no scans of its own
-// during the session while it searches, whatever the band; a join and an
-// association are left alone; as before when the session ends.
+// while the car's Wi-Fi is in use and it searches, whatever the band; a
+// join and an association are left alone; as before once no group has
+// received for projectionQuiet.
 func TestWiFiSessionMGU(t *testing.T) {
 	fastWiFi(t)
 	shown := scanShown
@@ -438,13 +544,17 @@ func TestWiFiSessionMGU(t *testing.T) {
 	writeFile(t, c.wpaConf(), "ctrl_interface="+c.wpaCtrl()+"\nupdate_config=1\n\nnetwork={\n\tssid=\"Home\"\n\tpsk=\"homepass1\"\n\tkey_mgmt=WPA-PSK\n\tpriority=5\n}\n")
 	rx := map[string]uint64{"p2p-wfd0-0": 1}
 	fakeProc(t, p.proc, rx)
+	set := pump(t, p.proc, rx)
+	aa := []tcpRow{{"192.168.50.1", "192.168.50.3", "01", uidAndroidAuto}}
 	p.groupFreq = func(string) (int, error) { t.Error("read a group's frequency on mgu-wpa"); return 0, nil }
 	p.setEnabled(true)
 	p.start()
 	defer p.stop()
 	waitWiFi(t, p, "scanning for Home", func(st wifiStatus) bool { return st.Link == "scanning" && st.Backend == backendMGU })
-	rx["p2p-wfd0-0"] += 100
-	fakeProc(t, p.proc, rx, tcpRow{"192.168.50.1", "192.168.50.3", "01", uidAndroidAuto})
+	// a phone joining the car's Wi-Fi, no session yet: no scans, not paused
+	set(nil, "p2p-wfd0-0")
+	waitWiFi(t, p, "held, in use", func(st wifiStatus) bool { return st.Link == "idle" && st.Paused == "" })
+	set(aa, "p2p-wfd0-0")
 	waitWiFi(t, p, "paused", func(st wifiStatus) bool { return st.Link == "idle" && st.Paused == projAndroidAuto })
 	// the owner joins a network: joined, the association stays
 	if err := p.connect("Cafe", ""); err != nil {
@@ -455,16 +565,22 @@ func TestWiFiSessionMGU(t *testing.T) {
 	if st := p.status(); st.Link != "connected" {
 		t.Fatalf("association under the session: %+v", st)
 	}
-	// Cafe gone: paused again; the session ends: searching again
+	// Cafe gone: paused again; the session's connection gone, the group still
+	// receiving: held; the group quiet: searching again
 	writeScan(t, scan, other)
 	waitWiFi(t, p, "paused again", func(st wifiStatus) bool { return st.Link == "idle" && st.Paused == projAndroidAuto })
-	fakeProc(t, p.proc, rx)
+	set(nil, "p2p-wfd0-0")
+	waitWiFi(t, p, "held after the session", func(st wifiStatus) bool { return st.Link == "idle" && st.Paused == "" })
+	time.Sleep(10 * wifiEvery)
+	if st := p.status(); st.Link != "idle" {
+		t.Fatalf("searched while the group received: %+v", st)
+	}
+	set(nil)
 	waitWiFi(t, p, "scanning again", func(st wifiStatus) bool { return st.Link == "scanning" && st.Paused == "" })
 
 	// a Connect that fails before SELECT_NETWORK under the session, then the
 	// session ends: the supplicant searches again (RECONNECT)
-	rx["p2p-wfd0-0"] += 100
-	fakeProc(t, p.proc, rx, tcpRow{"192.168.50.1", "192.168.50.3", "01", uidAndroidAuto})
+	set(aa, "p2p-wfd0-0")
 	waitWiFi(t, p, "paused once more", func(st wifiStatus) bool { return st.Link == "idle" && st.Paused == projAndroidAuto })
 	// the provider's ticks wait while the test drives the supplicant as
 	// connect and the next tick would
@@ -477,7 +593,7 @@ func TestWiFiSessionMGU(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "needs a password") || state != "SCANNING" {
 		t.Fatalf("join: %v; after the session: %s", err, state)
 	}
-	fakeProc(t, p.proc, rx)
+	set(nil)
 	waitWiFi(t, p, "searching after the session", func(st wifiStatus) bool { return st.Link == "scanning" && st.Paused == "" })
 }
 

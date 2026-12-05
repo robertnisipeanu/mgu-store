@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.8.38
+
+- An app's code cache is made right after its install or update, as the app's own first start would make it, so the first start after an install runs from it, without compiling the app in a second Node within its memory limit. When that fails, the app makes it at its first start as before.
+- The Store and Maps on cluster are built for a fast start on head units whose oap-sdk the deploy tool knows: without joynr and full lodash, which they do not use (about half the code), and with their start-up steps side by side. On another oap-sdk they are built as before.
+- A source package's `onDemand` modules ship beside the app's bundle and load when the app first uses them.
+
+## 0.8.37
+
+- iDrive 7: when the app manager rejects an app's install or update, the failure says what failed inside it, not only its code (`UPDATE_FAILED`). When the apps on the head unit already reserve more disk space than it gives all apps, which makes the app manager refuse every install and update, the failure names the apps that reserve the most.
+
 ## 0.8.36
 
 - iDrive 7: an app update cut short by the head unit going off is put back as it was before at the next start, before the app manager starts, so the app keeps its uid and data instead of being installed again under a new uid; the update can then be installed again from the Store. The registry entry is written whole, so a power cut never leaves half of it.

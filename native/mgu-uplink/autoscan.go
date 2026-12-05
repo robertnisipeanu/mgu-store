@@ -9,9 +9,13 @@ package main
 // scans itself (the D-Bus Scan, which the supplicant runs at once) and
 // selects the first saved network a scan finds (SelectNetwork), so that the
 // supplicant joins it from that scan. A scan request's results (the Store's
-// Wi-Fi page, switching Wi-Fi on) are looked at the same way. During
-// wireless CarPlay or Android Auto the scans keep to the band the phone is
-// not on: the chip runs each band on its own core.
+// Wi-Fi page, switching Wi-Fi on) are looked at the same way. While the
+// car's Wi-Fi is in use (wireless CarPlay or Android Auto, a phone joining
+// it, a device on its hotspot) every scan takes time from the car's groups,
+// so the search only looks, off the band the groups are on, on the channels
+// the saved networks were last joined on and, with the groups on 5 GHz, on
+// 2.4 GHz channels 1, 6 and 11, where most access points and phones'
+// hotspots are: one short scan each time, never a whole band.
 
 import (
 	"encoding/json"
@@ -27,6 +31,8 @@ var (
 	autoScanSettle = 6 * time.Second        // a scan never seen under way is over after this
 	autoScanMax    = 30 * time.Second       // any scan is over after this
 	autoScanSlept  = 30 * time.Second       // the wall clock moving this much more between looks: the unit slept
+	autoScanFirst  = 10 * time.Second       // the wait before the second scan; doubles up to autoScanEvery
+	autoScanEvery  = 2 * time.Minute
 )
 
 // autoScanWait is the wait before the search's scan number step (0: the
@@ -36,39 +42,49 @@ func autoScanWait(step int) time.Duration {
 		return 0
 	}
 	if step > 4 {
-		return 2 * time.Minute
+		return autoScanEvery
 	}
-	return 10 * time.Second << (step - 1)
+	return min(autoScanFirst<<(step-1), autoScanEvery)
 }
 
-// autoScanPlan is what the search scans during a wireless session of kind
-// sess ("" none) with the phone on band (2, 5; 0 not known), given the
-// frequencies the saved networks were last joined on: probe, those of them
-// it may scan ("" when none); full, the channels of the scan after it (nil:
-// every channel). ok false: no scan may be made.
-func autoScanPlan(sess string, band int, last []int) (probe, full []int, ok bool) {
-	if sess != "" {
-		if full = otherBand(band); full == nil {
-			return nil, nil, false
+// common24 are 2.4 GHz channels 1, 6 and 11.
+var common24 = []int{2412, 2437, 2462}
+
+// autoScanPlan is what the search scans, with the car's Wi-Fi in use
+// (inUse) on band (2, 5; 0 not known), given the frequencies the saved
+// networks were last joined on: probe, those of them it may scan (none
+// when none); sweep, a scan of every channel follows it. ok false: no scan
+// may be made. In use, only the probe is made: the last channels off the
+// groups' band, and channels 1, 6 and 11 with the groups on 5 GHz.
+func autoScanPlan(inUse bool, band int, last []int) (probe []int, sweep, ok bool) {
+	var allowed []int
+	if inUse {
+		if allowed = otherBand(band); allowed == nil {
+			return nil, false, false
+		}
+		if band == 5 {
+			last = append(slices.Clone(last), common24...)
 		}
 	}
 	for _, f := range last {
-		if f > 0 && (full == nil || slices.Contains(full, f)) && !slices.Contains(probe, f) {
+		if f > 0 && (allowed == nil || slices.Contains(allowed, f)) && !slices.Contains(probe, f) {
 			probe = append(probe, f)
 		}
 	}
 	slices.Sort(probe)
-	return probe, full, true
+	if inUse {
+		return probe, false, len(probe) > 0
+	}
+	return probe, true, true
 }
 
 // autoScan is the search's state, with reqMu held.
 type autoScan struct {
-	step  int       // full scans since the search started
+	step  int       // scans since the search started (probes only while in use)
 	next  time.Time // the next scan; zero: at once
 	at    time.Time // the scan under way was asked for then; zero: none
 	probe bool      // it covers the last channels only
 	busy  bool      // the supplicant reported it under way
-	key   string    // the session and band it runs for
 	wall  time.Time // the wall clock at the last look
 	poll  bool      // a look is due within autoScanPoll
 	freqs map[string]int
@@ -84,8 +100,8 @@ func newAutoScan(file string) autoScan {
 }
 
 // restart has the next look scan at once; a scan under way goes on.
-func (a *autoScan) restart(key string) {
-	a.step, a.next, a.key = 0, time.Time{}, key
+func (a *autoScan) restart() {
+	a.step, a.next = 0, time.Time{}
 }
 
 // tick restarts the search when the wall clock moved on more than the
@@ -95,7 +111,7 @@ func (a *autoScan) tick() bool {
 	wall := time.Now().Round(0)
 	slept := !a.wall.IsZero() && wall.Sub(a.wall) > wifiEvery+autoScanSlept
 	if slept {
-		a.restart(a.key)
+		a.restart()
 	}
 	a.wall = wall
 	return slept
@@ -124,9 +140,11 @@ func (a *autoScan) joinedOn(ssid string, freq int) {
 func (p *wifiProvider) search(st *wifiStatus, idle bool, h scanHold) bool {
 	a := &p.auto
 	now := time.Now()
-	key := fmt.Sprintf("%s/%d", h.session, h.band)
-	if st.Link == "connected" || len(st.Saved) == 0 || key != a.key {
-		a.restart(key)
+	// the car's Wi-Fi coming into use or out of it keeps the spacing: no
+	// burst of scans while a phone sets up its session, and none from a
+	// device that sends now and then
+	if st.Link == "connected" || len(st.Saved) == 0 {
+		a.restart()
 	}
 	if !idle || len(st.Saved) == 0 {
 		a.at, a.probe = time.Time{}, false
@@ -136,11 +154,11 @@ func (p *wifiProvider) search(st *wifiStatus, idle bool, h scanHold) bool {
 	for _, ssid := range st.Saved {
 		last = append(last, a.freqs[ssid])
 	}
-	probe, full, ok := autoScanPlan(h.session, h.band, last)
+	probe, sweep, ok := autoScanPlan(h.inUse, h.band, last)
 	if !a.at.IsZero() {
 		ssid, scanning := p.car.seen(now.Sub(a.at) + time.Second)
 		if ssid != "" {
-			a.at = time.Time{}
+			a.at, a.probe = time.Time{}, false
 			p.autoJoin(ssid)
 			return ok
 		}
@@ -150,25 +168,27 @@ func (p *wifiProvider) search(st *wifiStatus, idle bool, h scanHold) bool {
 			return ok
 		}
 		a.at = time.Time{}
-		if !a.probe {
+		if !a.probe || !sweep {
+			a.probe = false
 			a.step++
 			a.next = now.Add(autoScanWait(a.step))
 		}
 	}
-	// a session not known yet may be on any band
+	// the car's Wi-Fi in use not known yet may be on any band
 	if !ok || !a.probe && now.Before(a.next) || !p.proj.known {
 		return ok
 	}
-	freqs := full
-	// the last channels first, then (after them) the others
-	a.probe = !a.probe && len(probe) > 0
+	var freqs []int // every channel
+	// the last channels first, then (after them, when not in use) the
+	// others; in use, the probe only
+	a.probe = (!a.probe || !sweep) && len(probe) > 0
 	if a.probe {
 		freqs = probe
 	}
 	if a.step == 0 && (a.probe || len(probe) == 0) {
 		where := "every channel"
-		if full != nil {
-			where = bandName(band(full[0]))
+		if !sweep {
+			where = fmt.Sprintf("%s only, %s", freqList(probe), during(h.session))
 		}
 		logf("wifi: looking for the saved networks on %s (%s)", p.iface, where)
 	}

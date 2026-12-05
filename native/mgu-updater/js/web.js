@@ -442,7 +442,11 @@ function serve() {
         let buf = '';
         const sock = net.connect(cfg.socket);
         sock.setEncoding('utf8');
-        sock.on('connect', () => { upd = sock; });
+        sock.on('connect', () => {
+            upd = sock;
+            // the state at once, with every language's texts
+            sock.write(`${JSON.stringify({ op: 'hello' })}\n`);
+        });
         sock.on('data', (d) => {
             buf += d;
             if (buf.length > (8 << 20)) {

@@ -155,6 +155,8 @@ function compact(W, H) {
     const QR_PW = 430;
     const qx = R - QR_PW;
     const sw = qx - ix - 24;
+    // the panel's line above its button (a code's status)
+    const codeNoteY = B - BTN_H - 14 - 12 - 56;
     const source = screen('source', 3, [
         back(),
         el('icon', 'appIcon', X + 84, M, 120, 120, { vicon: 'lock', kind: 'service', colors: '#3a4352,#232a35' }),
@@ -162,11 +164,31 @@ function compact(W, H) {
         text('state', ix, M + 66, sw, 32, '', 27, 'label', DIM),
         el('facts', 'chips', ix, M + 104, sw, 44, { items: [] }),
         text('desc', X, M + 166, qx - X - 24, B - BTN_H - 24 - M - 166, '', 26, 'label', AMBER, { wrap: true }),
-        button('remove', X, B - BTN_H, 420, BTN_H, 'Remove', 'outline', 29, { vicon: 'trash' }),
         el('panel', 'rect', qx, M, QR_PW, H - 2 * M, { color: 'panelTop', radius: 20 }),
         text('appLabel', qx + 20, M + 14, QR_PW - 40, 34, '', 26, 'bold'),
         el('appQr', 'qr', qx + 30, M + 58, QR_PW - 60, QR_PW - 60, { text: '' }),
-        text('appUrl', qx + 20, B - 40, QR_PW - 40, 26, '', 17, 'label', DIM)
+        text('appUrl', qx + 20, B - 40, QR_PW - 40, 26, '', 17, 'label', DIM),
+        // an https source's codes in the panel, Add licence code at its foot
+        list('codes', qx + 12, M + 12, QR_PW - 24, codeNoteY - 8 - M - 12, { empty: '' }),
+        text('codeNote', qx + 20, codeNoteY, QR_PW - 40, 56, '', 21, 'label', AMBER, { wrap: true }),
+        button('addCode', qx + 20, B - BTN_H - 14, QR_PW - 40, BTN_H, 'Add licence code', 'outline', 28, { vicon: 'plus', hidden: true }),
+        button('remove', X, B - BTN_H, 420, BTN_H, 'Remove', 'outline', 29, { vicon: 'trash' })
+    ]);
+    // an offer: what it is on the left, Scan to buy over its buyUrl's QR code, and Enter licence code, in the panel on the right
+    const offer = screen('offer', 0, [
+        back(),
+        el('icon', 'appIcon', X + 84, M, 120, 120, { vicon: '', colors: '#3a4352,#232a35' }),
+        text('name', ix, M, sw, 72, '', 63, 'bold'),
+        text('author', ix, M + 76, sw, 32, '', 27, 'label', DIM),
+        el('facts', 'chips', ix, M + 114, sw, 44, { items: [] }),
+        text('desc', X, M + 176, qx - X - 24, B - M - 176 - 84, '', 27, 'label', TEXT, { wrap: true }),
+        el('panel', 'rect', qx, M, QR_PW, H - 2 * M, { color: 'panelTop', radius: 20 }),
+        text('qrLabel', qx + 20, M + 12, QR_PW - 40, 32, '', 25, 'bold', TEXT, { align: 'center' }),
+        el('qr', 'qr', qx + 50, M + 50, QR_PW - 100, QR_PW - 100, { text: '' }),
+        text('note', qx + 20, codeNoteY, QR_PW - 40, 56, '', 21, 'label', AMBER, { wrap: true }),
+        button('code', qx + 20, B - BTN_H - 14, QR_PW - 40, BTN_H, 'Enter licence code', 'primary', 28, { vicon: 'plus', color: BLUE }),
+        // its status where an app page shows its install's progress label, up to three lines
+        text('status', qx + 20, B - BTN_H - 14 - 12 - 84 - 104, QR_PW - 40, 90, '', 24, 'label', TEXT, { wrap: true })
     ]);
 
     const titleX = X + 84;
@@ -254,7 +276,7 @@ function compact(W, H) {
         list('rows', X, HEAD + 14, proxyW, LIST.rowH, { empty: '' }),
         text('about', X, aboutY, CW, B - aboutY, '', 25, 'label', TEXT, { wrap: true })
     ]);
-    return { design: { w: W, h: H }, screens: [store, app, confirm, installed, usb, settings, source, accounts, pick, login, phone, type,
+    return { design: { w: W, h: H }, screens: [store, app, confirm, installed, usb, settings, source, offer, accounts, pick, login, phone, type,
         wifi, prefer, proxy, stats] };
 }
 

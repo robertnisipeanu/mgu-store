@@ -65,6 +65,7 @@
 #include "relist.h"
 #include "share.h"
 #include "touch.h"
+#include "unpack.h"
 #include "ivi-application-client-protocol.h"
 #include "ivi-controller-client-protocol.h"
 
@@ -1051,7 +1052,7 @@ static void hello(client *c, const uint8_t *p, uint32_t len) {
         c->dialect = DIALECT_NATIVE;
         int emb = embed_available(), area[4], ctl = ccu_free() ? ctl_gate_loaded() : 0;
         app_area(area);
-        uint32_t caps = CAP_PIXMAP | CAP_VIDEO | CAP_VIDEO_NV12 | (touch_on ? CAP_TOUCH_ROUTE : 0) | (cfg.foreground_gate[0] ? CAP_FRONT_GATE : 0) |
+        uint32_t caps = CAP_PIXMAP | CAP_VIDEO | CAP_VIDEO_NV12 | CAP_PACKED | (touch_on ? CAP_TOUCH_ROUTE : 0) | (cfg.foreground_gate[0] ? CAP_FRONT_GATE : 0) |
                         (ctl ? CAP_CONTROLLER : 0) | (ctl == 2 ? CAP_CONTROLLER_HOLD : 0) | (emb && embed_zero_copy() ? CAP_EMBED_ZERO_COPY : 0) |
                         (touch_on ? CAP_FINGERS : 0);
         /* a gate that cannot tell which app is in front would never show the app: no mode, the app keeps its own screens */
@@ -1111,6 +1112,52 @@ static int picture(client *c, const uint8_t *p, uint32_t len) {
     if (iw < 1 || ih < 1 || iw > GFX_IMG_SIDE || ih > GFX_IMG_SIDE || len != 12 + (size_t)iw * ih * 4) return -1;
     make_current_any(c);
     if (gfx_image_def(&c->g, w[0], (int)iw, (int)ih, p + 12) < 0) { log_warn("%s: %s", c->app, gfx_error()); send_error(c, gfx_error()); }
+    return 0;
+}
+
+/* X_PNG: the file decoded here, the picture made as MI_IMAGE makes it; X_PICTURE says what came of it */
+static int png_picture(client *c, const uint8_t *p, uint32_t len) {
+    if (len < 8) return -1;
+    uint32_t id, max, r[3] = { 0, 0, 0 };
+    memcpy(&id, p, 4); memcpy(&max, p + 4, 4);
+    r[0] = id;
+    char e[160];
+    uint8_t *px;
+    int w, h;
+    if (unpack_png(p + 8, len - 8, max > UNPACK_PNG_SIDE ? UNPACK_PNG_SIDE : (int)max, &px, &w, &h, e, sizeof e) < 0) {
+        char m[200];
+        snprintf(m, sizeof m, "picture %u: png: %s", id, e);
+        log_warn("%s: %s", c->app, m); send_error(c, m);
+        make_current_any(c);
+        gfx_image_drop(&c->g, id);                        /* the id replaced, as by a picture refused */
+    } else {
+        make_current_any(c);
+        if (gfx_image_def(&c->g, id, w, h, px) < 0) { log_warn("%s: %s", c->app, gfx_error()); send_error(c, gfx_error()); }
+        else { r[1] = (uint32_t)w; r[2] = (uint32_t)h; }
+        unpack_free(px, (size_t)w * h * 4);
+    }
+    send_msg(c, X_PICTURE, r, sizeof r);
+    return 0;
+}
+
+/* X_ATLAS_Z: M_ATLAS's alpha bytes, inflated here */
+static int atlas_z(client *c, const uint8_t *p, uint32_t len) {
+    if (len < 12) return -1;
+    uint32_t w[3];
+    memcpy(w, p, 12);
+    if (w[1] < 1 || w[2] < 1 || w[1] > 4096 || w[2] > 4096) return -1;
+    char e[160];
+    uint8_t *alpha;
+    size_t n = (size_t)w[1] * w[2];
+    if (unpack_zlib(p + 12, len - 12, n, &alpha, e, sizeof e) < 0) {
+        char m[200];
+        snprintf(m, sizeof m, "atlas %u: %s", w[0], e);
+        log_warn("%s: %s", c->app, m); send_error(c, m);
+        return 0;
+    }
+    make_current_any(c);
+    if (gfx_atlas(&c->g, w[0], (int)w[1], (int)w[2], alpha) < 0) send_error(c, gfx_error());
+    unpack_free(alpha, n);
     return 0;
 }
 
@@ -1322,6 +1369,10 @@ static int handle(client *c, uint32_t type, const uint8_t *p, uint32_t len) {
         make_current_any(c);
         if (gfx_pixmap_palette(&c->g, w[0], p + 4) < 0) send_error(c, gfx_error());
         return 0;
+    case X_PNG:
+        return png_picture(c, p, len);
+    case X_ATLAS_Z:
+        return atlas_z(c, p, len);
     default:
         return 0;
     }

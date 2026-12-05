@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.21
+
+- While the car's Wi-Fi is in use on the same radio (wireless CarPlay or Android Auto, a phone joining it, a device on its hotspot, or within 30 s of that) and Wi-Fi is not joined, the uplink keeps the radio's scanning to a minimum: the supplicant makes no scans of its own (on `wlan0` our networks are off in the car's supplicant), and the search for the saved networks scans, away from the car's band, only the channels they were last joined on and, with the car on 5 GHz, 2.4 GHz channels 1, 6 and 11, never a whole band. With no such channel it makes no scans (`wifi.paused` during wireless CarPlay or Android Auto). A scan request and a join the owner asks for still cover every channel.
+
 ## 0.7.20
 
 - While the head unit starts, Wi-Fi on a radio the car also uses waits until the car has set its own Wi-Fi up there (its hotspot, wireless CarPlay or Android Auto group, or the end of start-up), so joining does not get in the way of the car's Wi-Fi coming up.

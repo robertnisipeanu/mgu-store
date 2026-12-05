@@ -32,7 +32,16 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * { do: 'pick', channel }, { do: 'pick-retry' }, { do: 'pick-add-token' }, { do: 'key', key } (typeKey),
  * { do: 'wifi-power' }, { do: 'wifi-5ghz' }, { do: 'wifi-scan' }, { do: 'wifi-join', ssid }, { do: 'wifi-password', ssid },
  * { do: 'wifi-forget', ssid }, { do: 'uplink-prefer', kind }, { do: 'usb-phone' }, { do: 'proxy-toggle' }, { do: 'proxy-edit' },
- * { do: 'stats-toggle' }.
+ * { do: 'stats-toggle' }, { do: 'code-add', source }, { do: 'code-remove', source, id }.
+ *
+ * Offers (state.offers: apps a source lists without a download) are tiles
+ * on Store tagged Not owned (Pending while it has a status), each opening its page (offer: { source, id }):
+ * Scan to buy over its buyUrl's QR code, and Enter licence code, which adds a code to its source.
+ * An offer with a status shows only that status, where an app page shows its install's progress. A
+ * code that unlocks it turns the page into the component's. An https
+ * source's page lists its codes (state.sources[].codes), each opening its
+ * Remove confirm step, and Add licence code. model.codeNote: { source, text, error }, the last code's
+ * progress or refusal, shown on that source's and its offers' pages.
  *
  * The type page ({ name: 'type', title, text, shift, sym, layout, symbols,
  * go, secret, max, min, label }) is text typed on the drawn keyboard: layout 'url'
@@ -54,7 +63,8 @@ const { gridView, listView } = require('./am_store_widgets.js');
  */
 const { PHASE, percent, rowAction, statusLine, sourceLabel, sourceState, sourceActions, sourceChannel, sourceAccount,
     tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode, phoneState, phoneAddress, hmiNames,
-    notForUnit, removable, requiredAlone, undoable, setupable, pickOptions, probeStatus, removeRefusal, sourceNames, listed, startPending } = require('./store_view.js');
+    notForUnit, removable, requiredAlone, undoable, setupable, pickOptions, probeStatus, removeRefusal, sourceNames, listed, startPending,
+    offersOf, offerFor, componentFor, codeLabel, codeState } = require('./store_view.js');
 
 const GREEN = '#35d07f';
 const BLUE = '#3d9bff';
@@ -105,6 +115,18 @@ function rowOf(m, page) {
 }
 function sources(m) {
     return m.connected && m.st && Array.isArray(m.st.sources) ? m.st.sources : null;
+}
+/* The offers the Store lists (store_view.js offersOf). */
+function offers(m) {
+    return m.connected && m.st ? offersOf(m.st) : [];
+}
+/* An offer's page: its offer, else (a code unlocked it) null. */
+function offerOf(m, page) {
+    return offerFor(offers(m), page);
+}
+/* The component in an offer page's place (store_view.js componentFor). */
+function unlockedOf(m, page) {
+    return componentFor(comps(m), page);
 }
 function tokens(m) {
     return m.connected && m.st && Array.isArray(m.st.tokens) ? m.st.tokens : null;
@@ -261,8 +283,18 @@ function storeView(m) {
             : online ? [{ text: tr("Online"), color: GREEN, dot: true }] : [{ text: tr("Offline"), color: AMBER, dot: true }] },
         safeModeOff: safeModeOff(m),
         restartNow: safeModeOff(m).hidden ? restartNow(m) : hidden,
-        grid: { items: list.map((c) => tile(m, c, busy, name)), empty: m.connected ? tr("Nothing here") : '' }
+        grid: { items: list.map((c) => tile(m, c, busy, name)).concat(offers(m).filter((o) => m.filter === 'all' || (m.filter === 'app' ? !isTool(o) : isTool(o)))
+            .map((o) => offerTile(m, o))), empty: m.connected ? tr("Nothing here") : '' }
     };
+}
+
+/* An offer's tag on its tile and page: Pending while it has a status (shown in full on its page), else Not owned. */
+const offerTag = (o) => (o.status ? tr("Pending") : tr("Not owned"));
+
+/* An offer's tile: its picture or letter, its source's name, its tag. */
+function offerTile(m, o) {
+    return Object.assign(iconOf(o), { id: `offer:${o.source}:${o.id}`, title: o.title, src: sourceNames([o], sources(m))(o),
+        act: { do: 'open', page: { name: 'offer', source: o.source, id: o.id } }, sub: offerTag(o), subColor: AMBER });
 }
 
 function installedView(m) {
@@ -329,9 +361,8 @@ function settingsView(m) {
     let prefer = null;
     if (w) {
         const s = wifiState(w);
-        const paused = pausedLine(w);
-        const sub = paused || [s[0], bandOf(w)].filter(Boolean).join(' · ');
-        access.push({ id: 'wifi', title: 'Wi-Fi', sub, subColor: paused ? DIM : s[1], plain: true, vicon: 'wifi', iconColor: s[1] === DIM ? 'text' : s[1],
+        const line = wifiLine(w);
+        access.push({ id: 'wifi', title: 'Wi-Fi', sub: line.text, subColor: line.color, plain: true, vicon: 'wifi', iconColor: s[1] === DIM ? 'text' : s[1],
             right: 'chevron', act: { do: 'open', page: { name: 'wifi' } } });
         prefer = { id: 'prefer', title: tr("Preferred connection"), sub: groupLabel(m.st.uplink.preferred || ''), plain: true, vicon: 'route',
             iconColor: 'text', right: 'chevron', act: { do: 'open', page: { name: 'prefer' } } };
@@ -464,7 +495,7 @@ function appView(m, page) {
 function confirmView(m, page) {
     const all = comps(m);
     const c = find(all, page.id);
-    const icon = c ? iconOf(c) : { vicon: { restart: 'refresh', 'account-remove': 'lock', 'wifi-forget': 'wifi' }[page.kind] || 'warning',
+    const icon = c ? iconOf(c) : { vicon: { restart: 'refresh', 'account-remove': 'lock', 'code-remove': 'lock', 'wifi-forget': 'wifi' }[page.kind] || 'warning',
         kind: 'service', colors: '#3a4352,#232a35' };
     let title = '';
     let line = '';
@@ -495,6 +526,12 @@ function confirmView(m, page) {
         title = tr("Remove account?");
         line = t ? [tokenLabel(t), tokenSources(t, sources(m))].filter(Boolean).join(' · ') : page.id;
         now = button(tr("Remove"), { do: 'account-remove', id: page.id }, { vicon: 'trash', style: 'primary', color: RED });
+    } else if (page.kind === 'code-remove') {
+        const s = find(sources(m), page.source);
+        const code = s && (s.codes || []).find((c) => c.id === page.id);
+        title = tr("Remove licence code?");
+        line = [code ? codeLabel(code) : '', s ? sourceLabel(s) : ''].filter(Boolean).join(' · ');
+        now = button(tr("Remove"), { do: 'code-remove', source: page.source, id: page.id }, { vicon: 'trash', style: 'primary', color: RED });
     } else if (page.kind === 'wifi-forget') {
         title = tr("Forget network?");
         line = page.ssid;
@@ -508,12 +545,15 @@ function sourceView(m, id) {
     const s = find(sources(m), id);
     if (!s) {
         return { name: { text: tr("Not listed") }, state: { text: '' }, facts: { items: [] }, desc: { text: '' }, appLabel: { text: '' },
-            appQr: { text: '' }, appUrl: { text: '' }, remove: hidden };
+            appQr: { text: '' }, appUrl: { text: '' }, codes: { items: [], empty: '' }, codeNote: { text: '' }, addCode: hidden, remove: hidden };
     }
     const r = sourceRow(s);
     const app = m.st && m.st.signinApp;
     const signedIn = (tokens(m) || []).some((t) => !t.rejected);
     const installUrl = s.status === 'auth-needed' && app && app.installUrl && signedIn ? String(app.installUrl) : '';
+    // an updater before codes has none
+    const codes = Array.isArray(s.codes) ? s.codes : null;
+    const note = m.codeNote && m.codeNote.source === s.id ? m.codeNote : null;
     return {
         icon: { vicon: r.vicon, kind: 'service', colors: r.vicon === 'warning' ? '#ffc04d,#c98a12' : '#3a4352,#232a35' },
         name: { text: sourceLabel(s) },
@@ -521,12 +561,44 @@ function sourceView(m, id) {
         facts: { items: [sourceChannel(s) && { text: sourceChannel(s) }, sourceAccount(s) && { text: sourceAccount(s) },
             typeof s.components === 'number' && { text: plural(s.components, 'component') }].filter(Boolean) },
         desc: { text: s.error ? String(s.error) : '' },
-        panel: { hidden: !installUrl },
+        panel: { hidden: !installUrl && !codes },
         appLabel: { text: installUrl ? tr("Install on GitHub") : '' },
         appQr: { text: installUrl },
         appUrl: { text: installUrl },
+        codes: { items: (codes || []).map((c) => ({ id: c.id, title: codeLabel(c), sub: codeState(c), subColor: c.ok === false ? AMBER : DIM, plain: true,
+            vicon: 'lock', iconColor: c.ok === false ? AMBER : 'text', right: 'chevron',
+            act: { do: 'open', page: { name: 'confirm', kind: 'code-remove', source: s.id, id: c.id } } })), empty: '' },
+        codeNote: { text: note ? note.text : '', color: note && !note.error ? DIM : AMBER },
+        addCode: codes && m.connected ? button(tr("Add licence code"), { do: 'code-add', source: s.id }, { vicon: 'plus', style: 'outline' }) : hidden,
         remove: sourceActions(s).remove ? button(tr("Remove"), { do: 'open', page: { name: 'confirm', kind: 'source-remove', id: s.id } },
             { vicon: 'trash', style: 'outline' }) : hidden
+    };
+}
+
+function offerView(m, page) {
+    const o = offerOf(m, page);
+    if (!o) {
+        return { name: { text: tr("Not listed") }, author: { text: '' }, facts: { items: [] }, desc: { text: '' }, status: hidden,
+            icon: { letter: '?' }, panel: hidden, qrLabel: { text: '' }, qr: { text: '' }, note: { text: '' }, code: hidden };
+    }
+    const src = find(sources(m), o.source);
+    const note = !o.status && m.codeNote && m.codeNote.source === o.source ? m.codeNote : null;
+    return {
+        icon: iconOf(o),
+        name: { text: o.title },
+        author: { text: [o.author && tr("by {0}", o.author), tr("from {0}", src ? sourceLabel(src) : o.from || o.source)].filter(Boolean).join(' · ') },
+        facts: { items: [{ text: offerTag(o), color: AMBER }, { text: isTool(o) ? tr("Tool") : tr("App"), color: isTool(o) ? TEAL : BLUE },
+            o.mguHmi && o.mguHmi.length && { text: hmiNames(o.mguHmi) }].filter(Boolean) },
+        desc: { text: o.description || '' },
+        // an offer with a status (one its owner has a code for) shows only that status
+        status: o.status ? { hidden: false, text: o.status } : hidden,
+        panel: { hidden: false },
+        qrLabel: { text: o.buyUrl && !o.status ? tr("Scan to buy") : '' },
+        qr: { text: (!o.status && o.buyUrl) || '' },
+        note: { text: note ? note.text : '', color: note && !note.error ? DIM : AMBER },
+        // codes go to an https source; an updater before codes has none to add to
+        code: !o.status && src && Array.isArray(src.codes) && m.connected ? button(tr("Enter licence code"), { do: 'code-add', source: o.source },
+            { vicon: 'plus', style: 'primary', color: BLUE }) : hidden
     };
 }
 
@@ -685,6 +757,13 @@ function wifiState(w) {
     return { online: [tr("Online{0}", at), GREEN], connected: [tr("Connected{0}", at), BLUE], connecting: [tr("Connecting{0}", at), BLUE],
         off: [tr("Not used"), DIM] }[w.link] || [tr("Not connected"), DIM];
 }
+/* Wi-Fi's line in Settings and on the widget screens: { text, short (without
+ * the band, for a widget row's narrow column), color }. */
+function wifiLine(w) {
+    const s = wifiState(w);
+    const paused = pausedLine(w);
+    return { text: paused || [s[0], bandOf(w)].filter(Boolean).join(' · '), short: paused || s[0], color: paused ? DIM : s[1] };
+}
 const PROJECTION = { carplay: 'CarPlay', 'android-auto': 'Android Auto' };
 /* While wireless CarPlay or Android Auto keeps the uplink from searching for
  * its networks by itself (mgu-uplink 0.7.5's wifi.paused) and Wi-Fi is not
@@ -724,16 +803,25 @@ function wifiNets(w) {
     return scan.filter((n) => n.current).concat(scan.filter((n) => !n.current), away);
 }
 
-/* A network's row: a tap joins a saved or open one, or asks a secured one's
- * password; a saved one has Forget. */
-function netRow(w, n) {
+/* A network's line (its state, signal and band; short without the band) and what a tap on it does:
+ * joins a saved or open one, or asks a secured one's password; nothing for
+ * the one joined or one out of range. */
+function netLine(w, n) {
     const q = strength(n.signal);
     const joined = n.current && (w.link === 'connected' || w.link === 'online');
     const status = n.away ? tr("Saved · not in range") : n.current ? { online: tr("Online"), connected: tr("Connected"), connecting: tr("Connecting") }[w.link] || tr("Saved")
         : n.saved ? tr("Saved") : n.secure ? tr("Secured") : tr("Open");
     const act = n.away || joined ? null : n.saved || !n.secure ? { do: 'wifi-join', ssid: n.ssid } : { do: 'wifi-password', ssid: n.ssid };
-    return { id: n.ssid, title: n.ssid, sub: [status, q && q[0], joined && bandOf(w)].filter(Boolean).join(' · '), subColor: n.current ? GREEN : DIM, plain: true,
-        vicon: n.secure && !n.saved ? 'lock' : 'wifi', iconColor: q ? q[1] : DIM, act,
+    return { text: [status, q && q[0], joined && bandOf(w)].filter(Boolean).join(' · '), short: [status, q && q[0]].filter(Boolean).join(' · '),
+        color: q ? q[1] : DIM, act };
+}
+
+/* A network's row; a saved one has Forget. */
+function netRow(w, n) {
+    const line = netLine(w, n);
+    const act = line.act;
+    return { id: n.ssid, title: n.ssid, sub: line.text, subColor: n.current ? GREEN : DIM, plain: true,
+        vicon: n.secure && !n.saved ? 'lock' : 'wifi', iconColor: line.color, act,
         right: n.saved ? 'chip:' + tr('Forget') : act ? 'chevron' : '', chipColor: DIM,
         chipAct: n.saved ? { do: 'open', page: { name: 'confirm', kind: 'wifi-forget', ssid: n.ssid } } : null };
 }
@@ -772,14 +860,27 @@ function wifiView(m) {
     };
 }
 
+/* The group of the device the uplink uses, null without one. */
+function groupInUse(m) {
+    const u = (m.connected && m.st && m.st.uplink) || {};
+    return u.device ? groupOf(u.device.kind) : null;
+}
+
+/* The preferred connection's status line: the uplink's refusal of the last
+ * request, else what it is online or connecting through. */
+function preferStatus(m) {
+    const u = (m.connected && m.st && m.st.uplink) || {};
+    const using = groupInUse(m);
+    return m.uplinkNote || (using ? tr("{0} through {1}", u.state === 'online' ? tr("Online") : tr("Connecting"), groupLabel(using)) : tr("Offline"));
+}
+
 /* The connection the uplink tries first; the others follow as fallbacks. */
 function preferView(m) {
     const u = (m.connected && m.st && m.st.uplink) || {};
     const preferred = u.preferred || '';
-    const using = u.device && groupOf(u.device.kind);
+    const using = groupInUse(m);
     return {
-        status: { text: m.uplinkNote || (using ? tr("{0} through {1}", u.state === 'online' ? tr("Online") : tr("Connecting"), groupLabel(using)) : tr("Offline")),
-            color: m.uplinkNote ? AMBER : DIM },
+        status: { text: preferStatus(m), color: m.uplinkNote ? AMBER : DIM },
         list: { items: GROUPS.map(([group, label]) => ({ id: group || 'auto', title: tr(label), sub: group && group === using ? tr("In use") : '', plain: true,
             vicon: { '': 'route', usb: 'usb', wifi: 'wifi' }[group] || 'phone', iconColor: 'text',
             right: group === preferred ? 'chip:' + tr('Preferred') : '', chipColor: GREEN,
@@ -804,6 +905,17 @@ function view(m) {
     case 'app': values = appView(m, page); break;
     case 'confirm': values = confirmView(m, page); break;
     case 'source': values = sourceView(m, page.id); break;
+    case 'offer': {
+        // a code unlocked it: the component's page in its place
+        const c = !offerOf(m, page) && unlockedOf(m, page);
+        if (c) {
+            screen = 'app';
+            values = appView(m, pageOf(c));
+        } else {
+            values = offerView(m, page);
+        }
+        break;
+    }
     case 'accounts': values = accountsView(m); break;
     case 'pick': values = pickView(m); break;
     case 'login': values = loginView(m); break;
@@ -862,4 +974,5 @@ function icons(v, st) {
     return out;
 }
 
-module.exports = { view, icons, typeKey, wifiOf, proxyOf, statsOf, TABS, FILTERS, restartShown, canRestart };
+module.exports = { view, icons, typeKey, offerTag, wifiOf, proxyOf, statsOf, TABS, FILTERS, restartShown, canRestart,
+    wifiLine, wifiNets, netLine, bandNote, scanningOf, GROUPS, groupLabel, groupInUse, preferStatus };

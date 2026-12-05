@@ -2,7 +2,8 @@
 /**
  * Catalogs (release/README.md) and what they mean for this head unit: parse
  * and check a catalog (schema 1, or 2 with build / requires / optional /
- * uninstallable / mguHmi / mguProvides / author / icon), and compare the components every source lists with what
+ * uninstallable / mguHmi / mguProvides / author / icon, and the offers and
+ * codes of docs/PUBLISHING.md), and compare the components every source lists with what
  * is installed. A `signature` in a catalog is ignored: trust is HTTPS (and
  * a token that reaches it) to the source the owner added, and every
  * download is checked against the size and sha256 it lists. Node 8; no I/O.
@@ -14,6 +15,9 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const KINDS = ['app', 'tool'];
 const HMIS = ['ID7', 'ID8'];
 const PROVIDES = /^[a-z0-9][a-z0-9-]{0,31}$/;
+// a code an https source unlocks downloads with (README.md, "Codes")
+const CODE = /^[A-Za-z0-9-]{4,64}$/;
+const OFFERS_MAX = 200;
 
 /* mguHmi: the head units a component is for, ["ID7"], ["ID8"] or both;
  * null when it does not say. */
@@ -101,10 +105,10 @@ function checkExtras(c) {
 
 /* A component's title and description in other languages (its "texts"):
  * { "<code>": { "title": "...", "description": "..." } }, codes as the
- * Store's languages (de, pt-BR, zh-TW). Anything else in it is left out;
- * null when nothing is left. */
+ * Store's languages (de, pt-BR, zh-TW); an offer's also its "status".
+ * Anything else in it is left out; null when nothing is left. */
 const TEXT_CODE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/;
-function textsOf(t) {
+function textsOf(t, withStatus) {
     if (!t || typeof t !== 'object' || Array.isArray(t)) {
         return null;
     }
@@ -121,6 +125,9 @@ function textsOf(t) {
         if (typeof v.description === 'string' && v.description.trim()) {
             e.description = v.description.slice(0, 1000);
         }
+        if (withStatus && typeof v.status === 'string' && v.status.trim()) {
+            e.status = oneLine(v.status, 120);
+        }
         if (Object.keys(e).length) {
             out[code] = e;
         }
@@ -128,7 +135,67 @@ function textsOf(t) {
     return Object.keys(out).length ? out : null;
 }
 
-/* Parses catalog text; throws with a reason when it is unusable. */
+function oneLine(v, max) {
+    return v.replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+/* One offer (docs/PUBLISHING.md): an app or tool a source lists without a
+ * download. Throws with the reason it is unusable. */
+function offerOf(o) {
+    if (!o || typeof o !== 'object' || typeof o.id !== 'string' || !ID.test(o.id) || KINDS.indexOf(o.kind) < 0 ||
+        typeof o.title !== 'string' || !o.title.trim()) {
+        throw new Error('needs an id, a kind app or tool and a title');
+    }
+    const hmi = hmiList(o.mguHmi);
+    if (o.buyUrl !== undefined && o.buyUrl !== null && !(typeof o.buyUrl === 'string' && /^https:\/\/[^/\s]+\S*$/.test(o.buyUrl) && o.buyUrl.length <= 500)) {
+        throw new Error('buyUrl must be an https URL');
+    }
+    const ref = typeof o.icon === 'string' && o.icon.length <= 500 ? o.icon : null;
+    const isha = o.iconSha256 === undefined || o.iconSha256 === null || SHA256.test(o.iconSha256) ? o.iconSha256 || null : undefined;
+    return {
+        id: o.id,
+        kind: o.kind,
+        title: oneLine(o.title, 80),
+        description: typeof o.description === 'string' ? o.description.slice(0, 1000) : '',
+        texts: textsOf(o.texts, true),
+        author: typeof o.author === 'string' ? o.author.slice(0, 80) : '',
+        icon: ref && isha !== undefined ? { ref, sha256: isha } : null,
+        mguHmi: hmi,
+        buyUrl: o.buyUrl || null,
+        status: typeof o.status === 'string' && o.status.trim() ? oneLine(o.status, 120) : null,
+        version: ''
+    };
+}
+
+/* A source's answer to the codes it was sent, by the code in lower case
+ * (codes match whatever their case): { "<code>": { ok, status } }, or null
+ * when it sent none (it takes every code). */
+function codesOf(list) {
+    if (!Array.isArray(list)) {
+        return null;
+    }
+    const out = {};
+    list.slice(0, 64).forEach((a) => {
+        const key = a && typeof a.code === 'string' && CODE.test(a.code) ? a.code.toLowerCase() : null;
+        if (key && typeof a.ok === 'boolean' && !Object.prototype.hasOwnProperty.call(out, key)) {
+            out[key] = { ok: a.ok, status: typeof a.status === 'string' && a.status.trim() ? oneLine(a.status, 120) : null };
+        }
+    });
+    return out;
+}
+
+/* The source's answer (codesOf) for code: its own, else, from a source that
+ * answers codes, not accepted; from one that does not, accepted. */
+function codeAnswer(codes, code) {
+    if (!codes) {
+        return { ok: true, status: null };
+    }
+    return codes[code.toLowerCase()] || { ok: false, status: null };
+}
+
+/* Parses catalog text; throws with a reason when it is unusable. Its offers
+ * are each checked on their own: one that is not usable is left out (and
+ * named in skipped), as is one whose id components lists. */
 function parse(text) {
     let catalog;
     try {
@@ -153,7 +220,21 @@ function parse(text) {
         seen.add(c.id);
         checkExtras(c);
     });
-    return { commit: typeof catalog.commit === 'string' ? catalog.commit : null, components: catalog.components };
+    const skipped = [];
+    const offers = [];
+    (Array.isArray(catalog.offers) ? catalog.offers : []).slice(0, OFFERS_MAX).forEach((o) => {
+        try {
+            const offer = offerOf(o);
+            if (!seen.has(offer.id)) {
+                seen.add(offer.id);
+                offers.push(offer);
+            }
+        } catch (e) {
+            skipped.push(`offer ${String((o && o.id) || '?').slice(0, 64)}: ${e.message}`);
+        }
+    });
+    return { commit: typeof catalog.commit === 'string' ? catalog.commit : null, components: catalog.components, offers,
+        codes: codesOf(catalog.codes), skipped };
 }
 
 /* One row per component, with what is installed of it. entries: the
@@ -194,4 +275,4 @@ function plan(entries, installed) {
     });
 }
 
-module.exports = { parse, plan, checkExtras, textsOf, compareVersions, hmiList, compat, SEMVER, ID, SHA256, HMIS };
+module.exports = { parse, plan, checkExtras, textsOf, compareVersions, hmiList, compat, codeAnswer, SEMVER, ID, SHA256, HMIS, CODE };

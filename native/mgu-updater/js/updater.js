@@ -29,6 +29,7 @@ const catalogLib = require('./catalog');
 const sourcesLib = require('./sources');
 const { DeviceLogin } = require('./login');
 const { Tokens, TOKEN } = require('./tokens');
+const { Codes, MAX: CODES_MAX } = require('./codes');
 const { runBuild, cleanBuilds } = require('./build');
 const { ServiceUids, retireOld } = require('./uids');
 const { UpdaterClient } = require('./client');
@@ -61,6 +62,10 @@ const REBOOT_HOUR_MAX = 3;
 const HOUR_MS = 60 * 60 * 1000;
 // a check the updater starts itself asks the deploy tool again only when its last answer is older
 const REFRESH_FRESH_MS = 120000;
+// the head unit's uptime before which the updater's first ask of the deploy tool waits: the start of the unit has settled
+const BOOT_SETTLED_S = 60;
+// how long a new connection's state waits for the client's hello, which names the language of its texts
+const HELLO_WAIT_MS = 1000;
 // how long after the start that put an app in place (iDrive 8) MainApp may take to list it
 const PLACED_GRACE_MS = 5 * 60 * 1000;
 // A Store this new or newer says hello when it connects; its update stands once it has (storeTrial).
@@ -346,6 +351,11 @@ function readJson(file) {
 // a language code a client's hello may name (the catalog texts' keys: de, pt-BR, zh-TW)
 const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 
+/* What a client's hello says: the language of its texts, and whether it takes a download's progress on its own. */
+function saidOf(req) {
+    return { language: typeof req.language === 'string' && LANGUAGE.test(req.language) ? req.language : null, progress: req.progress === true };
+}
+
 /* st with each component's texts cut to language and its base language
  * (pt for pt-BR), null where it has neither; st itself without a language. */
 function textsIn(st, language) {
@@ -353,14 +363,42 @@ function textsIn(st, language) {
         return st;
     }
     const keys = [language, language.split('-')[0]];
-    return Object.assign({}, st, { components: st.components.map((c) => {
+    const cut = (c) => {
         if (!c.texts) {
             return c;
         }
         const texts = keys.filter((k) => Object.prototype.hasOwnProperty.call(c.texts, k))
             .reduce((o, k) => Object.assign(o, { [k]: c.texts[k] }), {});
         return Object.assign({}, c, { texts: Object.keys(texts).length ? texts : null });
-    }) });
+    };
+    return Object.assign({}, st, { components: st.components.map(cut) }, st.offers ? { offers: st.offers.map(cut) } : {});
+}
+
+/* A listing's kept answers to its source's codes: by code id, nothing else. */
+function answersKept(a) {
+    if (!a || typeof a !== 'object' || Array.isArray(a)) {
+        return null;
+    }
+    return Object.keys(a).filter((id) => /^[0-9a-f]{8}$/.test(id) && a[id] && typeof a[id].ok === 'boolean')
+        .reduce((o, id) => Object.assign(o, { [id]: { ok: a[id].ok, status: typeof a[id].status === 'string' ? a[id].status : null } }), {});
+}
+
+/* Which of several sources' offers of one id shows (smaller first): one
+ * for this head unit, one with a status (its owner has a code for it), one
+ * from a source whose last finished read did not fail (no internet is no
+ * failure), one from an https source (codes can be added there), then the
+ * sources' order. */
+function offerRank(o, def, rt, unitHmi, order) {
+    return [catalogLib.compat(o.mguHmi, unitHmi) === 'no' ? 1 : 0, o.status ? 0 : 1, rt.failed ? 1 : 0, def.type === 'https' ? 0 : 1, order];
+}
+
+function compareRank(a, b) {
+    for (let i = 0; i < a.length; i += 1) {
+        if (a[i] !== b[i]) {
+            return a[i] - b[i];
+        }
+    }
+    return 0;
 }
 
 function sha256(buf) {
@@ -1226,6 +1264,7 @@ function under(entry, id) {
 // Requests only the Store and the phone page may make (they hold the secret);
 // the phone page offers no restart (web.js).
 const PRIVILEGED = ['reboot', 'safe-mode-off', 'uninstall', 'rollback', 'setup', 'source-add', 'source-probe', 'source-remove', 'login-start', 'login-cancel', 'token-add', 'token-remove', 'web', 'logs',
+    'code-add', 'code-remove',
     'uplink-prefer', 'usb-phone', 'wifi-enable', 'wifi-5ghz', 'wifi-scan', 'wifi-connect', 'wifi-forget', 'proxy-set', 'stats'];
 // requests that change what is installed
 const CHANGES = ['install', 'uninstall', 'rollback', 'setup'];
@@ -1445,12 +1484,17 @@ class Updater {
             this.fetcher.notBefore = Date.now() + UPLINK_RESCAN_MS;
         }
         this.tokens = new Tokens(conf.credentials_dir || path.join(conf.state_dir, 'credentials'));
+        this.codes = new Codes(conf.credentials_dir || path.join(conf.state_dir, 'credentials'));
         this.ctx = {
             net: this.fetcher,
             // the token picked for a source (checkSource), its text read when used
             tokenFor: (id) => {
                 const rt = this.src.get(id);
                 return rt && rt.tokenId ? this.tokens.text(rt.tokenId) : '';
+            },
+            codesFor: (id) => {
+                const rt = this.src.get(id);
+                return rt && rt.def.type === 'https' ? this.codes.of(id).map((c) => c.code) : [];
             },
             version: this.version,
             githubApi: conf.github_api || 'https://api.github.com',
@@ -1501,8 +1545,13 @@ class Updater {
         // what each client said in its hello: { language, progress }
         this.said = new WeakMap();
         this.checking = null;
-        // when refresh() last had the deploy tool's answer (epoch ms)
+        // a check asked for, or a forced one, came while one was under way: that one refreshes
+        this.checkAsked = false;
+        this.checkForced = false;
+        this.checkFull = false;
+        // when refresh() last had the deploy tool's answer (epoch ms), and the start's first refresh while it runs
         this.refreshedAt = 0;
+        this.bootRefreshing = null;
         // the deploy tool's and app-privacy's answers as kept (answers)
         this.answersKept = { status: null, privacy: null };
         this.sendTimer = null;
@@ -1727,7 +1776,7 @@ class Updater {
      * not read again; one an earlier updater version made is not used. */
     addRuntime(def) {
         const rt = { def, reader: sourcesLib.reader(def, this.ctx), status: 'ok', error: null, checkedAt: null,
-            channel: def.channel || null, mode: null, commit: null, components: [], checking: null, answered: false,
+            channel: def.channel || null, mode: null, commit: null, components: [], offers: [], codeAnswers: null, checking: null, answered: false, failed: false,
             tokenId: null, public: false, memo: null };
         if (def.type !== 'usb') {
             try {
@@ -1737,9 +1786,11 @@ class Updater {
                     checked = Number(fs.readFileSync(this.checkedFile(def.id), 'utf8')) || 0;
                 } catch (e) { /* none yet */ }
                 Object.assign(rt, { mode: c.mode, channel: c.channel || rt.channel, commit: c.commit, components: c.components,
+                    offers: Array.isArray(c.offers) ? c.offers : [], codeAnswers: answersKept(c.codes),
                     checkedAt: Math.max(c.checkedAt || 0, checked) || null, tokenId: c.token || null, public: c.public === true });
                 if (c.memo && typeof c.memo.key === 'string' && c.memo.version === this.version) {
-                    rt.memo = { key: c.memo.key, cat: { mode: c.mode, commit: c.commit, components: c.components, skipped: c.memo.skipped || [], memoKey: c.memo.key } };
+                    rt.memo = { key: c.memo.key, cat: { mode: c.mode, commit: c.commit, components: c.components, offers: rt.offers,
+                        skipped: c.memo.skipped || [], memoKey: c.memo.key } };
                 }
             } catch (e) { /* not read yet */ }
         }
@@ -2153,8 +2204,42 @@ class Updater {
             error: rt.error,
             auth: token ? { kind: 'github', token: token.id, login: token.login || null } : null,
             checkedAt: rt.checkedAt,
-            components: rt.components.length
+            components: rt.components.length,
+            // never a code itself: its last 4 characters and the source's answer
+            codes: def.type === 'https' ? this.codes.of(def.id).map((c) => {
+                const a = rt.codeAnswers ? rt.codeAnswers[c.id] : { ok: true, status: null };
+                return { id: c.id, last4: c.code.slice(-4), ok: a ? a.ok : true, status: (a && a.status) || null };
+            }) : null
         };
+    }
+
+    /* Every source's offers (docs/PUBLISHING.md): apps they list without a
+     * download, each with its source and kept icon. One per id: the best by
+     * offerRank. None for an id that is installed, from whichever source, or
+     * that a row the Store lists names (rows: the state's components). */
+    offersState(rows) {
+        const unitHmi = this.unit && this.unit.hmi;
+        const taken = new Set(rows.filter((r) => r.installed || r.compat !== 'no').map((r) => r.listedId || r.id));
+        const best = new Map();
+        this.defs().forEach((def, order) => {
+            const rt = this.src.get(def.id);
+            (rt ? rt.offers || [] : []).forEach((o, i) => {
+                if (taken.has(o.id) || this.installedOf(o.id, o.kind)) {
+                    return;
+                }
+                const c = { o, def, compat: catalogLib.compat(o.mguHmi, unitHmi), rank: offerRank(o, def, rt, unitHmi, order), at: [order, i] };
+                const have = best.get(o.id);
+                if (!have || compareRank(c.rank, have.rank) < 0) {
+                    best.set(o.id, c);
+                }
+            });
+        });
+        return Array.from(best.values()).sort((a, b) => compareRank(a.at, b.at)).map(({ o, def, compat }) => {
+            const icon = o.icon ? this.iconFile(def.id, o) : null;
+            return { id: o.id, kind: o.kind, title: o.title, description: o.description, texts: o.texts, author: o.author,
+                icon: icon && this.once(`icon\0${icon}`, () => fs.existsSync(icon)) ? icon : null,
+                mguHmi: o.mguHmi, compat, buyUrl: o.buyUrl, status: o.status, source: def.id, from: sourcesLib.label(def) };
+        });
     }
 
     /* The state every client gets (README.md, "The socket"). The files it
@@ -2270,7 +2355,8 @@ class Updater {
             rebooting: this.rebooting,
             rebootError: this.rebootError,
             safeMode: this.safeMode,
-            components: rows
+            components: rows,
+            offers: this.offersState(rows)
         };
         if (hasWeb()) {
             const w = webOverride !== undefined ? webOverride : webMod;
@@ -2443,16 +2529,26 @@ class Updater {
         return attempt(0);
     }
 
+    /* The codes an https source is read with, as one text (in memory only). */
+    codesKey(def) {
+        return def.type === 'https' ? this.codes.of(def.id).map((c) => c.code).join('\n') : '';
+    }
+
     /* Reads one source: ok, auth-needed (a GitHub repo no stored token
      * reaches: it answers 401/404), offline (no uplink), or error. A source
      * that cannot be read keeps the components it listed last. */
-    checkSource(id) {
+
+    /* read: { cat, codes }, a listing already read with those codes (a code
+     * being added), used while they are still the source's; else it is read
+     * here. A read whose codes changed while it ran (a code added or removed)
+     * is followed by another. */
+    checkSource(id, read) {
         const rt = this.src.get(id);
         if (!rt) {
             return Promise.resolve();
         }
         if (rt.checking) {
-            return rt.checking;
+            return read ? rt.checking.then(() => this.checkSource(id, read)) : rt.checking;
         }
         if (rt.reader.network && !readLease(this.conf).online) {
             rt.status = 'offline';
@@ -2462,18 +2558,23 @@ class Updater {
         }
         rt.status = 'checking';
         this.changed();
+        let used = null;
         rt.checking = this.freshTokens()
-            .then(() => this.readSource(rt))
+            .then(() => {
+                used = this.codesKey(rt.def);
+                return read && read.codes === used ? read.cat : this.readSource(rt);
+            })
             .then((cat) => {
                 Object.assign(rt, { components: cat.components, mode: cat.mode, channel: cat.channel || rt.channel, commit: cat.commit || null,
+                    offers: cat.offers || [], codeAnswers: this.answersById(rt.def, cat.codes, used, rt.codeAnswers),
                     copyOf: typeof cat.copyOf === 'string' ? cat.copyOf : null,
                     memo: cat.memoKey ? { key: cat.memoKey, cat: JSON.parse(JSON.stringify(cat)) } : null,
                     status: 'ok', error: cat.skipped && cat.skipped.length ? `left out: ${cat.skipped.join('; ')}` : null,
-                    checkedAt: Date.now(), answered: true });
+                    checkedAt: Date.now(), answered: true, failed: false });
                 if (rt.def.type !== 'usb') {
                     // the listing is written when what it lists changed; the time of each check, small, beside it
                     const listing = (at) => JSON.stringify({ mode: rt.mode, channel: rt.channel, commit: rt.commit,
-                        components: rt.components, checkedAt: at, token: rt.tokenId, public: rt.public,
+                        components: rt.components, offers: rt.offers, codes: rt.codeAnswers, checkedAt: at, token: rt.tokenId, public: rt.public,
                         memo: rt.memo && { key: rt.memo.key, skipped: cat.skipped || [], version: this.version } });
                     let was = null;
                     let prevText = null;
@@ -2497,6 +2598,7 @@ class Updater {
                 return this.recordContents(id, rt);
             }, (err) => {
                 rt.status = err.auth ? 'auth-needed' : 'error';
+                rt.failed = true;
                 rt.error = err.message;
                 rt.answered = err.status !== undefined || !!err.auth;
                 console.log(`source ${id}: ${rt.status}: ${err.message}` +
@@ -2512,8 +2614,26 @@ class Updater {
                         this.checkSource(id);
                     }
                 }
+                if (this.src.get(id) === rt && this.codesKey(rt.def) !== used) {
+                    return this.checkSource(id);
+                }
+                return undefined;
             });
         return rt.checking;
+    }
+
+    /* A source's answers to its codes, by code id (codes.json alone holds a
+     * code), or null when it answers none (catalogLib.codeAnswer). */
+    answersById(def, codes, used, before) {
+        if (def.type !== 'https' || !codes) {
+            return null;
+        }
+        // a code added while the read ran keeps the answer it had: this read did not send it
+        const sent = (used || '').split('\n');
+        return this.codes.of(def.id).reduce((o, c) => {
+            const a = sent.indexOf(c.code) >= 0 ? catalogLib.codeAnswer(codes, c.code) : before && before[c.id];
+            return a ? Object.assign(o, { [c.id]: a }) : o;
+        }, {});
     }
 
     /* What each component installed from this source requires, recorded in
@@ -2606,7 +2726,7 @@ class Updater {
             const f = failed[this.iconFailureKey(rt.def.id, c)];
             return !fs.existsSync(this.iconFile(rt.def.id, c)) && !(f && (f.missing || f.at > Date.now() - 86400000));
         };
-        const todo = rt.components.filter((c) => c.icon && due(c));
+        const todo = rt.components.concat(rt.offers || []).filter((c) => c.icon && due(c));
         if (!todo.length) {
             return Promise.resolve();
         }
@@ -2728,7 +2848,7 @@ class Updater {
         const keys = [];
         this.defs().forEach((d) => {
             const rt = this.src.get(d.id);
-            (rt ? rt.components : []).filter((c) => c.icon).forEach((c) => {
+            (rt ? rt.components.concat(rt.offers || []) : []).filter((c) => c.icon).forEach((c) => {
                 keep.push(path.basename(this.iconFile(d.id, c)));
                 keys.push(this.iconFailureKey(d.id, c));
             });
@@ -2767,10 +2887,14 @@ class Updater {
     /* auto: one the updater starts itself (at start, its interval, the
      * uplink coming up), which takes the deploy tool's word from a refresh
      * just made; one asked for refreshes. force (its interval): the deploy
-     * tool and app-privacy are asked again, whatever answers are kept. */
-    check(auto, force) {
-        // one under way refreshes as forced when a forced one comes meanwhile
+     * tool and app-privacy are asked again, whatever answers are kept.
+     * light (the Store opening): the sources only, with the deploy tool's
+     * last word once this run has had one. */
+    check(auto, force, light) {
+        // one under way refreshes as forced, or as asked, when such a one comes meanwhile
         this.checkForced = this.checkForced || !!force;
+        this.checkAsked = this.checkAsked || (!auto && !light);
+        this.checkFull = this.checkFull || !light;
         if (this.checking) {
             return this.checking;
         }
@@ -2789,9 +2913,18 @@ class Updater {
             // with or without a refresh: the apps the sources list are taken over and lost ones put back
             .then(() => {
                 const forced = this.checkForced;
+                const asked = this.checkAsked;
+                const full = this.checkFull;
                 this.checkForced = false;
-                if (forced || !auto || Date.now() - this.refreshedAt >= REFRESH_FRESH_MS) {
+                this.checkAsked = false;
+                this.checkFull = false;
+                if (forced || asked) {
                     return this.refresh(forced);
+                }
+                // an automatic one takes the start's first refresh while it runs; a light one
+                // refreshes too while this run has had none (the unit, providers, previous versions)
+                if ((full || !this.refreshedAt) && Date.now() - this.refreshedAt >= REFRESH_FRESH_MS) {
+                    return this.bootRefreshing || this.refresh();
                 }
                 this.takeOver();
                 this.repairLost();
@@ -3159,9 +3292,9 @@ class Updater {
             return;
         }
         const was = this.said.get(s);
-        const language = typeof req.language === 'string' && LANGUAGE.test(req.language) ? req.language : null;
-        this.said.set(s, { language, progress: req.progress === true });
-        if (language !== ((was && was.language) || null)) {
+        const said = saidOf(req);
+        this.said.set(s, said);
+        if (said.language !== ((was && was.language) || null)) {
             this.send([s]);
         }
     }
@@ -4178,6 +4311,29 @@ class Updater {
         });
     }
 
+    /* The deploy tool's and app-privacy's first answers of this run, once
+     * the head unit has been up BOOT_SETTLED_S (at once when its uptime is
+     * unknown); none when a refresh has had them meanwhile. */
+    bootRefresh() {
+        const up = uptimeS(this.conf);
+        const wait = up === null ? 0 : Math.max(0, BOOT_SETTLED_S - up) * 1000;
+        const refresh = () => {
+            if (!this.refreshedAt) {
+                this.bootRefreshing = this.refresh()
+                    .catch((err) => console.log(`boot refresh failed: ${err && err.message}`))
+                    .then(() => {
+                        this.bootRefreshing = null;
+                        this.changed();
+                    });
+            }
+        };
+        if (wait) {
+            setTimeout(refresh, wait);
+        } else {
+            refresh();
+        }
+    }
+
     saveBoot() {
         mkdirp(this.conf.state_dir, 0o755);
         writeAtomic(path.join(this.conf.state_dir, 'boot.json'), JSON.stringify(this.boot));
@@ -4822,6 +4978,7 @@ class Updater {
         }
         this.saveSources(this.stored.filter((s) => s.id !== id));
         this.src.delete(id);
+        this.codes.removeSource(id);
         rmIfThere(this.cacheFile(id));
         rmIfThere(this.checkedFile(id));
         cp.execFileSync('rm', ['-rf', path.join(this.ctx.cacheDir, id)]);
@@ -4937,6 +5094,86 @@ class Updater {
         this.tokens.remove(id);
         console.log(`token ${id}: removed`);
         this.tokensChanged();
+        return null;
+    }
+
+    /* An https source's stored source, or why a code cannot be added to or
+     * removed from it. */
+    codeSource(id) {
+        const def = this.stored.find((d) => d.id === id);
+        return !def ? `no source ${id}` : def.type !== 'https' ? 'only an https source takes codes' : def;
+    }
+
+    /* Adds a code to an https source (README.md, "Codes"): the source is read
+     * with it first, and the code is kept unless the source refuses it
+     * (ok: false: the error is the source's status for it). The listing read
+     * is the source's new one. */
+    codeAdd(req, reply) {
+        const def = this.codeSource(req.source);
+        if (typeof def === 'string') {
+            return def;
+        }
+        const code = typeof req.code === 'string' ? req.code.trim() : '';
+        if (!catalogLib.CODE.test(code)) {
+            return 'a code is 4 to 64 letters, digits or -';
+        }
+        const have = this.codes.of(def.id);
+        if (have.some((c) => c.code.toLowerCase() === code.toLowerCase())) {
+            return 'this code is already added';
+        }
+        if (have.length >= CODES_MAX) {
+            return `a source takes at most ${CODES_MAX} codes`;
+        }
+        if (!readLease(this.conf).online) {
+            return 'no internet (the uplink is down)';
+        }
+        const rt = this.src.get(def.id);
+        const fail = (error) => reply({ type: 'error', op: 'code-add', source: def.id, error });
+        console.log(`source ${def.id}: adding a code`);
+        rt.reader.catalog({ codes: have.map((c) => c.code).concat([code]) }).then((cat) => {
+            const answer = catalogLib.codeAnswer(cat.codes, code);
+            if (!answer.ok) {
+                console.log(`source ${def.id}: the code was not accepted`);
+                fail(answer.status || 'Not accepted');
+                return;
+            }
+            // the source may have changed meanwhile
+            if (!this.stored.some((d) => d.id === def.id)) {
+                fail(`no source ${def.id}`);
+                return;
+            }
+            try {
+                this.codes.add(def.id, code);
+            } catch (e) {
+                fail(e.message);
+                return;
+            }
+            console.log(`source ${def.id}: code added`);
+            // the listing read applies while the codes are still those it was read with (catalog() sent them in this order)
+            this.checkSource(def.id, { cat, codes: have.map((c) => c.code).concat([code]).join('\n') }).then(() => reply(this.state()));
+        }, (err) => {
+            console.log(`source ${def.id}: adding a code: ${err.message}`);
+            fail(err.message);
+        });
+        return undefined;
+    }
+
+    /* Removes a code ({ source, id }) and reads the source again. */
+    codeRemove(req) {
+        const def = this.codeSource(req.source);
+        if (typeof def === 'string') {
+            return def;
+        }
+        if (typeof req.id !== 'string' || !this.codes.remove(def.id, req.id)) {
+            return `no code ${req.id}`;
+        }
+        console.log(`source ${def.id}: code removed`);
+        const rt = this.src.get(def.id);
+        if (rt && rt.codeAnswers) {
+            delete rt.codeAnswers[req.id];
+        }
+        // a read under way with the code is followed by one without it (checkSource)
+        this.checkSource(def.id);
         return null;
     }
 
@@ -5190,7 +5427,7 @@ class Updater {
         }
         switch (req.op) {
         case 'status': return null;
-        case 'check': this.check(); return null;
+        case 'check': this.check(false, false, req.open === true); return null;
         case 'install': return typeof req.id === 'string' ? this.request(req.id) : 'install needs an id';
         case 'reboot': return this.reboot(this.authorized(req.secret));
         case 'safe-mode-off': return this.leaveSafeMode();
@@ -5205,6 +5442,8 @@ class Updater {
         case 'login-cancel': this.login.cancel(); return null;
         case 'token-add': return this.tokenAdd(req, reply);
         case 'token-remove': return this.tokenRemove(req.id);
+        case 'code-add': return this.codeAdd(req, reply);
+        case 'code-remove': return this.codeRemove(req);
         case 'web': return this.setWeb(req.enable === true);
         case 'proxy-set': return this.setProxy(req.url);
         case 'stats': return this.setStats(req);
@@ -5303,10 +5542,18 @@ class Updater {
      * its "rid". */
     accept(s) {
         this.readUplink();
-        this.clients.add(s);
-        s.on('close', () => this.clients.delete(s));
-        s.on('error', () => this.clients.delete(s));
-        s.write(JSON.stringify(this.state()) + '\n');
+        // the first state goes out with the client's first request, a hello naming its language, or after HELLO_WAIT_MS
+        let first = setTimeout(() => greet(), HELLO_WAIT_MS);
+        const greet = () => {
+            if (first && !s.destroyed) {
+                clearTimeout(first);
+                first = null;
+                this.clients.add(s);
+                this.send([s]);
+            }
+        };
+        s.on('close', () => { clearTimeout(first); this.clients.delete(s); });
+        s.on('error', () => { clearTimeout(first); this.clients.delete(s); });
         let buf = '';
         s.setEncoding('utf8');
         s.on('data', (d) => {
@@ -5327,6 +5574,12 @@ class Updater {
                 }
                 if (!req || typeof req !== 'object') {
                     continue;
+                }
+                if (first) {
+                    if (req.op === 'hello') {
+                        this.said.set(s, saidOf(req));
+                    }
+                    greet();
                 }
                 const rid = (typeof req.rid === 'string' && req.rid.length <= 64) || Number.isInteger(req.rid) ? { rid: req.rid } : {};
                 const reply = (msg) => {
@@ -5455,7 +5708,7 @@ class Updater {
             if (fs.existsSync(why)) {
                 fs.unlinkSync(why);
             }
-            this.refresh().then(() => this.changed());
+            this.bootRefresh();
             let wasOnline = readLease(this.conf).online;
             // the first check also reads what an uplink that comes up before it brings
             let firstDue = true;
@@ -5590,6 +5843,8 @@ function cli(argv) {
             'the updater closed the connection');
         done(cmd === 'install' && arg === SELF ? 0 : 1);
     });
+    // the state at once, with every language's texts
+    client.on('connect', () => client.send({ op: 'hello' }));
     client.on('state', (st) => {
         if (cmd === 'status') {
             done(0, st);

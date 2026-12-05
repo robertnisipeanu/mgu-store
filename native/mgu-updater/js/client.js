@@ -4,6 +4,7 @@
  * Needs only `net` and `events` (Node 8, and the OAP app sandbox).
  *
  *   const c = new UpdaterClient('/dev/shm/mgu-updater/updater.sock', { reconnectMs: 2000, secret });
+ *   c.on('connect', () => c.send({ op: 'hello', ... }));   // each connection, before its first state
  *   c.on('state', (st) => render(st));        // on connect and on every change
  *   c.on('reply-error', (msg, op) => ...);    // a request the updater refused
  *   c.on('probe', (answer) => ...);           // what a GitHub repo offers (sourceProbe)
@@ -46,6 +47,7 @@ class UpdaterClient extends EventEmitter {
         const sock = net.connect(this.path);
         this.sock = sock;
         sock.setEncoding('utf8');
+        sock.on('connect', () => this.emit('connect'));
         sock.on('data', (d) => {
             buf += d;
             let nl;

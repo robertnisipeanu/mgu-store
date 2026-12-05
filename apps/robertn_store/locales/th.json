@@ -200,6 +200,18 @@
     "Share usage statistics": "แชร์สถิติการใช้งาน",
     "Share anonymous usage statistics": "แชร์สถิติการใช้งานแบบไม่ระบุตัวตน",
     "The Store sends anonymous usage statistics once a day, such as which apps and public sources are used and the head unit's software version, to help improve it. Nothing that identifies you or your car is collected.": "Store จะส่งสถิติการใช้งานแบบไม่ระบุตัวตนวันละครั้ง เช่น แอปและแหล่งที่มาสาธารณะที่ใช้ และเวอร์ชันซอฟต์แวร์ของเครื่อง เพื่อช่วยปรับปรุง ไม่มีการเก็บข้อมูลใดที่ระบุตัวคุณหรือรถของคุณ",
-    "You can turn this off here. Questions: {0}": "คุณปิดได้ที่นี่ สอบถาม: {0}"
+    "You can turn this off here. Questions: {0}": "คุณปิดได้ที่นี่ สอบถาม: {0}",
+    "Not owned": "ยังไม่ได้เป็นเจ้าของ",
+    "Accepted": "ยอมรับแล้ว",
+    "Not accepted": "ไม่ได้รับการยอมรับ",
+    "Scan to buy": "สแกนเพื่อซื้อ",
+    "Enter licence code": "ป้อนรหัสใบอนุญาต",
+    "Add licence code": "เพิ่มรหัสใบอนุญาต",
+    "Remove licence code?": "ลบรหัสใบอนุญาตนี้?",
+    "Checking licence code": "กำลังตรวจสอบรหัสใบอนุญาต",
+    "Licence code added": "เพิ่มรหัสใบอนุญาตแล้ว",
+    "A licence code is 4 to 64 letters, digits or -": "รหัสใบอนุญาตมี 4 ถึง 64 ตัวอักษร ตัวเลข หรือ -",
+    "Add licence code failed: {0}": "เพิ่มรหัสใบอนุญาตไม่สำเร็จ: {0}",
+    "Pending": "รอดำเนินการ"
   }
 }

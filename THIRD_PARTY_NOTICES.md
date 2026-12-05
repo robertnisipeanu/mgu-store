@@ -11,6 +11,9 @@ the `LICENSES.txt` its build writes.
 | IterioDev's mgu-renderd (protocol v3, touch, pictures; mgu-renderd 1.2.0 protocol v4, video) | `native/mgu-render`, `apps/robertn_store/lib/mgu_render_client.js` | MIT | `native/mgu-render/LICENSE.mgu-renderd` |
 | Reference copies of both renderers, for protocol tests | `native/mgu-render/test/reference` | MIT | `LICENSE` in each folder |
 | Freedoom 0.13 frames and Ubuntu font atlases in recorded test sessions | `native/mgu-render/test/sessions` | Freedoom BSD-3-Clause; Ubuntu Font Licence 1.0 | [Freedoom](https://github.com/freedoom/freedoom/blob/master/COPYING.adoc), [Ubuntu Font Licence](https://ubuntu.com/legal/font-licence) |
+| zlib (Jean-loup Gailly and Mark Adler) | `native/mgu-render` (built into the binary) | zlib License | [zlib License](https://zlib.net/zlib_license.html) |
+| COVESA vsomeip 3.1 public headers | `native/mgu-render/third_party/vsomeip` (built into `foreground_gate`) | MPL-2.0 | `native/mgu-render/third_party/vsomeip/LICENSE` |
+| COVESA vsomeip 2.14 public headers | `native/mgu-render/third_party/vsomeip2` (built into `foreground_gate`) | MPL-2.0 | `native/mgu-render/third_party/vsomeip2/LICENSE` |
 | Wayland ivi-application / ivi-controller protocols (DENSO, BMW Car IT) | `native/mgu-render/protocol` | MIT | in each XML file |
 | Inter font (The Inter Project Authors) | `apps/robertn_store/src`, `apps/robertn_store/package/fonts` | SIL Open Font License 1.1 | `apps/robertn_store/src/LICENSE-Inter.txt` |
 | Noto Sans SC, TC, JP and KR fonts (Adobe) | `apps/robertn_store/package/fonts/chinese.json`, `chinese-tc.json`, `japanese.json`, `korean.json` | SIL Open Font License 1.1 | `apps/robertn_store/src/LICENSE-NotoSansSC.txt`, `LICENSE-NotoSansTC.txt`, `LICENSE-NotoSansJP.txt`, `LICENSE-NotoSansKR.txt` |

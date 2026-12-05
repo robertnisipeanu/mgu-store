@@ -2,10 +2,18 @@
 
 ## Unreleased
 
+## 0.8.67
+
+- The check for updates that opening the Store starts reads the sources without asking the deploy tool again; at the head unit's start the first ask of the deploy tool waits until it has been up a minute; the Store gets the state once when it connects, in its language.
+
+## 0.8.66
+
 - The phone page shows each app's and tool's icon, with the running install's progress around it, and has the Store's tabs (Store, Installed, Settings), a page for each component, and the phone's Back button going back a page.
 - The phone page is also served on the uplink's address to the uplink's router, so a phone whose hotspot or USB tethering is the car's internet opens it there; the Store's QR code points to it while the uplink is a phone or Wi-Fi. Needs mgu-uplink with `pagePort` in its `status.json`; until it is updated, the page stays on the car's Wi-Fi.
 - The phone page does most of what the Store does: install, update, remove and undo apps and tools, check for updates, leave safe mode, the uplink's Wi-Fi (join with a password, forget, scan, 5 GHz), the preferred connection, Phone over USB and usage statistics. Its logs can be copied and downloaded, all of them as one file.
 - Adding a GitHub source on the phone page lists the repo's releases, tags and branches to pick from, and adds nothing when the repo can't be read (with Sign in with GitHub and Add token offered when no account reaches it).
+- Reads offers from catalogs (apps a source lists without a download) and keeps codes for https sources: sent to the source's own host only, added only when the source accepts them, removed with their source.
+- An address that cannot be read (a source's, or one its catalog names) is that download's error, and the other downloads under way go on.
 
 ## 0.8.65
 

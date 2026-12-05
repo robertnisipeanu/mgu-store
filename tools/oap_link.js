@@ -13,10 +13,15 @@
  *     "tree": "robertn_store@0.4.0",          the staged package tree, without javascript/app.js
  *     "modules": ["src/store.js", ...],      the entry first; bundle ids 10000 up
  *     "sdk": ["oap-sdk/src/core/OnlineApp.js", ...],   require names the donor resolves
+ *     "onDemand": ["src/qrcodegen.js"],      optional: modules shipped beside the bundle
+ *     "fastStart": true,                     optional: our apps' fast start (fastSdk)
  *     "internet": true }                     optional: package.json gets "mguInternet": true
  *
  * The app's modules require each other as './<file name>'; any other name
  * is a Node builtin (resolved by the entry point's require) or one of `sdk`.
+ * An onDemand module is not linked: the build writes it beside the bundle
+ * as javascript/<file name>, the bundle hands its require to Node's (which
+ * loads it from there), and it requires only Node builtins.
  *
  * The package's entry point, the file its package.json "main" names
  * (javascript/<file>.js), comes from the tree when it ships one. When it
@@ -290,7 +295,8 @@ function findPrelude(text) {
  * Anonymous function spacing is normalized for identical Node 8/host
  * bundles. Only string/number dependency ids survive serialization. When
  * spec ({ names } or { api: true }) is given, only the resolved closure's
- * modules are converted and returned, along with ids and closure. */
+ * modules are converted and returned, along with ids and closure; with
+ * spec.also (require names), the closure of those the donor resolves too. */
 function splitInProcess(text, spec) {
     const found = findPrelude(text);
     if (!found) {
@@ -316,6 +322,7 @@ function splitInProcess(text, spec) {
     });
     let ids;
     let closure;
+    let alsoIds;
     let keep = rawIds;
     if (spec) {
         if (Array.isArray(spec.names)) {
@@ -327,13 +334,21 @@ function splitInProcess(text, spec) {
         }
         closure = closureOf(depMods, Object.keys(ids).map((k) => ids[k]));
         keep = closure;
+        if (Array.isArray(spec.also)) {
+            // by name: the modules that require them may stay out of what is kept
+            alsoIds = Object.create(null);
+            spec.also.forEach((n) => {
+                try { alsoIds[n] = resolveName(depMods, n); } catch (e) { /* a donor without it */ }
+            });
+            keep = closureOf(depMods, closure.concat(Object.keys(alsoIds).map((n) => alsoIds[n])));
+        }
     }
     const mods = Object.create(null);
     keep.forEach((id) => {
         const source = Function.prototype.toString.call(fns[id]);
         mods[id] = [tight ? source.replace(/^function \(/, 'function(') : source, depMods[id][1]];
     });
-    return spec ? { prelude: found.prelude, mods, tight, ids, closure } : { prelude: found.prelude, mods, tight };
+    return spec ? { prelude: found.prelude, mods, tight, ids, closure, also: alsoIds } : { prelude: found.prelude, mods, tight };
 }
 
 /* The one module id a require name has in the donor's dependency tables. */
@@ -458,7 +473,7 @@ function findDonor(files, mustName, spec, what) {
             try {
                 const split = splitBundle(s.text, spec);
                 return { file: files[i], label: s.label, text: s.text, sdkVersion: s.sdkVersion, prelude: split.prelude,
-                    mods: split.mods, ids: split.ids, closure: split.closure };
+                    mods: split.mods, ids: split.ids, closure: split.closure, also: split.also };
             } catch (e) {
                 tried.push(`${s.label}: ${e.message}`);
             }
@@ -600,8 +615,13 @@ function moduleEntry(donor, id) {
 }
 
 /* The bundle text: the donor's closure with its ids, then the app modules
- * ({ name: './x.js', file, source }) from ENTRY_ID. */
-function link(donor, modules, sdk) {
+ * ({ name: './x.js', file, source }) from ENTRY_ID. A require of one of
+ * `external` (an onDemand module's name) gets no id: the bundle's require
+ * hands it to Node's, beside the bundle. A fast start (fastSdk) gives the
+ * donor modules it changes their new dependencies (sdk.deps), the app's
+ * sdk names their new ids (sdk.app), its own modules (sdk.extra) and the
+ * closure without what it leaves out. */
+function link(donor, modules, sdk, external, fast) {
     const ids = {};
     modules.forEach((m, i) => {
         if (ids[m.name] !== undefined) {
@@ -615,18 +635,331 @@ function link(donor, modules, sdk) {
             if (ids[name] !== undefined) {
                 deps[name] = ids[name];
             } else if (sdk.indexOf(name) >= 0) {
-                deps[name] = donor.ids[name];
-            } else if (builtinModules.indexOf(name) < 0) {
+                deps[name] = fast && fast.app[name] !== undefined ? fast.app[name] : donor.ids[name];
+            } else if (external.indexOf(name) < 0 && builtinModules.indexOf(name) < 0) {
                 throw new Error(`${m.file} requires "${name}": not an app module, a Node builtin or an sdk name in mgu-app.json`);
             }
         });
         return `${ENTRY_ID + i}:[function(require,module,exports){\n${m.source}\n},${JSON.stringify(deps)}]`;
     });
-    const parts = donor.closure.map((id) =>
-        moduleEntry(donor, id)).concat(app);
+    const sdkPart = fast ? fast.closure.map((id) => (fast.deps[id] ?
+        `${id}:[${donor.mods[id][0]},${JSON.stringify(fast.deps[id])}]` : moduleEntry(donor, id)))
+        .concat(fast.extra.map((x) => `${x.id}:[function(require,module,exports){\n${x.source}\n},${JSON.stringify(x.deps)}]`)) :
+        donor.closure.map((id) => moduleEntry(donor, id));
+    const parts = sdkPart.concat(app);
     return '/* app modules (entry ' + ENTRY_ID + ') linked against the oap-sdk modules\n' +
         ' * of the donor named in build.json, by tools/oap_link.js. */\n' +
         `${donor.prelude}({${parts.join(',')}},{},[${ENTRY_ID}]);\n`;
+}
+
+/* ---- a fast start for our apps ---------------------------------------------- */
+
+/* An app whose mgu-app.json says "fastStart": true starts sooner where this
+ * linker knows the donor's oap-sdk: each module it changes or leans on must
+ * be one of KNOWN_SDK, by the sha256 of its text; otherwise the oap-sdk is
+ * linked as it is.
+ *
+ * - The app's OnlineApp is FAST_START's subclass of it (OnlineApp and
+ *   CurrentVehicleUnits known).
+ * - joynr stays out of the bundle when the app requires only FAST_SDK_NAMES
+ *   and its code never names joynr: the app's SOME/IP services and proxies
+ *   need none of it. Every module of the closure that reaches joynr is then
+ *   known: one marked keep stays, and its requires of joynr or of a module
+ *   marked otherwise go to that module's stand-in (STAND_INS, named by the
+ *   mark, or by JOYNR_NAMES for joynr's own modules).
+ * - A keep module's `deps` name the lodash functions it takes from full
+ *   lodash: it gets them from lodash's own module for each instead.
+ *
+ * Each entry is { sdk: the oap-sdk version it was seen in, path, as }. */
+const KNOWN_SDK = {
+    '6527467ad9f897aaba21a2a1468e9a390d79cd9cba00baa231465be947eae56a':
+        { sdk: '24.10.2', path: 'src/core/OnlineApp.js', as: 'keep' },
+    '6bd3dba93cc07ad3fcdec668aa3f9c7d814625d138c7b399b15fe03bb0b84782':
+        { sdk: '24.10.2', path: 'src/core/WakeUpOnDemandProxy.js', as: 'keep' },
+    '43197ffd75d005b42b43e6de1d249a87c4e17ff9582b1f52cbdb5654f236af7f':
+        { sdk: '24.10.2', path: 'src/utils/joynrUtils.js', as: 'keep' },
+    '3ed0961a0d9165dd2b4f8f04162b35452aacf6ab47755726facf60db1b14b193':
+        { sdk: '24.10.2', path: 'src-gen/joynr-includes/telematics/wakeupondemand.js', as: 'keep' },
+    'cdcaaa478bdc717245ead6582e216a46c702b221dba53a797fb9b60fbd177eb9':
+        { sdk: '24.10.2', path: 'src-gen/joynr/de/bmw/infotainment/telematic/oap/wakeupondemand/WakeUpOnDemandTypes/UnregisterParticipantError.js', as: 'keep' },
+    '908a77c7db22ce6ec2021aead55b722b1a6e594e24a50788051f5780b97af14e':
+        { sdk: '24.10.2', path: 'src-gen/joynr/de/bmw/infotainment/telematic/oap/wakeupondemand/WakeUpOnDemandTypes/RegisterParticipantError.js', as: 'keep' },
+    '77c07caed1da25706b6722a22cd0ea71159b13cedd2608b6b1590363fc941d54':
+        { sdk: '24.10.2', path: 'src-gen/joynr/de/bmw/infotainment/telematic/oap/wakeupondemand/WakeUpOnDemandProxy.js', as: 'notLinked' },
+    '10b0d67e21a9d6b5869a5ace21e13fb728564ee100c2e0c0d14eda40e1674cdc':
+        { sdk: '24.10.2', path: 'src-gen/joynr/de/bmw/infotainment/telematic/oap/wakeupondemand/WakeUpOnDemandProvider.js', as: 'notLinked' },
+    '83d9e1aab9db6dd627a4f3796c51cf24c286028b2da78c5804335c752295e0ae':
+        { sdk: '24.10.2', path: 'src/rhmi/RegisteredEntryPoint.js', as: 'keep' },
+    '16569c331f84e7fb160a84f4d58fd47495bc97c6d36196e612ce617e27ff4f1f':
+        { sdk: '24.10.2', path: 'src-gen/joynr/com/bmwgroup/appgateway/hmi/EntryPointTypes/EntryPointError.js', as: 'keep' },
+    '5f18b6cabbb63bd58256d69a4eb81b1629c8b302e5fcea737af79cb8776000b3':
+        { sdk: '24.10.2', path: 'src/joynr/loadJoynr.js', as: 'loadJoynr' },
+    '20a3d660a6d7a6f1adec32837540fd4388166721bd43874bab3c4e9ce8d14df7':
+        { sdk: '24.10.2', path: 'src/joynr/JoynrProxyFactory.js', as: 'joynrFactory' },
+    '9b3c1c8afc70734af3bc43d7cab7d97d758d2fb7327badae60ffdd22fb9f5211':
+        { sdk: '24.10.2', path: 'src/joynr/JoynrProxy.js', as: 'notLinked' },
+    '00cf5cac0fcf684836b0ca8bc8892abb172e072622f43cb2bee32c8a099614cc':
+        { sdk: '24.10.2', path: 'src/joynr/JoynrDeps.js', as: 'notLinked' },
+    /* reach no joynr: FAST_START leans on CurrentVehicleUnits; the provider
+     * factory takes full lodash along; RhmiApplicationFactory takes lodash
+     * for get alone */
+    '81705e3037ff686f2fa5b80ef905db6d95e0cdd3cbac210437e41269887ee26a':
+        { sdk: '24.10.2', path: 'src/core/CurrentVehicleUnits.js', as: 'keep' },
+    'c6dbcabfe77b4f705b48e305e1101afa55fda388249c323cdf37462ada9583c1':
+        { sdk: '24.10.2', path: 'src/joynr/JoynrProviderFactory.js', as: 'joynrFactory' },
+    'a18890f030e6e3534a1a5213f3a03a4d389aac7110b89a2ca3aafb4567d436d6':
+        { sdk: '24.10.2', path: 'src/rhmi/RhmiApplicationFactory.js', as: 'keep', deps: { lodash: ['get'] } },
+    'afdb65ddac337ace94d245d81d93f65ab359f16e2004000fc4b14894c98d9613':
+        { sdk: '24.10.2', path: 'src/rhmi/ResourceBundle.js', as: 'keep', deps: { lodash: ['mapKeys', 'omit', 'pick', 'values', 'zipObject'] } }
+};
+const FAST_SDK_NAMES = ['oap-sdk/src/core/OnlineApp.js', 'oap-sdk/src/logging/logging', 'oap-sdk/src/someip/someipBuilders'];
+/* joynr's own modules a keep module may require, by require name */
+const JOYNR_NAMES = { joynr: 'joynrTypes', 'joynr/joynr/exceptions/ApplicationException': 'applicationException' };
+
+/* Our stand-ins, as { source, deps: { require name: where its id comes from } }. */
+const STAND_INS = {
+    joynrTypes: {
+        source: "'use strict';\n/* What the oap-sdk's generated joynr types need of joynr in an app linked without it. */\n" +
+            'function JoynrObject() {}\n' +
+            'function equals(other) {\n' +
+            '    return this === other || (other !== null && other !== undefined && other._typeName !== undefined &&\n' +
+            '        this._typeName === other._typeName && this.name === other.name && this.value === other.value);\n' +
+            '}\n' +
+            'exports.JoynrObject = JoynrObject;\n' +
+            'exports.util = { GenerationUtil: { addEqualsEnum: function (type) {\n' +
+            "    Object.defineProperty(type.prototype, 'equals', { value: equals });\n" +
+            '} } };\n' +
+            'exports.addType = function () {};\n'
+    },
+    applicationException: {
+        source: "'use strict';\n/* joynr's ApplicationException, for the oap-sdk's errors in an app linked without joynr. */\n" +
+            'function ApplicationException(settings) {\n' +
+            '    if (!(this instanceof ApplicationException)) {\n' +
+            '        return new ApplicationException(settings);\n' +
+            '    }\n' +
+            "    Object.defineProperty(this, '_typeName', { value: 'joynr.exceptions.ApplicationException' });\n" +
+            "    this.detailMessage = 'This is an application exception.';\n" +
+            '    Object.assign(this, settings);\n' +
+            '}\n' +
+            'ApplicationException.prototype = Object.create(Error.prototype);\n' +
+            'ApplicationException.prototype.constructor = ApplicationException;\n' +
+            "ApplicationException.prototype.name = 'ApplicationException';\n" +
+            'module.exports = ApplicationException;\n'
+    },
+    loadJoynr: {
+        source: "'use strict';\n/* OnlineApp's joynr in an app linked without it: no subscriptions to end. */\n" +
+            'var none = { terminateAllSubscriptions: function () { return Promise.resolve(); }, shutdown: function () {} };\n' +
+            'exports.loadJoynr = function () { return Promise.resolve(none); };\n'
+    },
+    joynrFactory: {
+        source: "'use strict';\n/* OnlineApp's joynr proxy and provider factories in an app linked without joynr. */\n" +
+            'module.exports = function JoynrNotLinked() {};\n'
+    },
+    notLinked: {
+        source: "'use strict';\nthrow new Error('joynr is not linked into this app');\n"
+    },
+};
+
+/* The stand-in for full lodash that gives the functions `names`. */
+function lodashPart(names) {
+    return {
+        source: "'use strict';\n/* the lodash functions this module of the oap-sdk takes from full lodash */\n" +
+            names.map((n) => `exports.${n} = require('lodash/${n}');\n`).join(''),
+        deps: names.reduce((d, n) => Object.assign(d, { [`lodash/${n}`]: `lodash/${n}` }), {})
+    };
+}
+/* the lodash modules lodashPart takes: the split returns them too */
+const LODASH_PARTS = Object.keys(KNOWN_SDK).reduce((all, k) => all.concat(((KNOWN_SDK[k].deps || {}).lodash || [])
+    .map((n) => `lodash/${n}`)), []).filter((n, i, all) => all.indexOf(n) === i);
+
+/* The OnlineApp subclass a fast start gives the app. __DEFER_UNITS__ is
+ * replaced by true when CurrentVehicleUnits is known. */
+const FAST_START = `'use strict';
+/* OnlineApp as tools/oap_link.js links it for an app with "fastStart": start()
+ * makes the AppStatus service and the RHMI application at once, side by side
+ * and beside OnlineApp's own first steps (its folder, package.json, joynr);
+ * OnlineApp::start then takes them as they come. The AppStatus service's
+ * and the RHMI application's events can come before package.json is read.
+ * With DEFER_UNITS, the vehicle units OnlineApp subscribes to (for the
+ * RHMI texts' language, which the start arguments give) are asked for
+ * UNITS_AFTER_MS after the app reports initialized, not while its first
+ * screen opens. */
+var OnlineApp = require('./OnlineApp');
+var StartReason = require('./StartReason');
+var DEFER_UNITS = __DEFER_UNITS__;
+var UNITS_AFTER_MS = 3000;
+
+class FastStartOnlineApp extends OnlineApp {
+    start() {
+        if (!this._started && !this._early) {
+            var at = process.argv.indexOf('--startReason');
+            if (at >= 0) {
+                this.startReason = Object.prototype.hasOwnProperty.call(StartReason, process.argv[at + 1]) ?
+                    process.argv[at + 1] : StartReason.UNKNOWN;
+            }
+            var status = super._createAppStatusService();
+            var rhmi = super._createRhmiApplication();
+            if (DEFER_UNITS) {
+                this._deferUnits();
+            }
+            // OnlineApp::start reports their failure
+            status.catch(function () {});
+            rhmi.catch(function () {});
+            this._early = { status: status, rhmi: rhmi };
+        }
+        return super.start();
+    }
+
+    _createAppStatusService() {
+        return this._early ? this._early.status : super._createAppStatusService();
+    }
+
+    _createRhmiApplication() {
+        return this._early ? this._early.rhmi : super._createRhmiApplication();
+    }
+
+    _deferUnits() {
+        var units = this.currentVehicleUnits;
+        var own = units && units.initCurrentUnitProxies;
+        if (typeof own !== 'function' || !units.options || !units.options.currentUnits) {
+            return;
+        }
+        var app = this;
+        var go = new Promise(function (resolve) { app._unitsGo = resolve; });
+        units.initCurrentUnitProxies = function () {
+            return go.then(function () { return own.call(units); });
+        };
+    }
+
+    initialized() {
+        var go = this._unitsGo;
+        if (go) {
+            this._unitsGo = null;
+            setTimeout(go, UNITS_AFTER_MS);
+        }
+        return super.initialized();
+    }
+}
+
+module.exports = FastStartOnlineApp;
+`;
+
+function sha256(text) {
+    return require('crypto').createHash('sha256').update(text).digest('hex');
+}
+
+/* The modules of mods that the require names matching re lead to, with
+ * all they require. */
+function reachedBy(mods, re) {
+    const roots = [];
+    Object.keys(mods).forEach((id) => {
+        const deps = mods[id][1] || {};
+        Object.keys(deps).forEach((k) => {
+            if (re.test(k) && typeof deps[k] === 'number' && mods[deps[k]]) {
+                roots.push(deps[k]);
+            }
+        });
+    });
+    return new Set(roots.length ? closureOf(mods, roots) : []);
+}
+
+/* The fast start of app modules `modules` (requiring sdk) from donor, or
+ * null when the donor's OnlineApp is no known form: { app, deps, extra,
+ * closure, joynr: whether joynr stays in }. Stand-ins and FAST_START take
+ * the ids after the app's modules. */
+function fastSdk(donor, modules, sdk) {
+    const mods = donor.mods;
+    const hashes = {};
+    const known = (id) => KNOWN_SDK[hashes[id] || (hashes[id] = sha256(mods[id][0]))] || null;
+    const onlineApp = donor.ids[FAST_SDK_NAMES[0]];
+    if (onlineApp === undefined || !known(onlineApp) || known(onlineApp).path !== 'src/core/OnlineApp.js') {
+        return null;
+    }
+    const oaDeps = mods[onlineApp][1];
+    const startReason = oaDeps['../internal/StartReason'];
+    if (typeof startReason !== 'number') {
+        return null;
+    }
+    const units = oaDeps['../core/CurrentVehicleUnits'];
+    const deferUnits = typeof units === 'number' && !!known(units) && known(units).path === 'src/core/CurrentVehicleUnits.js';
+    let next = ENTRY_ID + modules.length;
+    const extra = [];
+    const fast = { id: next++, source: FAST_START.replace('__DEFER_UNITS__', String(deferUnits)),
+        deps: { './OnlineApp': onlineApp, './StartReason': startReason } };
+    extra.push(fast);
+    const plan = { app: { [FAST_SDK_NAMES[0]]: fast.id }, deps: {}, extra, closure: donor.closure, joynr: true };
+
+    const usesJoynr = sdk.some((n) => FAST_SDK_NAMES.indexOf(n) < 0) || modules.some((m) => /joynr/i.test(m.source));
+    const joynr = reachedBy(mods, /^joynr(\/|$)/);
+    if (usesJoynr || !joynr.size) {
+        return plan;
+    }
+    const standIn = {};
+    const standIns = [];
+    const standInId = (kind) => {
+        const key = Array.isArray(kind) ? `lodash:${kind.join(',')}` : kind;
+        if (standIn[key] === undefined) {
+            const s = Array.isArray(kind) ? lodashPart(kind) : STAND_INS[kind];
+            const deps = {};
+            Object.keys(s.deps || {}).forEach((k) => {
+                const n = s.deps[k];
+                deps[k] = donor.also && donor.also[n] !== undefined ? donor.also[n] : resolveName(mods, n);
+            });
+            standIn[key] = next++;
+            standIns.push({ id: standIn[key], source: s.source, deps });
+        }
+        return standIn[key];
+    };
+    /* the closure's modules that reach joynr */
+    const reaches = new Set();
+    donor.closure.forEach((id) => {
+        if (!joynr.has(id) && closureOf(mods, [id]).some((x) => joynr.has(x))) {
+            reaches.add(id);
+        }
+    });
+    const deps = {};
+    try {
+        const keep = donor.closure.filter((id) => !joynr.has(id) && (reaches.has(id) || (known(id) && known(id).deps)));
+        keep.forEach((id) => {
+            const k = known(id);
+            if (!k || k.as !== 'keep') {
+                if (reaches.has(id) && !(k && STAND_INS[k.as])) {
+                    throw new Error(`module ${id} reaches joynr and is no known form`);
+                }
+                return;
+            }
+            const own = mods[id][1];
+            const out = {};
+            Object.keys(own).forEach((name) => {
+                const to = own[name];
+                const target = typeof to === 'number' ? known(to) : null;
+                if (k.deps && name === 'lodash' && k.deps.lodash) {
+                    out[name] = standInId(k.deps.lodash);
+                } else if (typeof to === 'number' && joynr.has(to)) {
+                    if (!JOYNR_NAMES[name]) {
+                        throw new Error(`module ${id} requires joynr's ${name}`);
+                    }
+                    out[name] = standInId(JOYNR_NAMES[name]);
+                } else if (target && target.as !== 'keep' && STAND_INS[target.as]) {
+                    out[name] = standInId(target.as);
+                } else {
+                    out[name] = to;
+                }
+            });
+            deps[id] = cleanDeps(out);
+        });
+    } catch (e) {
+        return plan;
+    }
+    const linked = Object.assign({}, mods);
+    Object.keys(deps).forEach((id) => { linked[id] = [mods[id][0], deps[id]]; });
+    extra.concat(standIns).forEach((x) => { linked[x.id] = [x.source, x.deps]; });
+    const roots = sdk.map((n) => (plan.app[n] !== undefined ? plan.app[n] : donor.ids[n]));
+    const closure = closureOf(linked, roots).filter((id) => id < ENTRY_ID);
+    if (closure.some((id) => joynr.has(id) || (reaches.has(id) && (!known(id) || known(id).as !== 'keep')))) {
+        return plan;
+    }
+    return Object.assign(plan, { deps, closure, extra: extra.concat(standIns), joynr: false });
 }
 
 /* ---- source packages ----------------------------------------------------------- */
@@ -651,6 +984,14 @@ function readManifest(srcDir) {
     }
     if (!Array.isArray(m.sdk) || !m.sdk.length || !m.sdk.every((n) => typeof n === 'string' && n)) {
         throw bad('sdk must list the require names the donor resolves');
+    }
+    if (m.onDemand !== undefined && !(Array.isArray(m.onDemand) && m.onDemand.every((f, i) =>
+        m.modules.indexOf(f) > 0 && m.onDemand.indexOf(f) === i &&
+        ['app.js', 'build.json', 'runnerConfig.json'].indexOf(path.basename(f)) < 0))) {
+        throw bad('onDemand must name modules other than the entry, each once');
+    }
+    if (m.fastStart !== undefined && typeof m.fastStart !== 'boolean') {
+        throw bad('fastStart is true or false');
     }
     const pkg = JSON.parse(fs.readFileSync(path.join(srcDir, m.tree, 'package.json'), 'utf8'));
     if (pkg.name !== m.id || pkg.version !== m.version) {
@@ -719,11 +1060,21 @@ function nodeCheck(file) {
 function build(srcDir, outFile, opts) {
     opts = opts || {};
     const m = readManifest(srcDir);
-    const modules = m.modules.map((f) => ({ name: `./${path.basename(f)}`, file: f,
+    const onDemand = m.onDemand || [];
+    const all = m.modules.map((f) => ({ name: `./${path.basename(f)}`, file: f,
         source: fs.readFileSync(path.join(srcDir, f), 'utf8') }));
     m.modules.forEach((f) => nodeCheck(path.join(srcDir, f)));
-    const donor = findDonor(opts.donors || [], m.sdk, { names: m.sdk }, m.sdk.join(', '));
-    const bundle = link(donor, modules, m.sdk);
+    const modules = all.filter((x) => onDemand.indexOf(x.file) < 0);
+    const apart = all.filter((x) => onDemand.indexOf(x.file) >= 0);
+    apart.forEach((x) => requiresOf(x.source).forEach((name) => {
+        if (builtinModules.indexOf(name) < 0) {
+            throw new Error(`${x.file} is loaded on demand and requires "${name}": only Node builtins load beside the bundle`);
+        }
+    }));
+    const donor = findDonor(opts.donors || [], m.sdk, m.fastStart === true ? { names: m.sdk, also: LODASH_PARTS } : { names: m.sdk },
+        m.sdk.join(', '));
+    const fast = m.fastStart === true ? fastSdk(donor, modules, m.sdk) : null;
+    const bundle = link(donor, modules, m.sdk, apart.map((x) => x.name), fast);
     const work = fs.mkdtempSync(path.join(opts.workDir || os.tmpdir(), 'oap-link-'));
     try {
         copyTree(path.join(srcDir, m.tree), work);
@@ -742,24 +1093,34 @@ function build(srcDir, outFile, opts) {
         const appJs = path.join(work, 'javascript', 'app.js');
         fs.writeFileSync(appJs, bundle);
         nodeCheck(appJs);
+        apart.forEach((x) => {
+            const file = path.join(work, 'javascript', path.basename(x.file));
+            if (fs.existsSync(file)) {
+                throw new Error(`${x.file} is loaded on demand, and the package has javascript/${path.basename(x.file)}`);
+            }
+            fs.writeFileSync(file, x.source);
+        });
         if (m.internet === true && pkg.mguInternet !== true) {
             pkg.mguInternet = true;
             fs.writeFileSync(pkgFile, JSON.stringify(pkg, null, 2) + (/\n$/.test(raw) ? '\n' : ''));
         }
         const completed = completeCertification(work);
         const unknown = dropUnknownInterfaces(work, opts.interfaces || null);
-        const moduleCount = donor.closure.length + modules.length;
+        const moduleCount = (fast ? fast.closure.length + fast.extra.length : donor.closure.length) + modules.length;
         fs.writeFileSync(path.join(work, 'javascript', 'build.json'), JSON.stringify({
             name: m.id,
             version: m.version,
             buildTimestamp: opts.epoch ? Number(opts.epoch) * 1000 : Date.now(),
-            bundle: { entryModule: ENTRY_ID, moduleCount, appModules: modules.length, sdkModulesFrom: donor.label },
+            bundle: { entryModule: ENTRY_ID, moduleCount, appModules: modules.length, sdkModulesFrom: donor.label,
+                fastStart: fast ? { joynr: fast.joynr } : undefined,
+                onDemand: apart.length ? apart.map((x) => `javascript/${path.basename(x.file)}`) : undefined },
             main: entry ? { path: main, from: entry } : undefined
         }, null, 2) + '\n');
         const packed = pack(work, outFile, opts);
         const certification = completed && packed.indexOf(completed.split(path.sep).join('/')) >= 0 ? completed : null;
         return { file: outFile, id: m.id, version: m.version, donor: donor.label, entry, moduleCount,
-            bytes: Buffer.byteLength(bundle), certification, unknown };
+            bytes: Buffer.byteLength(bundle), certification, unknown,
+            fastStart: fast ? { joynr: fast.joynr } : null };
     } finally {
         rmrf(work);
     }
@@ -994,7 +1355,7 @@ function rmrf(p) {
 module.exports = { build, packSource, readManifest, preparePackage, completePermissions, completeCertification,
     unknownInterfaces, dropUnknownInterfaces, readSomeipManifest,
     needsCertification, needsSdk, needsShrinkwrap, sdkModule, unitDonors, untar, SDK_API, ENTRY_ID,
-    LOADER };
+    LOADER, KNOWN_SDK };
 
 /* Private worker protocol: no donor code runs here with root privileges. */
 if (require.main === module) {

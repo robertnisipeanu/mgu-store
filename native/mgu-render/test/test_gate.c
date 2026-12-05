@@ -1,6 +1,8 @@
 /* The renderer's side of the foreground gate: its reports, the covered apps, its end, and "unavailable". */
 #include <poll.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "gate.h"
@@ -32,6 +34,19 @@ int main(void)
     CHECK(gate_fd() < 0, "the gate ended");
     CHECK(!gate_covered(12204) && !gate_front(12204), "an ended gate: nothing in front or covered");
     CHECK(!gate_unavailable(), "a gate that reported is not unavailable");
+
+    /* a gate program that cannot run (127, nothing said): as unavailable, not started again (in a child, as
+     * unavailable stays for the process) */
+    pid_t child = fork();
+    if (child == 0) {
+        gate_start("exit 127");
+        drain();
+        _exit(gate_unavailable() && !gate_any_front() ? 0 : 1);
+    }
+    int st = 0;
+    CHECK(child > 0 && waitpid(child, &st, 0) == child && WIFEXITED(st) && WEXITSTATUS(st) == 0,
+          "a gate that cannot run: unavailable");
+    CHECK(!gate_unavailable(), "not yet here");
 
     gate_start("printf 'unavailable\\n' >&3");
     drain();

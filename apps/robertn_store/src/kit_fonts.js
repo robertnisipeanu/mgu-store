@@ -16,6 +16,10 @@
  * They are the package's fonts/<name>.json (glyph metadata) and
  * fonts/<name>.bin (zlib-compressed alpha slices), outside the app's bundle. Each is
  * loaded when first used, and let go when another language is in use.
+ *
+ * An atlas whose pixels are one compressed slice also has packed(): that
+ * slice, read from the file, for a renderer that inflates it itself
+ * (mgu_render_client.js), while the atlas has not been inflated here.
  */
 const fs = require('fs');
 const path = require('path');
@@ -45,6 +49,7 @@ function atlas(s) {
             return this._pixels;
         }
     });
+    f.packed = function () { return this._pixels ? null : Buffer.from(this._alpha, 'base64'); };
     return f;
 }
 
@@ -96,6 +101,9 @@ function binAtlas(s, binFile, base) {
                 return this._pixels;
             }
         });
+        if (s.length) {
+            f.packed = function () { return this._pixels ? null : readBin(binFile, s.offset, s.length); };
+        }
         return f;
     }
     const atlasW = Math.max(base.atlasW, s.atlasW);

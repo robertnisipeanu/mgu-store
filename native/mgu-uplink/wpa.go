@@ -48,7 +48,7 @@ type supplicant struct {
 	setAside   bool      // wpa.conf was moved to wpa.conf.bad (takeSetAside)
 	held       bool      // DISCONNECT sent by hold
 	heldRun    time.Time // to the supplicant started then
-	inSession  bool      // hold's last call had a session
+	inSession  bool      // hold's last call had the car's Wi-Fi in use
 	joinID     int       // the network a join set up
 	noAnswer   int       // STATUS requests in a row its control socket did not answer
 	killed     bool      // unanswered killed it: its end is no failure
@@ -584,22 +584,22 @@ func (s *supplicant) reload() error {
 	return err
 }
 
-// hold stops the supplicant's own scans while a wireless CarPlay or
-// Android Auto session is up and it only searches (wifi.go, scanHold):
+// hold stops the supplicant's own scans while the car's Wi-Fi on the radio
+// is in use and it only searches (wifi.go, scanHold):
 // DISCONNECT, which keeps it from scanning or joining until RECONNECT (or a
 // join the owner asks for), and touches neither an association nor
 // wpa.conf. On these units every interface may share the one radio, so
 // the phone's band does not narrow anything. The uplink online on another
 // device changes nothing here (DISABLE_NETWORK would reach wpa.conf on the
-// next SAVE_CONFIG). A session's end always sends RECONNECT, which does
+// next SAVE_CONFIG). Its end always sends RECONNECT, which does
 // nothing to a supplicant that is not disconnected, so a DISCONNECT is
 // never left behind. Reports whether its scans are off.
 func (s *supplicant) hold(h scanHold) bool {
-	off := h.idle && h.session != ""
+	off := h.idle && h.inUse
 	s.mu.Lock()
 	held, started := s.held && s.heldRun == s.startedAt, s.startedAt
-	ended := s.inSession && h.session == ""
-	s.inSession = h.session != ""
+	ended := s.inSession && !h.inUse
+	s.inSession = h.inUse
 	s.mu.Unlock()
 	if held == off && !(ended && !off) {
 		return off
@@ -616,7 +616,7 @@ func (s *supplicant) hold(h scanHold) bool {
 	s.held, s.heldRun = off, started
 	s.mu.Unlock()
 	if off {
-		logf("wifi: no automatic scans on %s during wireless %s", s.iface, projectionName(h.session))
+		logf("wifi: no automatic scans on %s %s", s.iface, during(h.session))
 	} else {
 		logf("wifi: automatic scans on %s again", s.iface)
 	}

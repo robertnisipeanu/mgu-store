@@ -56,7 +56,7 @@ var os = require('os');
 process.umask(0o022);
 
 /* deploy/component.json's version; the release sets both. */
-var VERSION = '0.8.36';
+var VERSION = '0.8.38';
 var HERE = __dirname;
 var MGR_UID = Number(process.env.MGU_DEPLOY_MAINAPP_UID || 12201);
 
@@ -123,7 +123,8 @@ var CFG = {
     leftoverAgeS: Number(env('MGU_DEPLOY_LEFTOVER_AGE_S', '600')),
     homeBackupMax: Number(env('MGU_DEPLOY_HOME_BACKUP_MAX', String(32 * 1024 * 1024))),
     dropCaches: env('MGU_DEPLOY_DROP_CACHES', '/proc/sys/vm/drop_caches'),
-    homesBudgetMs: Number(env('MGU_DEPLOY_HOMES_BUDGET_MS', '20000'))
+    homesBudgetMs: Number(env('MGU_DEPLOY_HOMES_BUDGET_MS', '20000')),
+    codeCacheMs: Number(env('MGU_DEPLOY_CODE_CACHE_MS', '120000'))
 };
 var FAKE = process.env.MGU_DEPLOY_FAKE_ROOT === '1';
 /* the owner a folder made by root has (the fake root's tests name their own uid) */
@@ -5386,9 +5387,11 @@ function ranAndFailed(st, app) {
 }
 /* The manager's failure in one line: what the copy of CertificateManager.js
  * said, else its first line without the wrappers of the stub and
- * AppManager around the cause. */
-function managerReason(err) {
-    var text = String(err || 'no reason given'), line = text.split('\n')[0];
+ * AppManager around the cause. r is installInPlace's answer: its cause
+ * (the manager's message) when the manager gave one beside the reason
+ * code, else its error. */
+function managerReason(r) {
+    var text = String(r.cause || r.error || 'no reason given'), line = text.split('\n')[0];
     var told = /keychain of \S+ [^\n]*/.exec(text), m = /uidrun exited with return code (\d+)/.exec(line);
     if (told) return "MainApp's CertificateManager: " + told[0];
     if (/CertificateManager\.js/.test(text)) {
@@ -5396,9 +5399,32 @@ function managerReason(err) {
         return "MainApp's CertificateManager did not create the app's keychain (" +
             (m ? 'uidrun exited ' + m[1] : killed ? 'killed after ' + killed[1] + ' s' : 'failed') + ')';
     }
-    line = line.replace(/^AppManagerStub::_callMethod appManager\.\w+\([^)]*\) failed due to (Error: )?/, '')
-        .replace(/^AppManager::\w+ Failed due to \{? ?(Error: )?/, '');
-    return line.length > 200 ? line.slice(0, 200) + '...' : line;
+    line = line.replace(/^AppManagerStub::_callMethod appManager\.\w+\([^)]*\) failed due to ((OAP)?Error: )?/, '')
+        .replace(/^AppManager::update \([^)]*\)(\([^)]*\))? Package update failed due to ((OAP)?Error: )?/, '')
+        .replace(/^AppManager::\w+ Failed due to \{? ?((OAP)?Error: )?/, '');
+    if (r.cause && r.error && line.indexOf(r.error) < 0) line = r.error + ': ' + line;
+    var note = diskBudgetNote(line);
+    line = line.length > 200 ? line.slice(0, 200) + '...' : line;
+    return note ? line.replace(/\.$/, '') + note : line;
+}
+/* MainApp's installer reserves each app's maxDiskUsage out of one budget
+ * for all apps (provisioning's total_disk_space, less the npm cache), and
+ * refuses any install or update, even one that reserves no more, while the
+ * apps already registered reserve more than it: the apps that reserve the
+ * most, when that is the failure. */
+function diskBudgetNote(line) {
+    var m = /AppDiskSpaceManager::allocate .*?allocate (-?\d+) Bytes, there are only (-?\d+) Bytes available/.exec(line);
+    if (!m) return '';
+    var mb = function (n) { return Math.ceil(n / 1048576) + ' MB'; }, apps;
+    try {
+        /* every registered app counts, as the manager counts them */
+        apps = registryEntries().map(function (r) {
+            var pkg = r.entry && r.entry.userId ? readJsonOrNull(path.join(appHome(r.entry.userId), 'source', 'package.json')) : null;
+            return { id: r.id, bytes: pkg && pkg.oapAppSettings ? parseInt(pkg.oapAppSettings.maxDiskUsage, 10) || 0 : 0 };
+        }).filter(function (a) { return a.bytes > 0; }).sort(function (x, y) { return y.bytes - x.bytes; }).slice(0, 3);
+    } catch (e) { apps = []; }
+    return '; the disk space the head unit gives apps is ' + mb(Number(m[1]) - Number(m[2])) + ' short' +
+        (apps.length ? ', the largest reservations: ' + apps.map(function (a) { return a.id + ' ' + mb(a.bytes); }).join(', ') : '');
 }
 /* { uid } when the running manager installed or updated it in place.
  * { why } when the manager never had the install in hand, so a bounce is
@@ -5427,7 +5453,7 @@ function installInPlace(a, existing) {
         }
         if (st.state === 'refused' || st.state === 'failed') {
             return { why: 'the app manager ' + st.state + ' the in-place ' + action + (st.error ? ' (' + oneLine(st.error) + ')' : ''),
-                state: st.state, error: st.error,
+                state: st.state, error: st.error, cause: st.cause || null,
                 ranFailed: st.state === 'failed' && !/^APP_ALREADY_/.test(String(st.error)) && !s.done && ranAndFailed(st, a.id) };
         }
         if (st.state === 'done' && s.done && (!existing || s.uid === existing.uid)) {
@@ -5455,7 +5481,7 @@ function updateAfterBounce(a, existing) {
     var r = installInPlace(a, existing);
     if (r.uid) return r.uid;
     throw fail('the app manager could not update ' + a.id + ' ' + a.version + ' after its restart: ' +
-        (r.ranFailed ? managerReason(r.error) : r.why));
+        (r.ranFailed ? managerReason(r) : r.why));
 }
 /* The install of a fresh app by the restarted manager, for MainApp 6.5.5:
  * in place when it has not installed the app by itself once started up,
@@ -5467,7 +5493,7 @@ function installAfterBounce(a) {
         if (!installState(a).done) {
             var r = installInPlace(a, null);
             if (r.uid) return r.uid;
-            if (r.ranFailed) throw fail('the app manager could not install ' + a.id + ' ' + a.version + ': ' + managerReason(r.error));
+            if (r.ranFailed) throw fail('the app manager could not install ' + a.id + ' ' + a.version + ': ' + managerReason(r));
         }
     }
     return watchInstall(a);
@@ -5829,11 +5855,11 @@ function listApp(a, entry) {
  * ../../data and ./app.js). The firmware's V8 takes a cache made for any
  * source of the same length, so a cache another version of the app left
  * runs that version's code; without it the entry point compiles the
- * bundle and writes a new cache. The app owns its home: the cache goes
- * only when the home, its data folder and every folder on the way are real
- * folders, no links. */
-function clearCodeCache(id, uid) {
-    if (!uid) return;
+ * bundle and writes a new cache. The app owns what is in its data folder:
+ * the cache goes only when the home, its data folder and every folder on
+ * the way are real folders, no links. */
+function codeCacheOf(uid) {
+    if (!uid) return null;
     var home = appHome(uid), source = path.join(home, 'source'), data = path.join(home, 'data');
     var pkg = readJsonOrNull(path.join(source, 'package.json'));
     var main = pkg && typeof pkg.main === 'string' ? path.join(source, pkg.main) : path.join(source, 'javascript', 'runner.js');
@@ -5841,21 +5867,110 @@ function clearCodeCache(id, uid) {
     var dataRel = typeof cfg.DATA_RELATIVE_PATH === 'string' ? cfg.DATA_RELATIVE_PATH : '../../data';
     var jsRel = typeof cfg.JS_RELATIVE_PATH === 'string' ? cfg.JS_RELATIVE_PATH : './app.js';
     var cache = path.join(path.dirname(main), dataRel, jsRel + '.bytecode'), rel = path.relative(data, cache);
-    if (!rel || rel.split(path.sep)[0] === '..' || path.isAbsolute(rel)) return;
+    if (!rel || rel.split(path.sep)[0] === '..' || path.isAbsolute(rel)) return null;
     var dir = home, parts = ['data'].concat(rel.split(path.sep).slice(0, -1)), st;
     for (var i = 0; i <= parts.length; i++) {
         st = lstatOrNull(dir);
-        if (!st || !st.isDirectory()) return;
+        if (!st || !st.isDirectory()) return null;
         if (i < parts.length) dir = path.join(dir, parts[i]);
     }
-    st = lstatOrNull(cache);
+    return { pkg: pkg, main: main, js: path.join(path.dirname(main), jsRel), cache: cache, dir: dir, owner: st };
+}
+function clearCodeCache(id, uid) {
+    var c = codeCacheOf(uid), st = c && lstatOrNull(c.cache);
     if (!st || !st.isFile()) return;
     try {
-        fs.unlinkSync(cache);
-        say(id + ': its code cache goes (' + cache + ')');
+        fs.unlinkSync(c.cache);
+        say(id + ': its code cache goes (' + c.cache + ')');
     } catch (e) {
-        warn(id + ': its code cache ' + cache + ' stays: ' + e.message + '; the app may run its earlier code until it is removed');
+        warn(id + ': its code cache ' + c.cache + ' stays: ' + e.message + '; the app may run its earlier code until it is removed');
     }
+}
+/* The code cache the stock entry point would make at the app's first start
+ * (runner.js, which compiles the bundle in a child process: a second Node
+ * counted in the app's memory), made right after the install instead: the
+ * unit's node compiles the bundle as the app's uid, with the V8 flags the
+ * app manager starts apps with (libOapControllerLib: --expose-gc
+ * --serialize_eager --max_old_space_size=<oapAppSettings.memoryThresholdKB
+ * in MB>), which V8 records in the cache and checks. The bundle goes in on
+ * stdin and the cache comes back on stdout (the app's own groups, which
+ * reach its home, are the app manager's to give); the cache is written
+ * beside its place as the app's (uid, its data folder's group, 0660, as
+ * the entry point writes it) and renamed into place. When anything fails
+ * there is no cache, and the entry point makes one as before. */
+var COMPILE = "var fs = require('fs'), vm = require('vm');\n" +
+    "var script = new vm.Script(fs.readFileSync(0, 'utf-8'), { produceCachedData: true });\n" +
+    "if (!script.cachedDataProduced || !script.cachedData || !script.cachedData.length) throw new Error('V8 made no code cache');\n" +
+    'process.stdout.write(script.cachedData);\n';
+/* A regular file under base, of at most max bytes, reached through real
+ * folders only (no links on the way, nothing outside base). */
+function fileUnder(base, file, max) {
+    var rel = path.relative(base, file), dir = base, st;
+    if (!rel || rel.split(path.sep)[0] === '..' || path.isAbsolute(rel)) return false;
+    var parts = rel.split(path.sep);
+    for (var i = 0; i < parts.length; i++) {
+        st = lstatOrNull(dir);
+        if (!st || !st.isDirectory()) return false;
+        dir = path.join(dir, parts[i]);
+    }
+    st = lstatOrNull(dir);
+    return !!st && st.isFile() && st.size <= max;
+}
+var CODE_CACHE_MAX_JS = 64 << 20, CODE_CACHE_MAX_MAIN = 1 << 20;
+function buildCodeCache(id, uid) {
+    var c = codeCacheOf(uid);
+    var settings = c && c.pkg && c.pkg.oapAppSettings, kb = settings && settings.memoryThresholdKB;
+    var home = appHome(uid), source = path.join(home, 'source'), homeSt = lstatOrNull(home);
+    if (!c || lstatOrNull(c.cache)) return;
+    /* The bundle and entry point are the app's own, read as root: inside its
+     * source folder only. The cache is written as root into the app's data
+     * folder: directly in it, whose parent the app cannot change, so no
+     * folder on the way can turn into a link while the bundle compiles. */
+    if (!fileUnder(source, c.main, CODE_CACHE_MAX_MAIN) || !fileUnder(source, c.js, CODE_CACHE_MAX_JS) ||
+        path.dirname(c.cache) !== path.join(home, 'data') || !homeSt || (!FAKE && homeSt.uid === uid) || (homeSt.mode & 0o022)) return;
+    /* iDrive 8's app manager compiles one at the install, which its entry point takes first */
+    if (lstatOrNull(path.join(source, 'pregenerated.bytecode'))) return;
+    var tmp = c.cache + '.mgu-deploy-' + process.pid + '-' + crypto.randomBytes(6).toString('hex'), t0 = Date.now(), r, fd = null, made = false;
+    try {
+        if (!/outOfProcessCompile/.test(fs.readFileSync(c.main, 'utf8'))) return;
+        if (typeof kb !== 'number' || !(kb >= 1024)) {
+            say(id + ': no code cache made at the install: its package.json names no memoryThresholdKB');
+            return;
+        }
+        r = cp.spawnSync(CFG.node, ['--expose-gc', '--serialize_eager', '--max_old_space_size=' + Math.floor(kb / 1024), '-e', COMPILE], {
+            cwd: '/', env: {}, input: fs.readFileSync(c.js), timeout: CFG.codeCacheMs, killSignal: 'SIGKILL', maxBuffer: 256 << 20,
+            uid: FAKE ? undefined : uid, gid: FAKE ? undefined : c.owner.gid
+        });
+        if (!r.error && r.status === 0 && r.stdout && r.stdout.length) {
+            /* the app's folder: a new file only (O_EXCL takes no link), set up through its descriptor */
+            fd = fs.openSync(tmp, 'wx', 0o600);
+            made = true;
+            for (var off = 0; off < r.stdout.length;) off += fs.writeSync(fd, r.stdout, off, r.stdout.length - off);
+            if (!FAKE) fs.fchownSync(fd, uid, c.owner.gid);
+            fs.fchmodSync(fd, 0o660);
+            fs.closeSync(fd);
+            fd = null;
+            fs.renameSync(tmp, c.cache);
+            say(id + ': code cache made (' + r.stdout.length + ' bytes, ' + (Date.now() - t0) + ' ms)');
+            return;
+        }
+    } catch (e) {
+        r = { error: e };
+    }
+    if (fd !== null) { try { fs.closeSync(fd); } catch (e) { /* closed */ } }
+    try { if (made) fs.unlinkSync(tmp); } catch (e) { /* the entry point's own compile replaces it */ }
+    var last = String(r.stderr || '').split('\n').filter(function (l) { return l.trim(); }).slice(-1)[0];
+    warn(id + ': no code cache made at the install (' + (r.error ? r.error.message : r.signal ? 'killed (' + r.signal + ')' :
+        'node exited ' + r.status + (last ? ': ' + last.trim() : '')) + '); the app makes it at its first start');
+}
+/* The app's code cache, of what is installed now: made by the install and
+ * rollback commands (buildCaches; the owner's, or the updater's own repairs
+ * and trial rollbacks), never by the deploy tool's boot runs; an app being
+ * reinstalled gets it once its data folder is back. */
+var buildCaches = false;
+function freshCodeCache(id, uid) {
+    clearCodeCache(id, uid);
+    if (buildCaches && !reinstalling[id]) buildCodeCache(id, uid);
 }
 /* Privacy, the fallback, the package, the app listed by the fallback; then
  * the running manager installs or updates it in place, or else one bounce:
@@ -5900,7 +6015,7 @@ function installApp(a, state, decision) {
      * manager runs the same install, and restarting it stops every app. */
     if (r.ranFailed) {
         throw fail('the app manager could not ' + (existing ? 'update ' : 'install ') + a.id + ' ' + a.version + ': ' +
-            managerReason(r.error));
+            managerReason(r));
     }
     /* A fresh app the manager may be installing by itself: looked at once
      * the bounce's wait is over, unless the manager failed the request for
@@ -5943,7 +6058,7 @@ function installApp(a, state, decision) {
             say(a.id + ' runs as uid ' + uid + ' now; its data follows once the install stands');
         }
     }
-    clearCodeCache(a.id, uid);
+    freshCodeCache(a.id, uid);
     var tf = tileFlags(readJsonOrNull(appEntryFile(a.id)));
     if (!tf.visible && (tf.allowed || tf.enabled)) {
         warn(a.id + "'s tile stays hidden: provisioning has its own section for " + a.id + ' (-allowed ' +
@@ -6000,7 +6115,10 @@ function carryData(id, stash, oldUid, oldGid, fresh) {
     else if (cur) fs.rmdirSync(dest);
     fs.renameSync(stash, dest);
     say(id + "'s data carried over");
-    clearCodeCache(id, now.uid);
+    var again = reinstalling[id];
+    delete reinstalling[id];
+    freshCodeCache(id, now.uid);
+    if (again) reinstalling[id] = again;
     return true;
 }
 /* state.json data_stash, {<id>: [{path, uid, gid}, ...]}, oldest first:
@@ -7025,7 +7143,7 @@ function installLiveId8(a, existing, state, backup) {
     var r = installInPlace(a, existing), uid = r.uid;
     if (r.ranFailed) {
         throw fail('MainApp-21 could not ' + (existing ? 'update ' : 'install ') + a.id + ' ' + a.version + ': ' +
-            managerReason(r.error));
+            managerReason(r));
     }
     if (!uid && (r.error === 'APP_ALREADY_INSTALLED' || r.error === 'APP_ALREADY_UPDATED' ||
             r.state === 'refused' && !existing)) {
@@ -7037,7 +7155,7 @@ function installLiveId8(a, existing, state, backup) {
         restoreSnapshot(backup, placed);
         return false;
     }
-    clearCodeCache(a.id, uid);
+    freshCodeCache(a.id, uid);
     queueId8({ id: a.id });
     return true;
 }
@@ -10184,6 +10302,7 @@ function main() {
 }
 function runCommand() {
     var args = parseArgs(process.argv.slice(2)), locked = false;
+    buildCaches = args.command === 'install' || args.command === 'rollback';
     var rootOnly = ['install', 'relay', 'setup', 'uninstall', 'remove-all', 'rollback', 'restore', 'fallback', 'updater-token', 'updater-sources', 'apply-pending',
         'appmanager', 'verify', 'remove-unused', 'safe-mode']
         .indexOf(args.command) >= 0;

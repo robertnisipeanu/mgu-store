@@ -49,17 +49,19 @@ The sources come from both renderers this replaces:
 |---|---|
 | idrive7-apps `kit/renderd` (MIT, `LICENSE.mgu-renderd`) | `src/gfx.c` (GLES2 executor), the main loop, layer surfaces, `--replay`, the wire protocol |
 | IterioDev's mgu-renderd | touch routing (`src/touch.c`), pictures (IMAGE, DROP_IMAGE, limits), the frame cap (FPS), video (VIDEO, DROP_VIDEO, op 19: frames from a player's file, YUV to RGB in the shader), the client's picture cache (`js/mgu_render_client.js`) |
-| display-bridge | the embed placement (`src/embed.c`, `js/hmi_template.js`, `systemd/mgu-render-hmi.sh`), the foreground gate (`src/gate.c`, `js/foreground_gate.js`), yield surfaces |
+| display-bridge | the embed placement (`src/embed.c`, `js/hmi_template.js`, `systemd/mgu-render-hmi.sh`), the foreground gate (`src/gate.c`, `gate/`), yield surfaces |
 
 The ivi protocol files (`protocol/*.xml`) are COVESA wayland-ivi-extension's,
-MIT (DENSO CORPORATION, BMW Car IT GmbH, notice in each file). Nothing from the
+MIT (DENSO CORPORATION, BMW Car IT GmbH, notice in each file). The foreground
+gate uses COVESA vsomeip's public headers (`third_party/vsomeip`, `third_party/vsomeip2`, MPL-2.0). Nothing from the
 firmware is in this folder: the page template is made on the unit, at install,
 from the installed HmiMain3D.
 
 ## Install, files, units
 
 `/var/opt/mgu-render/current/`: `mgu-render`, `mgu-render.conf`,
-`foreground_gate.js`, `hmi_template.js`, `mgu-render-hmi.sh`,
+`foreground_gate` (on the unit's vsomeip: 3.1, or 2 from 2.10 on), `foreground_gate.js` (starts
+`foreground_gate`, for a configuration that names it), `hmi_template.js`, `mgu-render-hmi.sh`,
 `mgu_render_client.js` (for apps to copy), `LICENSE.mgu-renderd`.
 
 - `mgu-render.socket` (sockets.target): `/run/mgu-render/render.sock`,
@@ -211,7 +213,7 @@ skipped. The unit-specific ones:
 | `embed`, `embed_area`, `embed_page` | 1, 104,88,1796,632, `player` | never offered: no HmiMain3D, so no template is loaded |
 | `embed_zero_copy`, `tick_early`, `readback_pbo`, `embed_finish` | 1, 1, 1, 0 (embed: "Embed buffers") | same |
 | `fps`, `fps.<app>` | 0: an app that asks for a rate (the Store: 60) gets it; N: N frames a second in its place, for every such app or one (`fps.robertn_store = 30`) | same |
-| `foreground_gate`, `hmi_process` | node + `foreground_gate.js`, `HmiMain3D` | the gate reads `RemoteHmiApplication2` from `oap-mainapp21` |
+| `foreground_gate`, `hmi_process` | `foreground_gate`, `HmiMain3D` | the gate reads `RemoteHmiApplication2` from `oap-mainapp21` |
 
 The page template follows `embed_area` and `embed_page`. The box ends at the
 screen's bottom edge (`y + h` = 720: its top is at `y = 720 - h`), so `0,76,1920,644` is the whole width from
@@ -287,7 +289,7 @@ keeps the rest. Elsewhere it holds all three.
 
 | Command | What |
 |---|---|
-| `make target` | `build/target/mgu-render`: x86-64, glibc 2.27, loader `/lib/ld-linux-x86-64.so.2`, built in Ubuntu 18.04 (Docker, linux/amd64) |
+| `make target` | `build/target/mgu-render`: x86-64, glibc 2.22 or newer, loader `/lib/ld-linux-x86-64.so.2`, built in Ubuntu 18.04 (Docker, linux/amd64), with Ubuntu's zlib linked in (pictures sent as PNG files, compressed atlases: `src/unpack.c`) |
 | `make check-target` | the binary's architecture, loader, libraries (`libwayland-client`, `libwayland-egl`, `libEGL`, `libGLESv2`, libc, libm, libdl) and glibc versions |
 | `make test` | in Ubuntu 24.04 with Mesa's llvmpipe (Docker): the C tests, the page-template script's tests, and every recorded session in `test/sessions/` replayed through the original daemons (`test/reference/`) and mgu-render, every frame compared byte for byte |
 | `deploy/hu install mgu-render` | build and install on a unit (deploy/README.md) |
