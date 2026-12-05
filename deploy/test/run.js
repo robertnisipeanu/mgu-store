@@ -8860,13 +8860,16 @@ function testRemoveAllId8() {
         r.status === 0 && res.self === 'next-start' && res.restart === true && JSON.stringify(res.next_start) === '["oap-cardash"]' &&
         fs.existsSync(root.p('etc/systemd/system/mgu-deploy-apply.service')) && fs.existsSync(root.p('var/opt/mgu-deploy/remove-all.json')) &&
         !fs.existsSync(root.p('var/opt/mgu-deploy/backups')) && !fs.existsSync(listed), r.out);
+    write(root.p('var/opt/public/oap/.mgu-deploy-discard/13001-1-1/f'), 'x');
+    fs.chmodSync(root.p('var/opt/public/oap/.mgu-deploy-discard'), 0o700);
     const a = root.run(['apply-pending']);
-    check('id8 remove-all, next start: the app, its das lines, the boot unit, its recmgr entry and the deploy tool are gone',
+    check('id8 remove-all, next start: the app, its das lines, the boot unit, its recmgr entry, the discard folder and the deploy tool are gone',
         a.status === 0 && !fs.existsSync(root.entry('oap-cardash')) && JSON.stringify(id8Das(root)) === JSON.stringify(dasBefore) &&
         !fs.existsSync(root.p('etc/systemd/system/mgu-deploy-apply.service')) &&
         !fs.existsSync(root.p('etc/systemd/system/late.target.wants/mgu-deploy-apply.service')) &&
         fs.readFileSync(root.p('etc/recmgr-restartlist.conf'), 'utf8') === recBefore && !fs.existsSync(listed) &&
         !fs.existsSync(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`)) &&
+        !fs.existsSync(root.p('var/opt/public/oap/.mgu-deploy-discard')) &&
         JSON.stringify(fs.readdirSync(root.p('var/opt'))) === '["public"]', `${a.out}\n${fs.readdirSync(root.p('var/opt'))}`);
 }
 
@@ -10307,7 +10310,7 @@ function testId8Rollback() {
         !fs.readdirSync(ok.root.p('var/opt/public/oap')).some((n) => n.startsWith('.mgu-deploy-data-')), JSON.stringify(recoverOf(ok.root)));
     check('id8 rollback: what the new install had made is moved out of the app\'s reach', aside.some((n) => n.startsWith('13002-')),
         aside.join(' '));
-    if (process.getuid() === 0) {
+    {
         // emptied by its owner: a process of the uid that does not show as the app, a link out of the folder, a file of root's in it
         const entry = ok.root.p(`var/opt/public/oap/.mgu-deploy-discard/${aside.find((n) => n.startsWith('13002-'))}`);
         const outside = ok.root.p('var/opt/root-only');
@@ -10321,6 +10324,49 @@ function testId8Rollback() {
             sw.status === 0 && !fs.existsSync(path.join(entry, 'sub')) && fs.readFileSync(path.join(outside, 'root.txt'), 'utf8') === 'root\'s\n' &&
             fs.existsSync(path.join(entry, 'roots', 'roots.txt')), `${sw.out}\n${fs.existsSync(entry) ? fs.readdirSync(entry) : 'gone'}`);
         fs.rmSync(path.join(entry, 'roots'), { recursive: true });
+    }
+    {
+        // a home discarded: root empties its own folders, the app's folders go as the app (its own group), made its own first
+        const dd = ok.root.p('var/opt/public/oap/.mgu-deploy-discard/13003-1-1'), own = (q) => cp.execFileSync('chown', ['-R', '13003:13003', q]);
+        write(path.join(dd, 'source', 'package.json'), '{}');
+        write(path.join(dd, 'data', 'shut', 'f'), 'x');
+        write(path.join(dd, 'data', 'readonly', 'f'), 'x');
+        write(path.join(dd, 'data', 'f'), 'x');
+        own(path.join(dd, 'data'));
+        write(path.join(dd, 'data', 'roots', 'f'), 'root\'s\n');
+        write(path.join(dd, 'data', 'group0', 'f'), 'root\'s\n');
+        fs.chmodSync(path.join(dd, 'data', 'group0'), 0o770);
+        fs.chmodSync(path.join(dd, 'data', 'shut'), 0);
+        fs.chmodSync(path.join(dd, 'data', 'readonly'), 0o555);
+        fs.chmodSync(path.join(dd, 'data'), 0);
+        const hs = ok.root.run(['status']);
+        check('id8 discard: a home discarded: root\'s own folders go, the app\'s go as the app, also those it shut, ' +
+            'not what root has in them, nor what only group 0 can change',
+        hs.status === 0 && !fs.existsSync(path.join(dd, 'source')) && fs.readdirSync(path.join(dd, 'data')).sort().join() === 'group0,roots' &&
+            fs.existsSync(path.join(dd, 'data', 'group0', 'f')) && fs.existsSync(path.join(dd, 'data', 'roots', 'f')),
+        `${hs.out}\n${fs.existsSync(path.join(dd, 'data')) ? fs.readdirSync(path.join(dd, 'data')) : 'gone'}`);
+        fs.rmSync(dd, { recursive: true });
+    }
+    {
+        // the old uid: a process of it that does not show as the app is stopped; its files and its own group go to the new app,
+        // what another group has keeps that group, and what is in a folder anyone can change is not walked into
+        const g = updated('', { FAKE_MGR_SKIP_UIDS: '13001', FAKE_MGR_MAKES_DATA: '1' }), gd = g.root.p(`var/opt/public/oap/oap_${g.uid}/data`);
+        write(path.join(gd, 'shared.txt'), 'x');
+        write(path.join(gd, 'anyone', 'in.txt'), 'x');
+        cp.execFileSync('chown', ['-R', `${g.uid}:${g.uid}`, gd]);
+        cp.execFileSync('chown', [`${g.uid}:0`, path.join(gd, 'shared.txt')]);
+        cp.execFileSync('chown', [`0:${g.uid}`, gd]);
+        fs.chmodSync(path.join(gd, 'anyone'), 0o777);
+        write(g.root.p('proc/4242/status'), `Name:\tsh\nUid:\t${g.uid}\t${g.uid}\t${g.uid}\t${g.uid}\n`);
+        const gr = g.root.run(['rollback', 'live8', '--yes']);
+        const nu = (readJsonOrNull(g.root.entry('live8')) || {}).userId, nd = g.root.p(`var/opt/public/oap/oap_${nu}/data`);
+        const ow = (q) => { const t = fs.lstatSync(path.join(nd, q)); return `${t.uid}:${t.gid}`; };
+        check('id8 rollback: a process of the old uid that does not show as the app is stopped first',
+            gr.status === 0 && gr.out.includes(`stopping what still runs as uid ${g.uid}: 4242`) && !fs.existsSync(g.root.p('proc/4242')), gr.out);
+        check('id8 rollback: the old uid\'s files and its own group go to the new app; another group stays; a folder anyone can change is not walked',
+            nu !== g.uid && ow('settings.json') === `${nu}:${nu}` && ow('shared.txt') === `${nu}:0` && ow('anyone') === `${nu}:${nu}` &&
+            ow('anyone/in.txt') === `${g.uid}:${g.uid}` && ow('.') === `0:${nu}`,
+        ['settings.json', 'shared.txt', 'anyone', 'anyone/in.txt', '.'].map((q) => `${q} ${fs.existsSync(path.join(nd, q)) ? ow(q) : '-'}`).join(', '));
     }
     const un = ok.root.run(['uninstall', 'live8', '--yes']);
     check('id8 uninstall: the app\'s kept packages and data set aside go with it', un.status === 0 &&
@@ -10407,6 +10453,14 @@ function testId8Rollback() {
                 fs.existsSync(t.root.pre21('live8', '1.1.0')) && recoverOf(t.root).length === 1), tb.out);
         });
 
+    // an uninstall MainApp-21 took and did not finish, its queueing failed: what MainApp-21 removed is not put back
+    const tk = updated('failafter', { FAKE_INPLACE_FOR: 'uninstall', FAKE_INPLACE_REASON: 'APP_UNINSTALL_FAILED' });
+    fs.rmSync(tk.root.p('var/opt/mgu-deploy/id8/pending.json'), { force: true });
+    fs.mkdirSync(tk.root.p('var/opt/mgu-deploy/id8/pending.json/x'), { recursive: true });
+    const tu = tk.root.run(['uninstall', 'live8', '--yes']);
+    check('id8 uninstall: one MainApp-21 took, then failing to queue, does not put the registry entry back',
+        tu.status === 1 && tu.out.includes('uninstall failed, rolling back') && !fs.existsSync(tk.root.entry('live8')), tu.out);
+
     // an uninstall the hook does not take: refused cleanly, the data back where it was
     const d = updated('deaf', { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
     const dr = d.root.run(['rollback', 'live8', '--yes'], { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
@@ -10440,12 +10494,29 @@ function testId8Rollback() {
     // a discarded entry its owner cannot remove, a discard folder that is not root's own folder: callers go on
     const stuck = updated('', { FAKE_MGR_SKIP_UIDS: '13001', FAKE_MGR_MAKES_DATA: '1' });
     write(stuck.root.p('var/opt/public/oap/.mgu-deploy-discard/13099-1-1/root-dir/f'), 'root\'s\n');
+    cp.execFileSync('chown', ['13099:13099', stuck.root.p('var/opt/public/oap/.mgu-deploy-discard/13099-1-1')]);
     fs.chmodSync(stuck.root.p('var/opt/public/oap/.mgu-deploy-discard'), 0o700);
     const sr1 = stuck.root.run(['rollback', 'live8', '--yes']);
     const ss1 = stuck.root.run(['status']);
     check('id8 discard: an entry that cannot be removed breaks neither the rollback (its carry, the uninstall) nor status',
         sr1.status === 0 && sr1.out.includes('rolled back to 1.0.0') && dataOf(stuck.root) === '{"kept":true}' && ss1.status === 0 &&
         fs.existsSync(stuck.root.p('var/opt/public/oap/.mgu-deploy-discard/13099-1-1/root-dir/f')), `${sr1.out}\n${ss1.out}`);
+    // a child that never ends (stopped by the app, say): each has a short time, the sweep a budget in all
+    const slow = stuck.root.p('slow-node');
+    write(slow, `#!/bin/sh\ncase "$*" in *"me=process.getuid()"*) exec sleep 30;; esac\nexec ${UNIT_NODE} "$@"\n`);
+    fs.chmodSync(slow, 0o755);
+    ['13002-1-1', '13002-1-2', '13002-1-3', '13002-1-4'].forEach((n) => {
+        write(stuck.root.p(`var/opt/public/oap/.mgu-deploy-discard/${n}/f`), 'x');
+        cp.execFileSync('chown', ['-R', '13002:13002', stuck.root.p(`var/opt/public/oap/.mgu-deploy-discard/${n}`)]);
+    });
+    const t0 = Date.now();
+    const ss2 = stuck.root.run(['status'], { MGU_DEPLOY_NODE: slow, MGU_DEPLOY_DISCARD_CHILD_MS: '400', MGU_DEPLOY_DISCARD_BUDGET_MS: '1000' });
+    const took = Date.now() - t0;
+    check('id8 discard: a child that does not end costs a short time, and the sweep a bounded one in all; status answers',
+        ss2.status === 0 && took < 8000 && fs.existsSync(stuck.root.p('var/opt/public/oap/.mgu-deploy-discard/13002-1-4/f')), `${took} ms\n${ss2.out}`);
+    const ss3 = stuck.root.run(['status']);
+    check('id8 discard: what a stopped child left goes at a later status', ss3.status === 0 &&
+        !discarded(stuck.root).some((n) => n.startsWith('13002-')), discarded(stuck.root).join(' '));
     [['a link', (r, d) => { fs.mkdirSync(r.p('var/opt/elsewhere'), { recursive: true }); write(r.p('var/opt/elsewhere/keep.txt'), 'x'); fs.symlinkSync(r.p('var/opt/elsewhere'), d); }],
         ['a file', (r, d) => write(d, 'x')]].forEach(([what, make]) => {
         const bad = updated('', { FAKE_MGR_SKIP_UIDS: '13001', FAKE_MGR_MAKES_DATA: '1' });
@@ -10458,6 +10529,16 @@ function testId8Rollback() {
             fs.existsSync(path.join(stashes(bad.root)[0].path, 'settings.json')) &&
             (what === 'a file' ? fs.readFileSync(d, 'utf8') === 'x' : fs.readdirSync(bad.root.p('var/opt/elsewhere')).join() === 'keep.txt'),
             `${br.out}\n${bs.out}`);
+        if (what !== 'a file') return;
+        // the data set aside, with the app removed: kept recorded while it cannot go, never put back, and gone at a later status
+        const kept = stashes(bad.root)[0].path;
+        const bu = bad.root.run(['uninstall', 'live8', '--yes']);
+        check('id8 uninstall: data set aside that cannot go stays recorded, not said to go', bu.status === 0 && stashes(bad.root).length === 1 &&
+            stashes(bad.root)[0].drop === true && fs.existsSync(kept) && !bu.out.includes('set aside for it goes'), bu.out);
+        fs.unlinkSync(d);
+        const bs2 = bad.root.run(['status']);
+        check('id8 uninstall: data set aside that could not go goes at a later status', bs2.status === 0 && stashes(bad.root).length === 0 &&
+            !fs.existsSync(kept), bs2.out);
     });
 
     // remove-all takes the discard folder
@@ -12150,6 +12231,10 @@ const SUITES = [
     testStreamingAndValidate,
     testUpkeepAndSafety
 ];
+if (process.getuid() !== 0) {
+    console.log('not ok 1 - the deploy tests run as root, as deploy/test/run.sh runs them in Docker');
+    process.exit(1);
+}
 const ONLY = (process.env.MGU_TEST_ONLY || '').split(',').filter(Boolean);
 let crashed = null;
 try {
