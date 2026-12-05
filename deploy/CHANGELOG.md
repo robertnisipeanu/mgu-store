@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- iDrive 8: an app update keeps the version before, and `rollback` puts an app back to it in place, its data carried over, as on iDrive 7. The updater's Store trial then puts back a Store update that does not start, and the Store offers Undo update for apps on iDrive 8 too.
+
 ## 0.8.38
 
 - An app's code cache is made right after its install or update, as the app's own first start would make it, so the first start after an install runs from it, without compiling the app in a second Node within its memory limit. When that fails, the app makes it at its first start as before.

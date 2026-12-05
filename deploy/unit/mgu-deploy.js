@@ -6211,7 +6211,7 @@ function reinstallApp(app, file, again, version) {
     });
     function reinstallBody() {
         try {
-            cmdUninstall({ positional: [id], keepPackages: true });
+            cmdUninstall({ positional: [id], keepPackages: true, liveOnly: isId8() });
         } catch (e) {
             if (installedApp(id) && fs.existsSync(stash) && !fs.existsSync(data)) fs.renameSync(stash, data);
             else keepStash(id, stash, app.uid, oldGid);
@@ -6504,10 +6504,10 @@ function uninstallTool(id, state) {
 }
 /* An app on iDrive 8: its removal queued for the next start (or a queued
  * install dropped), in a snapshot of the boot unit's files. */
-function uninstallQueuedId8(id, state) {
+function uninstallQueuedId8(id, state, liveOnly) {
     var backup = takeSnapshot('uninstall', applyTouched().concat(id8LiveTouched(id, null), uplinkDropIns(id)));
     try {
-        uninstallAppId8(id, state);
+        uninstallAppId8(id, state, false, liveOnly);
         saveState(state); selfInstall();
     } catch (e) {
         if (e.code !== 2) {
@@ -6865,7 +6865,9 @@ function installAppId8(a, state, decision, backup) {
         (existing ? '; ' + existing.version + ' is uninstalled first and comes back, with its data, if MainApp-21 does not install ' +
             a.version : ''));
 }
-function uninstallAppId8(id, state, queueOnly) {
+/* liveOnly: one the running MainApp-21 does not uninstall in place fails
+ * instead of being queued (a rollback's). */
+function uninstallAppId8(id, state, queueOnly, liveOnly) {
     if (ID8_PROTECTED.indexOf(id) >= 0) throw refuse(id + ' is a system app');
     var queued = readPending().filter(function (c) { return c.id === id; })[0];
     var present = !!readJsonOrNull(appEntryFile(id)) || dasApps().indexOf(id) >= 0 || preinstalledFor(id).length > 0;
@@ -6874,6 +6876,7 @@ function uninstallAppId8(id, state, queueOnly) {
     if (!queueOnly) {
         var r = uninstallLiveId8(id);
         if (r.done) return;
+        if (liveOnly) throw fail(id + ' is not uninstalled in place: ' + r.why);
         say(id + ' is not uninstalled in place: ' + r.why);
     }
     ensureApplyUnit(state);
@@ -8392,7 +8395,7 @@ function collectStatusNow(state) {
         components.push({ id: app.id, kind: 'app', version: app.version, uid: app.uid,
             installationSource: app.installationSource, running: appRunning(app.uid),
             tile_provisioned: tile.provisioned, tile_fallback: tile.fallback, tile_visible: tile.visible, tile_withheld: tile.withheld,
-            previous: isId8() ? null : (keptPrevious(app.id, app.version) || {}).version || null, stale: appStale(app) });
+            previous: (keptPrevious(app.id, app.version) || {}).version || null, stale: appStale(app) });
     });
     var backupCount = 0, lost = lostReport(state);
     if (fs.existsSync(BACKUPS_DIR)) backupCount = fs.readdirSync(BACKUPS_DIR).length;
@@ -9116,7 +9119,11 @@ function installRun(args, afresh) {
             } else if (a.kind === 'app' && decisions[a.id].existing) saveAppFolders(tx, a, decisions[a.id].existing);
             try {
                 if (a.kind === 'tool') installTool(a, state, tx);
-                else if (id8) installAppId8(a, state, decisions[a.id], backup);
+                else if (id8) {
+                    keepInstalledPackage(a.id);
+                    installAppId8(a, state, decisions[a.id], backup);
+                    keepPackage(a);
+                }
                 else {
                     keepInstalledPackage(a.id);
                     /* a trip once its package is placed records this version: listed, the
@@ -9412,7 +9419,7 @@ function cmdUninstall(args) {
     /* a reinstall (keepPackages) puts it back */
     var needed = args.keepPackages ? [] : dependentsOf(id);
     if (needed.length) throw refuse(id + ' is required by ' + needed.join(', ') + '; uninstall ' + (needed.length > 1 ? 'them' : 'it') + ' first');
-    if (!isTool && isId8()) return uninstallQueuedId8(id, state);
+    if (!isTool && isId8()) return uninstallQueuedId8(id, state, args.liveOnly);
     if (!isTool && !readJsonOrNull(appEntryFile(id))) throw refuse(id + ': not installed');
     if (!isTool) guardRefuse('an app removal');
     /* an app whose removal is queued for the next start (iDrive 8) is gone before MainApp-21 starts */
@@ -9978,14 +9985,19 @@ function keepPackage(a) {
 /* rollback <app>: uninstall, then install the newest kept older package.
  * The app's data folder is carried over to the new install's home. When
  * that install fails, the version that was there is installed again from
- * its kept package. */
+ * its kept package. On iDrive 8 only while the running MainApp-21 makes
+ * app changes in place: a queued uninstall would leave the app's data set
+ * aside until the next start. */
 function rollbackAppCmd(id, keep) {
-    if (isId8()) throw refuse(id + ': apps go back to an earlier version on iDrive 7 only');
     var app = installedApp(id);
     if (!app) throw refuse(id + ': not installed');
     guardRefuse('an app rollback');
     var prev = keptPrevious(id, app.version), cur = keptFile(id, app.version);
     if (!prev) throw refuse(id + ' ' + app.version + ': no earlier version is kept to roll back to');
+    if (isId8()) {
+        var m = inplaceManager();
+        if (!m.pid) throw refuse(id + ': goes back to an earlier version once the app manager makes app changes in place (' + m.why + ')');
+    }
     say('rolling back ' + id + ' ' + app.version + ' -> ' + prev.version);
     /* one install as to safe mode: a failed one with the version before installed again keeps it */
     var err = asOuterInstall(function () { return reinstallApp(app, prev.file, cur, prev.version); }, function (e) { return !e; }, keep);
