@@ -5857,10 +5857,15 @@ function carryFromUid(state, id, oldUid) {
         var fs0 = lstatOrNull(from), aside = null, ok = false;
         if (!moved || !fs0 || !fs0.isDirectory()) return;
         try {
-            // a home's folder aside beside the homes, out of the app's own
-            aside = setAside(state, id, to[i], i < DATA_FOLDERS.length ? CFG.oap : path.dirname(to[i]));
-            ok = i === 0 ? carryData(id, from, oldUid, false) : moveFolder(from, to[i], oldUid, app.uid);
-            if (i === 0 && !ok && carryLater) later = true;
+            // a home's folder aside beside the homes, out of the app's own; the data folder only once its data is handed over
+            var putAside = function () { aside = setAside(state, id, to[i], i < DATA_FOLDERS.length ? CFG.oap : path.dirname(to[i])); };
+            if (i === 0) {
+                ok = carryData(id, from, oldUid, false, false, putAside);
+                if (!ok && carryLater) later = true;
+            } else {
+                putAside();
+                ok = moveFolder(from, to[i], oldUid, app.uid);
+            }
         } catch (e) { warn(id + "'s data was not carried over: " + e.message); }
         // put back when the move failed; an empty one goes once it succeeded
         if (aside && (!ok ? !lstatOrNull(to[i]) && tryRename(aside, to[i]) : emptyDir(aside) && tryRmdir(aside))) {
@@ -6251,17 +6256,21 @@ function setUpElsewhere(a, existing, stage) {
  * now, what was oldUid's becoming the new uid's. A reinstall's own (fresh
  * true) replaces the data folder the new install has; one recorded
  * earlier goes in only while the app has no data folder or an empty one,
- * else it stays where it is. True when moved; false when not now (a later
- * run takes it up again; carryLater when out of time); null when it never
- * can be (folders nested deeper than AT_DEPTH_MAX). unbounded: the
- * reinstall's own (an interactive command), not held to carryBudgetMs. */
-function carryData(id, stash, oldUid, fresh, unbounded) {
+ * else it stays where it is; with setAside, once handed over, setAside()
+ * moves the app's data folder out of the way first. True when moved;
+ * false when not now (a later run takes it up again; carryLater when out
+ * of time or its folder came back meanwhile); null when it never can be
+ * (folders nested deeper than AT_DEPTH_MAX). unbounded: a reinstall's own,
+ * not held to carryBudgetMs: it runs within the time its caller allows
+ * (the updater's deploy_timeout_s), and one killed midway is taken up
+ * again by a later run. */
+function carryData(id, stash, oldUid, fresh, unbounded, setAside) {
     var now = installedApp(id), ss = lstatOrNull(stash);
     carryLater = false;
     if (!now || !ss || !ss.isDirectory()) return false;
     var home = appHome(now.uid), dest = path.join(home, 'data'), hs = lstatOrNull(home), cur = lstatOrNull(dest);
     if (!hs || !hs.isDirectory() || (cur && !cur.isDirectory())) return false;
-    if (!fresh && cur && fs.readdirSync(dest).length) return false;
+    if (!fresh && !setAside && cur && fs.readdirSync(dest).length) return false;
     if (now.uid !== oldUid && (appGid(now.uid) === null || appRunning(oldUid))) return false;
     var fd;
     try { fd = openDir(stash); } catch (e) { return false; }
@@ -6270,6 +6279,11 @@ function carryData(id, stash, oldUid, fresh, unbounded) {
         if (now.uid !== oldUid) {
             var handed = handData(fd, top, oldUid, now.uid, unbounded);
             if (handed !== true) return handed;
+        }
+        if (setAside) {
+            setAside();
+            cur = lstatOrNull(dest);
+            if (cur && (!cur.isDirectory() || fs.readdirSync(dest).length)) { carryLater = true; return false; }
         }
         return placeData(id, now.uid, stash, dest, cur, fresh, top);
     } finally { fs.closeSync(fd); }
@@ -6317,6 +6331,7 @@ function placeData(id, uid, stash, dest, cur, fresh, top) {
     try { if (fresh && cur) gone = discardTree(dest); } catch (e) { warn(dest + ' stays: ' + e.message); return false; }
     try { fs.renameSync(stash, dest); } catch (e) {
         if (gone && !lstatOrNull(dest)) tryRename(gone, dest);
+        carryLater = true;
         return false;
     }
     var moved = lstatOrNull(dest);
@@ -6426,7 +6441,9 @@ function settleStashes(state) {
         state.data_stash[id] = there;
         /* while a reinstall is under way or cut short (recover), its folder is the start's to put back */
         if (!installedApp(id) || guardWhy() || recovering.indexOf(id) >= 0) return;
+        carryLater = false;
         if (takeNewestStash(state, id)) { changed = true; return; }
+        if (carryLater) return; // out of time: a later run takes it up
         var d = there.filter(function (x) { return !x.drop; }).pop();
         if (d && !d.deep && !d.held) {
             d.held = true;
