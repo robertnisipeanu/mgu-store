@@ -179,7 +179,7 @@ an id wins. Sticks are only read, and no link on them is followed.
 - Sources are read at start (after `first_check_s`, which also covers an
   uplink that comes up before then), every `check_interval_s`, when the
   uplink comes up, when a stick is put in, and on request (the Store,
-  `updater.js check`).
+  `mgu-updaterd check`).
 - Installs run on request, one at a time; later requests queue. The deploy
   tool's own update goes first, the Store's last. The updater installs
   nothing unasked, except to set up again what a firmware update left not
@@ -546,31 +546,34 @@ answer`. The log never names the password.
 ## Command line
 
 ```sh
-node /var/opt/mgu-updater/current/updater.js status [--json]
-node /var/opt/mgu-updater/current/updater.js check
-node /var/opt/mgu-updater/current/updater.js install <id>
+/var/opt/mgu-updater/current/mgu-updaterd status [--json]
+/var/opt/mgu-updater/current/mgu-updaterd check
+/var/opt/mgu-updater/current/mgu-updaterd install <id>
 ```
+
+`node updater.js <command>` (`js/shim.js`) runs the same, for the installers
+and supervisors of earlier versions that start the updater that way.
 
 ## Files
 
 ```
-bin/mgu-updater          supervisor, the service's main process
-js/updater.js            daemon and command line
-js/sources.js            sources.json, USB media, reading each layout
-js/tokens.js             the tokens (credentials/)
-js/codes.js              an https source's codes (credentials/codes.json)
-js/catalog.js            catalog parsing (schema 1 and 2), installed-vs-source plan
-js/tar.js                .tar.gz in memory: reading a repo tarball, packing a component
-js/build.js              a repo's build script, as the build uid
-js/login.js              GitHub device-flow sign-in
-go/                      mgu-updater-fetch (make target): downloads (fetch.go, certs.go:
-                         certificates checked without their dates; tunnel.go, dns.go)
-                         and a network build's proxy (proxy.go), as the fetch uid
-js/tunnel.js             the proxy setting read for the state
+bin/mgu-updater          supervisor, the service's main process: runs mgu-updaterd
+                         (a version without one: its updater.js under Node)
+go/                      mgu-updaterd (make target), a static linux/amd64 program:
+                         the daemon and command line (main.go, cli.go, serve.go,
+                         updater*.go), sources and their layouts (sources*.go,
+                         catalog.go, tar.go), tokens, codes and sign-in (tokens.go,
+                         codes.go, login.go), its uids (uids.go), builds (build.go),
+                         usage statistics (stats.go), and, as the fetch uid,
+                         downloads (fetch.go, certs.go: certificates checked without
+                         their dates; tunnel.go, dns.go) and a network build's proxy
+                         (proxy.go)
+js/shim.js               installed as updater.js: runs mgu-updaterd beside it
+js/catalog.js, js/sources.js, js/tar.js
+                         the catalog and stick layouts for release/ and deploy/'s tools
 js/py/sitecustomize.py   a Python build's TLS: certificates checked without their dates
-js/client.js             socket client (Store app, command line)
+js/client.js             socket client (Store app)
 js/web.js                the phone page
-js/stats.js              the usage statistics ping
 updater.conf             defaults
 systemd/mgu-updater.service
 component.json           the tool component (deploy tool format); its unit runs in safe mode
@@ -579,7 +582,7 @@ component.json           the tool component (deploy tool format); its unit runs 
 ## Tests
 
 ```sh
-sh test/run.sh                          # Node 8.16.2 in Docker; builds go/ first
+sh test/run.sh                          # Node 8.16.2 in Docker, against go/'s test build
 MGU_TEST_NODE_VERSION=8.9.4 sh test/run.sh
 make test                               # go/'s unit tests
 ```

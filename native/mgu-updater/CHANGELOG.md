@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Downloads, certificate checks and a network build's proxy run as a native program instead of Node, so each check and install starts its downloads faster and with a fraction of the memory.
+- The updater is a native program instead of Node: it runs in about a third of the memory, with less CPU for each check and install. Its files, requests and state stay as they were, so it updates from and back to the versions before it.
 
 ## 0.8.67
 
