@@ -1124,9 +1124,9 @@ class Store extends OnlineApp {
         }
     }
 
-    /* A secured network not saved yet: its password, typed (iDrive 8: the
-     * drawn keyboard's word keys and symbols; iDrive 7: the HMI's speller),
-     * goes to the updater and is not kept. */
+    /* A secured network not saved yet: its password, typed (iDrive 8's
+     * drawn screens: the drawn keyboard's word keys and symbols; else the
+     * HMI's speller), goes to the updater and is not kept. */
     _wifiPassword(ssid) {
         this._uplinkNote = null;
         this._spell(ssid, (m) => { this._uplinkNote = sourcesMessage(m); this._render(); },
@@ -1145,8 +1145,9 @@ class Store extends OnlineApp {
         });
     }
 
-    /* The proxy's address, typed (iDrive 8: the drawn keyboard; iDrive 7: the
-     * HMI's speller), checked here and by the updater, which keeps it. */
+    /* The proxy's address, typed (iDrive 8's drawn screens: the drawn
+     * keyboard; else the HMI's speller), checked here and by the updater,
+     * which keeps it. */
     _editProxy() {
         this._proxyNote = null;
         const p = proxyOf({ connected: this._connected, st: this._st });
@@ -1537,7 +1538,7 @@ class Store extends OnlineApp {
         this._drawn.suspend(true);
         this._spelling = true;
         // loaded with the first speller (mgu-app.json onDemand)
-        return require('./speller.js').spell(this, title).then((text) => {
+        return require('./speller.js').spell(this, title, this._hmi).then((text) => {
             this._spelling = false;
             this._drawn.suspend(false);
             return text;
