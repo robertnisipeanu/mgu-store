@@ -702,10 +702,11 @@ function workerRunning() {
 function nowS() { return Date.now() / 1000; }
 function monoS() { var t = process.hrtime(); return t[0] + t[1] / 1e9; }
 function monoMs() { return monoS() * 1000; }
-/* This run's handovers end by one deadline (monotonic, from the run's start), well under the start
- * timeouts of the boot units that run them (mgu-deploy-apply's 120 s, mgu-app-fallback's 90 s). */
-var RUN_START_MS = monoMs();
-function carryDeadline() { return RUN_START_MS + CFG.carryBudgetMs; }
+/* The time this run has spent handing data over (monotonic), all of it within carryBudgetMs: well
+ * under the start timeouts of the boot units that run handovers (mgu-deploy-apply's 120 s,
+ * mgu-app-fallback's 90 s). carryLater: the last handover ran out of that time, and a later run
+ * takes it up again. */
+var carrySpentMs = 0, carryLater = false;
 /* A process's start in epoch seconds: /proc/<pid>/stat field 22
  * (clock ticks after boot, USER_HZ 100) plus the boot time, to the 10 ms
  * of /proc/uptime (btime, whole seconds, when that is unreadable). */
@@ -5851,6 +5852,7 @@ function carryFromUid(state, id, oldUid) {
     }
     if (!hs || !hs.isDirectory()) moved = false;
     var to = dataFolders(app.uid);
+    var later = false;
     dataFolders(oldUid).forEach(function (from, i) {
         var fs0 = lstatOrNull(from), aside = null, ok = false;
         if (!moved || !fs0 || !fs0.isDirectory()) return;
@@ -5858,6 +5860,7 @@ function carryFromUid(state, id, oldUid) {
             // a home's folder aside beside the homes, out of the app's own
             aside = setAside(state, id, to[i], i < DATA_FOLDERS.length ? CFG.oap : path.dirname(to[i]));
             ok = i === 0 ? carryData(id, from, oldUid, false) : moveFolder(from, to[i], oldUid, app.uid);
+            if (i === 0 && !ok && carryLater) later = true;
         } catch (e) { warn(id + "'s data was not carried over: " + e.message); }
         // put back when the move failed; an empty one goes once it succeeded
         if (aside && (!ok ? !lstatOrNull(to[i]) && tryRename(aside, to[i]) : emptyDir(aside) && tryRmdir(aside))) {
@@ -5867,6 +5870,8 @@ function carryFromUid(state, id, oldUid) {
         }
         moved = ok;
     });
+    /* out of time: the move stays due, for a later run */
+    if (later) { say(id + "'s data moves on at a later run"); return true; }
     unmarkHome(state, 'homes_moving', oldUid);
     if (moved) { unmarkHome(state, 'homes_kept', oldUid); return true; }
     warn(id + ' runs as uid ' + app.uid + ' now; its data stays in ' + appHome(oldUid));
@@ -6247,10 +6252,12 @@ function setUpElsewhere(a, existing, stage) {
  * true) replaces the data folder the new install has; one recorded
  * earlier goes in only while the app has no data folder or an empty one,
  * else it stays where it is. True when moved; false when not now (a later
- * run takes it up again); null when it never can be (folders nested
- * deeper than AT_DEPTH_MAX). */
-function carryData(id, stash, oldUid, fresh) {
+ * run takes it up again; carryLater when out of time); null when it never
+ * can be (folders nested deeper than AT_DEPTH_MAX). unbounded: the
+ * reinstall's own (an interactive command), not held to carryBudgetMs. */
+function carryData(id, stash, oldUid, fresh, unbounded) {
     var now = installedApp(id), ss = lstatOrNull(stash);
+    carryLater = false;
     if (!now || !ss || !ss.isDirectory()) return false;
     var home = appHome(now.uid), dest = path.join(home, 'data'), hs = lstatOrNull(home), cur = lstatOrNull(dest);
     if (!hs || !hs.isDirectory() || (cur && !cur.isDirectory())) return false;
@@ -6261,7 +6268,7 @@ function carryData(id, stash, oldUid, fresh) {
     try {
         var top = fs.fstatSync(fd);
         if (now.uid !== oldUid) {
-            var handed = handData(fd, top, oldUid, now.uid);
+            var handed = handData(fd, top, oldUid, now.uid, unbounded);
             if (handed !== true) return handed;
         }
         return placeData(id, now.uid, stash, dest, cur, fresh, top);
@@ -6275,14 +6282,24 @@ function carryData(id, stash, oldUid, fresh) {
  * what a process of the old uid made meanwhile, which leaves it to a
  * later run, as does a walk cut short (out of time, cut off): each run
  * takes up what is left. True when done, false or null as carryData. */
-function handData(fd, top, oldUid, newUid) {
-    var oldGid = appGid(oldUid), newGid = appGid(newUid), deadline = carryDeadline();
+function handData(fd, top, oldUid, newUid, unbounded) {
+    var t0 = monoMs(), left = unbounded ? Infinity : CFG.carryBudgetMs - carrySpentMs;
+    carryLater = left <= 0;
+    if (carryLater) return false;
+    try { return handDataBy(fd, top, oldUid, newUid, t0 + left); } finally { carrySpentMs += monoMs() - t0; }
+}
+function handDataBy(fd, top, oldUid, newUid, deadline) {
+    var oldGid = appGid(oldUid), newGid = appGid(newUid);
     var owner = function (st) { return [st.uid === oldUid ? newUid : st.uid, oldGid !== null && st.gid === oldGid ? newGid : st.gid]; };
     var left = function (st) { var o = owner(st); return o[0] !== st.uid || o[1] !== st.gid; };
     var opened = function (st) { return st.isFile() || st.isDirectory() || st.isFIFO(); };
     var walk = function (visit) {
         var w = { dev: top.dev, deadline: deadline, visit: visit, whole: true };
-        try { atWalk(fd, w); } catch (e) { return w.tooDeep ? null : false; }
+        try { atWalk(fd, w); } catch (e) {
+            if (w.tooDeep) return null;
+            carryLater = true;
+            return false;
+        }
         return w.whole;
     };
     var r = walk(function (p, st) { return !opened(st) || !left(st) || chownNoFollow(p, st, owner(st)[0], owner(st)[1]); });
@@ -6378,6 +6395,11 @@ function tooDeep(id, d) {
     d.deep = true; d.held = true; delete d.fresh;
     say(id + ': its data stays set aside in ' + d.path + ': its folders are nested deeper than ' + AT_DEPTH_MAX);
 }
+function tooDeepSaved(id, stash) {
+    var s = loadState();
+    tooDeep(id, stashesOf(s, id).filter(function (x) { return x.path === stash; })[0]);
+    saveState(s);
+}
 /* One that cannot go stays recorded (drop), never to be put back, and
  * goes at a later status (settleStashes). */
 function forgetStash(state, id) {
@@ -6442,11 +6464,9 @@ function reinstallApp(app, file, again, version) {
     }
     /* true once the data is in the app's home (or there was none), or can never go there (tooDeep) */
     var putBack = function () {
-        var r = lstatOrNull(stash) ? carryData(id, stash, app.uid, true) : true;
+        var r = lstatOrNull(stash) ? carryData(id, stash, app.uid, true, true) : true;
         if (r === null) {
-            var s = loadState();
-            tooDeep(id, stashesOf(s, id).filter(function (x) { return x.path === stash; })[0]);
-            saveState(s);
+            tooDeepSaved(id, stash);
             return true;
         }
         if (r) {
@@ -7748,8 +7768,8 @@ function recoverId8(r, bin) {
         if (installedApp(r.id)) {
             var d = stashesOf(loadState(), r.id).filter(function (x) { return x.fresh && !x.drop; }).pop();
             if (d && lstatOrNull(d.path)) {
-                var c = carryData(r.id, d.path, d.uid, true), s;
-                if (c === null) { s = loadState(); tooDeep(r.id, stashesOf(s, r.id).filter(function (x) { return x.path === d.path; })[0]); saveState(s); }
+                var c = carryData(r.id, d.path, d.uid, true);
+                if (c === null) tooDeepSaved(r.id, d.path);
                 else if (!c) throw fail('its data stays in ' + d.path);
                 else { dropUpdaterSecret(r.id, installedApp(r.id).uid); res.log.push(d.path); dropStash(r.id, d.path); }
             } else if (d) dropStash(r.id, d.path);
