@@ -691,6 +691,11 @@ bool Hmi::load(const Json &c, std::string &error)
         return false;
     }
     stack_event = (uint16_t)v;
+    /* without a notify event the app in front is still reported; what covers it is not */
+    if (!path(c, {"events", "notify"})) {
+        notify_schema = nullptr;
+        return true;
+    }
     if (!get_id(path(c, {"events", "notify", "id"}), 0xffff, v) || !notify_schema ||
         !groups(path(c, {"events", "notify", "groups"}), notify_groups)) {
         error = "no notify event";

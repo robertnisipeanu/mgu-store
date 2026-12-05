@@ -33,6 +33,11 @@ int main(void)
     CHECK(!gate_covered(12204) && !gate_front(12204), "an ended gate: nothing in front or covered");
     CHECK(!gate_unavailable(), "a gate that reported is not unavailable");
 
+    /* a gate program that cannot run (127, nothing said): as unavailable, not started again */
+    gate_start("exit 127");
+    drain();
+    CHECK(gate_unavailable() && !gate_any_front(), "a gate that cannot run: unavailable");
+
     gate_start("printf 'unavailable\\n' >&3");
     drain();
     CHECK(gate_unavailable(), "unavailable");

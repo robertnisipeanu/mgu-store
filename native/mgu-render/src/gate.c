@@ -160,6 +160,11 @@ void gate_stop(void)
         close(out);
     in = out = -1;
     kill(pid, SIGTERM);
-    waitpid(pid, NULL, 0);
+    int status = 0;
+    if (waitpid(pid, &status, 0) == pid && !reported && WIFEXITED(status) && WEXITSTATUS(status) == 127) {
+        /* it cannot run on this unit (it, or a library it needs, is missing): as "unavailable" */
+        unavailable = 1;
+        log_warn("foreground gate: it cannot run on this unit (127); it is not started again");
+    }
     pid = 0;
 }

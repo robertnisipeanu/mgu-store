@@ -57,11 +57,12 @@
 
 static void log_line(const std::string &s) { fprintf(stderr, "foreground gate: %s\n", s.c_str()); }
 
-/* runtime::get (symbol) of the library soname, and the library's real path; nullptr when it has none */
-static void *runtime_get(const char *soname, const char *symbol, std::string &path)
+/* runtime::get (symbol) of the library soname, and the library's real path; nullptr when it has none, or when
+ * the library does not take std::string as this program passes it (the C++11 string layout: string_symbol) */
+static void *runtime_get(const char *soname, const char *symbol, const char *string_symbol, std::string &path)
 {
     void *lib = dlopen(soname, RTLD_NOW | RTLD_GLOBAL);
-    void *get = lib ? dlsym(lib, symbol) : nullptr;
+    void *get = lib && dlsym(lib, string_symbol) ? dlsym(lib, symbol) : nullptr;
     Dl_info info = {};
     char real[PATH_MAX];
     path = get && dladdr(get, &info) && info.dli_fname && realpath(info.dli_fname, real) ? real : "";
@@ -116,10 +117,12 @@ int main(int argc, char **argv)
     }
     /* the calls go through vsomeip 3.1's classes or vsomeip 2's (fg::vsomeip_api) */
     std::string v3_path, v2_path;
-    void *get = runtime_get("libvsomeip3.so.3", "_ZN10vsomeip_v37runtime3getEv", v3_path);
+    void *get = runtime_get("libvsomeip3.so.3", "_ZN10vsomeip_v37runtime3getEv",
+                            "_ZN10vsomeip_v37runtime12get_propertyERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", v3_path);
     int api = get && fg::vsomeip_api(v3_path) == 3 ? 3 : 0;
     if (!api) {
-        get = runtime_get("libvsomeip.so.2", "_ZN7vsomeip7runtime3getEv", v2_path);
+        get = runtime_get("libvsomeip.so.2", "_ZN7vsomeip7runtime3getEv",
+                          "_ZN7vsomeip7runtime12get_propertyERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", v2_path);
         api = get && fg::vsomeip_api(v2_path) == 2 ? 2 : 0;
     }
     if (!api) {
@@ -151,7 +154,7 @@ int main(int argc, char **argv)
     if (!(api == 3 ? fg::start_vsomeip3(get, hmi, gate, lock, log_line)
                    : fg::start_vsomeip2(get, hmi, gate, lock, log_line))) {
         log_line("vsomeip: the application does not start");
-        return 1;
+        _exit(1);
     }
 
     for (;;) {

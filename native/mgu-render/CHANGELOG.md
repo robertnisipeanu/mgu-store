@@ -4,7 +4,10 @@
 
 - The native foreground gate runs on every head unit software: on vsomeip 3.1, and on vsomeip 2 from 2.10 on (the
   oldest iDrive 7 software has 2.10 or 2.14; current software carries a vsomeip 2 layer over vsomeip 3), with the
-  libstdc++ of the oldest software (GCC 5). foreground_gate.js, the Node gate, is removed.
+  libstdc++ of the oldest software (GCC 5), so the Node gate is gone: foreground_gate.js only starts the native
+  gate, for a renderer still running with a configuration that names it. A description without the HMI's notify
+  event still reports the app in front, and a gate that cannot run on the unit counts as unavailable, so the apps
+  show their own screens.
 
 ## 0.6.30
 

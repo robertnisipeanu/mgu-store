@@ -7,10 +7,12 @@
 #ifndef MGU_SOMEIP_CLIENT_HPP
 #define MGU_SOMEIP_CLIENT_HPP
 
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <pthread.h>
 #include <string>
+#include <unistd.h>
 
 #include "gate_core.hpp"
 
@@ -26,7 +28,9 @@ static void *run_application(void *held)
 {
     std::shared_ptr<App> *app = static_cast<std::shared_ptr<App> *>(held);
     (*app)->start();
-    return nullptr;
+    /* it stopped (vsomeip's own SIGTERM handling, an error): the renderer starts another on our end */
+    fprintf(stderr, "foreground gate: vsomeip: the application stopped\n");
+    _exit(1);
 }
 
 /* As the application "oap-app": requests the HMI's service, subscribes to each of its instances' applicationStack
@@ -54,7 +58,8 @@ bool start_client(std::shared_ptr<Runtime> (*get_runtime)(), const Hmi &hmi, Gat
             return;
         if (up) {
             request_event(*app, hmi.service, instance, hmi.stack_event, hmi.stack_groups, true);
-            request_event(*app, hmi.service, instance, hmi.notify_event, hmi.notify_groups, false);
+            if (hmi.notify_schema)
+                request_event(*app, hmi.service, instance, hmi.notify_event, hmi.notify_groups, false);
             for (auto g : hmi.stack_groups)
                 app->subscribe(hmi.service, instance, g, hmi.major);
             for (auto g : hmi.notify_groups)
@@ -81,7 +86,7 @@ bool start_client(std::shared_ptr<Runtime> (*get_runtime)(), const Hmi &hmi, Gat
             std::lock_guard<std::mutex> g(lock);
             if (type == Type::MT_NOTIFICATION && method == hmi.stack_event)
                 read_uuid = gate.stack(instance, data, len);
-            else if (type == Type::MT_NOTIFICATION && method == hmi.notify_event)
+            else if (type == Type::MT_NOTIFICATION && hmi.notify_schema && method == hmi.notify_event)
                 gate.notify(instance, data, len);
             else if (type == Type::MT_RESPONSE && method == hmi.uuid_getter && m->get_return_code() == Code::E_OK)
                 gate.uuid(instance, data, len);

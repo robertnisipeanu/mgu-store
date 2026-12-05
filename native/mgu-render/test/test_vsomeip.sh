@@ -40,6 +40,7 @@ case_() {
     [ -x "$T/hmi-$v" ] || g++ -std=c++14 $def -I"/opt/vsomeip/$v/include" -o "$T/hmi-$v" "$HERE/hmi_service.cpp" \
         -L"/opt/vsomeip/$v/lib" -l$lib -pthread
     mkfifo "$T/cmd" "$T/in"
+    : > "$T/reports"; : > "$T/svc.out"
     LD_LIBRARY_PATH=$libs "$T/hmi-$v" < "$T/cmd" > "$T/svc.out" 2> "$T/svc.err" &
     exec 7> "$T/cmd"
     LD_LIBRARY_PATH=$libs "$GATE" --interface "$HERE/RemoteHmiApplication.json" --apps "$T/oap" \
