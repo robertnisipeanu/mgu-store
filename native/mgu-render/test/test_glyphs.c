@@ -66,6 +66,7 @@ int main(void) {
 
     /* 64 MiB holds 16 full-height columns; a font another app holds needs no more memory */
     gfx_client full = {0}, shared = {0};
+    full.rank = GFX_PROTECTED;                              /* on screen, the pools to itself: refused */
     good = 1;
     for (int i = 0; i < 16; i++) good &= !gfx_atlas(&full, 2000 + i, 1024, 4096, opaque);
     CHECK(good && gfx_atlas(&full, 3000, 1, 1, opaque) < 0, "glyph textures are capped at 64 MiB");

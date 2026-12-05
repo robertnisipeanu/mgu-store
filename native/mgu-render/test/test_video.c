@@ -138,6 +138,13 @@ int main(void) {
         all += shown(&k[i]);
     }
     CHECK(all == 2, "all apps show two 2048x2048 videos (32 MiB of video) and no third");
+    gfx_client on = {0};                                  /* an app on screen: the room of one in the background */
+    on.name = "test"; on.rank = GFX_PROTECTED;
+    gfx_video_def(&on, 1, PATH, me);
+    draw(&on);
+    CHECK(shown(&on) == 1 && (k[0].dropped || k[1].dropped) && !(k[0].dropped && k[1].dropped),
+          "an app on screen takes video room from one app in the background");
+    gfx_client_free(&on);
     for (int i = 0; i < 3; i++) gfx_client_free(&k[i]);
 
     /* NV12: the same frame as I420 gives the same pixels (each on a video of its own: no I420 plane left on the GPU) */

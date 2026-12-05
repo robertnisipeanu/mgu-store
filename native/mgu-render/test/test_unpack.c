@@ -152,6 +152,8 @@ int main(void) {
     make(140, 100, 6, 8, blank, 140 * 4, 0, NULL, 0, NULL, 0, 1, 0);
     CHECK(unpack_png(file, flen, 128, &px, &ow, &oh, err, sizeof err) == 0 && ow == 128 && oh == 91, "fit 140x100 to 128: %dx%d", ow, oh);
     unpack_free(px, (size_t)ow * oh * 4);
+    int sw = 0, sh = 0;
+    CHECK(unpack_png(file, flen, 128, NULL, &sw, &sh, err, sizeof err) == 0 && sw == 128 && sh == 91, "size only: %dx%d", sw, sh);
 
     /* refused */
     make(W, H, 6, 8, rgba, W * 4, 0, NULL, 0, NULL, 0, 1, 0);

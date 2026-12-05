@@ -49,6 +49,75 @@ static size_t glyph_bytes;
 static uint8_t ramp_used[RAMP_H];
 static char err[256];
 
+/* The pools: atlas pages (GLYPH_BYTES, GLYPH_TEXTURES atlases), ramp rows (RAMP_H) and images (GFX_IMG_ALL) are
+ * shared by all apps. When one is full for an app that is protected (gfx_client.rank at GFX_PROTECTED or above, or
+ * keep), the app ranked lowest below it that holds some of it has everything it holds freed and is marked dropped. An
+ * app that finds no room otherwise is marked dropped itself (no_room: but a protected one that fills the pool by
+ * itself, and a keep one, are refused); a dropped app holds nothing and its uploads are ignored. Only a new connection
+ * sends its resources again: the caller connects it anew (main.c, pools.h). An app's own limits are the same as when
+ * it had the pools to itself, so the app ranked highest gets all it sends that fits them. Video room (GFX_VIDEO_ALL)
+ * is taken from apps ranked below in the same way; with none, the app's new frame size is not shown.
+ */
+static gfx_client *listed;                               /* the clients that hold something (gfx_client.gnext) */
+static void (*rank_hook)(void);
+static void release(gfx_client *c);
+
+void gfx_rank_hook(void (*refresh)(void)) { rank_hook = refresh; }
+static void list_client(gfx_client *c) { if (!c->listed) { c->listed = 1; c->gnext = listed; listed = c; } }
+static const char *name_of(const gfx_client *c) { return c->name && c->name[0] ? c->name : "app"; }
+enum { POOL_FONT, POOL_RAMP, POOL_IMAGE, POOL_VIDEO, POOL_GPU };   /* POOL_GPU: the GPU refused a texture */
+static int holds(const gfx_client *c, int pool) {
+    switch (pool) {
+    case POOL_FONT: return c->natlas;
+    case POOL_RAMP: return c->nramp;
+    case POOL_IMAGE: return c->images != NULL;
+    case POOL_VIDEO: return c->video_bytes != 0;
+    default: return c->natlas || c->nramp || c->images || c->videos || c->layers;
+    }
+}
+
+static void drop(gfx_client *c, uint64_t took) {
+    c->dropped_protected = gfx_rank(c) >= GFX_PROTECTED;  /* an app ranked above it took the room */
+    c->dropped_for = took;
+    release(c);
+    c->dropped = 1;
+}
+
+/* room in pool for c: the app ranked lowest below c (c protected) that holds some of it has all it holds freed. 1: one
+   was; 0: none */
+static int free_below(gfx_client *c, int pool) {
+    if (rank_hook) rank_hook();
+    uint64_t r = gfx_rank(c);
+    if (r < GFX_PROTECTED) return 0;
+    gfx_client *v = NULL;
+    for (gfx_client *o = listed; o; o = o->gnext)
+        if (o != c && !o->keep && holds(o, pool) && gfx_rank(o) < r && (!v || gfx_rank(o) < gfx_rank(v))) v = o;
+    if (!v) return 0;
+    log_warn("%s: its fonts and pictures freed for %s: it connects again once shown", name_of(v), name_of(c));
+    drop(v, c->rank);
+    return 1;
+}
+
+/* what (an upload of c's) found no room in pool, with nothing below c to free there. Refused (-1, as with the pools to
+   itself): an app whose pixels exist nowhere else, and a protected one when no other app holds any of the pool (but
+   such apps). Any other has all it holds freed and is marked dropped (0) */
+static int no_room(gfx_client *c, int pool, const char *what, uint32_t id) {
+    int others = 0;
+    uint64_t took = 0;                                   /* the highest-ranked app above c that holds some of it */
+    for (gfx_client *o = listed; o; o = o->gnext) {
+        if (o == c || !holds(o, pool)) continue;
+        others |= !o->keep;
+        if (gfx_rank(o) > gfx_rank(c) && o->rank > took) took = o->rank;
+    }
+    if (c->keep || (gfx_rank(c) >= GFX_PROTECTED && !others)) {
+        snprintf(err, sizeof err, "%s %u: no room on the GPU", what, id);
+        return -1;
+    }
+    log_warn("%s: no room for its %s %u: it connects again once shown", name_of(c), what, id);
+    drop(c, took);
+    return 0;
+}
+
 static vert *vb; static size_t nv, cap;                  /* current batch */
 static GLuint cur_tex;                                   /* layer texture bound for K_TEX quads */
 static GLuint cur_tex2, cur_tex3;                        /* a video's U and V planes (K_YUV; cur_tex = Y) */
@@ -202,104 +271,120 @@ int gfx_init(void) {
 
 /* ---------------- resources ---------------- */
 
-int gfx_atlas(gfx_client *c, uint32_t id, int w, int h, const uint8_t *alpha) {
+/* atlas id (w x h, alpha) into a free slot's place in the pages. 0; -1: no memory (err); -2: no room; -3: the GPU
+   refused it */
+static int atlas_place(int slot, uint32_t id, int w, int h, const uint8_t *alpha) {
     static const uint8_t zero[ATLAS_H_MAX];
+    int page = -1, empty = -1, col = 0, y = 0;
+    for (unsigned p = 0; p < GLYPH_PAGES && page < 0; p++) {
+        if (!glyph_pages[p].tex) { if (empty < 0) empty = (int)p; continue; }
+        int rows[2] = {0, 0};
+        for (int cidx = 0; cidx < 2; cidx++) {
+            int moved;
+            do {
+                moved = 0;
+                for (int i = 0; i < GLYPH_TEXTURES; i++) {
+                    if (!glyphs[i].refs || glyphs[i].page != (int)p || glyphs[i].x != cidx * (ATLAS_W / 2)) continue;
+                    if (rows[cidx] < glyphs[i].y + glyphs[i].h + 1 && rows[cidx] + h + 1 > glyphs[i].y) {
+                        rows[cidx] = glyphs[i].y + glyphs[i].h + 1;
+                        moved = 1;
+                    }
+                }
+            } while (moved);
+        }
+        int cbest = rows[0] <= rows[1] ? 0 : 1;
+        if (rows[cbest] + h <= glyph_pages[p].h) { page = (int)p; col = cbest; y = rows[cbest]; }
+    }
+    int ph = 0;
+    if (page < 0) {
+        ph = ATLAS_H_MIN;
+        while (ph < h) ph *= 2;
+        if (empty < 0 || glyph_bytes + (size_t)ATLAS_W * (size_t)ph > GLYPH_BYTES) return -2;
+        page = empty;
+        col = 0;
+        y = 0;
+    }
+    for (int k = 0; k < 8 && glGetError() != GL_NO_ERROR; k++) {}    /* an older error must not fail this upload */
+    if (!glyph_pages[page].tex) {
+        size_t pbytes = (size_t)ATLAS_W * (size_t)ph;
+        uint8_t *zpage = calloc(1, pbytes);
+        if (!zpage) { snprintf(err, sizeof err, "glyph texture allocation failed"); return -1; }
+        glGenTextures(1, &glyph_pages[page].tex);
+        glBindTexture(GL_TEXTURE_2D, glyph_pages[page].tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, ATLAS_W, ph, 0, GL_ALPHA, GL_UNSIGNED_BYTE, zpage);
+        free(zpage);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glyph_pages[page].h = ph;
+        glyph_bytes += pbytes;
+    } else {
+        glBindTexture(GL_TEXTURE_2D, glyph_pages[page].tex);
+    }
+    int x = col * (ATLAS_W / 2);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_ALPHA, GL_UNSIGNED_BYTE, alpha);
+    /* Zero the 1-texel separator border so linear filtering never samples uninitialized VRAM. */
+    if (y + h < glyph_pages[page].h)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, x, y + h, ATLAS_W / 2, 1, GL_ALPHA, GL_UNSIGNED_BYTE, zero);
+    if (w < ATLAS_W / 2)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, x + w, y, 1, h, GL_ALPHA, GL_UNSIGNED_BYTE, zero);
+    if (glGetError() != GL_NO_ERROR) {
+        if (!glyph_pages[page].entries) {
+            glDeleteTextures(1, &glyph_pages[page].tex);
+            glyph_bytes -= (size_t)ATLAS_W * (size_t)glyph_pages[page].h;
+            glyph_pages[page].tex = 0;
+            glyph_pages[page].h = 0;
+        }
+        return -3;                                       /* the GPU refused it */
+    }
+    glyphs[slot].id = id; glyphs[slot].page = page;
+    glyphs[slot].x = x; glyphs[slot].y = y; glyphs[slot].w = w; glyphs[slot].h = h;
+    glyph_pages[page].entries++;
+    return 0;
+}
+
+int gfx_atlas(gfx_client *c, uint32_t id, int w, int h, const uint8_t *alpha) {
+    if (c->dropped) return 0;
     for (int i = 0; i < c->natlas; i++) if (c->atlas[i].id == id) return 0;    /* already have it */
     if (c->natlas >= 64 || w < 1 || h < 1 || w > ATLAS_W / 2 || h > ATLAS_H_MAX || !alpha) {
         snprintf(err, sizeof err, "atlas %u: invalid size or too many", id); return -1;
     }
-    int slot = -1;
-    for (int i = 0; i < GLYPH_TEXTURES; i++) {
-        if (!glyphs[i].refs) { if (slot < 0) slot = i; continue; }
-        if (glyphs[i].id == id && glyphs[i].w == w && glyphs[i].h == h) {
-            slot = i; break;
+    for (;;) {
+        int slot = -1;
+        for (int i = 0; i < GLYPH_TEXTURES; i++) {
+            if (!glyphs[i].refs) { if (slot < 0) slot = i; continue; }
+            if (glyphs[i].id == id && glyphs[i].w == w && glyphs[i].h == h) {
+                slot = i; break;
+            }
         }
+        int t = slot < 0 ? -2 : glyphs[slot].refs ? 0 : atlas_place(slot, id, w, h, alpha);
+        if (t == -1) return -1;
+        if (t == 0) {
+            glyphs[slot].refs++;
+            c->atlas[c->natlas].id = id; c->atlas[c->natlas].slot = slot; c->natlas++;
+            list_client(c);
+            return 0;
+        }
+        int pool = t == -3 ? POOL_GPU : POOL_FONT;
+        if (!free_below(c, pool)) return no_room(c, pool, "font", id);
     }
-    if (slot < 0) { snprintf(err, sizeof err, "glyph texture count limit"); return -1; }
-    if (!glyphs[slot].refs) {
-        int page = -1, empty = -1, col = 0, y = 0;
-        for (unsigned p = 0; p < GLYPH_PAGES && page < 0; p++) {
-            if (!glyph_pages[p].tex) { if (empty < 0) empty = (int)p; continue; }
-            int rows[2] = {0, 0};
-            for (int cidx = 0; cidx < 2; cidx++) {
-                int moved;
-                do {
-                    moved = 0;
-                    for (int i = 0; i < GLYPH_TEXTURES; i++) {
-                        if (!glyphs[i].refs || glyphs[i].page != (int)p || glyphs[i].x != cidx * (ATLAS_W / 2)) continue;
-                        if (rows[cidx] < glyphs[i].y + glyphs[i].h + 1 && rows[cidx] + h + 1 > glyphs[i].y) {
-                            rows[cidx] = glyphs[i].y + glyphs[i].h + 1;
-                            moved = 1;
-                        }
-                    }
-                } while (moved);
-            }
-            int cbest = rows[0] <= rows[1] ? 0 : 1;
-            if (rows[cbest] + h <= glyph_pages[p].h) { page = (int)p; col = cbest; y = rows[cbest]; }
-        }
-        int ph = 0;
-        if (page < 0) {
-            ph = ATLAS_H_MIN;
-            while (ph < h) ph *= 2;
-            if (empty < 0 || glyph_bytes + (size_t)ATLAS_W * (size_t)ph > GLYPH_BYTES) {
-                snprintf(err, sizeof err, "glyph texture memory limit"); return -1;
-            }
-            page = empty;
-            col = 0;
-            y = 0;
-        }
-        for (int k = 0; k < 8 && glGetError() != GL_NO_ERROR; k++) {}    /* an older error must not fail this upload */
-        if (!glyph_pages[page].tex) {
-            size_t pbytes = (size_t)ATLAS_W * (size_t)ph;
-            uint8_t *zpage = calloc(1, pbytes);
-            if (!zpage) { snprintf(err, sizeof err, "glyph texture allocation failed"); return -1; }
-            glGenTextures(1, &glyph_pages[page].tex);
-            glBindTexture(GL_TEXTURE_2D, glyph_pages[page].tex);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, ATLAS_W, ph, 0, GL_ALPHA, GL_UNSIGNED_BYTE, zpage);
-            free(zpage);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glyph_pages[page].h = ph;
-            glyph_bytes += pbytes;
-        } else {
-            glBindTexture(GL_TEXTURE_2D, glyph_pages[page].tex);
-        }
-        int x = col * (ATLAS_W / 2);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_ALPHA, GL_UNSIGNED_BYTE, alpha);
-        /* Zero the 1-texel separator border so linear filtering never samples uninitialized VRAM. */
-        if (y + h < glyph_pages[page].h)
-            glTexSubImage2D(GL_TEXTURE_2D, 0, x, y + h, ATLAS_W / 2, 1, GL_ALPHA, GL_UNSIGNED_BYTE, zero);
-        if (w < ATLAS_W / 2)
-            glTexSubImage2D(GL_TEXTURE_2D, 0, x + w, y, 1, h, GL_ALPHA, GL_UNSIGNED_BYTE, zero);
-        if (glGetError() != GL_NO_ERROR) {
-            if (!glyph_pages[page].entries) {
-                glDeleteTextures(1, &glyph_pages[page].tex);
-                glyph_bytes -= (size_t)ATLAS_W * (size_t)glyph_pages[page].h;
-                glyph_pages[page].tex = 0;
-                glyph_pages[page].h = 0;
-            }
-            snprintf(err, sizeof err, "glyph texture allocation failed"); return -1;
-        }
-        glyphs[slot].id = id; glyphs[slot].page = page;
-        glyphs[slot].x = x; glyphs[slot].y = y; glyphs[slot].w = w; glyphs[slot].h = h;
-        glyph_pages[page].entries++;
-    }
-    glyphs[slot].refs++;
-    c->atlas[c->natlas].id = id; c->atlas[c->natlas].slot = slot; c->natlas++;
-    return 0;
 }
 
 int gfx_ramp(gfx_client *c, uint32_t id, int n, const uint32_t *cols) {
+    if (c->dropped) return 0;
     int row = -1;
     for (int i = 0; i < c->nramp; i++) if (c->ramp[i].id == id) row = c->ramp[i].row;
     if (row < 0) {
         if (c->nramp >= 64) { snprintf(err, sizeof err, "too many ramps"); return -1; }
-        for (int r = 0; r < RAMP_H; r++) if (!ramp_used[r]) { row = r; break; }
-        if (row < 0) { snprintf(err, sizeof err, "ramp texture full"); return -1; }
+        for (;;) {
+            for (int r = 0; r < RAMP_H; r++) if (!ramp_used[r]) { row = r; break; }
+            if (row >= 0) break;
+            if (!free_below(c, POOL_RAMP)) return no_room(c, POOL_RAMP, "ramp", id);
+        }
         ramp_used[row] = 1;
         c->ramp[c->nramp].id = id; c->ramp[c->nramp].row = row; c->nramp++;
+        list_client(c);
     }
     if (n < 1) return 0;
     uint8_t px[RAMP_W * 4];
@@ -359,28 +444,33 @@ void gfx_image_drop(gfx_client *c, uint32_t id) {
     }
 }
 
-/* room for one more image of `bytes`; pictures also count against the per-app bytes */
-static int image_room(gfx_client *c, uint32_t id, size_t bytes, int picture) {
-    if (c->nimage >= GFX_IMG_MAX || (picture && c->image_bytes + bytes > GFX_IMG_BYTES)) {
+/* a new texture w x h from px (NULL: zero), in room made for it (the per-app limits first: pictures also count
+   against the per-app bytes); the caller sets its filters. NULL: *res -1, refused (err), or 0, no room (c dropped) */
+static gfx_image *image_new(gfx_client *c, uint32_t id, int w, int h, int kind, const uint8_t *px, int *res) {
+    size_t bytes = (size_t)w * h * 4;
+    *res = -1;
+    if (c->nimage >= GFX_IMG_MAX || (kind == IMG_PICTURE && c->image_bytes + bytes > GFX_IMG_BYTES)) {
         snprintf(err, sizeof err, "image %u: an app holds at most %d pictures / %u MB", id, GFX_IMG_MAX, GFX_IMG_BYTES >> 20);
-        return -1;
+        return NULL;
     }
-    if (images_all + bytes > GFX_IMG_ALL) { snprintf(err, sizeof err, "image %u: all apps' pictures use %u MB already", id, GFX_IMG_ALL >> 20); return -1; }
-    return 0;
-}
-
-/* a new texture w x h from px (NULL: zero); the caller sets its filters */
-static gfx_image *image_new(gfx_client *c, uint32_t id, int w, int h, int kind, const uint8_t *px) {
     gfx_image *m = calloc(1, sizeof *m);
-    if (!m) { snprintf(err, sizeof err, "image %u: out of memory", id); return NULL; }
-    m->id = id; m->w = w; m->h = h; m->bytes = (size_t)w * h * 4; m->kind = kind;
-    for (int k = 0; k < 8 && glGetError() != GL_NO_ERROR; k++) {}    /* an older error must not fail this upload */
-    glGenTextures(1, &m->tex);
-    glBindTexture(GL_TEXTURE_2D, m->tex);
-    uint8_t *zero = NULL;
-    if (!px) px = zero = calloc(1, m->bytes);
-    if (!px) { glDeleteTextures(1, &m->tex); free(m); snprintf(err, sizeof err, "image %u: out of memory", id); return NULL; }
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    uint8_t *zero = px || !m ? NULL : calloc(1, bytes);
+    if (!m || (!px && !zero)) { free(m); snprintf(err, sizeof err, "image %u: out of memory", id); return NULL; }
+    m->id = id; m->w = w; m->h = h; m->bytes = bytes; m->kind = kind;
+    for (;;) {
+        int pool = POOL_IMAGE;
+        if (images_all + bytes <= GFX_IMG_ALL) {
+            for (int k = 0; k < 8 && glGetError() != GL_NO_ERROR; k++) {}    /* an older error must not fail this upload */
+            glGenTextures(1, &m->tex);
+            glBindTexture(GL_TEXTURE_2D, m->tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px ? px : zero);
+            if (glGetError() == GL_NO_ERROR) break;
+            glDeleteTextures(1, &m->tex);                /* the GPU refused it */
+            m->tex = 0;
+            pool = POOL_GPU;
+        }
+        if (!free_below(c, pool)) { free(zero); free(m); *res = no_room(c, pool, "image", id); return NULL; }
+    }
     free(zero);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -396,16 +486,17 @@ static int image_add(gfx_client *c, gfx_image *m) {
     m->next = c->images; c->images = m;
     c->nimage++; images_all += m->bytes;
     if (m->kind == IMG_PICTURE) c->image_bytes += m->bytes;
+    list_client(c);
     return 0;
 }
 
 int gfx_image_def(gfx_client *c, uint32_t id, int w, int h, const uint8_t *px) {
+    if (c->dropped) return 0;
     gfx_image_drop(c, id);                               /* a replace: the old one's room counts as free (refused = gone) */
     if (w < 1 || h < 1 || w > GFX_IMG_SIDE || h > GFX_IMG_SIDE) { snprintf(err, sizeof err, "image %u: bad size %dx%d", id, w, h); return -1; }
-    size_t bytes = (size_t)w * h * 4;
-    if (image_room(c, id, bytes, 1) < 0) return -1;
-    gfx_image *m = image_new(c, id, w, h, IMG_PICTURE, px);
-    if (!m) return -1;
+    int res;
+    gfx_image *m = image_new(c, id, w, h, IMG_PICTURE, px, &res);
+    if (!m) return res;
     /* power-of-two sides get mipmaps (a 256 px icon shown at 76 px stays clean); GLES2 allows none on others */
     int pot = !(w & (w - 1)) && !(h & (h - 1));
     if (pot) glGenerateMipmap(GL_TEXTURE_2D);
@@ -415,6 +506,7 @@ int gfx_image_def(gfx_client *c, uint32_t id, int w, int h, const uint8_t *px) {
 }
 
 int gfx_image_upstream(gfx_client *c, uint32_t id, int w, int h, const uint8_t *rgba) {
+    if (c->dropped) return 0;
     if (w < 1 || h < 1 || w > GFX_UPSTREAM_SIDE || h > GFX_UPSTREAM_SIDE) { snprintf(err, sizeof err, "image %u: bad size %dx%d", id, w, h); return -1; }
     gfx_image *m = find_image(c, id);
     if (m && m->kind == IMG_UPSTREAM && m->w == w && m->h == h) {   /* a game's next frame: overwrite */
@@ -423,21 +515,22 @@ int gfx_image_upstream(gfx_client *c, uint32_t id, int w, int h, const uint8_t *
         return 0;
     }
     if (m) gfx_image_drop(c, id);
-    if (image_room(c, id, (size_t)w * h * 4, 0) < 0) return -1;
-    m = image_new(c, id, w, h, IMG_UPSTREAM, rgba);
-    if (!m) return -1;
+    int res;
+    m = image_new(c, id, w, h, IMG_UPSTREAM, rgba, &res);
+    if (!m) return res;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     return image_add(c, m);
 }
 
 int gfx_pixmap_def(gfx_client *c, uint32_t id, int w, int h, int format, int linear) {
+    if (c->dropped) return 0;
     gfx_image_drop(c, id);
     if (w < 1 || h < 1 || w > GFX_PIXMAP_SIDE || h > GFX_PIXMAP_SIDE) { snprintf(err, sizeof err, "pixmap %u: bad size %dx%d", id, w, h); return -1; }
     if (format != PIX_RGBA_PREMUL && format != PIX_RGBA_OPAQUE && format != PIX_INDEX8) { snprintf(err, sizeof err, "pixmap %u: bad format %d", id, format); return -1; }
-    if (image_room(c, id, (size_t)w * h * 4, 0) < 0) return -1;
-    gfx_image *m = image_new(c, id, w, h, IMG_PIXMAP, NULL);
-    if (!m) return -1;
+    int res;
+    gfx_image *m = image_new(c, id, w, h, IMG_PIXMAP, NULL, &res);
+    if (!m) return res;
     m->format = format;
     if (format == PIX_INDEX8 && !(m->index = calloc(1, (size_t)w * h))) {
         glDeleteTextures(1, &m->tex); free(m); snprintf(err, sizeof err, "pixmap %u: out of memory", id); return -1;
@@ -497,6 +590,7 @@ int gfx_pixmap_pixels(gfx_client *c, uint32_t id, const uint8_t *p, size_t len) 
     if (len < 4) return -1;
     uint32_t n; memcpy(&n, p, 4);
     if (n < 1 || n > GFX_PIXELS_RECTS || len < 4 + (size_t)n * 16) return -1;
+    if (c->dropped) return 0;                            /* its pixmap is gone: the sizes cannot be told */
     gfx_image *m = find_image(c, id);
     int bpp = m && m->format == PIX_INDEX8 ? 1 : 4;
     const uint8_t *rects = p + 4, *px = p + 4 + (size_t)n * 16;
@@ -522,6 +616,7 @@ int gfx_pixmap_pixels(gfx_client *c, uint32_t id, const uint8_t *p, size_t len) 
 }
 
 int gfx_pixmap_write(gfx_client *c, uint32_t id, int x, int y, int w, int h, const uint8_t *px) {
+    if (c->dropped) return 0;
     gfx_image *m = find_image(c, id);
     if (!m || m->kind != IMG_PIXMAP || x < 0 || y < 0 || w < 1 || h < 1 || w > m->w - x || h > m->h - y) {
         snprintf(err, sizeof err, "pixels: rect %d,%d %dx%d not in pixmap %u", x, y, w, h, id);
@@ -531,6 +626,7 @@ int gfx_pixmap_write(gfx_client *c, uint32_t id, int x, int y, int w, int h, con
 }
 
 int gfx_pixmap_palette(gfx_client *c, uint32_t id, const uint8_t *rgb) {
+    if (c->dropped) return 0;
     gfx_image *m = find_image(c, id);
     if (!m || m->kind != IMG_PIXMAP || m->format != PIX_INDEX8) { snprintf(err, sizeof err, "palette: no INDEX8 pixmap %u", id); return -1; }
     memcpy(m->pal, rgb, 768);
@@ -567,6 +663,7 @@ static uid_t nobody_uid(void) {
    an app must not name other files, nor another app's frames */
 int gfx_video_def(gfx_client *c, uint32_t id, const char *path, uint32_t uid) {
     static const char pfx[] = "/dev/shm/mgu-video-";
+    if (c->dropped) return 0;
     gfx_video_drop(c, id);
     const char *n = path + sizeof pfx - 1;
     int ok = !strncmp(path, pfx, sizeof pfx - 1) && *n && *n != '.' && strlen(n) <= 64;
@@ -590,6 +687,7 @@ int gfx_video_def(gfx_client *c, uint32_t id, const char *path, uint32_t uid) {
     if (!v) { close(fd); snprintf(err, sizeof err, "video %u: out of memory", id); return -1; }
     v->id = id; v->fd = fd;
     v->next = c->videos; c->videos = v; c->nvideo++;
+    list_client(c);
     return 0;
 }
 
@@ -615,6 +713,7 @@ static void video_update(gfx_client *c, gfx_video *v) {
                                         refused, the frame shown before stays */
         size_t bytes = 2 * fsz;
         int app = c->video_bytes - v->bytes + bytes > GFX_VIDEO_BYTES;
+        while (!app && videos_all - v->bytes + bytes > GFX_VIDEO_ALL && free_below(c, POOL_VIDEO)) {}
         if (app || videos_all - v->bytes + bytes > GFX_VIDEO_ALL) {
             if (h.w != v->refused_w || h.h != v->refused_h)
                 log_warn("%s: video %u: %ux%u frames not shown: %s %u MB of video", c->name ? c->name : "app", v->id, h.w,
@@ -654,7 +753,7 @@ static void video_update(gfx_client *c, gfx_video *v) {
     }
 }
 
-void gfx_client_free(gfx_client *c) {
+static void release(gfx_client *c) {
     while (c->layers) gfx_layer_drop(c, c->layers->id);
     while (c->images) gfx_image_drop(c, c->images->id);
     while (c->videos) gfx_video_drop(c, c->videos->id);
@@ -674,6 +773,16 @@ void gfx_client_free(gfx_client *c) {
     }
     for (int i = 0; i < c->nramp; i++) ramp_used[c->ramp[i].row] = 0;
     c->natlas = c->nramp = 0;
+}
+
+void gfx_client_resize(gfx_client *c) { release(c); }
+
+void gfx_client_free(gfx_client *c) {
+    release(c);
+    for (gfx_client **pp = &listed; *pp; pp = &(*pp)->gnext) if (*pp == c) { *pp = c->gnext; break; }
+    c->listed = 0; c->gnext = NULL;
+    c->dropped = c->dropped_protected = 0;
+    c->dropped_for = 0;
 }
 
 /* ---------------- batching ---------------- */
@@ -1156,6 +1265,7 @@ void gfx_draw(gfx_client *c, const gfx_xf *xf, int fbw, int fbh, const uint32_t 
 }
 
 int gfx_layer_def(gfx_client *c, uint32_t id, float w, float h, float scale, const uint32_t *cmd, size_t n) {
+    if (c->dropped) return 0;                            /* drawn without what was freed: not drawn at all */
     gfx_layer_drop(c, id);
     int pw = (int)ceilf(w * scale), ph = (int)ceilf(h * scale);
     if (pw < 1 || ph < 1 || pw > 4096 || ph > 4096) { snprintf(err, sizeof err, "layer %u: bad size %dx%d", id, pw, ph); return -1; }
@@ -1197,5 +1307,6 @@ int gfx_layer_def(gfx_client *c, uint32_t id, float w, float h, float scale, con
     fb_w = save_w; fb_h = save_h; fb_top_down = save_td;
     glBindFramebuffer(GL_FRAMEBUFFER, prev);
     l->next = c->layers; c->layers = l;
+    list_client(c);
     return 0;
 }
