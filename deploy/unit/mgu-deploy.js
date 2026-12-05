@@ -38,7 +38,8 @@
  * Every absolute root and external command can be overridden through
  * MGU_DEPLOY_* environment variables (see CFG below).
  * MGU_DEPLOY_FAKE_ROOT=1 runs against plain directories: no mount
- * remounts, no bind mounts (but MGU_DEPLOY_FAKE_BINDS's), no chown to unit uids; the app manager is
+ * remounts, no bind mounts (but MGU_DEPLOY_FAKE_BINDS's), no chown to unit uids (but a data
+ * folder's handover under MGU_DEPLOY_FAKE_CHOWN=1, for tests run as root); the app manager is
  * whatever MGU_DEPLOY_PS and MGU_DEPLOY_KILL show and kill. The
  * production paths are the defaults.
  */
@@ -125,10 +126,9 @@ var CFG = {
     dropCaches: env('MGU_DEPLOY_DROP_CACHES', '/proc/sys/vm/drop_caches'),
     homesBudgetMs: Number(env('MGU_DEPLOY_HOMES_BUDGET_MS', '20000')),
     discardBudgetMs: Number(env('MGU_DEPLOY_DISCARD_BUDGET_MS', '20000')),
-    discardChildMs: Number(env('MGU_DEPLOY_DISCARD_CHILD_MS', '10000')),
     codeCacheMs: Number(env('MGU_DEPLOY_CODE_CACHE_MS', '120000'))
 };
-var FAKE = process.env.MGU_DEPLOY_FAKE_ROOT === '1';
+var FAKE = process.env.MGU_DEPLOY_FAKE_ROOT === '1', FAKE_CHOWN = process.env.MGU_DEPLOY_FAKE_CHOWN === '1';
 /* the owner a folder made by root has (the fake root's tests name their own uid) */
 var ROOT_UID = FAKE ? Number(env('MGU_DEPLOY_FAKE_ROOT_UID', '-1')) : 0;
 // fake root whose rootfs writes still go through the sh window (the tests' power cuts)
@@ -243,79 +243,85 @@ function rmrf(p) {
     }
 }
 function lstatOrNull(p) { try { return fs.lstatSync(p); } catch (e) { return null; } }
-/* An app's folder (or what is in its place) goes in two steps. First it
- * is renamed into root's own folder beside the homes (discardTree): rename
- * moves the entry itself, a link included, and nothing of the app reaches
- * it there by its path. Then it is emptied (sweepDiscarded): root removes
- * entries only from folders no app can change (rootsOwnDir), where nothing
- * can be swapped for a link; what is in a folder the app can change goes
- * through a child that enters it as root and then runs as the app (its uid
- * from the name, its own group: appGid), so a link the app puts there
- * leads only to what the app could remove itself. The folder it enters is
- * made accessible to its owner first, and the child does the same for its
- * own folders in it. What the app cannot remove stays. */
-var DISCARD_CLEAR = "var fs=require('fs'),path=require('path'),me=process.getuid();function rm(p){var s;try{s=fs.lstatSync(p)}catch(e){return}" +
-    "if(s.isDirectory()){if(s.uid===me&&(s.mode&448)!==448)try{fs.chmodSync(p,(s.mode|448)&4095)}catch(e){}" +
-    "try{fs.readdirSync(p).forEach(function(n){rm(path.join(p,n))})}catch(e){}try{fs.rmdirSync(p)}catch(e){}}" +
-    "else{try{fs.unlinkSync(p)}catch(e){}}}fs.readdirSync('.').forEach(rm);";
+/* Root's own folders beside the homes, on the homes' filesystem, that no
+ * one else can enter: what goes (discard) and the data folders set aside
+ * (aside). Null when the folder is absent or anything else. */
 function discardDir() { return path.join(CFG.oap, '.mgu-deploy-discard'); }
-/* The discard folder when it is root's own folder (no access for others);
- * null when it is absent or anything else. */
-function discardDirOk() {
-    var dir = discardDir(), st = lstatOrNull(dir);
+function asideDir() { return path.join(CFG.oap, '.mgu-deploy-aside'); }
+function rootDirOk(dir) {
+    var st = lstatOrNull(dir);
     return st && st.isDirectory() && (FAKE || (st.uid === 0 && !(st.mode & 0o077))) ? dir : null;
 }
-function discardTree(p, uid) {
+function discardDirOk() { return rootDirOk(discardDir()); }
+function rootDirMade(dir) {
+    if (!lstatOrNull(dir)) fs.mkdirSync(dir, 0o700);
+    if (!rootDirOk(dir)) throw fail(dir + ' is not root\'s own folder');
+    return dir;
+}
+/* Folders an app can change are walked by root only through descriptors:
+ * a folder is held open (O_NOFOLLOW) and what is in it is reached as
+ * /proc/self/fd/<fd>/<name>, so each step starts in the very folder that
+ * was opened and none follows a link, whatever is moved or swapped
+ * meanwhile. Nothing outside reaches into such a folder except what a
+ * process with a hold on it moves in, which it could change itself. */
+var SELF_FD = '/proc/self/fd/', AT_DEPTH_MAX = 256;
+function openDir(p) { var C = fs.constants; return fs.openSync(p, C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW); }
+/* visit(p, st) for each entry under the folder held open as fd (st: its
+ * lstat; p: the entry through its folder's descriptor), what is in a
+ * folder before the folder. False when a folder was not walked. Throws
+ * past deadline. */
+function atWalk(fd, deadline, visit, depth) {
+    var whole = true, names;
+    depth = depth || 0;
+    try { names = fs.readdirSync(SELF_FD + fd); } catch (e) { return false; }
+    names.forEach(function (n) {
+        if (Date.now() > deadline) throw fail('out of time');
+        var p = SELF_FD + fd + '/' + n, st = lstatOrNull(p), sub = null;
+        if (!st) return;
+        if (st.isDirectory()) {
+            try { if (depth < AT_DEPTH_MAX) sub = openDir(p); } catch (e) { /* not walked */ }
+            if (sub === null) whole = false;
+            else try { whole = atWalk(sub, deadline, visit, depth + 1) && whole; } finally { fs.closeSync(sub); }
+        }
+        visit(p, st);
+    });
+    return whole;
+}
+/* An app's folder (or what is in its place) goes in two steps: renamed
+ * into the discard folder (rename moves the entry itself, a link
+ * included), then emptied there by atWalk (sweepDiscarded). */
+function discardTree(p) {
     if (!lstatOrNull(p)) return;
-    if (!lstatOrNull(discardDir())) fs.mkdirSync(discardDir(), 0o700);
-    var dir = discardDirOk();
-    if (!dir) throw fail(discardDir() + ' is not root\'s own folder');
-    var to = path.join(dir, uid + '-' + process.pid + '-' + Date.now()), n = 1;
-    while (lstatOrNull(to)) to = path.join(dir, uid + '-' + process.pid + '-' + Date.now() + '-' + n++);
+    var dir = rootDirMade(discardDir()), to = path.join(dir, process.pid + '-' + Date.now()), n = 1;
+    while (lstatOrNull(to)) to = path.join(dir, process.pid + '-' + Date.now() + '-' + n++);
     fs.renameSync(p, to);
 }
 /* discardTree for a caller that goes on whatever happens: false when p stays. */
-function discardOrKeep(p, uid) {
-    try { discardTree(p, uid); return true; } catch (e) { warn(p + ' stays: ' + e.message); return false; }
+function discardOrKeep(p) {
+    try { discardTree(p); return true; } catch (e) { warn(p + ' stays: ' + e.message); return false; }
+}
+/* Best effort, within discardBudgetMs; never throws. What is left goes at a later sweep. */
+function sweepDiscarded() {
+    var dir = discardDirOk(), fd;
+    if (!dir) return;
+    try { fd = openDir(dir); } catch (e) { return; }
+    try {
+        atWalk(fd, Date.now() + CFG.discardBudgetMs, function (p, st) {
+            try { if (st.isDirectory()) fs.rmdirSync(p); else fs.unlinkSync(p); } catch (e) { /* stays */ }
+        });
+    } catch (e) { /* out of time */ } finally { fs.closeSync(fd); }
+}
+/* remove-all: the discard folder, emptied, goes, and the aside folder once empty. */
+function removeRootDirs() {
+    sweepDiscarded();
+    [discardDir(), asideDir()].forEach(function (d) {
+        try { if (rootDirOk(d)) fs.rmdirSync(d); } catch (e) { if (d === discardDir() || e.code !== 'ENOTEMPTY') warn(d + ' stays: ' + e.message); }
+    });
 }
 /* An app's own group: MainApp-21 gives each app the gid of its uid; null
  * for root and MainApp-21's. */
 function appGid(uid) {
     return typeof uid === 'number' && uid > 0 && uid !== MGR_UID ? uid : null;
-}
-/* A folder (st: its lstat) whose entries only root and MainApp-21 can change. */
-function rootsOwnDir(st) {
-    return st.isDirectory() && (st.uid === 0 || st.uid === MGR_UID) && !(st.mode & 0o002) &&
-        (!(st.mode & 0o020) || st.gid === 0 || st.gid === MGR_UID);
-}
-/* Removes p, an entry of a folder only root and MainApp-21 can change, of
- * an app's (uid): see DISCARD_CLEAR. Nothing more starts after deadline. */
-function dropDiscarded(p, uid, deadline) {
-    try {
-        var st = fs.lstatSync(p), gid = appGid(uid);
-        if (!st.isDirectory()) { fs.unlinkSync(p); return; }
-        if (rootsOwnDir(st)) {
-            fs.readdirSync(p).forEach(function (n) { if (Date.now() < deadline) dropDiscarded(path.join(p, n), uid, deadline); });
-        } else if (gid !== null && Date.now() < deadline) {
-            var asApp = process.getuid() === 0;
-            if (st.uid === uid && (st.mode & 0o700) !== 0o700) onSameFile(p, st, function (fd) { fs.fchmodSync(fd, (st.mode | 0o700) & 0o7777); });
-            cp.spawnSync(CFG.node, ['-e', DISCARD_CLEAR], { cwd: p, env: {}, stdio: 'ignore', killSignal: 'SIGKILL',
-                timeout: Math.max(1, Math.min(CFG.discardChildMs, deadline - Date.now())),
-                uid: asApp ? uid : undefined, gid: asApp ? gid : undefined });
-        }
-        fs.rmdirSync(p);
-    } catch (e) { /* what the app could not remove stays */ }
-}
-/* Best effort, within discardBudgetMs in all; never throws. */
-function sweepDiscarded() {
-    var dir = discardDirOk(), names = [], deadline = Date.now() + CFG.discardBudgetMs;
-    try { names = dir ? fs.readdirSync(dir) : []; } catch (e) { return; }
-    names.forEach(function (n) { if (Date.now() < deadline) dropDiscarded(path.join(dir, n), Number(n.split('-')[0]), deadline); });
-}
-/* remove-all: the discard folder, emptied, goes. */
-function removeDiscardDir() {
-    sweepDiscarded();
-    try { if (discardDirOk()) fs.rmdirSync(discardDir()); } catch (e) { warn(discardDir() + ' stays: ' + e.message); }
 }
 function statOrNull(p) { try { return fs.statSync(p); } catch (e) { return null; } }
 function readJson(p) { return JSON.parse(fs.readFileSync(p, 'utf8')); }
@@ -400,9 +406,11 @@ function onSameFile(p, st, fn) {
         return true;
     } finally { fs.closeSync(fd); }
 }
-/* The fake root's tests chown too when run as root. */
 function chownNoFollow(p, st, uid, gid) {
-    return onSameFile(p, st, function (fd) { if (!FAKE || process.getuid() === 0) fs.fchownSync(fd, uid, gid); });
+    return onSameFile(p, st, function (fd) { fchownMaybe(fd, uid, gid); });
+}
+function fchownMaybe(fd, uid, gid) {
+    if (!FAKE || FAKE_CHOWN) fs.fchownSync(fd, uid, gid);
 }
 /* Blocks for ms. Node before 8.10 (the 2019 MGU's 8.9.4) has no Atomics:
  * there a sleep child waits, killed at the timeout, so the wait takes no
@@ -457,20 +465,6 @@ function semverCmp(a, b) {
     if (!pa || !pb) return null;
     for (i = 0; i < 3; i++) { if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1; }
     return 0;
-}
-/* Whether no one but app uid (group gid), root and MainApp-21 can change
- * folder st's entries; with dir and out, its entries (lstat) under such
- * folders, as walk lists them. */
-function ownWalk(st, uid, gid, dir, out) {
-    var ok = st.isDirectory() && !(st.mode & 0o002) && [uid, 0, MGR_UID].indexOf(st.uid) >= 0 &&
-        (!(st.mode & 0o020) || [gid, 0, MGR_UID].indexOf(st.gid) >= 0);
-    if (!out) return ok;
-    if (ok) fs.readdirSync(dir).forEach(function (n) {
-        var p = path.join(dir, n), e = fs.lstatSync(p);
-        out.push({ path: p, stat: e });
-        if (e.isDirectory()) ownWalk(e, uid, gid, p, out);
-    });
-    return out;
 }
 function walk(dir, base, out) {
     fs.readdirSync(dir).forEach(function (n) {
@@ -3434,38 +3428,6 @@ function installedApps() {
     return registryEntries().map(function (r) { return installedAppFromEntry(r.id, r.entry); })
         .filter(function (a) { return a; });
 }
-/* The processes whose real, effective, saved or filesystem uid is uid. */
-function uidProcs(uid) {
-    var out = [];
-    try {
-        fs.readdirSync(CFG.proc).forEach(function (n) {
-            if (!/^\d+$/.test(n)) return;
-            try {
-                var m = /\nUid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/.exec(fs.readFileSync(path.join(CFG.proc, n, 'status'), 'utf8'));
-                if (m && m.slice(1).some(function (u) { return Number(u) === uid; })) out.push(Number(n));
-            } catch (e) { /* gone meanwhile */ }
-        });
-    } catch (e) { return null; }
-    return out;
-}
-/* No process of the uid of an app no longer registered: each one left is
- * killed (by a child as that uid, kill(-1)), until /proc shows none; false
- * when one stays or the uid is root's, MainApp-21's or a registered app's.
- * With none left, nothing but root and MainApp-21 starts one again. */
-function stopUid(uid) {
-    if (appGid(uid) === null || registryEntries().some(function (r) { return r.entry && r.entry.userId === uid; })) return false;
-    for (var i = 0; i < 5; i++) {
-        var left = uidProcs(uid);
-        if (!left) return false;
-        if (!left.length) return true;
-        warn('stopping what still runs as uid ' + uid + ': ' + left.join(' '));
-        if (FAKE) left.forEach(function (pid) { rmrf(path.join(CFG.proc, String(pid))); });
-        else cp.spawnSync(CFG.node, ['-e', 'try{process.kill(-1,"SIGKILL")}catch(e){}'], { cwd: '/', env: {}, stdio: 'ignore',
-            timeout: 5000, killSignal: 'SIGKILL', uid: uid, gid: appGid(uid) });
-        sleepMs(100);
-    }
-    return uidProcs(uid).length === 0;
-}
 function appRunning(uid) {
     return psLines().some(function (l) { return l.indexOf('oap_' + uid + '/source') >= 0; });
 }
@@ -5872,7 +5834,7 @@ function carryFromUid(state, id, oldUid) {
         try {
             // a home's folder aside beside the homes, out of the app's own
             aside = setAside(state, id, to[i], i < DATA_FOLDERS.length ? CFG.oap : path.dirname(to[i]));
-            ok = i === 0 ? carryData(id, from, oldUid, fs0.gid, false) : moveFolder(from, to[i], oldUid, app.uid);
+            ok = i === 0 ? carryData(id, from, oldUid, false) : moveFolder(from, to[i], oldUid, app.uid);
         } catch (e) { warn(id + "'s data was not carried over: " + e.message); }
         // put back when the move failed; an empty one goes once it succeeded
         if (aside && (!ok ? !lstatOrNull(to[i]) && tryRename(aside, to[i]) : emptyDir(aside) && tryRmdir(aside))) {
@@ -6250,38 +6212,49 @@ function setUpElsewhere(a, existing, stage) {
     return why ? { why: why, artifact: a.prepare ? prepareApp(a) : a } : null;
 }
 /* Moves the data folder set aside at stash into app id's home as installed
- * now, what was oldUid's (and oldGid's) becoming the new uid's (and the
- * new folder's group). A reinstall's own (fresh true) replaces the data
+ * now, what was oldUid's becoming the new uid's. A reinstall's own (fresh true) replaces the data
  * folder the new install has; one recorded earlier goes in only while the
  * app has no data folder or an empty one, else it stays where it is. The
  * home and its data folder are lstat'ed, never followed. True when moved. */
-function carryData(id, stash, oldUid, oldGid, fresh) {
+function carryData(id, stash, oldUid, fresh) {
     var now = installedApp(id), ss = lstatOrNull(stash);
     if (!now || !ss || !ss.isDirectory()) return false;
     var home = appHome(now.uid), dest = path.join(home, 'data'), hs = lstatOrNull(home), cur = lstatOrNull(dest);
     if (!hs || !hs.isDirectory() || (cur && !cur.isDirectory())) return false;
     if (!fresh && cur && fs.readdirSync(dest).length) return false;
-    /* Under another uid, while the folder is still out of the new home
-     * where no process of the new uid reaches it; not while the old app is
-     * seen running, so its data is whole. With nothing left running as the
-     * old uid (stopUid), only folders no one but the old app, root and
-     * MainApp-21 can change are walked (ownWalk), so no entry is swapped
-     * under the walk. Each chown goes through a descriptor of the very file
-     * the walk found (chownNoFollow): the old uid's files go to the new
-     * uid, and only when the old group is the old app's own, its files go
-     * to the new app's own group. */
-    if (now.uid !== oldUid) {
-        var newGid = appGid(now.uid), regroup = oldGid === appGid(oldUid);
-        if (newGid === null || appRunning(oldUid) || !stopUid(oldUid) || !ownWalk(ss, oldUid, oldGid)) return false;
-        ownWalk(ss, oldUid, oldGid, stash, []).concat([{ path: stash, stat: ss }]).forEach(function (e) {
-            if (e.stat.isSymbolicLink()) return;
-            var u = e.stat.uid === oldUid ? now.uid : e.stat.uid, g = regroup && e.stat.gid === oldGid ? newGid : e.stat.gid;
-            if (u !== e.stat.uid || g !== e.stat.gid) chownNoFollow(e.path, e.stat, u, g);
-        });
-    }
-    if (fresh) { if (!discardOrKeep(dest, now.uid)) return false; }
-    else if (cur) fs.rmdirSync(dest);
-    fs.renameSync(stash, dest);
+    if (now.uid !== oldUid && (appGid(now.uid) === null || appRunning(oldUid))) return false;
+    var fd;
+    try { fd = openDir(stash); } catch (e) { return false; }
+    try {
+        var top = fs.fstatSync(fd);
+        /* Under another uid (not while the old app is seen running, so its
+         * data is whole), through descriptors (atWalk), while the folder is
+         * out of the new home: the old uid's files go to the new uid, and
+         * what has the old app's own group to the new app's own group. A
+         * walk cut short is taken up again from the start. */
+        if (now.uid !== oldUid) {
+            var oldGid = appGid(oldUid), newGid = appGid(now.uid);
+            var owner = function (st) {
+                return [st.uid === oldUid ? now.uid : st.uid, oldGid !== null && st.gid === oldGid ? newGid : st.gid];
+            };
+            var whole = atWalk(fd, Infinity, function (p, st) {
+                var o = owner(st);
+                if (!st.isSymbolicLink() && (o[0] !== st.uid || o[1] !== st.gid)) chownNoFollow(p, st, o[0], o[1]);
+            });
+            if (!whole) return false;
+            var o = owner(top);
+            if (o[0] !== top.uid || o[1] !== top.gid) fchownMaybe(fd, o[0], o[1]);
+        }
+        if (fresh) { if (!discardOrKeep(dest)) return false; }
+        else if (cur) fs.rmdirSync(dest);
+        fs.renameSync(stash, dest);
+        /* the new home's data is the very folder handed over; whatever was put in its place goes */
+        var moved = lstatOrNull(dest);
+        if (!moved || !moved.isDirectory() || moved.ino !== top.ino || moved.dev !== top.dev) {
+            discardOrKeep(dest);
+            return false;
+        }
+    } finally { fs.closeSync(fd); }
     say(id + "'s data carried over");
     var again = reinstalling[id];
     delete reinstalling[id];
@@ -6329,17 +6302,17 @@ var reinstalling = {};
  * reinstall of the app puts the folder it set aside in this run back. True
  * when state changed. */
 function takeNewestStash(state, id) {
-    var list = stashesOf(state, id), d = list[list.length - 1];
-    if (!d || reinstalling[id] || !carryData(id, d.path, d.uid, d.gid, false)) return false;
-    list.pop();
-    if (!list.length) delete state.data_stash[id];
+    var list = stashesOf(state, id), d = list.filter(function (x) { return !x.drop; }).pop();
+    if (!d || reinstalling[id] || !carryData(id, d.path, d.uid, false)) return false;
+    list = list.filter(function (x) { return x !== d; });
+    if (list.length) state.data_stash[id] = list; else delete state.data_stash[id];
     return true;
 }
 /* One that cannot go stays recorded (drop), never to be put back, and
  * goes at a later status (settleStashes). */
 function forgetStash(state, id) {
     var left = stashesOf(state, id).filter(function (d) {
-        if (!discardOrKeep(d.path, d.uid)) { d.drop = true; return true; }
+        if (!discardOrKeep(d.path)) { d.drop = true; return true; }
         say(id + ': the data folder set aside for it goes (' + d.path + ')');
         return false;
     });
@@ -6356,14 +6329,14 @@ function settleStashes(state) {
     Object.keys(state.data_stash || {}).forEach(function (id) {
         var list = stashesOf(state, id), there = list.filter(function (d) { return d && fs.existsSync(d.path); });
         if (there.length !== list.length) changed = true;
-        there = there.filter(function (d) { if (d.drop && discardOrKeep(d.path, d.uid)) { changed = true; return false; } return true; });
+        there = there.filter(function (d) { if (d.drop && discardOrKeep(d.path)) { changed = true; return false; } return true; });
         if (!there.length) { delete state.data_stash[id]; return; }
         state.data_stash[id] = there;
         /* while a reinstall is under way or cut short (recover), its folder is the start's to put back */
-        if (!installedApp(id) || guardWhy() || recovering.indexOf(id) >= 0 || there.some(function (d) { return d.drop; })) return;
+        if (!installedApp(id) || guardWhy() || recovering.indexOf(id) >= 0) return;
         if (takeNewestStash(state, id)) { changed = true; return; }
-        var d = there[there.length - 1];
-        if (!d.held) {
+        var d = there.filter(function (x) { return !x.drop; }).pop();
+        if (d && !d.held) {
             d.held = true;
             changed = true;
             say(id + ' has data of its own: the data folder set aside for it stays in ' + d.path);
@@ -6380,10 +6353,10 @@ function settleStashes(state) {
 function reinstallApp(app, file, again, version) {
     var id = app.id, id8 = isId8();
     preflightApp(file);
-    /* beside the homes: the same filesystem as the data folder */
-    var data = path.join(appHome(app.uid), 'data'), stash = path.join(CFG.oap, '.mgu-deploy-data-' + id + '-' + process.pid), n = 1;
+    /* in root's own folder beside the homes: the same filesystem as the data folder */
+    var data = path.join(appHome(app.uid), 'data'), aside = rootDirMade(asideDir()), stash = path.join(aside, id + '-' + process.pid), n = 1;
     /* a name of its own beside the folders kept from earlier runs */
-    while (lstatOrNull(stash)) stash = path.join(CFG.oap, '.mgu-deploy-data-' + id + '-' + process.pid + '-' + n++);
+    while (lstatOrNull(stash)) stash = path.join(aside, id + '-' + process.pid + '-' + n++);
     var dataSt = lstatOrNull(data);
     if (dataSt && !dataSt.isDirectory()) throw refuse(id + ': ' + data + ' is not a folder');
     if (id8 && !(again && fs.existsSync(again))) throw refuse(id + ' ' + app.version + ': its package is not kept to come back to');
@@ -6393,7 +6366,7 @@ function reinstallApp(app, file, again, version) {
     if (dataSt) fs.renameSync(data, stash);
     /* true once the data is in the app's home (or there was none) */
     var putBack = function () {
-        if (!lstatOrNull(stash) || carryData(id, stash, app.uid, oldGid, true)) {
+        if (!lstatOrNull(stash) || carryData(id, stash, app.uid, true)) {
             dropStash(id, stash);
             return true;
         }
@@ -6454,7 +6427,7 @@ function reinstallApp(app, file, again, version) {
         if (!installedApp(id) || !lstatOrNull(stash)) return keepStash(id, stash, app.uid, oldGid);
         if (lstatOrNull(data)) {
             say(id + ': what was made in ' + data + ' during the failed uninstall goes; its data goes back');
-            if (!discardOrKeep(data, app.uid)) return keepStash(id, stash, app.uid, oldGid);
+            if (!discardOrKeep(data)) return keepStash(id, stash, app.uid, oldGid);
         }
         fs.renameSync(stash, data);
         dropStash(id, stash);
@@ -7464,7 +7437,7 @@ function uninstallLiveId8(id) {
         customAppsRemove(id);
         rmrf(appEntryFile(id));
         rmrf(appEntryFile(id) + '.tmp');
-        discardOrKeep(home, entry.userId);
+        discardOrKeep(home);
         queueId8({ id: id });
         writePending(readPending(), readUnconfirmed().filter(function (u) { return u.id !== id; }));
         listLocalOnly(id);
@@ -7692,7 +7665,7 @@ function recoverId8(r, bin) {
         if (installedApp(r.id)) {
             var d = stashesOf(loadState(), r.id).filter(function (x) { return x.fresh && !x.drop; }).pop();
             if (d && lstatOrNull(d.path)) {
-                if (!carryData(r.id, d.path, d.uid, d.gid, true)) throw fail('its data stays in ' + d.path);
+                if (!carryData(r.id, d.path, d.uid, true)) throw fail('its data stays in ' + d.path);
                 dropUpdaterSecret(r.id, installedApp(r.id).uid);
                 res.log.push(d.path);
             }
@@ -10053,7 +10026,7 @@ function removeSelf(state, queued) {
     pruneCreatedDirs(state);
     saveState(state);
     [customAppsFile(), localOnlyFile(), inplaceStatusFile(), listedRecordFile(), path.join(mgrHome(), 'data', GUARD_FILE_NAME)].forEach(rmrf);
-    removeDiscardDir();
+    removeRootDirs();
     if (!installedTools().some(function (t) { return t.id === 'mgu-updater'; })) rmrf(updaterDir());
     if (queued) {
         writeAtomic(REMOVE_ALL_FILE, JSON.stringify({ at: new Date().toISOString() }) + '\n', 0o644);
@@ -10081,7 +10054,7 @@ function removeSelfAtStart() {
     var state = loadState();
     pruneCreatedDirs(state);
     [customAppsFile(), listedRecordFile(), path.join(mgrHome(), 'data', GUARD_FILE_NAME)].forEach(rmrf);
-    removeDiscardDir();
+    removeRootDirs();
     removeDeployDir();
 }
 /* rollback <id>: a tool's current back to the one other version kept, or
