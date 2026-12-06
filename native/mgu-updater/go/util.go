@@ -479,20 +479,29 @@ func fileMs(t time.Time) int64 {
 	return int64(math.Trunc(float64(t.Unix())*1e3 + float64(t.Nanosecond())/1e6 + 0.5))
 }
 
+// internalError: what a fault shows where the Store reads it; the log has
+// the fault and its stack (logFault).
+const internalError = "internal error (the log says why)"
+
+// logFault: a fault (a recovered panic) and its stack, to the log.
+func logFault(what string, p any) {
+	logLine(fmt.Sprintf("internal error (%s): %v\n%s", what, p, debug.Stack()))
+}
+
 // logPanic: deferred first in a goroutine: a fault in it is logged and the
 // daemon goes on; the goroutine's other deferred calls still run.
 func logPanic(what string) {
 	if p := recover(); p != nil {
-		logLine(fmt.Sprintf("internal error (%s): %v\n%s", what, p, debug.Stack()))
+		logFault(what, p)
 	}
 }
 
-// safeCall: f's error; a fault in f is one too, logged with its stack.
+// safeCall: f's error; a fault in f is one too (internalError), logged.
 func safeCall(what string, f func() error) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			logLine(fmt.Sprintf("internal error (%s): %v\n%s", what, p, debug.Stack()))
-			err = fmt.Errorf("internal error: %v", p)
+			logFault(what, p)
+			err = errors.New(internalError)
 		}
 	}()
 	return f()

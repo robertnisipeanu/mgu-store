@@ -26,7 +26,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -325,7 +324,7 @@ func (u *updater) locked(f func()) {
 	defer u.mu.Unlock()
 	defer func() {
 		if p := recover(); p != nil {
-			u.log(fmt.Sprintf("internal error: %v\n%s", p, debug.Stack()))
+			logFault("event", p)
 		}
 	}()
 	f()
@@ -357,12 +356,12 @@ func (u *updater) setConf(c map[string]string) {
 }
 
 // recovered: deferred in a locked section others wait on: a fault in it is
-// logged, and release (given what to record) puts back the state it held
-// (a future, checking, busy), so nothing waits on it for ever.
+// logged, and release (given what to show for it) puts back the state it
+// held (a future, checking, busy), so nothing waits on it for ever.
 func (u *updater) recovered(what string, release func(why string)) {
 	if p := recover(); p != nil {
-		u.log(fmt.Sprintf("internal error (%s): %v\n%s", what, p, debug.Stack()))
-		release(fmt.Sprintf("internal error: %v", p))
+		logFault(what, p)
+		release(internalError)
 	}
 }
 
@@ -1331,8 +1330,8 @@ func (u *updater) watchInstalled() {
 	}
 	u.watchingInstalled = true
 	go u.locked(func() {
+		defer func() { u.watchingInstalled = false }() // also after a fault: the next change is looked at
 		u.refresh(false)
-		u.watchingInstalled = false
 		u.changed()
 	})
 }

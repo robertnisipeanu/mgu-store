@@ -111,8 +111,10 @@ func (u *updater) writeSecrets() {
 	u.secretWrites.Add(1)
 	go func() {
 		defer logPanic("store secret")
-		err := writeAs(filepath.Join(store.data, "updater-secret"), secret, store.uid, store.gid, store.groups)
-		u.secretWrites.Done()
+		err := func() error {
+			defer u.secretWrites.Done()
+			return writeAs(filepath.Join(store.data, "updater-secret"), secret, store.uid, store.gid, store.groups)
+		}()
 		u.locked(func() {
 			if err != nil {
 				u.storeSecretU = 0
@@ -288,9 +290,11 @@ func (u *updater) syncWebURL(force bool) {
 	}
 	go func() {
 		defer logPanic("phone page address")
-		u.webURLQueue.Lock()
-		err := writeAs(filepath.Join(store.data, "web-url"), text, store.uid, store.gid, store.groups)
-		u.webURLQueue.Unlock()
+		err := func() error {
+			u.webURLQueue.Lock()
+			defer u.webURLQueue.Unlock()
+			return writeAs(filepath.Join(store.data, "web-url"), text, store.uid, store.gid, store.groups)
+		}()
 		u.locked(func() {
 			if err != nil {
 				u.log("web-url: " + err.Error())
@@ -757,7 +761,17 @@ func (u *updater) handover() {
 		u.stub.handover()
 		return
 	}
+	if u.handingOver {
+		return
+	}
 	u.handingOver = true
+	// a fault from here on still hands over: the new version is in place
+	defer func() {
+		if p := recover(); p != nil {
+			logFault("handover", p)
+			os.Exit(handoverExit)
+		}
+	}()
 	u.log("handing over to the new version")
 	// the Store's secret written before the new version writes its own
 	u.unlocked(func() { waitTimeout(&u.secretWrites, 10*time.Second) })
@@ -960,7 +974,7 @@ func (u *updater) run() error {
 		if err != nil {
 			return
 		}
-		if u.busy == nil && target != hereDir {
+		if u.busy == nil && !u.handingOver && target != hereDir {
 			prev := hereDir
 			if root, err := filepath.EvalSymlinks(filepath.Join(u.conf["tool_root"], self)); err == nil {
 				if rel, err := filepath.Rel(root, hereDir); err == nil && regexp.MustCompile(`^versions/[^/]+$`).MatchString(rel) {
