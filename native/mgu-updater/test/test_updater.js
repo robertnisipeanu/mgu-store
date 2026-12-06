@@ -1591,7 +1591,7 @@ function testDaemon(certs, pubDir) {
                 row(st, 'mgu-updater').problem === 'In-page drawing unavailable: x' && row(st, 'demo_app').problem === null,
                 JSON.stringify(st.components.map((c) => [c.id, c.problem])));
             fs.unlinkSync(path.join(opt, 'mgu-updater', 'status.json'));
-            // its open files, but its program (an emulator of another CPU holds that open)
+            // its open files, but its program (qemu-user, running another CPU's binaries, holds that open)
             const files = (pid) => {
                 const cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')[0];
                 let program = cmd;
