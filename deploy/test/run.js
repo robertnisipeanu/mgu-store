@@ -1196,14 +1196,15 @@ function testRecoverUpdate() {
     check('recover: an uninstall removes what was set aside', un.status === 0 && displaced.every((d) => !fs.existsSync(d)), un.out);
 }
 
-/* A process of uid, in folder cwd, that at a change in folder watch (of entry on, when given) renames name to
- * name.real and puts a link to target in its place, once; with watch a pair of folders, the one of them that did not
- * change. stop() ends it: true when it swapped. */
+/* A process of uid, in folder cwd, that at a change in folder watch (of entry on, when given; of an entry whose name
+ * starts with prefix, that entry) renames name to name.real and puts a link to target in its place, once; with watch a
+ * pair of folders, the one of them that did not change. stop() ends it: true when it swapped. */
 function linkSwapper(o) {
     const ready = `/tmp/mgu-deploy-racer-${process.pid}-${o.tag}`, watch = [].concat(o.watch);
     const racer = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), watch = ${JSON.stringify(watch)}, on = ${JSON.stringify(o.on || null)}; let done = false;
-        const ws = watch.map((d) => fs.watch(d, (ev, f) => { if (done || (on && String(f) !== on)) return;
-            const n = watch.length === 2 ? watch.filter((x) => x !== d)[0] : ${JSON.stringify(o.name || null)};
+        const prefix = ${JSON.stringify(o.prefix || null)};
+        const ws = watch.map((d) => fs.watch(d, (ev, f) => { if (done || (on && String(f) !== on) || (prefix && !String(f).startsWith(prefix))) return;
+            const n = prefix ? String(f) : watch.length === 2 ? watch.filter((x) => x !== d)[0] : ${JSON.stringify(o.name || null)};
             try { fs.renameSync(n, n + '.real'); fs.symlinkSync(${JSON.stringify(o.target)}, n); done = true; fs.writeFileSync(${JSON.stringify(ready)} + '.swapped', ''); ws.forEach((x) => x.close()); } catch (e) {} }));
         fs.writeFileSync(${JSON.stringify(ready)}, ''); setTimeout(() => process.exit(0), 60000);`], { cwd: o.cwd, uid: o.uid, gid: o.uid, stdio: 'ignore' });
     racer.unref();
@@ -1380,10 +1381,14 @@ function testAppDataRaces() {
         const uid = readJson(root.entry('fixture_app')).userId, h = root.home(uid);
         const saved = root.p('var/opt/mgu-deploy/app-home-999999'), aside = `${root.R}.app-home`;
         fs.cpSync(path.join(h, 'source'), path.join(aside, 'source'), { recursive: true });
-        RACE_NAMES.forEach((n) => write(path.join(aside, 'rhmiData', n), 'saved'));
-        fs.symlinkSync('../source', path.join(aside, 'rhmiData', 'lnk'));
-        cp.execFileSync('chown', ['-h', `${uid}:${uid}`, path.join(aside, 'rhmiData', 'lnk')]);
-        write(path.join(aside, 'acl.txt'), [path.join(h, 'rhmiData')].concat(RACE_NAMES.map((n) => path.join(h, 'rhmiData', n)))
+        RACE_NAMES.forEach((n) => write(path.join(aside, 'source', n), 'saved'));
+        fs.symlinkSync('../source', path.join(aside, 'source', 'lnk'));
+        cp.execFileSync('chown', ['-h', `${uid}:${uid}`, path.join(aside, 'source', 'lnk')]);
+        // the copy holds a link where the record, taken a moment later, names a folder (the app swapped it in between)
+        const o2 = rootOutside(root, 'acl-record');
+        fs.symlinkSync(o2.dir, path.join(aside, 'source', 'a'));
+        write(path.join(aside, 'acl.txt'), [path.join(h, 'source')].concat(RACE_NAMES.map((n) => path.join(h, 'source', n)),
+            RACE_NAMES.map((n) => path.join(h, 'source', 'a', n)))
             .map((p) => `# file: ${p}\n# owner: ${uid}\n# group: ${uid}\nuser::rwx\ngroup::r-x\nother::---\n`).join('\n'));
         root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
         const backups = root.p('var/opt/mgu-deploy/backups');
@@ -1395,17 +1400,23 @@ function testAppDataRaces() {
         write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
         cp.execFileSync('chown', [`${uid}:${uid}`, h]);
         const o = rootOutside(root, 'acl'), log = `${root.R}.setfacl.log`;
-        const s = linkSwapper({ cwd: h, watch: '.', on: 'rhmiData', name: 'rhmiData', target: o.dir, uid, tag: 'acl' });
+        // the folder being filled (source, the first put back), swapped for a link as it is made
+        const s = linkSwapper({ cwd: h, watch: '.', prefix: '.mgu-deploy-copy-', target: o.dir, uid, tag: 'acl' });
         const r = root.run(['recover-update'], { MGU_DEPLOY_SETFACL: path.join(HERE, 'fake_setfacl.sh'), FAKE_SETFACL_OWNER: String(uid),
             FAKE_SETFACL_LOG: log, MGU_DEPLOY_FAKE_CHOWN: '1' });
-        const w = s(), put = path.join(h, w ? 'rhmiData.real' : 'rhmiData'), runs = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
-        check('races: an update cut short put back with its ACLs, its folder swapped for a link meanwhile: nothing outside gets them, the folder does',
-            w && r.status === 0 && o.intact() && RACE_NAMES.every((n) => fs.lstatSync(path.join(put, n)).uid === uid) &&
+        const w = s(), runs = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+        const real = fs.readdirSync(h).filter((n) => n.startsWith('.mgu-deploy-copy-') && n.endsWith('.real'))[0];
+        const put = real ? path.join(h, real) : path.join(h, 'source');
+        check('races: an update cut short put back with its ACLs, the folder being filled swapped for a link meanwhile: nothing outside gets them, the folder does',
+            w && !!real && r.status === 0 && o.intact() && RACE_NAMES.every((n) => fs.lstatSync(path.join(put, n)).uid === uid) &&
             runs.length === 1 && /\.mgu-deploy-copy-/.test(runs[0]), `${RACE_NAMES.filter((n) => fs.lstatSync(path.join(o.dir, n)).uid !== 0).length} outside changed hands; setfacl ran in ${runs.join(', ')}\n${r.out}`);
+        check('races: ACLs recorded for a name that is a link in the copy (swapped between the copy and the record) go nowhere through it',
+            r.status === 0 && o2.intact(), `${RACE_NAMES.filter((n) => fs.lstatSync(path.join(o2.dir, n)).uid !== 0).length} outside changed hands\n${r.out}`);
+        check('races: the folder put back ends with the owner its record names', fs.lstatSync(put).uid === uid, `${fs.lstatSync(put).uid}`);
         const l = lstatOrNullT(path.join(put, 'lnk'));
         check('races: a link of the app\'s put back keeps its owner and target, with no name of root\'s left beside it',
             !!l && l.isSymbolicLink() && l.uid === uid && fs.readlinkSync(path.join(put, 'lnk')) === '../source' &&
-            !fs.readdirSync(put).some((n) => n.startsWith('.mgu-deploy-')) && !fs.readdirSync(h).some((n) => n.startsWith('.mgu-deploy-')), r.out);
+            !fs.readdirSync(put).some((n) => n.startsWith('.mgu-deploy-')) && !fs.readdirSync(h).some((n) => n.startsWith('.mgu-deploy-') && n !== real), r.out);
     }
     {
         // iDrive 7: an app's data and key-value storage move to its new uid together; a kvs handover not finished leaves both
@@ -1443,6 +1454,47 @@ function testAppDataRaces() {
             r2.status === 0 && readOr(path.join(root.home(v), 'data/note.txt')) === 'old\n' &&
             (lstatOrNullT(path.join(root.home(v), 'kvs', 'late.txt')) || {}).uid === v && !fs.existsSync(kvs) &&
             ((root.state().displaced || {}).fixture_app || []).some((d) => fs.existsSync(path.join(d, 'fresh.txt'))), `${r.out}\n${r2.out}`);
+    }
+    {
+        // iDrive 7: the old uid swaps its kvs for another folder once it is handed over: the move stays due, nothing kept apart
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId, v = uid + 1, entry = readJson(root.entry('fixture_app'));
+        fs.cpSync(path.join(root.home(uid), 'source'), path.join(root.home(v), 'source'), { recursive: true });
+        write(root.entry('fixture_app'), JSON.stringify(Object.assign(entry, { userId: v })), 0o660);
+        write(path.join(root.home(uid), 'data/note.txt'), 'old\n');
+        const kvs = path.join(root.home(uid), 'kvs');
+        appFolder(kvs, uid, ['a']);
+        cp.execFileSync('chown', ['-R', `${uid}:${uid}`, path.join(root.home(uid), 'data')]);
+        cp.execFileSync('chown', [`${uid}:${uid}`, root.home(uid)]);
+        const st = root.state();
+        st.homes_moving = { [uid]: 'fixture_app' };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+        const ready = `/tmp/mgu-deploy-racer-${process.pid}-kvsswap`;
+        const sw = cp.spawn(process.execPath, ['-e', `const fs = require('fs'); let done = false;
+            const w = fs.watch('kvs/a', () => { if (done) return; done = true; fs.renameSync('kvs', 'kvs.real'); fs.mkdirSync('kvs'); w.close(); });
+            fs.writeFileSync(${JSON.stringify(ready)}, ''); setTimeout(() => process.exit(0), 60000);`], { cwd: root.home(uid), uid, gid: uid, stdio: 'ignore' });
+        sw.unref();
+        for (let i = 0; i < 500 && !fs.existsSync(ready); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        const r = root.run(['status'], { MGU_DEPLOY_FAKE_CHOWN: '1' });
+        sw.kill('SIGKILL');
+        fs.rmSync(ready, { force: true });
+        const s2 = root.state();
+        check('races: a kvs swapped for another folder after its handover leaves the move due, never kept apart from the data moved',
+            r.status === 0 && fs.existsSync(path.join(kvs + '.real', 'a', 'f0')) && JSON.stringify(s2.homes_moving) === `{"${uid}":"fixture_app"}` &&
+            !s2.homes_kept, `${JSON.stringify({ moving: s2.homes_moving, kept: s2.homes_kept })}\n${r.out}`);
+    }
+    {
+        // what copyTree was filling when its run stopped goes at the next status
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId, left = path.join(root.home(uid), '.mgu-deploy-copy-999999-0');
+        RACE_NAMES.slice(0, 10).forEach((n) => write(path.join(left, 'sub', n), 'x'));
+        fs.chmodSync(left, 0o700);
+        const r = root.run(['status']);
+        check('races: a folder a stopped copy left in an app\'s home goes at the next status', r.status === 0 && !fs.existsSync(left), r.out);
     }
 }
 
@@ -10713,6 +10765,19 @@ function testId8Mounts() {
         qm && qa.status === 0 && !!trashed && qb.status === 0 && fs.existsSync(oddPath(path.join(qh, 'data'))) && fs.readFileSync(path.join(qh, 'data/x'), 'utf8') === 'data\n' &&
         !fs.existsSync(oddPath(trashed)), qb.out);
     if (qm) cp.spawnSync('umount', [pub]);
+
+    // an uninstall (iDrive 7) whose home has a filesystem mounted in it: it stays, said at once
+    const u7 = fakeRoot();
+    writeProvisioning(u7);
+    u7.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    const u7m = path.join(u7.home(readJson(u7.entry('fixture_app')).userId), 'data', 'm');
+    fs.mkdirSync(u7m, { recursive: true });
+    const u7ok = mount(u7m);
+    if (u7ok) write(path.join(u7m, 'keep'), 'x');
+    const u7r = u7.run(['uninstall', 'fixture_app', '--yes']);
+    check('id8 mounts: an iDrive 7 uninstall whose home has a filesystem mounted in it fails naming it, the mount untouched',
+        u7ok && u7r.status !== 0 && u7r.out.includes('is on another filesystem') && fs.existsSync(path.join(u7m, 'keep')), u7r.out);
+    if (u7ok) cp.spawnSync('umount', [u7m]);
 
     // the same with a filesystem mounted in the app's data: nothing of the home goes, nothing of the mount is copied
     const z = id8Root(), zart = (v) => rhmiApp('mnt8', v, ['ID8'], { npm: true, acl: ACL, marked: true });

@@ -1,5 +1,5 @@
 #!/bin/sh
-# setfacl --restore=<file> for the tests: logs where it runs, then gives each
+# setfacl --restore=<file> (- for stdin) for the tests: logs where it runs, then gives each
 # "# file:" name, from there, to FAKE_SETFACL_OWNER (chown follows links, as a
 # path does), so a name that leads outside shows.
 f=${1#--restore=}
