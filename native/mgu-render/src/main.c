@@ -70,7 +70,7 @@
 #include "ivi-application-client-protocol.h"
 #include "ivi-controller-client-protocol.h"
 
-#define MAX_CLIENTS 16
+#define MAX_CLIENTS 64
 #define MAX_MSG (24u << 20)
 #define LAYER_BASE 0x4d520000u      /* "MR"; the community renderers use "MG", 0x4d470000 and 0x4d470100 */
 #define SURF_BASE 0x4d520100u

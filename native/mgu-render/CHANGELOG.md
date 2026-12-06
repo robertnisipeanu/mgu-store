@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Up to 64 apps connected at once. Kit apps connect when they start and stay connected, so a head unit with many
+  apps installed reached the 16 connections allowed so far, and the next app to connect, often the Store when it is
+  opened, was refused and kept its widget screens.
+
 ## 0.6.32
 
 - An app on screen draws all its text, ramps and pictures whatever other apps hold and in whatever order they
