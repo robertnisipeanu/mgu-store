@@ -4859,7 +4859,9 @@ function testUndo() {
                 /^install --artifact .*robertn_store@0\.9\.14\.tgz/m.test(fs.readFileSync(deployLog, 'utf8')));
             // started, silent: undone
             u.startStoreTrial('0.9.14');
+            // a Store process: its own uid's
             mkdirp(path.join(proc, '4242'));
+            fs.chownSync(path.join(proc, '4242'), 12470, 12470);
             fs.writeFileSync(path.join(proc, '4242', 'cmdline'), `node\0${oap}/oap_12470/source/javascript/app.js\0`);
             u.watchStoreTrial();
             ok('Store trial: a Store process is seen', u.storeTrial && u.storeTrial.seenAt > 0);

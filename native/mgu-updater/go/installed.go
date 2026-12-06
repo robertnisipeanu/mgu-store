@@ -547,6 +547,10 @@ func storeRunning(conf map[string]string) bool {
 		if !digitsRe.MatchString(e.Name()) {
 			continue
 		}
+		// a process of the Store runs as its uid: the others' command lines are not read
+		if info, err := e.Info(); err != nil || info.Sys().(*syscall.Stat_t).Uid != uint32(uid) {
+			continue
+		}
 		if b, err := os.ReadFile(filepath.Join(proc, e.Name(), "cmdline")); err == nil && strings.Contains(string(b), mark) {
 			return true
 		}
