@@ -15,6 +15,7 @@ package main
 // signature checks to settle. The host name is the caller's to check.
 
 import (
+	"slices"
 	"bytes"
 	"crypto/x509"
 	"encoding/asn1"
@@ -149,9 +150,15 @@ func mayIssue(issuer *parsedCert, depth int, anchor bool) bool {
 	return unfit(issuer) == ""
 }
 
+// signedAlgs: the signatures a chain may carry when its dates are not
+// checked, as the updater on Node took them: RSA PKCS#1 v1.5 and ECDSA,
+// with SHA-256, SHA-384 or SHA-512.
+var signedAlgs = []x509.SignatureAlgorithm{x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,
+	x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512}
+
 // signedBy: whether issuer's key signed cert; false once the budget is spent.
 func signedBy(cert, issuer *parsedCert, budget *int) bool {
-	if *budget <= 0 {
+	if !slices.Contains(signedAlgs, cert.SignatureAlgorithm) || *budget <= 0 {
 		return false
 	}
 	*budget--
@@ -161,6 +168,11 @@ func signedBy(cert, issuer *parsedCert, budget *int) bool {
 type anchors struct {
 	bySubject map[string][]*parsedCert
 	n         int
+	// what holds of a chain up to an anchor besides its signatures (Mozilla's
+	// distrust after a date), by the anchor's DER
+	constraint map[string]func([]*x509.Certificate) error
+	poolOnce   sync.Once
+	certPool   *x509.CertPool
 }
 
 // indexAnchors: the self-issued ones of ders, by subject.
@@ -264,10 +276,15 @@ var (
 func defaultAnchors() *anchors {
 	rootsOnce.Do(func() {
 		var ders [][]byte
+		constraint := map[string]func([]*x509.Certificate) error{}
 		for r := range bundle.Roots() {
 			ders = append(ders, r.Certificate)
+			if r.Constraint != nil {
+				constraint[string(r.Certificate)] = r.Constraint
+			}
 		}
 		rootIdx = indexAnchors(ders)
+		rootIdx.constraint = constraint
 	})
 	return rootIdx
 }

@@ -274,20 +274,34 @@ func (s *connSettings) anchors() *anchors {
 	return anchorCache.idx
 }
 
-var poolCache sync.Map // *anchors -> *x509.CertPool
-
 func (a *anchors) pool() *x509.CertPool {
-	if p, ok := poolCache.Load(a); ok {
-		return p.(*x509.CertPool)
-	}
-	p := x509.NewCertPool()
-	for _, list := range a.bySubject {
-		for _, c := range list {
-			p.AddCert(c.Certificate)
+	a.poolOnce.Do(func() {
+		a.certPool = x509.NewCertPool()
+		for _, list := range a.bySubject {
+			for _, c := range list {
+				if f := a.constraint[string(c.Raw)]; f != nil {
+					a.certPool.AddCertWithConstraint(c.Certificate, f)
+				} else {
+					a.certPool.AddCert(c.Certificate)
+				}
+			}
 		}
+	})
+	return a.certPool
+}
+
+// constrained: why the anchor at path's end does not take that chain (its
+// distrust after a date); nil when it does.
+func (a *anchors) constrained(path []*parsedCert) error {
+	f := a.constraint[string(path[len(path)-1].Raw)]
+	if f == nil {
+		return nil
 	}
-	poolCache.Store(a, p)
-	return p
+	chain := make([]*x509.Certificate, len(path))
+	for i, p := range path {
+		chain[i] = p.Certificate
+	}
+	return f(chain)
 }
 
 // dateCode: why the path's dates do not fit the clock, top first; "" when they do.
@@ -304,9 +318,16 @@ func dateCode(path []*parsedCert, now time.Time) string {
 }
 
 // hostMatches: Node's check of the server's name: its DNS names, else (none
-// and no addresses) its common name.
-func hostMatches(leaf *x509.Certificate, host string) error {
+// and no addresses) its common name, unless a certificate of chain
+// constrains names (they hold for the names a certificate lists, as OpenSSL
+// checks them).
+func hostMatches(leaf *x509.Certificate, host string, chain []*x509.Certificate) error {
 	if len(leaf.DNSNames) == 0 && len(leaf.IPAddresses) == 0 && net.ParseIP(host) == nil {
+		for _, c := range chain {
+			if hasNameConstraints(c) {
+				return fmt.Errorf("Hostname/IP doesn't match certificate's altnames: \"Host: %s. is not in the cert's altnames, and a name-constrained chain takes no common name\"", host)
+			}
+		}
 		if matchName(leaf.Subject.CommonName, host) {
 			return nil
 		}
@@ -316,6 +337,19 @@ func hostMatches(leaf *x509.Certificate, host string) error {
 		return fmt.Errorf("Hostname/IP doesn't match certificate's altnames: %v", strings.TrimPrefix(err.Error(), "x509: "))
 	}
 	return nil
+}
+
+func hasNameConstraints(c *x509.Certificate) bool {
+	return len(c.PermittedDNSDomains)+len(c.ExcludedDNSDomains)+len(c.PermittedIPRanges)+len(c.ExcludedIPRanges)+
+		len(c.PermittedEmailAddresses)+len(c.ExcludedEmailAddresses)+len(c.PermittedURIDomains)+len(c.ExcludedURIDomains) > 0
+}
+
+func certsOf(path []*parsedCert) []*x509.Certificate {
+	out := make([]*x509.Certificate, len(path))
+	for i, p := range path {
+		out[i] = p.Certificate
+	}
+	return out
 }
 
 func matchName(pattern, host string) bool {
@@ -343,7 +377,7 @@ func (s *connSettings) verifyServer(host string, cs tls.ConnectionState) error {
 			}
 		}
 		if dup {
-			break
+			continue
 		}
 		ders = append(ders, c.Raw)
 	}
@@ -359,9 +393,9 @@ func (s *connSettings) verifyServer(host string, cs tls.ConnectionState) error {
 		return &netErr{msg: host + ": " + why, refused: true, connect: true}
 	}
 	opts := x509.VerifyOptions{Roots: idx.pool(), Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	_, err := certs[0].Verify(opts)
+	chains, err := certs[0].Verify(opts)
 	if err == nil {
-		if err := hostMatches(certs[0], host); err != nil {
+		if err := hostMatches(certs[0], host, chains[0]); err != nil {
 			return refuse(err.Error())
 		}
 		// the server's own key usage and Netscape cert type, as the unit's TLS checks them
@@ -377,25 +411,40 @@ func (s *connSettings) verifyServer(host string, cs tls.ConnectionState) error {
 		}
 		return nil
 	}
+	// a certificate out of date, the server's (Expired) or one above it
+	// (no chain then): the chain again without the dates, as the updater on
+	// Node checked one OpenSSL refused for them alone
 	var inv x509.CertificateInvalidError
-	if !errors.As(err, &inv) || inv.Reason != x509.Expired {
+	var ua x509.UnknownAuthorityError
+	leafDates := errors.As(err, &inv) && inv.Reason == x509.Expired
+	if !leafDates && !errors.As(err, &ua) {
 		return refuse(strings.TrimPrefix(err.Error(), "x509: "))
 	}
-	// only the dates can be wrong: the chain again without them
 	path, why := verifyChain(ders, idx)
-	code := "CERT_HAS_EXPIRED"
-	if certs[0].NotBefore.After(time.Now()) {
-		code = "CERT_NOT_YET_VALID"
+	code := ""
+	if why == nil {
+		code = dateCode(path, time.Now())
+	}
+	if !leafDates && code == "" {
+		// the dates fit: the chain fails for something else
+		return refuse(strings.TrimPrefix(err.Error(), "x509: "))
+	}
+	if code == "" {
+		code = "CERT_HAS_EXPIRED"
+		if certs[0].NotBefore.After(time.Now()) {
+			code = "CERT_NOT_YET_VALID"
+		}
 	}
 	if why != nil {
 		return refuse(code + ", and " + why.Error())
 	}
-	if herr := hostMatches(certs[0], host); herr != nil {
+	if cerr := idx.constrained(path); cerr != nil {
+		return refuse(code + ", and " + cerr.Error())
+	}
+	if herr := hostMatches(certs[0], host, certsOf(path)); herr != nil {
 		return refuse(code + ", and " + herr.Error())
 	}
-	if c := dateCode(path, time.Now()); c != "" {
-		emitLine(map[string]any{"certDates": host, "error": c})
-	}
+	emitLine(map[string]any{"certDates": host, "error": code})
 	return nil
 }
 

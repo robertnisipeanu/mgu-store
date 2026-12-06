@@ -97,6 +97,14 @@ keyUsage = critical,digitalSignature,keyEncipherment
 extendedKeyUsage = serverAuth
 nsCertType = client
 subjectAltName = DNS:localhost
+[nc_ext]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+nameConstraints = critical,permitted;DNS:example.test
+[nosan_ext]
+basicConstraints = CA:FALSE
+keyUsage = critical,digitalSignature,keyEncipherment
+extendedKeyUsage = serverAuth
 [self_ext]
 basicConstraints = critical,CA:TRUE
 keyUsage = critical,keyCertSign,digitalSignature,keyEncipherment
@@ -109,8 +117,8 @@ if (!fs.existsSync(path.join(T, 'serial'))) {
 
 /* Makes <name>.key and <name>.pem: CN cn (name), signed by issuer (null: by
  * itself), valid from `from` to `to` days from now; with key, <key>.key's
- * key rather than a new one. */
-function issue(name, issuer, ext, from, to, cn, key) {
+ * key rather than a new one; md: the signature's digest (sha256). */
+function issue(name, issuer, ext, from, to, cn, key, md) {
     if (fs.existsSync(path.join(T, `${name}.pem`))) {
         return;
     }
@@ -119,7 +127,7 @@ function issue(name, issuer, ext, from, to, cn, key) {
     }
     sh(`openssl req -new ${key ? `-key ${name}.key` : '-newkey rsa:2048 -nodes -keyout ' + name + '.key'} -subj /CN=${cn || name} -out ${name}.csr 2>&1`);
     const by = issuer ? `-cert ${issuer}.pem -keyfile ${issuer}.key` : `-selfsign -keyfile ${name}.key`;
-    sh(`openssl ca -batch -config ca.cnf -notext ${by} -extensions ${ext} -startdate ${at(from)} -enddate ${at(to)} ` +
+    sh(`openssl ca -batch -config ca.cnf -notext ${by} -extensions ${ext} -md ${md || 'sha256'} -startdate ${at(from)} -enddate ${at(to)} ` +
         `-in ${name}.csr -out ${name}.pem 2>&1`);
 }
 
@@ -173,6 +181,14 @@ issue('wrong-now', 'inter', 'wrong_ext', -1, 90);
 issue('from-not-ca', 'not-ca', 'leaf_ext', 2, 90);
 issue('client-future', 'inter', 'client_ext', 2, 90);
 issue('ns-client-future', 'inter', 'ns_client_ext', 2, 90);
+// signed with SHA-1, expired: its dates let go, its signature is not taken
+issue('sha1-expired', 'inter', 'leaf_ext', -90, -1, null, null, 'sha1');
+// no subject alternative name: the common name, unless a CA above constrains names
+issue('cn-only', 'inter', 'nosan_ext', -1, 90, 'localhost');
+issue('nc-inter', 'root', 'nc_ext', -30, 365);
+issue('nc-cn-only', 'nc-inter', 'nosan_ext', -1, 90, 'localhost');
+// the server's certificate in date, the CA above it expired
+issue('under-expired-ca', 'inter-expired', 'leaf_ext', -1, 90);
 // 12 untrusted CAs that each sign the others (one key, one name), under a server certificate
 const LOOP = [];
 for (let i = 0; i < 12; i++) {
@@ -201,7 +217,12 @@ const CASES = [
     { name: 'an issuer that is not a CA, not yet valid', leaf: 'from-not-ca', chain: ['not-ca'] },
     { name: 'a certificate not for TLS servers, not yet valid', leaf: 'client-future', chain: ['inter'] },
     { name: 'a Netscape cert type without SSL server, not yet valid', leaf: 'ns-client-future', chain: ['inter'] },
-    { name: 'a chain of 12 CAs that sign one another, not yet valid', leaf: 'loop-future', chain: LOOP, quick: true }
+    { name: 'a chain of 12 CAs that sign one another, not yet valid', leaf: 'loop-future', chain: LOOP, quick: true },
+    { name: 'a server certificate signed with SHA-1, expired', leaf: 'sha1-expired', chain: ['inter'], native: true },
+    { name: 'no alternative name, the common name the host', leaf: 'cn-only', chain: ['inter'], accept: true, native: true },
+    { name: 'no alternative name under a CA that constrains names', leaf: 'nc-cn-only', chain: ['nc-inter'], native: true },
+    { name: 'a server certificate in date under an expired CA', leaf: 'under-expired-ca', chain: ['inter-expired'], accept: true,
+        dates: 'CERT_HAS_EXPIRED', native: true }
 ];
 
 function serve(c) {
@@ -304,7 +325,8 @@ function testPython(python) {
         cp.execFile(python, ['-c', PY_FETCH, url, path.join(T, 'root.pem')].concat(assign ? ['assign'] : []), { env, encoding: 'utf8' },
             (err, out) => resolve(String(out).trim() || (err && err.message)));
     });
-    return CASES.reduce((p, c) => p.then(() => serve(c)).then((s) => {
+    // native: a case of the native checks (Python's are its own)
+    return CASES.filter((c) => !c.native).reduce((p, c) => p.then(() => serve(c)).then((s) => {
         const url = `https://localhost:${s.address().port}/x`;
         return run(url, true).then((withHook) => run(url, true, true).then((assigned) => run(url, false).then((without) => {
             s.close();
