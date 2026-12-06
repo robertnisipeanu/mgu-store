@@ -11151,5 +11151,5 @@ function runCommand() {
  * taken everything written to them. A pipe takes a long answer (status
  * --json) in parts, and process.exit drops the parts not taken yet. A
  * reader that goes away before the end (| head) ends the run quietly. */
-process.stdout.on('error', function () { process.exit(); });
+[process.stdout, process.stderr].forEach(function (s) { s.on('error', function () { process.exit(); }); });
 process.exitCode = main();
