@@ -23,12 +23,12 @@
  *              sha256}]}, has each package downloaded once (kept by its
  *              sha256) and read like a loose one.
  *
- * Network reads go through `net` (the updater's Fetcher: fetch.js as the
+ * Network reads go through `net` (the updater's Fetcher: go/fetch.go as the
  * fetch uid). A GitHub source is read with the token the updater picked for
- * it (ctx.tokenFor; tokens.js), which goes to the API host (api.github.com)
- * only, and fetch.js drops on a redirect; an https source is read without
- * one, with its codes (ctx.codesFor; codes.js) in an MGU-Codes header to
- * its catalog's own host only, which fetch.js drops on a redirect too. Folders (a `file` source, a USB stick) are read without
+ * it (ctx.tokenFor; the updater's tokens), which goes to the API host (api.github.com)
+ * only, and the fetch child drops on a redirect; an https source is read without
+ * one, with its codes (ctx.codesFor; the updater's codes) in an MGU-Codes header to
+ * its catalog's own host only, which the fetch child drops on a redirect too. Folders (a `file` source, a USB stick) are read without
  * following links, regular files only, every size bounded, never written.
  */
 const fs = require('fs');
@@ -44,7 +44,7 @@ const PACKAGE = /^([a-z0-9][a-z0-9_-]{0,63})@((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?
 const CHANNEL = /^(releases|tags|branch|branch:[A-Za-z0-9._][A-Za-z0-9._\/-]{0,199})$/;
 const SMALL = 1 << 20; // a JSON file of a source: catalog part, mgu-repo.json, component.json
 const ICON_BYTES = 128 << 10; // a component's icon (PNG)
-// a GitHub component read file by file (githubReader partFiles): at most this many files, this many at a time (fetch.js)
+// a GitHub component read file by file (githubReader partFiles): at most this many files, this many at a time (go/fetch.go)
 const PART_FILES = 400;
 const PART_PARALLEL = 6;
 const MANIFEST_PARALLEL = 6;

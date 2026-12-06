@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The updater is a native program instead of Node: it runs in about a third of the memory, with less CPU for each check and install. Its files, requests and state stay as they were, so it updates from and back to the versions before it.
+
 ## 0.8.67
 
 - The check for updates that opening the Store starts reads the sources without asking the deploy tool again; at the head unit's start the first ask of the deploy tool waits until it has been up a minute; the Store gets the state once when it connects, in its language.

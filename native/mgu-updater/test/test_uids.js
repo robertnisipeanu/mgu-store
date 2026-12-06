@@ -1,6 +1,6 @@
 'use strict';
 /**
- * The updater's own uids (js/uids.js), on the unit's Node (8.16.2), as root:
+ * The updater's own uids (go/uids.go, through the test build: make test-target), on the unit's Node (8.16.2), as root:
  *   docker run --rm -v "$PWD:/w:ro" -w /w node:8.16.2-stretch node test/test_uids.js
  * Each case is a fixture unit: /etc, /proc, MainApp's config, the OAP root
  * and the uplink's folder under a temp folder.
@@ -9,7 +9,44 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const cp = require('child_process');
-const { ServiceUids, retireOld } = require('../js/uids');
+
+const BIN = path.join(__dirname, '..', 'build', 'test', 'mgu-updaterd');
+
+/* The updater's uids for conf, as an updater started with the conf given
+ * here picks them: ensure() writes them into conf, returns the roles moved. */
+class ServiceUids {
+    constructor(conf, log) {
+        this.conf = conf;
+        this.init = JSON.parse(JSON.stringify(conf));
+        this.log = log || (() => {});
+    }
+
+    ensure() {
+        const r = JSON.parse(cp.execFileSync(BIN, ['test-uids', JSON.stringify({ init: this.init, conf: this.conf, started: !!this.started })],
+            { encoding: 'utf8' }));
+        this.started = true;
+        Object.keys(this.conf).forEach((k) => {
+            if (!(k in r.conf)) {
+                delete this.conf[k];
+            }
+        });
+        Object.assign(this.conf, r.conf);
+        r.said.forEach((l) => this.log(l));
+        return r.changed;
+    }
+}
+
+/* retireOld(conf, role, free): free(uid) asked of every uid there can be */
+function retireOld(conf, role, free) {
+    const freeUids = [];
+    for (let uid = 1; uid < 70000; uid++) {
+        if (free(uid)) {
+            freeUids.push(uid);
+        }
+    }
+    cp.execFileSync(BIN, ['test-retire', JSON.stringify({ conf, role, free: freeUids })]);
+    return Promise.resolve();
+}
 
 let failures = 0;
 const later = [];

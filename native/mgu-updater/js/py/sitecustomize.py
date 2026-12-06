@@ -1,6 +1,6 @@
 """
-TLS for a Python build on a head unit whose clock may be days off (build.js
-puts this folder on PYTHONPATH). Every SSL context verifies as OpenSSL
+TLS for a Python build on a head unit whose clock may be days off (the
+updater's build, go/build.go, puts this folder on PYTHONPATH). Every SSL context verifies as OpenSSL
 does, except for the validity dates (X509_V_FLAG_NO_CHECK_TIME): the chain
 to a trusted root, every signature in it, CA constraints, key usages and
 the host name are still checked. A context's verify_flags keep the flag

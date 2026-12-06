@@ -1,0 +1,1 @@
+[{"op":"install","id":"doom","source":"idrive7-apps","listed":"doom","unit":"doom","auto":true},{"op":"uninstall","id":"gauges","along":"doom"},{"op":"rollback","id":"robertn_store","why":"did not start"}]

@@ -1,0 +1,24 @@
+// Calls whose error the updater leaves unchecked on purpose (make test: errcheck -exclude errcheck.txt).
+// Removing what may already be gone, ending a process that may have exited, and
+// closing a connection or a file only read: nothing follows from their failure.
+os.Remove
+os.RemoveAll
+syscall.Kill
+syscall.Rmdir
+(net.Conn).Close
+(*net.UnixConn).Close
+(*net.TCPConn).Close
+(net.Listener).Close
+(io.ReadCloser).Close
+(io.Closer).Close
+(*os.Process).Kill
+(*os.Process).Signal
+// Deadlines on a connection: a connection that cannot take one fails its next read or write.
+(net.Conn).SetDeadline
+(net.Conn).SetReadDeadline
+(net.Conn).SetWriteDeadline
+// Lines to a terminal, to a client being refused or told why, and a request's
+// line to a child: the other end gone is the only failure, and it is seen there.
+fmt.Fprint
+fmt.Fprintf
+fmt.Fprintln
