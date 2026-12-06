@@ -11,7 +11,6 @@ package main
 // Its methods block; they are called without the daemon's lock.
 
 import (
-	"sync/atomic"
 	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -94,11 +94,11 @@ func freeBytes(dir string) int64 {
 // at once, a quarter of the memory available, and free on its file system,
 // scratchReserve more when that is /run's), else state_dir.
 type scratch struct {
-	mu   sync.Mutex
+	mu    sync.Mutex
 	confV atomic.Pointer[map[string]string]
-	used int64
-	own  *bool
-	read *struct {
+	used  int64
+	own   *bool
+	read  *struct {
 		dir   string
 		at    time.Time
 		bytes int64
@@ -221,6 +221,8 @@ type fetchJobRun struct {
 // fetchWorker: the fetch child the downloads of a burst share, as one uid:
 // started for the first, ended fetchIdle after the last.
 type fetchWorker struct {
+	// wmu orders the lines written to the child and its stdin's close (taken before mu)
+	wmu     sync.Mutex
 	mu      sync.Mutex
 	uid     int
 	jobs    map[int]*fetchJobRun
@@ -312,10 +314,18 @@ func newFetchWorker(uid, gid int, asRoot bool, onOther func(O)) (*fetchWorker, e
 	return w, nil
 }
 
-func (w *fetchWorker) run(msg O, onEvent func(O), onEnd func(O, error)) int {
+// run: msg to the child as one line, its events to onEvent, its end to
+// onEnd; ok false when the child has ended (the caller takes another).
+func (w *fetchWorker) run(msg O, onEvent func(O), onEnd func(O, error)) (id int, ok bool) {
+	w.wmu.Lock()
+	defer w.wmu.Unlock()
 	w.mu.Lock()
+	if w.ended {
+		w.mu.Unlock()
+		return 0, false
+	}
 	w.n++
-	id := w.n
+	id = w.n
 	if w.idle != nil {
 		w.idle.Stop()
 	}
@@ -331,7 +341,7 @@ func (w *fetchWorker) run(msg O, onEvent func(O), onEnd func(O, error)) int {
 			go j.onEnd(nil, err)
 		}
 	}
-	return id
+	return id, true
 }
 
 // drop: stops waiting for job id (its events are no longer read).
@@ -343,18 +353,40 @@ func (w *fetchWorker) drop(id int) {
 		if w.idle != nil {
 			w.idle.Stop()
 		}
-		w.idle = time.AfterFunc(fetchIdle, w.end)
+		w.idle = time.AfterFunc(fetchIdle, w.idleEnd)
+	}
+}
+
+// idleEnd: the child ended once fetchIdle passed with no job, unless one came meanwhile.
+func (w *fetchWorker) idleEnd() {
+	w.wmu.Lock()
+	defer w.wmu.Unlock()
+	w.mu.Lock()
+	busy := len(w.jobs) > 0
+	w.mu.Unlock()
+	if !busy {
+		w.endLocked()
 	}
 }
 
 func (w *fetchWorker) end() {
+	w.wmu.Lock()
+	defer w.wmu.Unlock()
+	w.endLocked()
+}
+
+// endLocked: no more jobs; stdin closed, so the child ends once its jobs have. With wmu.
+func (w *fetchWorker) endLocked() {
 	w.mu.Lock()
 	if w.idle != nil {
 		w.idle.Stop()
 	}
+	already := w.ended
 	w.ended = true
 	w.mu.Unlock()
-	w.stdin.Close()
+	if !already {
+		_ = w.stdin.Close() // the child sees the end of its jobs either way
+	}
 }
 
 // kill: stops the child and every job in it.
@@ -590,14 +622,15 @@ func (f *fetcher) retire(dir string, done func()) {
 		uid = f.uid()
 	}
 	if w != nil && !w.isEnded() && w.uid == uid {
-		w.run(O{"remove": dir}, func(O) {}, func(ev O, _ error) {
+		if _, ok := w.run(O{"remove": dir}, func(O) {}, func(ev O, _ error) {
 			if ev != nil {
 				removed()
 			} else {
 				rm()
 			}
-		})
-		return
+		}); ok {
+			return
+		}
 	}
 	go rm()
 }
@@ -859,7 +892,16 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 			delete(job, k)
 		}
 	}
-	id = w.run(O{"job": job}, onEvent, func(ev O, err error) { finish(ev, err) })
+	// a child that ended just now (idle): the job goes to a new one
+	for {
+		var ok bool
+		if id, ok = w.run(O{"job": job}, onEvent, func(ev O, err error) { finish(ev, err) }); ok {
+			break
+		}
+		if w, err = f.workerFor(); err != nil {
+			return nil, err
+		}
+	}
 	e := <-ended
 	if e.ev != nil && f.conf()["proxy"] != "" && !r.quiet {
 		if er, ok := e.ev["error"].(string); ok && strings.HasPrefix(er, "proxy ") {

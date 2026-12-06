@@ -87,7 +87,9 @@ type webCtl struct {
 	u      *updater
 	run    *webRun
 	status O
-	nftMu  sync.Mutex
+	nftMu  sync.Mutex // the queue of firewall changes
+	nftQ   []func()
+	nftRun bool
 	stub   *webStub // the test build's stand-in page, else nil
 }
 
@@ -421,12 +423,30 @@ func (w *webCtl) stopRun() {
 }
 
 // queued: firewall changes one at a time, in the order asked (without the daemon's lock).
+// queued: f run after the firewall changes queued before it, one at a time, in order.
 func (w *webCtl) queued(f func()) {
-	go func() {
+	w.nftMu.Lock()
+	defer w.nftMu.Unlock()
+	w.nftQ = append(w.nftQ, f)
+	if !w.nftRun {
+		w.nftRun = true
+		go w.drainNft()
+	}
+}
+
+func (w *webCtl) drainNft() {
+	for {
 		w.nftMu.Lock()
-		defer w.nftMu.Unlock()
-		f()
-	}()
+		if len(w.nftQ) == 0 {
+			w.nftRun = false
+			w.nftMu.Unlock()
+			return
+		}
+		f := w.nftQ[0]
+		w.nftQ = w.nftQ[1:]
+		w.nftMu.Unlock()
+		_ = safeCall("phone page rules", func() error { f(); return nil })
+	}
 }
 
 // apply: on or off (once at start with the persisted flag: false also removes rules an earlier run left). Locked.
