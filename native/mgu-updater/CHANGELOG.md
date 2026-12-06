@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.68
+
 - The updater is a native program instead of Node: it runs in about a third of the memory, with less CPU for each check and install. Its files, requests and state stay as they were, so it updates from and back to the versions before it.
 
 ## 0.8.67
