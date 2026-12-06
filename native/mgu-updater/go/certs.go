@@ -292,6 +292,6 @@ func verifyChainMain() int {
 	if _, err := verifyChain(in.Chain, idx); err != nil {
 		out["why"] = err.Error()
 	}
-	json.NewEncoder(os.Stdout).Encode(out)
+	_ = json.NewEncoder(os.Stdout).Encode(out) // the caller reads no answer as a failed check
 	return 0
 }

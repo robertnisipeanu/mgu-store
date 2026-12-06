@@ -67,7 +67,7 @@ func (u *updater) writeSecrets() {
 		if f := conf["web_secret"]; f != "" {
 			if err := func() error {
 				dir := filepath.Dir(f)
-				mkdirp(dir, 0o755)
+				_ = mkdirp(dir, 0o755) // checked below
 				st, err := os.Lstat(dir)
 				if err != nil {
 					return err
@@ -82,14 +82,19 @@ func (u *updater) writeSecrets() {
 				if err != nil {
 					return err
 				}
-				fd.WriteString(u.secret)
-				if os.Getuid() == 0 {
+				_, err = fd.WriteString(u.secret)
+				if err == nil && os.Getuid() == 0 {
 					wu, _ := strconv.Atoi(conf["web_uid"])
 					wg, _ := strconv.Atoi(conf["web_gid"])
-					fd.Chown(wu, wg)
+					err = fd.Chown(wu, wg)
 				}
-				fd.Chmod(0o400)
-				fd.Close()
+				if err == nil {
+					err = fd.Chmod(0o400)
+				}
+				if err := closeWritten(fd, err); err != nil {
+					os.Remove(tmp)
+					return err
+				}
 				return os.Rename(tmp, f)
 			}(); err != nil {
 				u.log("web secret: " + err.Error())
@@ -231,8 +236,12 @@ func writeAsMain(args []string) int {
 		fmt.Fprintln(os.Stderr, "Error: "+err.Error())
 		return 1
 	}
-	fd.Write(b)
-	fd.Close()
+	_, err = fd.Write(b)
+	if err := closeWritten(fd, err); err != nil {
+		os.Remove(t)
+		fmt.Fprintln(os.Stderr, "Error: "+err.Error())
+		return 1
+	}
 	if err := os.Rename(t, f); err != nil {
 		fmt.Fprintln(os.Stderr, "Error: "+err.Error())
 		return 1
@@ -540,11 +549,15 @@ func (u *updater) serve() error {
 		return st.IsDir() && int(s.Uid) == os.Getuid() && st.Mode().Perm()&0o022 == 0
 	}
 	if lexists(dir) && !safe() {
-		os.Rename(dir, fmt.Sprintf("%s.untrusted-%d", dir, time.Now().UnixMilli()))
+		_ = os.Rename(dir, fmt.Sprintf("%s.untrusted-%d", dir, time.Now().UnixMilli())) // safe() below says if it is still there
 	}
 	if !exists(dir) {
-		os.Mkdir(dir, 0o755)
-		os.Chmod(dir, 0o755)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			return err
+		}
+		if err := os.Chmod(dir, 0o755); err != nil {
+			return err
+		}
 	}
 	if !safe() {
 		return fmt.Errorf("%s is not a folder only root can write to", dir)
@@ -560,9 +573,15 @@ func (u *updater) serve() error {
 			l.Close()
 			return err
 		}
-		os.Chown(sock, 0, g)
+		if err := os.Chown(sock, 0, g); err != nil {
+			closeRead(l)
+			return err
+		}
 	}
-	os.Chmod(sock, 0o660)
+	if err := os.Chmod(sock, 0o660); err != nil {
+		closeRead(l)
+		return err
+	}
 	u.server = &socketServer{l: l}
 	go func() {
 		for {
@@ -733,8 +752,7 @@ func (u *updater) handover() {
 	// the Store's secret written before the new version writes its own
 	u.unlocked(func() { waitTimeout(&u.secretWrites, 10*time.Second) })
 	if len(u.queue) > 0 {
-		mkdirp(u.conf["state_dir"], 0o755)
-		writeAtomic(filepath.Join(u.conf["state_dir"], "queue.json"), toJSON(u.queue))
+		u.save(filepath.Join(u.conf["state_dir"], "queue.json"), toJSON(u.queue), true)
 	}
 	for c := range u.clients {
 		c.closed = true
@@ -819,7 +837,7 @@ func (u *updater) commitTrial(trial string) {
 		}
 		u.log(fmt.Sprintf("%s not kept: %s", u.version, reason))
 		os.Remove(filepath.Join(u.conf["state_dir"], "queue.json"))
-		writeAtomic(filepath.Join(u.conf["tool_root"], self, "trial-reason"), reason+"\n")
+		u.save(filepath.Join(u.conf["tool_root"], self, "trial-reason"), reason+"\n", false)
 		os.Exit(1)
 	})
 }
@@ -935,9 +953,10 @@ func (u *updater) run() error {
 					prev = rel
 				}
 			}
-			writeAtomic(filepath.Join(u.conf["tool_root"], self, "trial-local"), "")
-			writeAtomic(trial, prev+"\n")
-			u.handover()
+			// without the trial a new version that does not come up is not put back: tried again next time
+			if u.save(filepath.Join(u.conf["tool_root"], self, "trial-local"), "", false) && u.save(trial, prev+"\n", false) {
+				u.handover()
+			}
 		}
 	})
 	up, _ := strconv.ParseFloat(u.conf["uplink_poll_s"], 64)

@@ -242,7 +242,7 @@ func closeWrite(c net.Conn) {
 		c = pc.Conn
 	}
 	if tc, ok := c.(*net.TCPConn); ok {
-		tc.CloseWrite()
+		_ = tc.CloseWrite() // the other direction ends the tunnel all the same
 	} else {
 		c.Close()
 	}
@@ -389,7 +389,7 @@ func (p *buildProxy) serveGet(c net.Conn, req *http.Request) {
 	res.Close = true
 	res.Body = &meteredBody{r: res.Body, p: p, onOver: func() { c.Close(); up.Close() }}
 	headersSent = true
-	res.Write(c)
+	_ = res.Write(c) // the client gone: nothing to tell
 }
 
 func codeOr(err error) string {

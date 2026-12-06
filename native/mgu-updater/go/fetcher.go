@@ -206,7 +206,7 @@ func (s *scratch) take(bytes int64) room {
 			})
 		}}
 	}
-	mkdirp(s.conf["state_dir"], 0o755)
+	_ = mkdirp(s.conf["state_dir"], 0o755) // a download into it says why it fails
 	return room{dir: s.conf["state_dir"], ram: false, release: func() {}}
 }
 
@@ -380,7 +380,6 @@ type fetchErr struct {
 	missing     bool
 	permanent   bool
 	files       bool
-	overRoom    bool
 	code        string
 }
 
@@ -563,7 +562,7 @@ func (f *fetcher) retire(dir string, done func()) {
 		if os.Getuid() == 0 {
 			c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(f.uid()), Gid: uint32(f.gid()), Groups: []uint32{}}}
 		}
-		c.Run()
+		_ = c.Run() // what is left goes with the next start's clean-up
 		removed()
 	}
 	f.mu.Lock()
@@ -598,7 +597,7 @@ func (f *fetcher) stop() {
 
 // clean: download folders an earlier run left.
 func (f *fetcher) clean() {
-	mkdirp(f.conf["state_dir"], 0o755)
+	_ = mkdirp(f.conf["state_dir"], 0o755) // nothing left there to clean when it cannot be made
 	for _, d := range []string{f.conf["state_dir"], f.scratch.dir()} {
 		for _, n := range listDir(d) {
 			if strings.HasPrefix(n, "dl-") {
@@ -740,7 +739,11 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 		return nil, err
 	}
 	if os.Getuid() == 0 {
-		os.Chown(dir, f.uid(), f.gid())
+		if err := os.Chown(dir, f.uid(), f.gid()); err != nil {
+			_ = os.Remove(dir)
+			rm.release()
+			return nil, err
+		}
 	}
 	name := r.name
 	if name == "" {
@@ -953,7 +956,7 @@ func copyFileHashed(src string, to func(int64) (string, error), maxBytes int64, 
 	if err != nil {
 		return nil, err
 	}
-	defer in.Close()
+	defer closeRead(in)
 	st, err := in.Stat()
 	if err != nil {
 		return nil, err
@@ -976,7 +979,7 @@ func copyFileHashed(src string, to func(int64) (string, error), maxBytes int64, 
 	var total int64
 	buf := make([]byte, 256<<10)
 	fail := func(e error) (*got, error) {
-		out.Close()
+		closeRead(out) // removed below
 		os.Remove(dst)
 		return nil, e
 	}

@@ -110,7 +110,7 @@ func (c *codes) add(source, text string) (string, error) {
 }
 
 // remove: a source's code by its id; false when there is none.
-func (c *codes) remove(source, id string) bool {
+func (c *codes) remove(source, id string) (bool, error) {
 	have := c.of(source)
 	var left []code
 	found := false
@@ -122,21 +122,21 @@ func (c *codes) remove(source, id string) bool {
 		}
 	}
 	if !found {
-		return false
+		return false, nil
 	}
 	if len(left) > 0 {
 		c.list[source] = left
 	} else {
 		delete(c.list, source)
 	}
-	c.save()
-	return true
+	return true, c.save()
 }
 
 // removeSource: every code of a source (the source is removed).
-func (c *codes) removeSource(source string) {
+func (c *codes) removeSource(source string) error {
 	if _, ok := c.list[source]; ok {
 		delete(c.list, source)
-		c.save()
+		return c.save()
 	}
+	return nil
 }

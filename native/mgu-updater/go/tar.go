@@ -214,7 +214,11 @@ func tgz(entries []tarFile, mtime int64) ([]byte, error) {
 	var out bytes.Buffer
 	z, _ := gzip.NewWriterLevel(&out, gzip.BestSpeed)
 	z.OS = 3 // Unix
-	z.Write(raw.Bytes())
-	z.Close()
+	if _, err := z.Write(raw.Bytes()); err != nil {
+		return nil, err
+	}
+	if err := z.Close(); err != nil {
+		return nil, err
+	}
 	return out.Bytes(), nil
 }

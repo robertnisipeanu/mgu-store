@@ -20,8 +20,6 @@ import (
 
 var fileModeRe = regexp.MustCompile(`^[0-7]{3,4}$`)
 
-func jsonData(v any) []byte { return []byte(toJSONIndent(v, 2) + "\n") }
-
 // manifestData: a kit's component.json, its keys in the order Node's packer writes them.
 func manifestData(m ordObj) []byte { return []byte(jsStringifyIndent(ordOf(m), "  ") + "\n") }
 

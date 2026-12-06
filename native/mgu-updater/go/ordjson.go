@@ -111,7 +111,9 @@ func ordValue(d *json.Decoder) (any, error) {
 					o = append(o, kv{k, v})
 				}
 			}
-			d.Token()
+			if _, err := d.Token(); err != nil {
+				return nil, err
+			}
 			if o == nil {
 				o = ordObj{}
 			}
@@ -125,7 +127,9 @@ func ordValue(d *json.Decoder) (any, error) {
 			}
 			a = append(a, v)
 		}
-		d.Token()
+		if _, err := d.Token(); err != nil {
+			return nil, err
+		}
 		return a, nil
 	case json.Number:
 		f, err := x.Float64()

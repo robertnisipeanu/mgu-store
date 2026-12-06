@@ -217,12 +217,13 @@ func (t *tokens) add(text string, fields O) (string, bool, error) {
 	if err := mkdirPrivate(t.dir); err != nil {
 		return "", false, err
 	}
-	os.Chmod(t.dir, 0o700)
+	if err := os.Chmod(t.dir, 0o700); err != nil {
+		return "", false, err
+	}
 	t.noteExternal()
 	t.list = t.read()
 	if have := t.byText(text); have != nil {
-		t.update(str(have, "id"), fields)
-		return str(have, "id"), false, nil
+		return str(have, "id"), false, t.update(str(have, "id"), fields)
 	}
 	var id string
 	for {
@@ -244,30 +245,32 @@ func (t *tokens) add(text string, fields O) (string, bool, error) {
 	return id, true, t.save(list)
 }
 
-func (t *tokens) update(id string, fields O) {
+func (t *tokens) update(id string, fields O) error {
 	t.noteExternal()
-	t.merge(id, fields)
+	return t.merge(id, fields)
 }
 
 // setText: a token renewed: the new text under the same id.
-func (t *tokens) setText(id, text string, fields O) {
+func (t *tokens) setText(id, text string, fields O) error {
 	t.noteExternal()
-	writePrivate(t.file(id), []byte(text+"\n"), true)
-	t.merge(id, fields)
+	if err := writePrivate(t.file(id), []byte(text+"\n"), true); err != nil {
+		return err
+	}
+	return t.merge(id, fields)
 }
 
-func (t *tokens) merge(id string, fields O) {
+func (t *tokens) merge(id string, fields O) error {
 	list := t.read()
 	for _, x := range list {
 		if x["id"] == id {
 			assign(x, fields)
-			t.save(list)
-			return
+			return t.save(list)
 		}
 	}
+	return nil
 }
 
-func (t *tokens) remove(id string) {
+func (t *tokens) remove(id string) error {
 	t.noteExternal()
 	os.Remove(t.file(id))
 	var list []O
@@ -276,7 +279,7 @@ func (t *tokens) remove(id string) {
 			list = append(list, x)
 		}
 	}
-	t.save(list)
+	return t.save(list)
 }
 
 type legacyToken struct {

@@ -259,7 +259,7 @@ func readInside(root, rel string, max int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer closeRead(f)
 	st, err := f.Stat()
 	if err != nil {
 		return nil, err

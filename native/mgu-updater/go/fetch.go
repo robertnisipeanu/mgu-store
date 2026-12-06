@@ -750,7 +750,7 @@ func request(j *fetchJob, tr *http.Transport, rawURL string, target *url.URL, he
 	defer res.Body.Close()
 	status := res.StatusCode
 	if loc := res.Header.Get("Location"); !post && redirects[status] && loc != "" {
-		io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10)) // the connection kept for the next request when it reads
 		res.Body.Close()
 		wd.stop()
 		if hops >= maxRedirects {
@@ -1166,7 +1166,7 @@ func decodeJob(raw json.RawMessage) (*fetchJob, error) {
 		return nil, err
 	}
 	var probe map[string]json.RawMessage
-	json.Unmarshal(raw, &probe)
+	_ = json.Unmarshal(raw, &probe) // read whole just above
 	_, j.hasDNS = probe["dns"]
 	if string(probe["dns"]) == "null" {
 		j.hasDNS = false
@@ -1218,7 +1218,7 @@ func fetchServe(pool *transportPool) int {
 			continue
 		}
 		var id any
-		json.Unmarshal(msg.ID, &id)
+		_ = json.Unmarshal(msg.ID, &id) // an id that is no JSON value answers as null
 		say := func(obj map[string]any) {
 			obj["id"] = id
 			emitLine(obj)

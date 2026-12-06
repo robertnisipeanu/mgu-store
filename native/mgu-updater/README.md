@@ -584,7 +584,7 @@ component.json           the tool component (deploy tool format); its unit runs 
 ```sh
 sh test/run.sh                          # Node 8.16.2 in Docker, against go/'s test build
 MGU_TEST_NODE_VERSION=8.9.4 sh test/run.sh
-make test                               # go/'s unit tests
+make test                               # go/: go vet, staticcheck, errcheck, unit tests under -race
 ```
 
 They run offline, against a local HTTPS server standing in for GitHub and

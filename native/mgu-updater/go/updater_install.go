@@ -395,14 +395,11 @@ func (u *updater) disarmStoreTrial() {
 
 func (u *updater) startStoreTrial(version string, auto bool) {
 	u.storeTrial = &storeTrial{version: version, tileBefore: storeTileShows(u.conf), auto: auto}
-	mkdirp(u.conf["state_dir"], 0o755)
-	t := O{"version": version, "tileBefore": u.storeTrial.tileBefore}
 	text := fmt.Sprintf(`{"version":%s,"tileBefore":%v}`, jsQuote(version), u.storeTrial.tileBefore)
 	if auto {
 		text = fmt.Sprintf(`{"version":%s,"tileBefore":%v,"auto":true}`, jsQuote(version), u.storeTrial.tileBefore)
 	}
-	_ = t
-	writeDurable(filepath.Join(u.conf["state_dir"], "store-trial.json"), text)
+	u.save(filepath.Join(u.conf["state_dir"], "store-trial.json"), text, true)
 	u.armStoreTrial()
 }
 
@@ -877,13 +874,11 @@ func (u *updater) next() {
 }
 
 func (u *updater) saveOrigins() {
-	mkdirp(u.conf["state_dir"], 0o755)
-	writeDurable(filepath.Join(u.conf["state_dir"], "origins.json"), toJSONIndent(u.origins, 1))
+	u.save(filepath.Join(u.conf["state_dir"], "origins.json"), toJSONIndent(u.origins, 1), true)
 }
 
 func (u *updater) saveAliases() {
-	mkdirp(u.conf["state_dir"], 0o755)
-	writeDurable(filepath.Join(u.conf["state_dir"], "aliases.json"), toJSONIndent(u.aliases, 1))
+	u.save(filepath.Join(u.conf["state_dir"], "aliases.json"), toJSONIndent(u.aliases, 1), true)
 }
 
 type donorInfo struct{ path, module string }
@@ -1265,11 +1260,14 @@ func (u *updater) install(item O) bool {
 			local := filepath.Join(u.conf["tool_root"], self, "trial-local")
 			if rt.reader.isNetwork() {
 				os.Remove(local)
-			} else {
-				writeAtomic(local, "")
+			} else if !u.save(local, "", false) {
+				return fmt.Errorf("its trial cannot be set up (the log says why)")
 			}
 			cur, _ := os.Readlink(filepath.Join(u.conf["tool_root"], self, "current"))
-			writeAtomic(trial, cur+"\n")
+			// without it, a new version that does not come up is not put back
+			if !u.save(trial, cur+"\n", false) {
+				return fmt.Errorf("its trial cannot be set up (the log says why)")
+			}
 		}
 		if id == u.conf["store_app"] && entry["kind"] == "app" && compareVersions(str(entry, "version"), storeHelloSince) >= 0 &&
 			u.installedVersion(id, "app") != str(entry, "version") {
@@ -1450,8 +1448,11 @@ func (u *updater) bootstrapCheck(entry O, toolDir, before string, wasOnline bool
 			return nil
 		}
 		if kept != "" {
-			switchCurrent(toolDir, before)
-			exec.Command("rm", "-rf", filepath.Join(toolDir, "versions", str(entry, "version"))).Run()
+			if err := switchCurrent(toolDir, before); err != nil {
+				u.log(fmt.Sprintf("%s: %s not made current again: %s", entry["id"], before, err.Error()))
+			} else {
+				_ = exec.Command("rm", "-rf", filepath.Join(toolDir, "versions", str(entry, "version"))).Run()
+			}
 		}
 		return failed("does not run")
 	case entry["id"] == u.conf["uplink_tool"] && wasOnline:

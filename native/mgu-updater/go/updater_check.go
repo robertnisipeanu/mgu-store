@@ -35,8 +35,11 @@ func (u *updater) freshTokens() {
 				var meta O
 				u.unlocked(func() { token, meta = u.login.refresh(t) })
 				if token != "" {
-					u.tokens.setText(str(t, "id"), token, merged(meta, O{"rejected": false}))
-					u.log(fmt.Sprintf("token %s: renewed", str(t, "id")))
+					if err := u.tokens.setText(str(t, "id"), token, merged(meta, O{"rejected": false})); err != nil {
+						u.log(fmt.Sprintf("token %s: not renewed: %s", str(t, "id"), err.Error()))
+					} else {
+						u.log(fmt.Sprintf("token %s: renewed", str(t, "id")))
+					}
 				}
 			}
 			u.renewing = nil
@@ -277,11 +280,14 @@ func (u *updater) sourceRead(id string, rt *runtime, cat *listing, used string) 
 				was = obj(v)["checkedAt"]
 			}
 		}
-		mkdirp(filepath.Dir(u.cacheFile(id)), 0o700)
-		if !truthy(was) || prevText != listingText(was) {
-			writeAtomic(u.cacheFile(id), listingText(rt.checkedAt))
+		if err := mkdirp(filepath.Dir(u.cacheFile(id)), 0o700); err != nil {
+			u.log(fmt.Sprintf("source %s: listing not kept: %s", id, err.Error()))
+		} else {
+			if !truthy(was) || prevText != listingText(was) {
+				u.save(u.cacheFile(id), listingText(rt.checkedAt), false)
+			}
+			u.save(u.checkedFile(id), fmt.Sprintf("%s\n", jsNum(rt.checkedAt.(float64))), false)
 		}
-		writeAtomic(u.checkedFile(id), fmt.Sprintf("%s\n", jsNum(rt.checkedAt.(float64))))
 	}
 	var what []string
 	for _, c := range cat.Components {
@@ -440,11 +446,15 @@ func (u *updater) iconFailureKey(source string, entry O) string {
 }
 
 func keepIcon(file string, b []byte) error {
-	mkdirp(filepath.Dir(file), 0o755)
+	if err := mkdirp(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
 	if err := os.WriteFile(file+".tmp", b, 0o644); err != nil {
 		return err
 	}
-	os.Chmod(file+".tmp", 0o644)
+	if err := os.Chmod(file+".tmp", 0o644); err != nil {
+		return err
+	}
 	return os.Rename(file+".tmp", file)
 }
 
@@ -482,7 +492,8 @@ func (u *updater) fetchIcons(rt *runtime) *future {
 			missing bool
 		}
 		res := make([]outcome, len(todo))
-		mapLimit(len(todo), iconParallel, func(i int) error {
+		// each icon's outcome in res; none ends the others
+		_ = mapLimit(len(todo), iconParallel, func(i int) error {
 			c := todo[i]
 			b, err := reader.icon(c)
 			missing := false
@@ -546,8 +557,8 @@ func (u *updater) iconFailures() O {
 }
 
 func (u *updater) saveIconFailures() {
-	mkdirp(u.conf["state_dir"], 0o755)
-	if err := writeAtomic(filepath.Join(u.conf["state_dir"], "icon-failures.json"), toJSON(u.iconFailed)); err != nil {
+	_ = mkdirp(u.conf["state_dir"], 0o755) // the write below says why it fails
+	if err := writeAtomic(filepath.Join(u.conf["state_dir"], "icon-failures.json"), toJSON(u.iconFailures())); err != nil {
 		u.log("icon-failures.json: " + err.Error())
 	}
 }
@@ -619,7 +630,10 @@ func (u *updater) installedIcon(id string) string {
 	if b != nil && isIcon(b) {
 		file = filepath.Join(u.conf["state_dir"], "icons", sha256hex(b)+".png")
 		if !exists(file) {
-			keepIcon(file, b)
+			if err := keepIcon(file, b); err != nil {
+				u.log(fmt.Sprintf("icon of %s not kept: %s", id, err.Error()))
+				file = ""
+			}
 		}
 	}
 	u.appIcons[id] = &appIcon{app: appStamp, ref: ref, from: from, file: file}
@@ -1018,8 +1032,7 @@ func (u *updater) bootRefreshStart() {
 }
 
 func (u *updater) saveBoot() {
-	mkdirp(u.conf["state_dir"], 0o755)
-	writeAtomic(filepath.Join(u.conf["state_dir"], "boot.json"), toJSON(u.boot))
+	u.save(filepath.Join(u.conf["state_dir"], "boot.json"), toJSON(u.boot), false)
 }
 
 func (u *updater) noteHiddenTiles(bounceBefore any) {
@@ -1276,8 +1289,7 @@ func (u *updater) takeOver() {
 		keptIDs = []any{}
 	}
 	u.adopted = O{"at": rec["at"], "imported": keptIDs}
-	mkdirp(u.conf["state_dir"], 0o755)
-	writeAtomic(filepath.Join(u.conf["state_dir"], "appmanager.json"), toJSONIndent(u.adopted, 1))
+	u.save(filepath.Join(u.conf["state_dir"], "appmanager.json"), toJSONIndent(u.adopted, 1), false)
 	u.changed()
 }
 
@@ -1334,8 +1346,7 @@ func (u *updater) takeOverIdrive7() {
 	}
 	u.saveOrigins()
 	u.adopted = merged(u.adopted, O{"imported": append(append([]any{}, arr(u.adopted["imported"])...), newImported...)})
-	mkdirp(u.conf["state_dir"], 0o755)
-	writeAtomic(filepath.Join(u.conf["state_dir"], "appmanager.json"), toJSONIndent(u.adopted, 1))
+	u.save(filepath.Join(u.conf["state_dir"], "appmanager.json"), toJSONIndent(u.adopted, 1), false)
 	u.changed()
 }
 

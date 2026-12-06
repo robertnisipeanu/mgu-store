@@ -86,7 +86,7 @@ func cliMain(args []string) int {
 		}
 		return code
 	}
-	send := func(m O) { conn.Write([]byte(toJSON(m) + "\n")) }
+	send := func(m O) { _, _ = conn.Write([]byte(toJSON(m) + "\n")) } // the updater gone ends the read below
 	send(O{"op": "hello"})
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(make([]byte, 64<<10), 64<<20)

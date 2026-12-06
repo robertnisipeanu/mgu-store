@@ -126,8 +126,7 @@ func setLocalConf(file, key, value string) error {
 	if err == nil {
 		err = f.Sync()
 	}
-	f.Close()
-	if err != nil {
+	if err := closeWritten(f, err); err != nil {
 		return err
 	}
 	return os.Rename(tmp, file)
@@ -178,7 +177,7 @@ func (l *fileLog) open() error {
 	}
 	st, err := f.Stat()
 	if err != nil || !l.own(st) {
-		f.Close()
+		closeRead(f)
 		return fmt.Errorf("%s is not root's own file", l.file)
 	}
 	l.f, l.bytes = f, st.Size()
@@ -195,19 +194,23 @@ func (l *fileLog) write(line string) {
 	}
 	if l.bytes > logMaxBytes {
 		if err := os.Rename(l.file, l.file+".1"); err == nil {
-			l.f.Close()
+			closeRead(l.f) // what it held is in <log>.1
 			l.f = nil
 			if l.open() != nil {
 				return
 			}
 		} else {
-			l.f.Truncate(0)
+			if l.f.Truncate(0) != nil {
+				closeRead(l.f)
+				l.f = nil
+				return
+			}
 			l.bytes = 0
 		}
 	}
 	text := time.Now().UTC().Format("2006-01-02T15:04:05.000Z") + " " + line + "\n"
 	if _, err := l.f.WriteString(text); err != nil {
-		l.f.Close()
+		closeRead(l.f) // opened again for the next line
 		l.f = nil
 		return
 	}

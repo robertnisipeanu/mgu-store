@@ -91,7 +91,7 @@ func killAll(uid, gid int) {
 		c := exec.Command(self, "kill-all")
 		c.Env = []string{}
 		asUid(c, uid, gid)
-		c.Run()
+		_ = c.Run() // anyRunning says if it ended them
 		if !anyRunning(uid) {
 			return
 		}
@@ -142,8 +142,12 @@ func startBuildProxy(conf map[string]string, l lease, log func(string), id strin
 	if conf["proxy"] != "" {
 		job["proxy"] = conf["proxy"]
 	}
-	io.WriteString(stdin, toJSON(job))
-	stdin.Close()
+	if _, err := io.WriteString(stdin, toJSON(job)); err != nil {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+		return nil, err
+	}
+	_ = stdin.Close() // the job is written: the child reads to its end
 	stop := func() {
 		if c.Process != nil {
 			c.Process.Kill()
@@ -167,7 +171,7 @@ func startBuildProxy(conf map[string]string, l lease, log func(string), id strin
 				log(fmt.Sprintf("build %s: internet refused: %s", id, r))
 			}
 		}
-		c.Wait()
+		_ = c.Wait() // it ends when stopped
 		if !listening {
 			close(up)
 		}
@@ -192,7 +196,7 @@ func removeBuild(dir string) {
 			s := st.Sys().(*syscall.Stat_t)
 			c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: s.Uid, Gid: s.Gid, NoSetGroups: true}}
 		}
-		c.Run()
+		_ = c.Run() // the next start's clean-up takes what is left
 	}
 	for _, d := range append(parts, dir) {
 		syscall.Rmdir(d)
@@ -308,7 +312,9 @@ func runBuild(o buildOpts) (*got, error) {
 		if python && !exists(interpreter) {
 			return nil, fmt.Errorf("needs Python (%s): install mgu-python", interpreter)
 		}
-		mkdirp(base, 0o755)
+		if err := mkdirp(base, 0o755); err != nil {
+			return nil, err
+		}
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			return nil, err
 		}
@@ -324,7 +330,9 @@ func runBuild(o buildOpts) (*got, error) {
 				return nil, &buildErr{msg: fmt.Sprintf("the repo is more than %d bytes", maxBytes), overRoom: room != 0}
 			}
 			to := filepath.Join(repo, f.name)
-			mkdirp(filepath.Dir(to), 0o755)
+			if err := mkdirp(filepath.Dir(to), 0o755); err != nil {
+				return nil, err
+			}
 			mode := os.FileMode(0o644)
 			if f.mode&0o111 != 0 {
 				mode = 0o755
@@ -332,20 +340,26 @@ func runBuild(o buildOpts) (*got, error) {
 			if err := os.WriteFile(to, f.data, mode); err != nil {
 				return nil, err
 			}
-			os.Chmod(to, mode)
+			if err := os.Chmod(to, mode); err != nil {
+				return nil, err
+			}
 		}
 		if sdkDir := str(script, "sdk"); sdkDir != "" {
 			if o.sdk == "" {
 				return nil, errString("no oap-sdk module for the build (needs mgu-deploy 0.3.2 or newer)")
 			}
 			to := filepath.Join(repo, sdkDir)
-			mkdirp(to, 0o755)
+			if err := mkdirp(to, 0o755); err != nil {
+				return nil, err
+			}
 			for _, n := range []string{"index.js", "package.json"} {
 				b, err := os.ReadFile(filepath.Join(o.sdk, n))
 				if err != nil {
 					return nil, err
 				}
-				os.WriteFile(filepath.Join(to, n), b, 0o644)
+				if err := os.WriteFile(filepath.Join(to, n), b, 0o644); err != nil {
+					return nil, err
+				}
 			}
 		}
 		if asRoot {
@@ -592,13 +606,13 @@ func copyOutputMain(args []string) int {
 	if err != nil {
 		var pe *os.PathError
 		if errorsAs(err, &pe) && pe.Err == syscall.ENOENT {
-			os.Stderr.WriteString("the build left no such file")
+			fmt.Fprint(os.Stderr, "the build left no such file")
 		} else {
 			code := err.Error()
 			if errorsAs(err, &pe) {
 				code = errnoCode(pe.Err)
 			}
-			os.Stderr.WriteString("not a file the build left (" + code + ")")
+			fmt.Fprint(os.Stderr, "not a file the build left ("+code+")")
 		}
 		return 1
 	}
@@ -607,17 +621,17 @@ func copyOutputMain(args []string) int {
 		if st.Mode().IsRegular() {
 			fmt.Fprintf(os.Stderr, "more than %d bytes", max)
 		} else {
-			os.Stderr.WriteString("not a regular file")
+			fmt.Fprint(os.Stderr, "not a regular file")
 		}
 		return 1
 	}
 	out, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		os.Stderr.WriteString("cannot copy it (" + err.Error() + ")")
+		fmt.Fprint(os.Stderr, "cannot copy it ("+err.Error()+")")
 		return 1
 	}
 	n, err := io.Copy(out, io.LimitReader(in, max+1))
-	out.Close()
+	err = closeWritten(out, err)
 	if n > max {
 		fmt.Fprintf(os.Stderr, "more than %d bytes", max)
 		return 1
@@ -626,7 +640,7 @@ func copyOutputMain(args []string) int {
 		err = os.Rename(part, to)
 	}
 	if err != nil {
-		os.Stderr.WriteString("cannot copy it (" + err.Error() + ")")
+		fmt.Fprint(os.Stderr, "cannot copy it ("+err.Error()+")")
 		return 1
 	}
 	return 0

@@ -343,14 +343,10 @@ func unitOf(st O) any {
 
 func providersOf(st O) map[string][]O {
 	out := map[string][]O{}
-	var order []string
 	for _, x := range arr(st["components"]) {
 		c := obj(x)
 		if c != nil && c["kind"] == "tool" && str(c, "provides") != "" {
 			p := str(c, "provides")
-			if _, ok := out[p]; !ok {
-				order = append(order, p)
-			}
 			out[p] = append(out[p], O{"id": c["id"], "version": c["version"]})
 		}
 	}

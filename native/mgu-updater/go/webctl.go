@@ -310,7 +310,7 @@ func (w *webCtl) update(r *webRun) {
 
 func (w *webCtl) send(r *webRun, msg O) {
 	if r.stdin != nil {
-		io.WriteString(r.stdin, toJSON(msg)+"\n")
+		_, _ = io.WriteString(r.stdin, toJSON(msg)+"\n") // a page that ended is started again by apply
 	}
 }
 

@@ -185,7 +185,9 @@ func TestCodesStore(t *testing.T) {
 	if n := newCodes(dir).of("s1"); len(n) != 16 || n[0].Code != "K7QF-3MXR-9TDA" {
 		t.Error("read back as stored")
 	}
-	if !c.remove("s1", id) || c.remove("s1", id) || len(c.of("s1")) != 15 {
+	first, _ := c.remove("s1", id)
+	again, _ := c.remove("s1", id)
+	if !first || again || len(c.of("s1")) != 15 {
 		t.Error("removed by id; an unknown id removes nothing")
 	}
 	c.removeSource("s1")

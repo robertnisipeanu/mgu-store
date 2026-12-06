@@ -297,11 +297,13 @@ func (u *updater) sourceRemove(id string) any {
 	delete(u.src, id)
 	u.tokenIDs.Delete(id)
 	u.codesMu().Lock()
-	u.codes.removeSource(id)
+	if err := u.codes.removeSource(id); err != nil {
+		u.log(fmt.Sprintf("source %s: codes not removed: %s", id, err.Error()))
+	}
 	u.codesMu().Unlock()
 	os.Remove(u.cacheFile(id))
 	os.Remove(u.checkedFile(id))
-	exec.Command("rm", "-rf", filepath.Join(u.ctx.cacheDir, id)).Run()
+	_ = exec.Command("rm", "-rf", filepath.Join(u.ctx.cacheDir, id)).Run() // a cache left behind is read again by no source
 	u.ctx.batch.drop()
 	for c, v := range u.origins {
 		o := obj(v)
@@ -348,7 +350,9 @@ func (u *updater) validateTokens(only []string) {
 				continue
 			}
 		}
-		u.tokens.update(id, merged(fields, O{"checkedAt": nowMs()}))
+		if err := u.tokens.update(id, merged(fields, O{"checkedAt": nowMs()})); err != nil {
+			u.log(fmt.Sprintf("token %s: not updated: %s", id, err.Error()))
+		}
 		what := "GitHub does not accept it"
 		if fields["rejected"] != true {
 			what = jsStr(a.login)
@@ -461,7 +465,9 @@ func (u *updater) tokenRemove(idv any) any {
 	if !ok || u.tokens.get(id) == nil {
 		return "no token " + jsStr(idv)
 	}
-	u.tokens.remove(id)
+	if err := u.tokens.remove(id); err != nil {
+		return "the token cannot be removed: " + err.Error()
+	}
 	u.log(fmt.Sprintf("token %s: removed", id))
 	u.tokensChanged()
 	return nil
@@ -557,9 +563,16 @@ func (u *updater) codeRemove(req O) any {
 	}
 	sid := str(def, "id")
 	id, ok := req["id"].(string)
+	removed := false
+	var err error
 	u.codesMu().Lock()
-	removed := ok && u.codes.remove(sid, id)
+	if ok {
+		removed, err = u.codes.remove(sid, id)
+	}
 	u.codesMu().Unlock()
+	if err != nil {
+		return "the code cannot be removed: " + err.Error()
+	}
 	if !removed {
 		return "no code " + jsStr(req["id"])
 	}
@@ -584,10 +597,14 @@ func (u *updater) signedIn(token string, meta O) {
 		}
 	}
 	if earlier != nil && u.tokens.text(str(earlier, "id")) != token {
-		u.tokens.setText(str(earlier, "id"), token, fields)
-		u.log(fmt.Sprintf("token %s: renewed by sign-in", str(earlier, "id")))
+		if err := u.tokens.setText(str(earlier, "id"), token, fields); err != nil {
+			u.log(fmt.Sprintf("token %s: not renewed: %s", str(earlier, "id"), err.Error()))
+		} else {
+			u.log(fmt.Sprintf("token %s: renewed by sign-in", str(earlier, "id")))
+		}
+	} else if id, _, err := u.tokens.add(token, fields); err != nil {
+		u.log("token not added: " + err.Error())
 	} else {
-		id, _, _ := u.tokens.add(token, fields)
 		u.log(fmt.Sprintf("token %s: added by sign-in", id))
 	}
 	u.tokensChanged()
@@ -735,8 +752,7 @@ func (u *updater) setWeb(enabled bool) any {
 		return "this updater has no phone page"
 	}
 	u.webEnabled = enabled
-	mkdirp(u.conf["state_dir"], 0o755)
-	writeDurable(filepath.Join(u.conf["state_dir"], "web.json"), fmt.Sprintf(`{"enabled":%v}`, enabled))
+	u.save(filepath.Join(u.conf["state_dir"], "web.json"), fmt.Sprintf(`{"enabled":%v}`, enabled), true)
 	u.web.apply(enabled)
 	u.syncWebURL(false)
 	u.changed()
@@ -1001,7 +1017,7 @@ func (u *updater) reboot(tapped bool) any {
 			}
 			return u.rebootRefused(w.why, w.ms)
 		}
-		mkdirp(u.conf["state_dir"], 0o755)
+		_ = mkdirp(u.conf["state_dir"], 0o755) // record says why it fails
 		if err := record(append(u.rebootTimes(now), now)); err != nil {
 			return u.rebootRefused("cannot record the restart: "+err.Error(), 0)
 		}

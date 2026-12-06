@@ -447,9 +447,9 @@ func repoCatalog(readFile repoReadFile, commit, revision string, list repoListDi
 		slots[i] = &slot{rc: rc, ord: en.ord}
 		work = append(work, slots[i])
 	}
-	var rateErr error
 	var mu sync.Mutex
-	mapLimit(len(work), manifestParallel, func(k int) error {
+	// a rate limit fails the read; anything else leaves that component out
+	err = mapLimit(len(work), manifestParallel, func(k int) error {
 		s := work[k]
 		rc := s.rc
 		id, kind, rpath := str(rc, "id"), str(rc, "kind"), str(rc, "path")
@@ -651,7 +651,6 @@ func repoCatalog(readFile repoReadFile, commit, revision string, list repoListDi
 		defer mu.Unlock()
 		if err != nil {
 			if isRateLimited(err) {
-				rateErr = err
 				return err
 			}
 			if !(truthy(rc["pattern"]) && isMissing(err)) {
@@ -670,8 +669,8 @@ func repoCatalog(readFile repoReadFile, commit, revision string, list repoListDi
 		s.comp = comp
 		return nil
 	})
-	if rateErr != nil {
-		return nil, rateErr
+	if err != nil {
+		return nil, err
 	}
 	var components []O
 	for _, s := range slots {
@@ -918,7 +917,7 @@ func contentThen(t *gitTree, spec O) string {
 
 func gitBlobID(data []byte) string {
 	h := sha1.New()
-	fmt.Fprintf(h, "blob %d\x00", len(data))
+	_, _ = fmt.Fprintf(h, "blob %d\x00", len(data)) // a hash takes every write
 	h.Write(data)
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -927,5 +926,3 @@ func byName(files []tarFile) []tarFile {
 	sort.SliceStable(files, func(i, j int) bool { return files[i].name < files[j].name })
 	return files
 }
-
-func sha256Of(b []byte) string { return sha256hex(b) }

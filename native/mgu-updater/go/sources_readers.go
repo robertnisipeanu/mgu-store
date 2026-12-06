@@ -22,7 +22,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1275,8 +1274,6 @@ func (b *batchCache) drop() {
 	}
 	b.disk = nil
 }
-
-func strconvQuote(s string) string { return strconv.Quote(s) }
 
 var _ = hex.EncodeToString
 var _ = sha256.New

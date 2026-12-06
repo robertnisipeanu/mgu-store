@@ -490,8 +490,13 @@ func (s *serviceUids) ensure() []uidChange {
 		parts = append(parts, fmt.Sprintf("%q:%d", k, int64(save[k].(float64))))
 	}
 	if !sameUids(save, kept) {
-		mkdirp(conf["state_dir"], 0o755)
-		writeIfChanged(file, "{"+strings.Join(parts, ",")+"}\n")
+		err := mkdirp(conf["state_dir"], 0o755)
+		if err == nil {
+			err = writeIfChanged(file, "{"+strings.Join(parts, ",")+"}\n")
+		}
+		if err != nil {
+			s.log("uids: not kept: " + err.Error())
+		}
 	}
 	web, haveWeb := groupGid(conf, confOr(conf, "socket_group", "tm_oap_app"))
 	gids := map[string]int{}
@@ -558,14 +563,14 @@ func (s *serviceUids) internet() {
 		return
 	}
 	text := fu + "\n"
-	mkdirp(conf["state_dir"], 0o755)
+	_ = mkdirp(conf["state_dir"], 0o755) // the write says why it fails
 	if err := writeIfChanged(filepath.Join(conf["state_dir"], "internet-uids"), text); err != nil {
 		s.log("uids: the uplink drop-in: " + err.Error())
 		return
 	}
 	uplink := filepath.Join(confOr(conf, "tool_root", "/var/opt"), confOr(conf, "uplink_tool", "mgu-uplink"))
 	if lexists(filepath.Join(uplink, "current")) {
-		mkdirp(filepath.Join(uplink, "uids.d"), 0o755)
+		_ = mkdirp(filepath.Join(uplink, "uids.d"), 0o755) // the write says why it fails
 		if err := writeIfChanged(filepath.Join(uplink, "uids.d", "mgu-updater"), text); err != nil {
 			s.log("uids: the uplink drop-in: " + err.Error())
 		}
@@ -578,7 +583,7 @@ func runAs(uid int, args ...string) {
 	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(uid), Groups: []uint32{}}}
 	c.Env = []string{}
 	c.Dir = "/"
-	c.Run()
+	_ = c.Run() // what it ends is looked at again by the caller
 }
 
 // killAllAs: every process of uid killed, from a child running as uid.

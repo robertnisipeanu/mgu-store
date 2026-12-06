@@ -140,23 +140,70 @@ func merged(srcs ...O) O {
 }
 
 // toJSON: JSON.stringify of v (no HTML escaping, as JavaScript writes it).
-func toJSON(v any) string {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	enc.Encode(v)
-	return strings.TrimSuffix(b.String(), "\n")
-}
+func toJSON(v any) string { return encodeJSON(v, "") }
 
 // toJSONIndent: JSON.stringify(v, null, n).
-func toJSONIndent(v any, n int) string {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", strings.Repeat(" ", n))
-	enc.Encode(v)
-	return strings.TrimSuffix(b.String(), "\n")
+func toJSONIndent(v any, n int) string { return encodeJSON(v, strings.Repeat(" ", n)) }
+
+// encodeJSON: v as JSON; a number that is not finite is null, as
+// JavaScript writes it. A value JSON cannot hold is a fault of the caller.
+func encodeJSON(v any, indent string) string {
+	enc := func(v any) (string, error) {
+		var b bytes.Buffer
+		e := json.NewEncoder(&b)
+		e.SetEscapeHTML(false)
+		e.SetIndent("", indent)
+		err := e.Encode(v)
+		return strings.TrimSuffix(b.String(), "\n"), err
+	}
+	s, err := enc(v)
+	if err != nil {
+		if s, err = enc(finite(v)); err != nil {
+			panic("JSON: " + err.Error())
+		}
+	}
+	return s
 }
+
+// finite: v with every number that is not finite as null.
+func finite(v any) any {
+	switch x := v.(type) {
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil
+		}
+	case O:
+		out := O{}
+		for k, e := range x {
+			out[k] = finite(e)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = finite(e)
+		}
+		return out
+	case []O:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = finite(e)
+		}
+		return out
+	}
+	return v
+}
+
+// closeWritten: f closed; err, else the close's error (a write the disk refused at the end).
+func closeWritten(f *os.File, err error) error {
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// closeRead: a file or stream only read closed; nothing follows from its failure.
+func closeRead(c interface{ Close() error }) { _ = c.Close() }
 
 func parseJSON(b []byte) (any, error) {
 	var v any
@@ -240,13 +287,6 @@ func lexists(p string) bool {
 	return err == nil
 }
 
-func isLink(p string) bool {
-	st, err := os.Lstat(p)
-	return err == nil && st.Mode()&os.ModeSymlink != 0
-}
-
-func rmIfThere(p string) { os.Remove(p) }
-
 func sameContent(file string, data []byte) bool {
 	b, err := os.ReadFile(file)
 	return err == nil && bytes.Equal(b, data)
@@ -277,16 +317,16 @@ func writeDurable(file, text string) error {
 	if err == nil {
 		err = f.Sync()
 	}
-	f.Close()
-	if err != nil {
+	if err := closeWritten(f, err); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, file); err != nil {
 		return err
 	}
+	// the rename on disk: a folder that cannot be synced leaves the file written all the same
 	if d, err := os.Open(filepath.Dir(file)); err == nil {
-		d.Sync()
-		d.Close()
+		_ = d.Sync()
+		closeRead(d)
 	}
 	return nil
 }
@@ -307,11 +347,12 @@ func writePrivate(file string, data []byte, sync bool) error {
 	if err == nil && sync {
 		err = f.Sync()
 	}
-	f.Close()
-	if err != nil {
+	if err := closeWritten(f, err); err != nil {
 		return err
 	}
-	os.Chmod(tmp, 0o600)
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return err
+	}
 	return os.Rename(tmp, file)
 }
 
@@ -321,7 +362,7 @@ func readSmall(file string, max int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer closeRead(f)
 	st, err := f.Stat()
 	if err != nil {
 		return nil, err

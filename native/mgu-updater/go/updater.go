@@ -281,6 +281,23 @@ type appPkg struct {
 
 func (u *updater) log(l string) { logLine(l) }
 
+// save: text to file, by rename (durable: on disk before it returns); a
+// file that cannot be written is logged. Whether it was written.
+func (u *updater) save(file, text string, durable bool) bool {
+	err := mkdirp(filepath.Dir(file), 0o755)
+	if err == nil {
+		if durable {
+			err = writeDurable(file, text)
+		} else {
+			err = writeAtomic(file, text)
+		}
+	}
+	if err != nil {
+		u.log(fmt.Sprintf("%s not written: %s", file, err.Error()))
+	}
+	return err == nil
+}
+
 // unlocked: f run without the state lock.
 func (u *updater) unlocked(f func()) {
 	u.mu.Unlock()
@@ -393,7 +410,9 @@ func newUpdater(conf map[string]string) *updater {
 		u.webEnabled = w["enabled"] == true
 	}
 	u.stats = newStats(filepath.Join(conf["state_dir"], "stats.json"), func(file, text string) error {
-		mkdirp(filepath.Dir(file), 0o755)
+		if err := mkdirp(filepath.Dir(file), 0o755); err != nil {
+			return err
+		}
 		return writeDurable(file, text)
 	}, u.log)
 	u.boot = O{"boot": bootID(conf), "restored": []any{}, "hidden": []any{}}
@@ -585,7 +604,7 @@ func (u *updater) addDefaultSources() {
 		}
 		u.log(fmt.Sprintf("source %s: added as a default source (%s%s)", str(def, "id"), sourceLabel(def), ch))
 	}
-	mkdirp(u.conf["state_dir"], 0o755)
+	_ = mkdirp(u.conf["state_dir"], 0o755) // the write says why it fails
 	al := make([]any, len(added))
 	for i, a := range added {
 		al[i] = a
@@ -849,9 +868,7 @@ func (u *updater) best(list []cand) cand {
 func (u *updater) kept() []string {
 	return u.once("kept", func() any {
 		out := []string{self, u.conf["deploy_tool"], u.conf["store_app"]}
-		for _, k := range sortedKeys(obj(selfComponent()["requires"])) {
-			out = append(out, k)
-		}
+		out = append(out, sortedKeys(obj(selfComponent()["requires"]))...)
 		return out
 	}).([]string)
 }
@@ -1294,8 +1311,7 @@ func (u *updater) putAside(id string) {
 		}
 	}
 	u.applySeen = seen
-	mkdirp(u.conf["state_dir"], 0o755)
-	writeDurable(filepath.Join(u.conf["state_dir"], "apply-seen.json"), toJSON(u.applySeen))
+	u.save(filepath.Join(u.conf["state_dir"], "apply-seen.json"), toJSON(u.applySeen), true)
 }
 
 func (u *updater) repairWhy(id string, ours bool) any {
