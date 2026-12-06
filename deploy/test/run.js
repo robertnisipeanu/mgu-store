@@ -2649,6 +2649,26 @@ function testStatusJson() {
         });
 }
 
+/* A status answer far longer than a pipe holds (a unit's journal lines
+ * make it so) reaches the reader whole, through a pipe as the updater
+ * reads it. */
+function testStatusJsonLong() {
+    const root = fakeRoot();
+    root.run(['install', '--artifact', toolArtifact('0.2.0')]);
+    const journal = `${root.R}.long-journalctl.sh`;
+    write(`${journal}.lines`, `${'x'.repeat(100000)}\n`.repeat(5));
+    write(journal, `#!/bin/sh\ncat '${journal}.lines'\n`);
+    fs.chmodSync(journal, 0o755);
+    const r = root.run(['status', '--json'], { MGU_DEPLOY_JOURNALCTL: journal });
+    let obj = null;
+    try {
+        obj = JSON.parse(r.stdout);
+    } catch (e) { /* checked below */ }
+    check('status --json longer than 400 KB: whole through a pipe', r.status === 0 && r.stdout.length > 400 * 1024 &&
+        obj && obj.version && obj.components.some((c) => c.id === 'fixture-tool'),
+        `exit ${r.status}, ${r.stdout.length} bytes, ends ${JSON.stringify(r.stdout.slice(-40))}`);
+}
+
 /* ---- provisioning fallback ------------------------------------------------------------- */
 
 function testFallback() {
@@ -12912,6 +12932,7 @@ const SUITES = [
     testPrivacyRevert,
     testPrivacySkipped,
     testStatusJson,
+    testStatusJsonLong,
     testFallback,
     testRelist,
     testInplace,

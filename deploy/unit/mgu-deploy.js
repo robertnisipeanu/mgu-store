@@ -11147,4 +11147,9 @@ function runCommand() {
         if (locked) releaseLock();
     }
 }
-process.exit(main());
+/* exitCode, not process.exit: the run ends once stdout and stderr have
+ * taken everything written to them. A pipe takes a long answer (status
+ * --json) in parts, and process.exit drops the parts not taken yet. A
+ * reader that goes away before the end (| head) ends the run quietly. */
+process.stdout.on('error', function () { process.exit(); });
+process.exitCode = main();
