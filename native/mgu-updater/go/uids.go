@@ -374,7 +374,6 @@ func newServiceUids(conf map[string]string, log func(string)) *serviceUids {
 // conf: a new map with the uids in it (one handed out is never changed).
 func (s *serviceUids) ensure() []uidChange {
 	conf := cloneConf(s.conf)
-	defer func() { s.conf = conf }()
 	file := filepath.Join(conf["state_dir"], "uids.json")
 	kept, _ := readJSONObj(file)
 	if kept == nil {
@@ -528,6 +527,7 @@ func (s *serviceUids) ensure() []uidChange {
 		}
 	}
 	s.started = true
+	s.conf = conf
 	s.internet()
 	return changed
 }

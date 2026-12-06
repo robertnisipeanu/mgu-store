@@ -177,6 +177,10 @@ func TestNodeUids(t *testing.T) {
 	conf := map[string]string{"state_dir": filepath.Join(dir, "state"), "tool_root": p("opt"), "oap_root": p("oap"), "mainapp_uid": "12201",
 		"uplink_tool": "mgu-uplink", "socket_group": "tm_oap_app", "etc_dir": p("etc"), "proc_dir": p("proc"),
 		"mainapp_config": p("mainapp/config/base.json")}
+	// written again from what uids.json keeps
+	if err := os.Remove(filepath.Join(dir, "state", "internet-uids")); err != nil {
+		t.Fatal(err)
+	}
 	uids := newServiceUids(conf, func(string) {})
 	changed := uids.ensure()
 	conf = uids.conf
