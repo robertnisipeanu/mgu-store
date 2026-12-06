@@ -53,12 +53,13 @@ static char err[256];
 
 /* The pools: atlas pages (GLYPH_BYTES, GLYPH_TEXTURES atlases), ramp rows (RAMP_H), images (GFX_IMG_ALL) and cached
  * layers (GFX_LAYER_ALL) are shared by all apps. When one is full for an app that is protected (gfx_client.rank at
- * GFX_PROTECTED or above, or keep), the app ranked lowest below it that holds some of it has everything it holds freed and is marked dropped. An
- * app that finds no room otherwise is marked dropped itself (no_room: but a protected one that fills the pool by
- * itself, and a keep one, are refused); a dropped app holds nothing and its uploads are ignored. Only a new connection
- * sends its resources again: the caller connects it anew (main.c, pools.h). An app's own limits are the same as when
- * it had the pools to itself, so the app ranked highest gets all it sends that fits them. Video room (GFX_VIDEO_ALL)
- * is taken from apps ranked below in the same way; with none, the app's new frame size is not shown.
+ * GFX_PROTECTED or above, or keep), the app ranked lowest below it that holds some of it has everything it holds freed
+ * and is marked dropped. An app that finds no room otherwise is marked dropped itself (no_room: but a protected one
+ * that fills the pool by itself, and a keep one, are refused); a dropped app holds nothing and its uploads are
+ * ignored. Only a new connection sends its resources again: the caller connects it anew (main.c, pools.h). An app's
+ * own limits are the same as when it had the pools to itself, so the app ranked highest gets all it sends that fits
+ * them. Video room (GFX_VIDEO_ALL) is taken from apps ranked below in the same way; with none, the app's new frame
+ * size is not shown.
  */
 static gfx_client *listed;                               /* the clients that hold something (gfx_client.gnext) */
 static void (*rank_hook)(void);
@@ -414,7 +415,6 @@ static int ramp_row(gfx_client *c, uint32_t id) {
 
 static size_t layers_all;                                /* cached layers' bytes of all apps (GFX_LAYER_ALL) */
 
-/* another app holds cached layers */
 static int layers_of_others(const gfx_client *c) {
     for (gfx_client *o = listed; o; o = o->gnext) if (o != c && o->layers) return 1;
     return 0;
@@ -1288,8 +1288,9 @@ int gfx_layer_def(gfx_client *c, uint32_t id, float w, float h, float scale, con
     if (!l) { snprintf(err, sizeof err, "layer %u: out of memory", id); return -1; }
     l->id = id; l->w = pw; l->h = ph; l->bytes = bytes;
     for (;;) {
-        /* past GFX_LAYER_ALL: room from apps ranked below; an app on screen that no other app shares layers with
-           takes what it needs (the room only bounds what other apps keep) */
+        /* GFX_LAYER_ALL bounds what the apps not on screen keep: the app on screen takes room from apps ranked below,
+           and past it once no other app holds any */
+        if (rank_hook) rank_hook();
         int pool = POOL_LAYER;
         if (layers_all + bytes <= GFX_LAYER_ALL || (gfx_rank(c) >= GFX_PROTECTED && !layers_of_others(c))) {
             for (int k = 0; k < 8 && glGetError() != GL_NO_ERROR; k++) {}    /* an older error must not fail this one */

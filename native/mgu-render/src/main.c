@@ -72,7 +72,8 @@
 
 #define MAX_CLIENTS 64
 #define MAX_MSG (24u << 20)
-#define IN_KEEP (4u << 20)          /* a client's receive buffer, emptied, is cut back to this after a larger message */
+#define IN_IDLE_US 1000000ull       /* a client silent this long has its empty receive buffer cut back to IN_KEEP */
+#define IN_KEEP (256u << 10)
 #define LAYER_BASE 0x4d520000u      /* "MR"; the community renderers use "MG", 0x4d470000 and 0x4d470100 */
 #define SURF_BASE 0x4d520100u
 #define WATCHDOG_US 3000000ull       /* an app on screen that says nothing for this long is hidden */
@@ -81,8 +82,8 @@
 #define SHARE_US 2000000ull          /* the community socket's rule is applied this often */
 #define DROP_WINDOW_US 10000000ull   /* a layer taken off while shown goes back at once at most DROP_MAX times in this */
 #define DROP_MAX 10
-/* A layer app that does not ask for the screen gives up its surface (and the compositor's buffers behind it) after
- * PARK_US, unless it is one of the PARK_KEEP hidden apps shown most recently; it gets one again when it asks to show. */
+/* A layer app that does not ask for the screen lets its buffers go after PARK_US, unless it is one of the PARK_KEEP
+ * hidden apps on screen most recently (park_tick) */
 #define PARK_US 10000000ull
 #define PARK_KEEP 4
 /* An app whose picture stays as it was through DEAF_INPUTS touches or controller turns in a row (in DEAF_WINDOW_US)
@@ -133,8 +134,9 @@ typedef struct client {
     gfx_xf xf;
     int visible;
     uint64_t show_seq;      /* order of SHOWs: the newest shown embed app holds the HMI's box */
-    int parked;             /* a layer app without its surface while it does not ask for the screen (PARK_US) */
+    int parked;             /* a layer app without its buffers while it does not ask for the screen (park_tick) */
     uint64_t idle_at;       /* since when it has not asked for the screen, 0 while it does */
+    uint64_t left_at;       /* when it was last on screen (0: never) */
     /* wayland (layer mode) */
     int slot;
     struct wl_surface *ws;
@@ -560,6 +562,7 @@ static void update_all(void) {
             if (!on) dbr_answer(c, &c->dbr.committed, c->dbr.committed_seq);
         }
         if (on && !c->on_screen) c->last_msg = now_us();
+        if (on || c->on_screen) c->left_at = now_us();
         c->on_screen = on;
         apply_visibility(c);
         send_state(c);
@@ -632,7 +635,11 @@ static int surface_create(client *c) {
     c->is = ivi_application_surface_create(iapp, sid, c->ws);
     c->win = wl_egl_window_create(c->ws, c->w, c->h);
     c->es = eglCreateWindowSurface(edpy, ecfg, (EGLNativeWindowType)c->win, NULL);
-    if (c->es == EGL_NO_SURFACE) { log_error("%s: eglCreateWindowSurface failed 0x%x", c->app, eglGetError()); return -1; }
+    if (c->es == EGL_NO_SURFACE) {
+        log_error("%s: eglCreateWindowSurface failed 0x%x", c->app, eglGetError());
+        surface_destroy(c);
+        return -1;
+    }
     eglMakeCurrent(edpy, c->es, c->es, ectx);
     eglSwapInterval(edpy, 0);                             /* pacing comes from frame callbacks */
     /* first buffer: transparent, so the surface exists before it is placed */
@@ -714,7 +721,7 @@ static uint64_t cap_wait(const client *c, uint64_t now) {
 }
 
 static void render_layer(client *c) {
-    if (c->parked && c->dirty) { hold_frame(c); return; }   /* drawn once it asks to show (park_tick) */
+    if (c->parked && c->dirty) { hold_frame(c); return; }
     if (!c->es || !c->dirty || c->frame_cb) return;
     if (c->g.dropped) { hold_frame(c); return; }
     uint64_t t0 = now_us();
@@ -733,39 +740,63 @@ static void render_layer(client *c) {
     c->dirty = 0;
     dbr_drawn(c);
     dbr_committed(c);
-    if (c->frames_shown++ == 0) { apply_visibility(c); send_state(c); }
+    if (c->frames_shown++ == 0) {
+        /* on screen from this frame (back from parked): the watchdog counts its silence from here */
+        if (shown(c) && !c->on_screen) { c->on_screen = 1; c->last_msg = c->left_at = now_us(); }
+        apply_visibility(c);
+        send_state(c);
+    }
     stats(c, now_us() - t0);
 }
 
-/* Layer apps that do not ask for the screen give up their surface after PARK_US (the PARK_KEEP shown most recently
-   keep theirs); one that asks for it again gets a new one, drawn with its newest frame. Display-bridge apps keep
-   theirs: each of their frames is answered. */
+/* Layer apps that do not ask for the screen let their buffers go after PARK_US: the EGL surface and the buffer the
+   compositor holds (a NULL attach). Their ivi surface and layer stay, so one that asks to show again gets an EGL
+   surface back with no roundtrip and draws its newest frame. The PARK_KEEP hidden apps on screen most recently keep
+   theirs; display-bridge apps keep theirs (each of their frames is answered). */
 static int wants_screen(const client *c) { return c->visible && !c->stale && in_front(c) && !awaits_new_connection(c); }
+static int unpark(client *c) {
+    c->win = wl_egl_window_create(c->ws, c->w, c->h);
+    c->es = c->win ? eglCreateWindowSurface(edpy, ecfg, (EGLNativeWindowType)c->win, NULL) : EGL_NO_SURFACE;
+    if (c->es == EGL_NO_SURFACE) { log_error("%s: eglCreateWindowSurface failed 0x%x", c->app, eglGetError()); return -1; }
+    eglMakeCurrent(edpy, c->es, c->es, ectx);
+    eglSwapInterval(edpy, 0);
+    c->parked = 0;
+    c->dirty = c->frame_words > 0;
+    return 0;
+}
+static void park(client *c) {
+    if (c->frame_cb) {                                    /* a hidden surface's callback may never come */
+        wl_callback_destroy(c->frame_cb); c->frame_cb = NULL;
+        hold_frame(c);
+    }
+    wl_surface_attach(c->ws, NULL, 0, 0);
+    wl_surface_commit(c->ws);
+    eglMakeCurrent(edpy, init_es, init_es, ectx);
+    eglDestroySurface(edpy, c->es); c->es = EGL_NO_SURFACE;
+    wl_egl_window_destroy(c->win); c->win = NULL;
+    c->parked = 1; c->frames_shown = 0;
+}
 static void park_tick(uint64_t t) {
     for (int i = 0; i < MAX_CLIENTS; i++) {
         client *c = clients[i];
-        if (!c || c->mode != MODE_LAYER || !c->placed || c->dialect == DIALECT_DBR) continue;
+        if (!c || c->mode != MODE_LAYER || !c->ws || c->dialect == DIALECT_DBR) continue;
         if (wants_screen(c)) {
             c->idle_at = 0;
-            if (!c->parked) continue;
-            if (surface_create(c) < 0) { send_error(c, "surface"); continue; }
-            c->dirty = c->frame_words > 0;
-            log_debug("%s: asks to show: a surface again", c->app);
-            update_all();
+            if (c->parked && unpark(c) < 0) { send_error(c, "surface"); client_free(c); }
             continue;
         }
-        if (c->parked || c->es == EGL_NO_SURFACE || c->frame_cb) continue;
+        if (c->parked) continue;
         if (!c->idle_at) { c->idle_at = t; continue; }
         if (t - c->idle_at < PARK_US) continue;
-        int newer = 0;                                    /* hidden apps with a surface shown after it */
+        int later = 0;                                    /* hidden apps that keep their buffers, on screen after it */
         for (int k = 0; k < MAX_CLIENTS; k++) {
             client *o = clients[k];
-            if (o && o != c && o->es != EGL_NO_SURFACE && !wants_screen(o) && o->show_seq > c->show_seq) newer++;
+            if (o && o != c && o->mode == MODE_LAYER && o->ws && !o->parked && o->dialect != DIALECT_DBR &&
+                !wants_screen(o) && o->left_at > c->left_at)
+                later++;
         }
-        if (c->show_seq && newer < PARK_KEEP) continue;
-        surface_destroy(c);
-        c->parked = 1; c->frames_shown = 0;
-        log_debug("%s: hidden for %llu s: its surface let go", c->app, (unsigned long long)(PARK_US / 1000000));
+        if (c->left_at && later < PARK_KEEP) continue;
+        park(c);
     }
 }
 
@@ -1631,9 +1662,8 @@ static void record(client *c, uint32_t type, const uint8_t *msg, uint32_t len) {
     if (c->rec) fwrite(msg, 1, 8 + (size_t)len, c->rec);
 }
 
-/* an emptied receive buffer past IN_KEEP is cut back: one large upload does not keep its room for good */
-static void in_trim(client *c) {
-    if (c->inlen || c->incap <= IN_KEEP) return;
+static void in_trim(client *c, uint64_t t) {
+    if (c->inlen || c->incap <= IN_KEEP || t - c->last_msg < IN_IDLE_US) return;
     uint8_t *n = realloc(c->in, IN_KEEP);
     if (n) { c->in = n; c->incap = IN_KEEP; }
 }
@@ -1678,7 +1708,6 @@ static int client_read(client *c) {
             off += DBR_HEADER + len;
         }
         if (off) { memmove(c->in, c->in + off, c->inlen - off); c->inlen -= off; }
-        in_trim(c);
         return 0;
     }
     while (c->inlen - off >= 8) {
@@ -1711,7 +1740,6 @@ static int client_read(client *c) {
         off += 8 + len;
     }
     if (off) { memmove(c->in, c->in + off, c->inlen - off); c->inlen -= off; }
-    in_trim(c);
     return 0;
 }
 
@@ -2001,6 +2029,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < MAX_CLIENTS; i++) {
             client *c = clients[i];
             if (!c) continue;
+            in_trim(c, tnow);
             /* apps send something at least every second while shown; 3 s of silence = hung */
             if (shown(c) && !c->stale && c->last_msg && tnow - c->last_msg > WATCHDOG_US) {
                 c->stale = 1; log_warn("%s: no frames for 3 s - hidden", c->app); update_all();
