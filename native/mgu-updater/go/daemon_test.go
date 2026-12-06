@@ -123,10 +123,11 @@ func TestRequiredAlone(t *testing.T) {
 		{"id": "b", "kind": "app", "version": "1.0.0", "requires": O{}},
 		{"id": "c", "kind": "app", "version": "1.0.0", "requires": O{"x": "1.0.0"}},
 		{"id": "d", "kind": "app", "version": "1.0.0", "requires": O{"x": "1.0.0"}}}})
-	want := O{"a": O{"source": "src", "requires": O{"shared": "1.0.0"}}, "b": O{"source": "src", "requires": O{"old": "1.0.0"}}, "c": O{"source": "other"}}
+	want := O{"a": O{"source": "src", "version": "1.0.0", "requires": O{"shared": "1.0.0"}}, "b": O{"source": "src", "version": "1.0.0", "requires": O{"old": "1.0.0"}},
+		"c": O{"source": "other"}}
 	saved, _ := readJSONObj(filepath.Join(g.conf["state_dir"], "origins.json"))
 	if !reflect.DeepEqual(g.origins, want) || !reflect.DeepEqual(saved, want) {
-		t.Errorf("required alone: a source listing the installed version records what it requires where its origin has no record: %s", asJSON(g.origins))
+		t.Errorf("required alone: a source listing the installed version records what it requires where its origin has no record, and the version: %s", asJSON(g.origins))
 	}
 
 	// the Store's own tools stay, even where a source marks them uninstallable
