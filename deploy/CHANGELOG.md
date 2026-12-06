@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Removing, copying and handing over what is in an app's folders (an uninstall or rollback, the homes `status` removes and archives, what an app's new installs set aside, an app's folders moved to its new uid on iDrive 7, an update's copy of an app's folders and its putting back, an iDrive 8 queued change's trash) reaches into them only through folders held open, never through a link and never into a folder swapped in meanwhile, whatever the app moves. Names that are not UTF-8 are removed, copied, archived and moved like any other.
+- Removing, copying and handing over what is in an app's folders (an uninstall or rollback, the homes `status` removes and archives, what an app's new installs set aside, an app's folders moved to its new uid on iDrive 7, an update's copy of an app's folders and its putting back, an iDrive 8 queued change's trash) reaches into them only through folders held open, never through a link and never into a folder swapped in meanwhile, whatever the app moves. Names that are not UTF-8 are removed, copied, archived and moved like any other. A folder put back gets its ACLs before it is in place, from within it, while no one else can enter it. On iDrive 7, an app's data, key-value storage, shared folder and driver-profile copies move to its new uid together: none moves before all are handed over.
 
 ## 0.8.39
 

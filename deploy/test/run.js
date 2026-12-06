@@ -1371,6 +1371,79 @@ function testAppDataRaces() {
             w && r.status === 0 && fs.readdirSync(outside).length === 0 && fs.readdirSync(path.join(h, 'rhmiData.real')).length === RACE_NAMES.length,
             `${fs.readdirSync(outside).length} written outside\n${r.out}`);
     }
+    {
+        // the same, with its ACLs put back (a setfacl of the test's own, which gives each name it reaches to the app) and
+        // a link of the app's in it, owners for real
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId, h = root.home(uid);
+        const saved = root.p('var/opt/mgu-deploy/app-home-999999'), aside = `${root.R}.app-home`;
+        fs.cpSync(path.join(h, 'source'), path.join(aside, 'source'), { recursive: true });
+        RACE_NAMES.forEach((n) => write(path.join(aside, 'rhmiData', n), 'saved'));
+        fs.symlinkSync('../source', path.join(aside, 'rhmiData', 'lnk'));
+        cp.execFileSync('chown', ['-h', `${uid}:${uid}`, path.join(aside, 'rhmiData', 'lnk')]);
+        write(path.join(aside, 'acl.txt'), [path.join(h, 'rhmiData')].concat(RACE_NAMES.map((n) => path.join(h, 'rhmiData', n)))
+            .map((p) => `# file: ${p}\n# owner: ${uid}\n# group: ${uid}\nuser::rwx\ngroup::r-x\nother::---\n`).join('\n'));
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+        const backups = root.p('var/opt/mgu-deploy/backups');
+        const backup = path.join(backups, fs.readdirSync(backups).filter((n) => /-install$/.test(n)).sort().pop());
+        fs.unlinkSync(root.entry('fixture_app'));
+        fs.renameSync(aside, saved);
+        const st = root.state();
+        st.inflight = { id: 'fixture_app', version: '1.1.0', pid: 999999, boot: 'boot-0', uid, backup };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+        cp.execFileSync('chown', [`${uid}:${uid}`, h]);
+        const o = rootOutside(root, 'acl'), log = `${root.R}.setfacl.log`;
+        const s = linkSwapper({ cwd: h, watch: '.', on: 'rhmiData', name: 'rhmiData', target: o.dir, uid, tag: 'acl' });
+        const r = root.run(['recover-update'], { MGU_DEPLOY_SETFACL: path.join(HERE, 'fake_setfacl.sh'), FAKE_SETFACL_OWNER: String(uid),
+            FAKE_SETFACL_LOG: log, MGU_DEPLOY_FAKE_CHOWN: '1' });
+        const w = s(), put = path.join(h, w ? 'rhmiData.real' : 'rhmiData'), runs = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+        check('races: an update cut short put back with its ACLs, its folder swapped for a link meanwhile: nothing outside gets them, the folder does',
+            w && r.status === 0 && o.intact() && RACE_NAMES.every((n) => fs.lstatSync(path.join(put, n)).uid === uid) &&
+            runs.length === 1 && /\.mgu-deploy-copy-/.test(runs[0]), `${RACE_NAMES.filter((n) => fs.lstatSync(path.join(o.dir, n)).uid !== 0).length} outside changed hands; setfacl ran in ${runs.join(', ')}\n${r.out}`);
+        const l = lstatOrNullT(path.join(put, 'lnk'));
+        check('races: a link of the app\'s put back keeps its owner and target, with no name of root\'s left beside it',
+            !!l && l.isSymbolicLink() && l.uid === uid && fs.readlinkSync(path.join(put, 'lnk')) === '../source' &&
+            !fs.readdirSync(put).some((n) => n.startsWith('.mgu-deploy-')) && !fs.readdirSync(h).some((n) => n.startsWith('.mgu-deploy-')), r.out);
+    }
+    {
+        // iDrive 7: an app's data and key-value storage move to its new uid together; a kvs handover not finished leaves both
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId, v = uid + 1, entry = readJson(root.entry('fixture_app'));
+        fs.cpSync(path.join(root.home(uid), 'source'), path.join(root.home(v), 'source'), { recursive: true });
+        write(path.join(root.home(v), 'data/fresh.txt'), 'new install\n');
+        write(root.entry('fixture_app'), JSON.stringify(Object.assign(entry, { userId: v })), 0o660);
+        write(path.join(root.home(uid), 'data/note.txt'), 'old\n');
+        cp.execFileSync('chown', ['-R', `${uid}:${uid}`, path.join(root.home(uid), 'data')]);
+        const kvs = path.join(root.home(uid), 'kvs');
+        appFolder(kvs, uid, ['a']);
+        const st = root.state();
+        st.homes_moving = { [uid]: 'fixture_app' };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+        // a process of the old uid makes a file in kvs as it is handed over
+        const ready = `/tmp/mgu-deploy-racer-${process.pid}-split`;
+        const late = cp.spawn(process.execPath, ['-e', `const fs = require('fs'); let done = false;
+            const w = fs.watch('a', () => { if (done) return; done = true; fs.writeFileSync('late.txt', 'x'); w.close(); });
+            fs.writeFileSync(${JSON.stringify(ready)}, ''); setTimeout(() => process.exit(0), 60000);`], { cwd: kvs, uid, gid: uid, stdio: 'ignore' });
+        late.unref();
+        for (let i = 0; i < 500 && !fs.existsSync(ready); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        const readOr = (p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null);
+        const r = root.run(['status'], { MGU_DEPLOY_FAKE_CHOWN: '1' });
+        late.kill('SIGKILL');
+        fs.rmSync(ready, { force: true });
+        check('races: a kvs handover not finished in a run moves neither it nor the data; the move stays due',
+            r.status === 0 && fs.existsSync(path.join(kvs, 'late.txt')) && readOr(path.join(root.home(uid), 'data/note.txt')) === 'old\n' &&
+            readOr(path.join(root.home(v), 'data/fresh.txt')) === 'new install\n' && !((root.state().displaced || {}).fixture_app) &&
+            JSON.stringify(root.state().homes_moving) === `{"${uid}":"fixture_app"}`, r.out);
+        const r2 = root.run(['status'], { MGU_DEPLOY_FAKE_CHOWN: '1' });
+        check('races: the next run moves both, the new install\'s set aside',
+            r2.status === 0 && readOr(path.join(root.home(v), 'data/note.txt')) === 'old\n' &&
+            (lstatOrNullT(path.join(root.home(v), 'kvs', 'late.txt')) || {}).uid === v && !fs.existsSync(kvs) &&
+            ((root.state().displaced || {}).fixture_app || []).some((d) => fs.existsSync(path.join(d, 'fresh.txt'))), `${r.out}\n${r2.out}`);
+    }
 }
 
 /* The registry entry goes in whole: what a write cut short left (a
@@ -10640,6 +10713,32 @@ function testId8Mounts() {
         qm && qa.status === 0 && !!trashed && qb.status === 0 && fs.existsSync(oddPath(path.join(qh, 'data'))) && fs.readFileSync(path.join(qh, 'data/x'), 'utf8') === 'data\n' &&
         !fs.existsSync(oddPath(trashed)), qb.out);
     if (qm) cp.spawnSync('umount', [pub]);
+
+    // the same with a filesystem mounted in the app's data: nothing of the home goes, nothing of the mount is copied
+    const z = id8Root(), zart = (v) => rhmiApp('mnt8', v, ['ID8'], { npm: true, acl: ACL, marked: true });
+    z.run(['install', '--artifact', zart('1.0.0'), '--yes']);
+    z.noManager();
+    z.run(['apply-pending']);
+    const zh = z.p('var/opt/public/oap/oap_13001');
+    write(z.entry('mnt8'), JSON.stringify({ userId: 13001, installationSource: 'PREINSTALLED' }));
+    write(path.join(zh, 'source/package.json'), JSON.stringify({ name: 'mnt8', version: '1.0.0' }));
+    RACE_NAMES.forEach((n) => write(path.join(zh, 'data', n), 'data'));
+    fs.mkdirSync(path.join(zh, 'data', 'zz'));
+    z.run(['install', '--artifact', zart('1.1.0'), '--yes']);
+    const zpub = z.p('var/opt/public'), zkeep = `${z.R}.public`;
+    fs.renameSync(zpub, zkeep);
+    fs.mkdirSync(zpub);
+    const zm = mount(zpub);
+    if (zm) cp.execFileSync('cp', ['-a', `${zkeep}/.`, zpub]);
+    const zmm = zm && mount(path.join(zh, 'data', 'zz'));
+    if (zmm) write(path.join(zh, 'data', 'zz', 'keep'), 'x');
+    const za = z.run(['apply-pending']);
+    const ztrash = z.p('var/opt/mgu-deploy/id8/trash'), zbin = fs.existsSync(ztrash) ? fs.readdirSync(ztrash).sort().pop() : null;
+    check('id8 queued change, a filesystem mounted in the app\'s data: the home stays whole, the mount untouched and not copied',
+        zmm && RACE_NAMES.every((n) => fs.existsSync(path.join(zh, 'data', n))) && fs.existsSync(path.join(zh, 'data', 'zz', 'keep')) &&
+        !(zbin && fs.existsSync(path.join(ztrash, zbin, zh, 'data', 'zz', 'keep'))), za.out);
+    if (zmm) cp.spawnSync('umount', [path.join(zh, 'data', 'zz')]);
+    if (zm) cp.spawnSync('umount', [zpub]);
 }
 
 /* An app's rollback on iDrive 8: MainApp-21 uninstalls it and installs

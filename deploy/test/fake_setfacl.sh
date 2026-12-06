@@ -1,0 +1,8 @@
+#!/bin/sh
+# setfacl --restore=<file> for the tests: logs where it runs, then gives each
+# "# file:" name, from there, to FAKE_SETFACL_OWNER (chown follows links, as a
+# path does), so a name that leads outside shows.
+f=${1#--restore=}
+pwd -P >> "${FAKE_SETFACL_LOG:-/dev/null}"
+sed -n 's/^# file: //p' "$f" | while IFS= read -r n; do chown "$FAKE_SETFACL_OWNER" "$n" 2>/dev/null; done
+exit 0
