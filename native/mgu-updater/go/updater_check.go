@@ -508,10 +508,15 @@ func (u *updater) fetchIcons(rt *runtime) *future {
 		for i, c := range todo {
 			res[i] = outcome{c: c, err: errors.New("not read")}
 		}
-		// each icon's outcome in res; a fault reading one leaves it failed
+		// each icon's outcome in res; a fault reading one fails that one, the others are read
 		_ = mapLimit(len(todo), iconParallel, func(i int) error {
 			c := todo[i]
-			b, err := reader.icon(c)
+			var b []byte
+			err := safeCall("icon of "+str(c, "id"), func() error {
+				var e error
+				b, e = reader.icon(c)
+				return e
+			})
 			missing := false
 			if err == nil {
 				if !isIcon(b) {
@@ -909,7 +914,7 @@ func (u *updater) answers(force bool) (O, *privacyAnswer) {
 	}
 	tool := u.conf["privacy_tool"]
 	since := nowMs() - 1000
-	conf := cloneConf(u.conf) // read while the lock is out
+	conf := u.conf // read while the lock is out (a conf map is never changed)
 	u.unlocked(func() {
 		done := make(chan struct{}, 2)
 		if !statusKept {
@@ -1159,8 +1164,8 @@ func (u *updater) watchLost() {
 	}
 	u.watchingLost = true
 	go u.locked(func() {
+		defer func() { u.watchingLost = false }() // also after a fault: the next change is looked at
 		u.refresh(false)
-		u.watchingLost = false
 		u.changed()
 	})
 }

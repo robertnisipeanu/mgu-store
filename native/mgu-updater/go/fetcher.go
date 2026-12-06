@@ -107,6 +107,10 @@ type scratch struct {
 	log func(string)
 }
 
+// conf: the settings. A conf map is never changed once handed out (a new
+// setting is a new map, updater.setConf), so it is read without a lock.
+func (s *scratch) conf() map[string]string { return *s.confV.Load() }
+
 type room struct {
 	dir     string
 	ram     bool
@@ -522,16 +526,14 @@ type fetcher struct {
 	log        func(string)
 }
 
-// conf maps are never changed once handed out: a new setting is a new map
-// (updater.setConf), so a download reads its settings without the lock.
+// conf: the settings, read as scratch.conf.
+func (f *fetcher) conf() map[string]string { return *f.confV.Load() }
 
 func newScratch(conf map[string]string, log func(string)) *scratch {
 	s := &scratch{log: log}
 	s.confV.Store(&conf)
 	return s
 }
-
-func (s *scratch) conf() map[string]string { return *s.confV.Load() }
 
 func newFetcher(conf map[string]string, sc *scratch, log func(string)) *fetcher {
 	f := &fetcher{scratch: sc, datesSeen: map[string]bool{}, onProxy: func() {}, log: log}
@@ -820,7 +822,9 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 	ended := make(chan end, 1)
 	var once sync.Once
 	finish := func(ev O, err error) { once.Do(func() { ended <- end{ev, err} }) }
-	var id int
+	// the child and job id the request runs as, once known (mu)
+	var runW *fetchWorker
+	var runID int
 	var setFail error
 	var mu sync.Mutex
 	onEvent := func(ev O) {
@@ -835,9 +839,12 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 			if err != nil {
 				mu.Lock()
 				setFail = err
+				rw, rid := runW, runID
 				mu.Unlock()
-				w.drop(id)
-				w.kill()
+				if rw != nil {
+					rw.drop(rid)
+					rw.kill()
+				}
 				finish(O{"error": err.Error()}, nil)
 				return
 			}
@@ -873,9 +880,11 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 			f.log(fmt.Sprintf("fetch: %s: %s; trying again in %s s%s", what, jsStr(ev["error"]), jsNum(after/1000), fromText))
 		}
 	}
+	conf := f.conf()
+	proxy := conf["proxy"] // what this request goes through, whatever is set meanwhile
 	job := O{"url": r.url, "headers": r.headers, "dest": dest, "maxBytes": nilIfZero(r.maxBytes), "dns": l.dns,
-		"lease": nilIfEmpty(f.conf()["lease"]), "ca": nilIfEmpty(f.ca), "method": orStr(r.method, "GET"), "body": r.body,
-		"keep": orStrings(r.keep), "proxy": nilIfEmpty(f.conf()["proxy"]), "connectMs": nilIfZero(int64(r.connectMs)),
+		"lease": nilIfEmpty(conf["lease"]), "ca": nilIfEmpty(f.ca), "method": orStr(r.method, "GET"), "body": r.body,
+		"keep": orStrings(r.keep), "proxy": nilIfEmpty(proxy), "connectMs": nilIfZero(int64(r.connectMs)),
 		"idleMs": nilIfZero(int64(r.idleMs)), "immutable": r.immutable, "fresh": r.fresh, "gunzip": r.gunzip}
 	if files != nil {
 		fl := make([]any, len(files))
@@ -892,18 +901,25 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 			delete(job, k)
 		}
 	}
-	// a child that ended just now (idle): the job goes to a new one
-	for {
-		var ok bool
-		if id, ok = w.run(O{"job": job}, onEvent, func(ev O, err error) { finish(ev, err) }); ok {
+	// a child that ended just now (idle): the job goes to a new one, a few times at most
+	for tries := 0; ; tries++ {
+		id, ok := w.run(O{"job": job}, onEvent, func(ev O, err error) { finish(ev, err) })
+		if ok {
+			mu.Lock()
+			runW, runID = w, id
+			mu.Unlock()
 			break
+		}
+		if tries == 3 {
+			return nil, errors.New("the download child ends as it starts")
 		}
 		if w, err = f.workerFor(); err != nil {
 			return nil, err
 		}
 	}
 	e := <-ended
-	if e.ev != nil && f.conf()["proxy"] != "" && !r.quiet {
+	// the proxy's state: from requests through the proxy set now
+	if e.ev != nil && proxy != "" && proxy == f.conf()["proxy"] && !r.quiet {
 		if er, ok := e.ev["error"].(string); ok && strings.HasPrefix(er, "proxy ") {
 			f.noteProxy(er)
 		} else if truthy(e.ev["error"]) {
@@ -1069,5 +1085,3 @@ func copyFileHashed(src string, to func(int64) (string, error), maxBytes int64, 
 	}
 	return &got{file: dst, size: total, sha: hex.EncodeToString(h.Sum(nil))}, nil
 }
-
-func (f *fetcher) conf() map[string]string { return *f.confV.Load() }

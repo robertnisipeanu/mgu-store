@@ -422,7 +422,6 @@ func (w *webCtl) stopRun() {
 	}
 }
 
-// queued: firewall changes one at a time, in the order asked (without the daemon's lock).
 // queued: f run after the firewall changes queued before it, one at a time, in order.
 func (w *webCtl) queued(f func()) {
 	w.nftMu.Lock()

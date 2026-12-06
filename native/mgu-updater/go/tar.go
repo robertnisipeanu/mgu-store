@@ -28,7 +28,8 @@ type tarFile struct {
 
 // gunzipBounded: data unpacked, failing past maxBytes without holding
 // more. Members one after another are unpacked in turn; bytes after the
-// last that start no member are ignored, as Node's zlib does.
+// last that start no member are ignored (Node's zlib ignores trailing
+// zeros and refuses other trailing bytes: this takes all it took, and more).
 func gunzipBounded(r io.Reader, maxBytes int64) ([]byte, error) {
 	br := bufio.NewReader(r)
 	z, err := gzip.NewReader(br)
@@ -65,9 +66,11 @@ func tarField(h []byte) string {
 // octal digits; ok false when it has none.
 func tarOctal(h []byte) (int64, bool) {
 	s := strings.TrimSpace(tarField(h))
-	neg := false
-	if s != "" && (s[0] == '+' || s[0] == '-') {
-		neg = s[0] == '-'
+	if s == "" {
+		return 0, true
+	}
+	neg := s[0] == '-'
+	if s[0] == '+' || s[0] == '-' {
 		s = s[1:]
 	}
 	n, digits := int64(0), 0
@@ -79,7 +82,7 @@ func tarOctal(h []byte) (int64, bool) {
 		digits++
 	}
 	if digits == 0 {
-		return 0, s == "" && !neg
+		return 0, false
 	}
 	if neg {
 		n = -n

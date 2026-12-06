@@ -957,3 +957,63 @@ func TestNothingStartsInHandover(t *testing.T) {
 		t.Errorf("handover: nothing started (%v), the request kept (%d)", busy, left)
 	}
 }
+
+// partlyFaultyReader: icons that read, but one whose read faults.
+type partlyFaultyReader struct{ faultyReader }
+
+func (partlyFaultyReader) icon(c O) ([]byte, error) {
+	if c["id"] == "bad" {
+		panic("bad icon")
+	}
+	return append([]byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}, bytes.Repeat([]byte{2}, 16)...), nil
+}
+
+// TestFaultsReleaseMore: an icon whose read faults fails alone; an install
+// whose download faults fails as an install, leaving no build or room taken.
+func TestFaultsReleaseMore(t *testing.T) {
+	u := testUpdater(t, map[string]string{})
+	rt := &runtime{def: O{"id": "stick", "type": "file", "path": "/nowhere"}, reader: partlyFaultyReader{}, status: "ok"}
+	for _, id := range []string{"bad", "ok1", "ok2", "ok3", "ok4", "ok5"} {
+		rt.components = append(rt.components, O{"id": id, "version": "1.0.0", "icon": O{"ref": id + ".png"}})
+	}
+	u.mu.Lock()
+	u.src["stick"] = rt
+	f := u.fetchIcons(rt)
+	u.mu.Unlock()
+	<-f.done
+	u.mu.Lock()
+	kept := 0
+	for _, c := range rt.components[1:] {
+		if exists(u.iconFile("stick", c)) {
+			kept++
+		}
+	}
+	u.mu.Unlock()
+	if kept != 5 {
+		t.Errorf("icons: one faulting read leaves the others read: %d of 5 kept", kept)
+	}
+
+	rt.reader = faultyReader{}
+	rt.components = []O{{"id": "app1", "kind": "app", "title": "App", "version": "1.0.0",
+		"artifact": O{"name": "app1@1.0.0.tgz", "size": 10.0, "sha256": strings.Repeat("a", 64)}}}
+	u.mu.Lock()
+	u.queue = []O{{"op": "install", "id": "app1", "source": "stick"}}
+	u.next()
+	u.mu.Unlock()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		u.mu.Lock()
+		idle, why, building := u.busy == nil && len(u.queue) == 0, u.errors["app1"], u.building
+		u.mu.Unlock()
+		if idle && why != "" {
+			if why != internalError || building {
+				t.Errorf("install: a faulting download fails as %q (building %v)", why, building)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("install: a faulting download never ends")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

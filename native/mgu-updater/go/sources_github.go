@@ -957,15 +957,23 @@ func (r *githubReader) probe() (O, error) {
 	var more bool
 	var e1, e2, e3 error
 	wg.Add(3)
-	go func() { defer wg.Done(); defer logPanic("probe releases"); releases, e1 = r.releasesList(1) }()
+	// a fault in one of the three fails the probe
 	go func() {
 		defer wg.Done()
-		defer logPanic("probe tags")
-		var tv any
-		tv, e2 = r.json(r.repoURL+"/tags?per_page=100", "tags.json")
-		tags = arr(tv)
+		e1 = safeCall("probe releases", func() (e error) { releases, e = r.releasesList(1); return })
 	}()
-	go func() { defer wg.Done(); defer logPanic("probe branches"); names, more, e3 = r.branchList(1, nil) }()
+	go func() {
+		defer wg.Done()
+		e2 = safeCall("probe tags", func() error {
+			tv, e := r.json(r.repoURL+"/tags?per_page=100", "tags.json")
+			tags = arr(tv)
+			return e
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		e3 = safeCall("probe branches", func() (e error) { names, more, e = r.branchList(1, nil); return })
+	}()
 	wg.Wait()
 	for _, e := range []error{e1, e2, e3} {
 		if e != nil {

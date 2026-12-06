@@ -344,14 +344,6 @@ func hasNameConstraints(c *x509.Certificate) bool {
 		len(c.PermittedEmailAddresses)+len(c.ExcludedEmailAddresses)+len(c.PermittedURIDomains)+len(c.ExcludedURIDomains) > 0
 }
 
-func certsOf(path []*parsedCert) []*x509.Certificate {
-	out := make([]*x509.Certificate, len(path))
-	for i, p := range path {
-		out[i] = p.Certificate
-	}
-	return out
-}
-
 func matchName(pattern, host string) bool {
 	p, h := strings.ToLower(strings.TrimSuffix(pattern, ".")), strings.ToLower(strings.TrimSuffix(host, "."))
 	if p == h {
@@ -441,7 +433,8 @@ func (s *connSettings) verifyServer(host string, cs tls.ConnectionState) error {
 	if cerr := idx.constrained(path); cerr != nil {
 		return refuse(code + ", and " + cerr.Error())
 	}
-	if herr := hostMatches(certs[0], host, certsOf(path)); herr != nil {
+	// the chain without dates holds no name-constrained CA (verifyChain refuses one)
+	if herr := hostMatches(certs[0], host, nil); herr != nil {
 		return refuse(code + ", and " + herr.Error())
 	}
 	emitLine(map[string]any{"certDates": host, "error": code})

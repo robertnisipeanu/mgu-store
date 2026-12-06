@@ -236,6 +236,7 @@ func (u *updater) sourceProbe(req O, reply replyFn) any {
 		return answeredLater
 	}
 	go u.locked(func() {
+		defer u.recovered("probe "+repo, func(why string) { reply(O{"type": "error", "op": "source-probe", "error": why}) })
 		u.freshTokens()
 		cands := u.candidates(nil, false)
 		def := O{"id": nil, "type": "github", "repo": repo}
@@ -424,6 +425,7 @@ func (u *updater) tokenAdd(req O, reply replyFn) any {
 		label = strings.TrimSpace(s)
 	}
 	go u.locked(func() {
+		defer u.recovered("token-add", func(why string) { reply(O{"type": "error", "op": "token-add", "error": why}) })
 		var a account
 		u.unlocked(func() { a = u.login.account(text) })
 		if a.status == "rejected" {
@@ -515,6 +517,7 @@ func (u *updater) codeAdd(req O, reply replyFn) any {
 	u.log(fmt.Sprintf("source %s: adding a code", sid))
 	with := append(append([]string(nil), have...), code)
 	go u.locked(func() {
+		defer u.recovered("code-add "+sid, func(why string) { fail(why) })
 		var cat *listing
 		var err error
 		r := rt.reader
@@ -727,15 +730,19 @@ func (u *updater) ping() {
 	go func() {
 		defer logPanic("usage ping")
 		ok := false
-		text := toJSON(body)
-		if len(text) <= statsMaxBytes {
-			_, err := u.fetcher.request(req{url: url, method: "POST", body: &text, name: "stats.txt", maxBytes: 4096, connectMs: 5000, idleMs: 5000,
-				quiet: true, headers: map[string]string{"Content-Type": "application/json", "User-Agent": "mgu-updater/" + u.version}})
-			st := errStatus(err)
-			ok = err == nil || (st >= 200 && st < 300)
-		}
+		// a fault is a ping not sent: the next check pings again
+		_ = safeCall("usage ping", func() error {
+			text := toJSON(body)
+			if len(text) <= statsMaxBytes {
+				_, err := u.fetcher.request(req{url: url, method: "POST", body: &text, name: "stats.txt", maxBytes: 4096, connectMs: 5000, idleMs: 5000,
+					quiet: true, headers: map[string]string{"Content-Type": "application/json", "User-Agent": "mgu-updater/" + u.version}})
+				st := errStatus(err)
+				ok = err == nil || (st >= 200 && st < 300)
+			}
+			return nil
+		})
 		u.locked(func() {
-			u.pinging = false
+			defer func() { u.pinging = false }()
 			if ok && u.stats.d.On {
 				u.stats.sent(body, now)
 			}
@@ -1107,8 +1114,14 @@ func (u *updater) leaveSafeMode() any {
 	conf := u.conf
 	go func() {
 		defer logPanic("safe mode off")
-		_, errOut, err := runCapture(120*time.Second, conf["deploy"], "safe-mode", "off", "--yes")
+		var errOut string
+		err := safeCall("safe mode off", func() error {
+			var e error
+			_, errOut, e = runCapture(120*time.Second, conf["deploy"], "safe-mode", "off", "--yes")
+			return e
+		})
 		u.locked(func() {
+			defer func() { u.leavingSafe = false }()
 			if err != nil {
 				why := lastLine(errOut)
 				if why == "" {
@@ -1117,7 +1130,6 @@ func (u *updater) leaveSafeMode() any {
 				u.log("safe mode not left: " + why)
 			}
 			u.refresh(false)
-			u.leavingSafe = false
 			u.changed()
 		})
 	}()

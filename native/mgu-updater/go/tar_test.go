@@ -73,6 +73,7 @@ func TestMalformedTar(t *testing.T) {
 		{"a pax header shorter than its record, then a file", append(append(rawTar(t, "pax", 'x', []byte("1 path=x"), nil), file...), end...), true},
 		{"a size that is no number", append(rawTar(t, "a.txt", '0', []byte("hello"), map[int]string{124: "zzzzzzzzzzz\x00"}), end...), false},
 		{"a negative size", append(rawTar(t, "a.txt", '0', []byte("hello"), map[int]string{124: "-0000000001\x00"}), end...), false},
+		{"a size that is a sign alone", append(rawTar(t, "a.txt", '0', []byte("hello"), map[int]string{124: "+\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"}), end...), false},
 		{"a size past the end", append(rawTar(t, "a.txt", '0', []byte("hello"), map[int]string{124: "77777777777\x00"}), end...), false},
 		{"cut inside a member's data", big[:700], false},
 		{"cut inside a member's padding", file[:600], true},
@@ -101,9 +102,9 @@ func TestGzipMembers(t *testing.T) {
 	if err != nil || string(got) != "first second" {
 		t.Errorf("members one after another: %q %v", got, err)
 	}
-	got, err = gunzipBounded(bytes.NewReader(append(append([]byte(nil), a...), "trailing junk"...)), 100)
+	got, err = gunzipBounded(bytes.NewReader(append(append([]byte(nil), a...), "not a member"...)), 100)
 	if err != nil || string(got) != "first " {
-		t.Errorf("bytes after the last member that start none: %q %v", got, err)
+		t.Errorf("bytes after the last member that start none are ignored: %q %v", got, err)
 	}
 	if _, err := gunzipBounded(bytes.NewReader(append(append([]byte(nil), a...), b...)), 8); err == nil || !strings.Contains(err.Error(), "more than") {
 		t.Errorf("members past maxBytes together: %v", err)
