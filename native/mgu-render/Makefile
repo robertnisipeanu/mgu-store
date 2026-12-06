@@ -105,11 +105,11 @@ in-test: build/$(OUT)/mgu-render build/$(OUT)/foreground_gate
 	build/$(OUT)/test_kit
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_unpack test/test_unpack.c src/unpack.c -lz -lm
 	build/$(OUT)/test_unpack
-	$(CC) $(CFLAGS) -o build/$(OUT)/test_video test/test_video.c src/gfx.c src/log.c -lEGL -lGLESv2 -lm
+	$(CC) $(CFLAGS) -o build/$(OUT)/test_video test/test_video.c src/gfx.c src/log.c -lEGL -lGLESv2 -lm -lz
 	LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless build/$(OUT)/test_video
-	$(CC) $(CFLAGS) -o build/$(OUT)/test_glyphs test/test_glyphs.c src/gfx.c src/log.c -lEGL -lGLESv2 -lm
+	$(CC) $(CFLAGS) -o build/$(OUT)/test_glyphs test/test_glyphs.c src/gfx.c src/log.c -lEGL -lGLESv2 -lm -lz
 	LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless build/$(OUT)/test_glyphs
-	$(CC) $(CFLAGS) -o build/$(OUT)/test_pools test/test_pools.c src/gfx.c src/pools.c src/log.c -lEGL -lGLESv2 -lm
+	$(CC) $(CFLAGS) -o build/$(OUT)/test_pools test/test_pools.c src/gfx.c src/pools.c src/log.c -lEGL -lGLESv2 -lm -lz
 	LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless build/$(OUT)/test_pools
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_reconnect test/test_reconnect.c src/pools.c
 	build/$(OUT)/test_reconnect
@@ -122,7 +122,7 @@ in-test: build/$(OUT)/mgu-render build/$(OUT)/foreground_gate
 	for x in ivi-application wayland-drm; do wayland-scanner server-header protocol/$$x.xml $(GEN_DIR)/$$x-server-protocol.h; done
 	$(CC) $(CFLAGS) -o build/$(OUT)/mock_hmi test/mock_hmi.c $(GEN_DIR)/ivi-application-protocol.c $(GEN_DIR)/wayland-drm-protocol.c -lwayland-server
 	$(CC) $(CFLAGS) -DMGU_FAKE_DMABUF -o build/$(OUT)/test_embed test/test_embed.c src/embed.c src/embed_gl.c src/gfx.c src/log.c \
-		$(GEN_DIR)/ivi-application-protocol.c $(GEN_DIR)/wayland-drm-protocol.c -lwayland-client -lEGL -lGLESv2 -lm -ldl
+		$(GEN_DIR)/ivi-application-protocol.c $(GEN_DIR)/wayland-drm-protocol.c -lwayland-client -lEGL -lGLESv2 -lm -ldl -lz
 	LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless build/$(OUT)/test_embed build/$(OUT)/mock_hmi
 	sh test/replay.sh build/$(OUT)
 

@@ -271,6 +271,31 @@ int main(void) {
     CHECK(good && !lbg.layers, "a dropped app's layer is not baked");
     gfx_client_free(&lbg); gfx_client_free(&lfg);
 
+    /* --- cached layers share GFX_LAYER_ALL (128 MiB): an app in the background holding all of it is freed for the app on
+       screen's layer; an app on screen alone gets 128 MiB of layers and is refused past that; a background app that
+       finds no room is dropped and its layer not baked */
+    gfx_client lb = {0}, lf = {0}, lx = {0};
+    uint32_t clear_ops[] = { OP_CLEAR, 0x00000000u };
+    lb.rank = 1;
+    good = !gfx_layer_def(&lb, 1, 4096, 4096, 1, clear_ops, 2) && !gfx_layer_def(&lb, 2, 4096, 4096, 1, clear_ops, 2);
+    lf.rank = P + 1;
+    uint32_t red_ops[] = { OP_CLEAR, 0xff0000ffu };
+    good &= !gfx_layer_def(&lf, 1, S, S, 1, red_ops, 2);
+    draw(&lf, use, 4);
+    CHECK(good && lb.dropped && !lb.layers && !lf.dropped && at(S / 2, S / 2)[0] == 255,
+          "with the layers' room full the app on screen's layer frees an app in the background, and draws");
+    gfx_client_free(&lb);
+    gfx_layer_drop(&lf, 1);
+    good = !gfx_layer_def(&lf, 1, 4096, 4096, 1, clear_ops, 2) && !gfx_layer_def(&lf, 2, 4096, 4096, 1, clear_ops, 2);
+    int refused = gfx_layer_def(&lf, 3, S, S, 1, red_ops, 2) < 0;
+    CHECK(good && refused && !lf.dropped, "an app on screen alone gets 128 MiB of layers and is refused past that");
+    gfx_layer_drop(&lf, 2);
+    good = !gfx_layer_def(&lf, 3, 2880, 2048, 1, red_ops, 2);
+    lx.rank = 2;
+    good &= !gfx_layer_def(&lx, 1, 4096, 4096, 1, red_ops, 2);
+    CHECK(good && lx.dropped && !lx.layers && !lf.dropped, "a background app that finds no room for a layer is dropped, its layer not baked");
+    gfx_client_free(&lx); gfx_client_free(&lf);
+
     /* --- the pools with their policy (pools.c), pass by pass. X comes on screen, then Y; together they need more than
        the pools. Y takes X's room; X waits while Y ranks above it, and recovers (connects anew) once Y leaves */
     good = 1;

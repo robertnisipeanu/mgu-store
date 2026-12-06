@@ -5,6 +5,11 @@
 - Up to 64 apps connected at once. Kit apps connect when they start and stay connected, so a head unit with many
   apps installed reached the 16 connections allowed so far, and the next app to connect, often the Store when it is
   opened, was refused and kept its widget screens.
+- Cached layers (LAYER) share 128 MiB among all apps, by the rules of the other shared room: the app on screen gets
+  room by freeing what apps seen least recently hold, and those connect again once shown; an app that fills the room
+  by itself is refused past it. Apps' layers no longer take GPU memory without bound.
+- Apps share a glyph atlas only when its pixels are the same too: two apps that give one id and size to different
+  glyphs each draw their own.
 
 ## 0.6.32
 

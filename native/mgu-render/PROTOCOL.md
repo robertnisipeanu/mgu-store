@@ -147,8 +147,10 @@ draws nothing. Videos have limits of their own (below).
 
 ### Room shared by all apps
 
-Glyph atlases (64 MiB), ramp rows (256) and images (96 MiB) are shared by all
-apps, in every dialect. An app is on screen while the foreground gate has it in
+Glyph atlases (64 MiB), ramp rows (256), images (96 MiB) and cached layers
+(LAYER, 128 MiB: w × h × 4 bytes each at the placement's scale) are shared by all
+apps, in every dialect. Apps share an atlas when its id, size and pixels are the
+same; atlases with the same id and size but other pixels are each app's own. An app is on screen while the foreground gate has it in
 front (native, display-bridge and embed apps the gate covers, from their first
 message), or, any other app, while it asks to show and the gate does not hide
 it. Nothing counts before an app's first message (its HELLO, whatever its id).

@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <zlib.h>
 #include "gfx.h"
 #include "proto.h"
 
@@ -110,6 +112,29 @@ int main(void) {
     CHECK(good && red(8), "a freed slot's separator row never overwrites row 0 of an atlas below it");
     gfx_client_free(&gc);
     gfx_client_free(&gb);
+
+    /* two apps give one id and size to different glyphs: each draws its own; a third with the first one's pixels shares
+       it */
+    gfx_client ia = {0}, ib = {0}, ic = {0};
+    good = !gfx_atlas(&ia, 77, 16, 16, opaque) && !gfx_atlas(&ib, 77, 16, 16, clear) && !gfx_atlas(&ic, 77, 16, 16, opaque);
+    uint32_t g77[] = { GLYPH(77, RED, 0, 16, 0) };
+    draw(&ia, g77, sizeof g77 / sizeof *g77);
+    int a_drawn = red(8);
+    draw(&ib, g77, sizeof g77 / sizeof *g77);
+    int b_empty = px[(8 * 16 + 8) * 4] < 10;            /* its own glyphs: empty */
+    CHECK(good && a_drawn && b_empty, "atlases with one id and size but different pixels stay apart");
+    CHECK(ic.atlas[0].slot == ia.atlas[0].slot && ib.atlas[0].slot != ia.atlas[0].slot, "the same pixels are shared");
+    gfx_client_free(&ia); gfx_client_free(&ib); gfx_client_free(&ic);
+
+    /* the checksum of the largest atlas (1024 x 4096) is cheap next to its upload */
+    struct timespec t0, t1;
+    uLong sum = 0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (int i = 0; i < 20; i++) sum ^= adler32(adler32(0L, Z_NULL, 0), opaque, 1024 * 4096);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double us = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / 1e3 / 20;
+    printf("     adler32 of a 1024x4096 atlas: %.0f us (%lx)\n", us, (unsigned long)sum);
+    CHECK(us < 20000, "the checksum of the largest atlas takes under 20 ms");
 
     free(opaque);
     free(holed);
