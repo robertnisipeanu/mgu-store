@@ -197,7 +197,7 @@ func removeBuild(dir string) {
 		c := exec.Command("rm", "-rf", part)
 		if os.Getuid() == 0 {
 			s := st.Sys().(*syscall.Stat_t)
-			c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: s.Uid, Gid: s.Gid, NoSetGroups: true}}
+			c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: s.Uid, Gid: s.Gid, Groups: []uint32{}}}
 		}
 		_ = c.Run() // the next start's clean-up takes what is left
 	}
@@ -452,10 +452,13 @@ func runBuild(o buildOpts) (*got, error) {
 			}
 		}
 		done := make(chan struct{})
+		sized := make(chan struct{}) // the size check has ended
 		timer := time.AfterFunc(time.Duration(timeoutS*1000)*time.Millisecond, func() {
 			stop(fmt.Sprintf("took longer than %s s", conf["build_timeout_s"]))
 		})
 		go func() {
+			defer close(sized)
+			defer logPanic("build size")
 			t := time.NewTicker(2 * time.Second)
 			defer t.Stop()
 			for {
@@ -466,9 +469,11 @@ func runBuild(o buildOpts) (*got, error) {
 					if duBytes(dir) > maxBytes {
 						stopMu.Lock()
 						already := stopped != ""
-						stopMu.Unlock()
 						if !already {
 							over = room != 0
+						}
+						stopMu.Unlock()
+						if !already {
 							stop(fmt.Sprintf("wrote more than %d bytes", maxBytes))
 						}
 					}
@@ -478,6 +483,7 @@ func runBuild(o buildOpts) (*got, error) {
 		// exit, not the end of its output: a process the script started may hold it open
 		werr := cmd.Wait()
 		close(done)
+		<-sized
 		timer.Stop()
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		killAll(uid, gid)
@@ -486,6 +492,7 @@ func runBuild(o buildOpts) (*got, error) {
 		stopMu.Lock()
 		why := stopped
 		stopMu.Unlock()
+		// the size check has ended: over is this goroutine's now
 		if room != 0 && (why != "" || code != 0) && freeBytes(dir) < 1<<20 {
 			over = true
 		}
@@ -619,7 +626,11 @@ func copyOutputMain(args []string) int {
 		}
 		return 1
 	}
-	st, _ := in.Stat()
+	st, err := in.Stat()
+	if err != nil {
+		fmt.Fprint(os.Stderr, "cannot copy it ("+err.Error()+")")
+		return 1
+	}
 	if !st.Mode().IsRegular() || st.Size() > max {
 		if st.Mode().IsRegular() {
 			fmt.Fprintf(os.Stderr, "more than %d bytes", max)

@@ -11,7 +11,7 @@
 //	mgu-updaterd proxy               a network build's proxy, as the fetch uid (proxy.go)
 //	mgu-updaterd write-as <file>     a file written as its reader (serve.go)
 //	mgu-updaterd copy-output ...     a build's declared package copied, as the build uid (build.go)
-//	mgu-updaterd kill-all            every process of the uid it runs as killed
+//	mgu-updaterd kill-all            every process of the uid it runs as killed (a service uid of the updater)
 package main
 
 import (

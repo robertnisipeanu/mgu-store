@@ -176,6 +176,7 @@ type updater struct {
 	lastVerify        map[string]O
 	storeTrial        *storeTrial
 	storeTrialT       *time.Ticker
+	storeTrialStop    chan struct{}
 	running           bool
 	lastSent          O
 	fullSend          bool
@@ -328,6 +329,21 @@ func (u *updater) locked(f func()) {
 		}
 	}()
 	f()
+}
+
+// saveQueue: what is queued, for the next version (queue.json).
+func (u *updater) saveQueue() {
+	u.save(filepath.Join(u.conf["state_dir"], "queue.json"), toJSON(u.queue), true)
+}
+
+// saveAdopted: what was taken over from IterioDev's App Manager (appmanager.json).
+func (u *updater) saveAdopted() {
+	u.save(filepath.Join(u.conf["state_dir"], "appmanager.json"), toJSONIndent(u.adopted, 1), false)
+}
+
+// saveApplySeen: the start's failures put aside (apply-seen.json).
+func (u *updater) saveApplySeen() {
+	u.save(filepath.Join(u.conf["state_dir"], "apply-seen.json"), toJSON(u.applySeen), true)
 }
 
 // setConf: conf with these keys changed, as a new map: one handed out
@@ -1333,7 +1349,7 @@ func (u *updater) putAside(id string) {
 		}
 	}
 	u.applySeen = seen
-	u.save(filepath.Join(u.conf["state_dir"], "apply-seen.json"), toJSON(u.applySeen), true)
+	u.saveApplySeen()
 }
 
 func (u *updater) repairWhy(id string, ours bool) any {

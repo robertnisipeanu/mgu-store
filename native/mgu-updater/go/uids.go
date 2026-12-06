@@ -597,8 +597,14 @@ func killAllAs(uid int) {
 	runAs(uid, self, "kill-all")
 }
 
-// killAllMain: `mgu-updaterd kill-all`, run as the uid whose processes go.
+// killAllMain: `mgu-updaterd kill-all`, run as the uid whose processes go:
+// one of the updater's own (a build's, a download's), never root or a
+// system account.
 func killAllMain() int {
+	if uid := os.Geteuid(); uid < 1000 {
+		fmt.Fprintf(os.Stderr, "kill-all runs as a service uid of the updater, not uid %d\n", uid)
+		return 2
+	}
 	syscall.Kill(-1, syscall.SIGKILL)
 	return 0
 }

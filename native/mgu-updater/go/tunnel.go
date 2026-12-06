@@ -301,6 +301,9 @@ func viaSocks(p *proxySpec, conn net.Conn, br *bufio.Reader, host string, port i
 	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil && !strings.Contains(host, ":") {
 		req = append(append(req, 1), ip.To4()...)
 	} else {
+		if len(host) > 255 {
+			return proxyFailure(p, "cannot take a host name longer than 255 bytes", true)
+		}
 		req = append(append(req, 3, byte(len(host))), host...)
 	}
 	req = append(req, byte(port>>8), byte(port&255))

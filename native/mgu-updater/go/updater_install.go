@@ -377,10 +377,17 @@ func (u *updater) verifyError(id string) string {
 func (u *updater) armStoreTrial() {
 	if u.running && u.storeTrial != nil && u.storeTrialT == nil {
 		t := time.NewTicker(time.Second)
-		u.storeTrialT = t
+		stop := make(chan struct{})
+		u.storeTrialT, u.storeTrialStop = t, stop
 		go func() {
-			for range t.C {
-				u.locked(u.watchStoreTrial)
+			defer t.Stop()
+			for {
+				select {
+				case <-t.C:
+					u.locked(u.watchStoreTrial)
+				case <-stop:
+					return
+				}
 			}
 		}()
 	}
@@ -388,8 +395,8 @@ func (u *updater) armStoreTrial() {
 
 func (u *updater) disarmStoreTrial() {
 	if u.storeTrialT != nil {
-		u.storeTrialT.Stop()
-		u.storeTrialT = nil
+		close(u.storeTrialStop)
+		u.storeTrialT, u.storeTrialStop = nil, nil
 	}
 }
 
@@ -720,8 +727,13 @@ func (u *updater) requestUninstall(id string, tools any) any {
 // next: the next request: the deploy tool's own install first; then the
 // first that does not need a newer updater than this one; when only those
 // that need one are left, the updater's own update (the rest kept for the
-// new version, queue.json); the Store's own install after all of them. Locked.
+// new version, queue.json); the Store's own install after all of them.
+// Nothing starts while the updater hands over: what is queued then is kept
+// for the new version. Locked.
 func (u *updater) next() {
+	if u.handingOver {
+		return
+	}
 	var needsSelf func(q O, seen map[string]bool) bool
 	var entryNeedsSelf func(entry O, source string, seen map[string]bool) bool
 	entryNeedsSelf = func(entry O, source string, seen map[string]bool) bool {
@@ -1706,17 +1718,32 @@ func (u *updater) deployTool(args []string) int {
 	}
 	deploy := u.conf["deploy"]
 	var deployErr string
+	var mu sync.Mutex // deployErr, written by the readers of its output
 	code := 1
 	u.unlocked(func() {
 		c := exec.Command(deploy, args...)
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		stdout, _ := c.StdoutPipe()
-		stderr, _ := c.StderrPipe()
-		if err := c.Start(); err != nil {
+		// pipes of its own: its exit does not cut what it wrote last (its reason) from being read
+		stdout, outW, err := os.Pipe()
+		if err != nil {
+			return
+		}
+		stderr, errW, err := os.Pipe()
+		if err != nil {
+			closeRead(stdout)
+			closeRead(outW)
+			return
+		}
+		c.Stdout, c.Stderr = outW, errW
+		err = c.Start()
+		closeRead(outW)
+		closeRead(errW)
+		if err != nil {
+			closeRead(stdout)
+			closeRead(stderr)
 			code = 1
 			return
 		}
-		var mu sync.Mutex
 		handle := func(l string) {
 			if l == "" {
 				return
@@ -1745,23 +1772,36 @@ func (u *updater) deployTool(args []string) int {
 		wg.Add(2)
 		go feed(stdout)
 		go feed(stderr)
+		var tmu sync.Mutex
 		timedOut := false
 		var kill *time.Timer
 		timer := time.AfterFunc(time.Duration(limitS*1000)*time.Millisecond, func() {
+			tmu.Lock()
+			defer tmu.Unlock()
 			timedOut = true
 			logLine(fmt.Sprintf("deploy: still running after %s; stopping it", limit))
 			syscall.Kill(-c.Process.Pid, syscall.SIGTERM)
 			kill = time.AfterFunc(10*time.Second, func() { syscall.Kill(-c.Process.Pid, syscall.SIGKILL) })
 		})
-		wg.Wait()
-		err := c.Wait()
+		// its exit, then its output: a process it started may hold the pipes open
+		err = c.Wait()
 		timer.Stop()
-		if kill != nil {
-			kill.Stop()
+		tmu.Lock()
+		stopped, k := timedOut, kill
+		tmu.Unlock()
+		if k != nil {
+			k.Stop()
+		}
+		if stopped {
 			syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
 		}
-		if timedOut {
+		waitTimeout(&wg, 2*time.Second)
+		closeRead(stdout)
+		closeRead(stderr)
+		if stopped {
+			mu.Lock()
 			deployErr = fmt.Sprintf("the deploy tool did not finish within %s and was stopped", limit)
+			mu.Unlock()
 			code = 1
 			return
 		}
@@ -1778,6 +1818,8 @@ func (u *updater) deployTool(args []string) int {
 			code = 0
 		}
 	})
+	mu.Lock()
 	u.deployError = deployErr
+	mu.Unlock()
 	return code
 }

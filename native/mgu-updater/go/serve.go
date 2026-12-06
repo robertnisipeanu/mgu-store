@@ -380,6 +380,13 @@ func (c *client) write(line []byte) {
 	}
 }
 
+// isClosed: the connection gone or dropped (closed is the writers', under wmu).
+func (c *client) isClosed() bool {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	return c.closed
+}
+
 func (c *client) drain() {
 	for {
 		c.wmu.Lock()
@@ -606,7 +613,7 @@ func (u *updater) accept(conn net.Conn, turn uint64) {
 	c := &client{conn: conn}
 	c.close = func() { conn.Close() }
 	greet := func() {
-		if !c.greeted && !c.closed {
+		if !c.greeted && !c.isClosed() {
 			c.greeted = true
 			u.clients[c] = true
 			u.send([]*client{c})
@@ -683,7 +690,7 @@ func (u *updater) accept(conn net.Conn, turn uint64) {
 				}
 			}
 			reply := func(msg O) {
-				if c.closed {
+				if c.isClosed() {
 					return
 				}
 				out := msg
@@ -755,10 +762,12 @@ func (u *updater) handover() {
 	// the Store's secret written before the new version writes its own
 	u.unlocked(func() { waitTimeout(&u.secretWrites, 10*time.Second) })
 	if len(u.queue) > 0 {
-		u.save(filepath.Join(u.conf["state_dir"], "queue.json"), toJSON(u.queue), true)
+		u.saveQueue()
 	}
 	for c := range u.clients {
+		c.wmu.Lock()
 		c.closed = true
+		c.wmu.Unlock()
 		c.close()
 	}
 	if u.server != nil {

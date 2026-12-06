@@ -169,13 +169,14 @@ func (l *fileLog) open() error {
 	if st, err := os.Lstat(l.file); err == nil && !l.own(st) {
 		os.Remove(l.file)
 	}
-	old := syscall.Umask(0o022)
 	f, err := os.OpenFile(l.file, os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o644)
-	syscall.Umask(old)
 	if err != nil {
 		return err
 	}
 	st, err := f.Stat()
+	if err == nil && l.own(st) && st.Mode().Perm() != 0o644 {
+		err = f.Chmod(0o644) // readable by all, whatever the umask
+	}
 	if err != nil || !l.own(st) {
 		closeRead(f)
 		return fmt.Errorf("%s is not root's own file", l.file)
