@@ -11145,9 +11145,12 @@ function testId8Rollback() {
         const aside10 = c10.root.p('var/opt/public/oap/.mgu-deploy-aside');
         fs.mkdirSync(aside10, { recursive: true });
         fs.chmodSync(aside10, 0o700);
-        const r10 = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), p = 'data/sub';
+        // each state (the folder, the link) held a moment, so the runs below meet both on a busy machine
+        const r10 = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), p = 'data/sub',
+                hold = (us) => { const t = process.hrtime.bigint() + BigInt(us) * 1000n; while (process.hrtime.bigint() < t) {} };
             fs.writeFileSync(${JSON.stringify(ready('c10'))}, '');
-            for (;;) { try { fs.renameSync(p, p + '.r'); fs.symlinkSync(${JSON.stringify(out10)}, p); fs.unlinkSync(p); fs.renameSync(p + '.r', p); } catch (e) {} }`],
+            for (;;) { try { fs.renameSync(p, p + '.r'); fs.symlinkSync(${JSON.stringify(out10)}, p); hold(100);
+                fs.unlinkSync(p); fs.renameSync(p + '.r', p); hold(400); } catch (e) {} }`],
         { uid: u10, gid: u10, stdio: 'ignore', cwd: h10 });
         r10.unref();
         waitFor(ready('c10'));
@@ -11156,7 +11159,6 @@ function testId8Rollback() {
         for (let k = 0; k < 30; k++) {
             if (fs.existsSync(path.join(h10, 'data'))) fs.renameSync(path.join(h10, 'data'), path.join(h10, `data.old${k}`));
             fs.mkdirSync(path.join(h10, 'data'));
-            cp.execFileSync('chown', [`${u10}:${u10}`, path.join(h10, 'data')]);
             const st10 = path.join(aside10, `live8-${k}`);
             write(path.join(st10, 'sub', 'app.js.bytecode'), 'x');
             cp.execFileSync('chown', ['-R', `${u10}:${u10}`, st10]);

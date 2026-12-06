@@ -131,7 +131,7 @@ func runCapture(timeout time.Duration, name string, args ...string) (string, str
 	defer cancel()
 	c := exec.CommandContext(ctx, name, args...)
 	var out, errb strings.Builder
-	c.Stdout, c.Stderr = &limitWriter{b: &out, max: 8 << 20}, &limitWriter{b: &errb, max: 8 << 20}
+	c.Stdout, c.Stderr = &limitWriter{b: &out, max: 8 << 20}, &limitWriter{b: &errb, max: 1 << 20}
 	err := c.Run()
 	return out.String(), errb.String(), err
 }
@@ -156,7 +156,7 @@ func deployStatus(conf map[string]string) O {
 	if err != nil {
 		why := err.Error()
 		if time.Since(start) >= limit {
-			why = "no answer in 60 s"
+			why = fmt.Sprintf("no answer in %s", limit)
 		} else if l := lastLine(errOut); l != "" {
 			why += ": " + l
 		}
