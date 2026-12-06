@@ -72,6 +72,7 @@
 
 #define MAX_CLIENTS 64
 #define MAX_MSG (24u << 20)
+#define IN_KEEP (4u << 20)          /* a client's receive buffer, emptied, is cut back to this after a larger message */
 #define LAYER_BASE 0x4d520000u      /* "MR"; the community renderers use "MG", 0x4d470000 and 0x4d470100 */
 #define SURF_BASE 0x4d520100u
 #define WATCHDOG_US 3000000ull       /* an app on screen that says nothing for this long is hidden */
@@ -80,6 +81,10 @@
 #define SHARE_US 2000000ull          /* the community socket's rule is applied this often */
 #define DROP_WINDOW_US 10000000ull   /* a layer taken off while shown goes back at once at most DROP_MAX times in this */
 #define DROP_MAX 10
+/* A layer app that does not ask for the screen gives up its surface (and the compositor's buffers behind it) after
+ * PARK_US, unless it is one of the PARK_KEEP hidden apps shown most recently; it gets one again when it asks to show. */
+#define PARK_US 10000000ull
+#define PARK_KEEP 4
 /* An app whose picture stays as it was through DEAF_INPUTS touches or controller turns in a row (in DEAF_WINDOW_US)
  * is not acting on them: touch and the controller go to the HMI for DEAF_US. Controller events count once per
  * CCU_INPUT_US. Its picture changed: a frame of other words, or any message but a frame or GRAB (pictures, pixmaps,
@@ -128,6 +133,8 @@ typedef struct client {
     gfx_xf xf;
     int visible;
     uint64_t show_seq;      /* order of SHOWs: the newest shown embed app holds the HMI's box */
+    int parked;             /* a layer app without its surface while it does not ask for the screen (PARK_US) */
+    uint64_t idle_at;       /* since when it has not asked for the screen, 0 while it does */
     /* wayland (layer mode) */
     int slot;
     struct wl_surface *ws;
@@ -186,6 +193,7 @@ typedef struct client {
 } client;
 
 static client *clients[MAX_CLIENTS];
+_Static_assert(KIT_MAX_APPS >= MAX_CLIENTS && POOLS_GRANTS >= MAX_CLIENTS, "an entry for each app connected at once");
 static struct kit kit;
 static struct pools pools;
 static int listen_fd = -1, own_socket;
@@ -615,6 +623,7 @@ static const struct ivi_controller_layer_listener layer_listener = {
 static int surface_create(client *c) {
     if (!dpy) return -1;
     surface_destroy(c);
+    c->parked = 0; c->idle_at = 0;
     uint32_t sid = SURF_BASE + c->slot, lid = LAYER_BASE + c->slot;
     c->ws = wl_compositor_create_surface(comp);
     struct wl_region *empty = wl_compositor_create_region(comp);
@@ -705,6 +714,7 @@ static uint64_t cap_wait(const client *c, uint64_t now) {
 }
 
 static void render_layer(client *c) {
+    if (c->parked && c->dirty) { hold_frame(c); return; }   /* drawn once it asks to show (park_tick) */
     if (!c->es || !c->dirty || c->frame_cb) return;
     if (c->g.dropped) { hold_frame(c); return; }
     uint64_t t0 = now_us();
@@ -725,6 +735,38 @@ static void render_layer(client *c) {
     dbr_committed(c);
     if (c->frames_shown++ == 0) { apply_visibility(c); send_state(c); }
     stats(c, now_us() - t0);
+}
+
+/* Layer apps that do not ask for the screen give up their surface after PARK_US (the PARK_KEEP shown most recently
+   keep theirs); one that asks for it again gets a new one, drawn with its newest frame. Display-bridge apps keep
+   theirs: each of their frames is answered. */
+static int wants_screen(const client *c) { return c->visible && !c->stale && in_front(c) && !awaits_new_connection(c); }
+static void park_tick(uint64_t t) {
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client *c = clients[i];
+        if (!c || c->mode != MODE_LAYER || !c->placed || c->dialect == DIALECT_DBR) continue;
+        if (wants_screen(c)) {
+            c->idle_at = 0;
+            if (!c->parked) continue;
+            if (surface_create(c) < 0) { send_error(c, "surface"); continue; }
+            c->dirty = c->frame_words > 0;
+            log_debug("%s: asks to show: a surface again", c->app);
+            update_all();
+            continue;
+        }
+        if (c->parked || c->es == EGL_NO_SURFACE || c->frame_cb) continue;
+        if (!c->idle_at) { c->idle_at = t; continue; }
+        if (t - c->idle_at < PARK_US) continue;
+        int newer = 0;                                    /* hidden apps with a surface shown after it */
+        for (int k = 0; k < MAX_CLIENTS; k++) {
+            client *o = clients[k];
+            if (o && o != c && o->es != EGL_NO_SURFACE && !wants_screen(o) && o->show_seq > c->show_seq) newer++;
+        }
+        if (c->show_seq && newer < PARK_KEEP) continue;
+        surface_destroy(c);
+        c->parked = 1; c->frames_shown = 0;
+        log_debug("%s: hidden for %llu s: its surface let go", c->app, (unsigned long long)(PARK_US / 1000000));
+    }
 }
 
 /* ---------------- embed: drawn into the HMI compositor's buffer (embed.h, embed_gl.h) ---------------- */
@@ -1315,8 +1357,10 @@ static int handle(client *c, uint32_t type, const uint8_t *p, uint32_t len) {
             c->frames_shown = 0;
             if (c->mode == MODE_LAYER && surface_create(c) < 0) { send_error(c, "surface"); return -1; }
         } else if (c->mode == MODE_LAYER) {
-            ivi_controller_layer_set_destination_rectangle(c->cl, x, y, ww, hh);
-            ivi_controller_commit_changes(ictl);
+            if (c->cl) {                                  /* parked: placed there when it gets its surface again */
+                ivi_controller_layer_set_destination_rectangle(c->cl, x, y, ww, hh);
+                ivi_controller_commit_changes(ictl);
+            }
         } else {
             c->dirty = c->frame_words > 0;
         }
@@ -1587,6 +1631,13 @@ static void record(client *c, uint32_t type, const uint8_t *msg, uint32_t len) {
     if (c->rec) fwrite(msg, 1, 8 + (size_t)len, c->rec);
 }
 
+/* an emptied receive buffer past IN_KEEP is cut back: one large upload does not keep its room for good */
+static void in_trim(client *c) {
+    if (c->inlen || c->incap <= IN_KEEP) return;
+    uint8_t *n = realloc(c->in, IN_KEEP);
+    if (n) { c->in = n; c->incap = IN_KEEP; }
+}
+
 static int client_read(client *c) {
     for (;;) {
         if (c->inlen >= MAX_MSG + DBR_HEADER) break;
@@ -1627,6 +1678,7 @@ static int client_read(client *c) {
             off += DBR_HEADER + len;
         }
         if (off) { memmove(c->in, c->in + off, c->inlen - off); c->inlen -= off; }
+        in_trim(c);
         return 0;
     }
     while (c->inlen - off >= 8) {
@@ -1659,6 +1711,7 @@ static int client_read(client *c) {
         off += 8 + len;
     }
     if (off) { memmove(c->in, c->in + off, c->inlen - off); c->inlen -= off; }
+    in_trim(c);
     return 0;
 }
 
@@ -1939,11 +1992,12 @@ int main(int argc, char **argv) {
             int pn = pools_view(pv, of), ng = 0;
             for (int k = 0; k < pn; k++) if (pools_recover(&pools, pv, pn, k, tnow)) gone[ng++] = of[k];
             for (int k = 0; k < ng; k++) {
-                log_warn("%s: on screen without fonts or pictures freed for other apps: disconnected, to send them again", gone[k]->app);
+                log_warn("%s: on screen without what was freed for other apps: disconnected, to send it again", gone[k]->app);
                 pools_left(&pools, &gone[k]->pa, gone[k]->uid, gone[k]->app, tnow);
                 client_free(gone[k]);
             }
         }
+        park_tick(tnow);
         for (int i = 0; i < MAX_CLIENTS; i++) {
             client *c = clients[i];
             if (!c) continue;

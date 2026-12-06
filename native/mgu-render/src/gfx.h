@@ -9,8 +9,7 @@
 
 /* per-client render state the GPU side needs (atlases and layers are per client) */
 typedef struct gfx_layer { uint32_t id; unsigned tex, fbo; int w, h; size_t bytes; struct gfx_layer *next; } gfx_layer;
-/* cached layers' pixels, all apps together (w*h*4 a layer; a side is at most GFX_LAYER_SIDE, so one layer is at most
-   64 MiB) */
+/* cached layers: what all apps keep together (an app on screen alone may hold more, gfx.c) */
 #define GFX_LAYER_SIDE 4096
 #define GFX_LAYER_ALL (128u << 20)
 

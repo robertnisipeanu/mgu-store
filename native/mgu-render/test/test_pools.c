@@ -1,4 +1,4 @@
-/* The pools all apps share (glyph atlases, ramp rows, images) on Mesa EGL. The app on screen gets everything it sends
+/* The pools all apps share (glyph atlases, ramp rows, images, cached layers) on Mesa EGL. The app on screen gets everything it sends
  * whatever other apps hold: the apps ranked lowest below it have all they hold freed and are marked dropped; an app
  * whose pixels exist nowhere else is never freed. What the app on screen draws is compared over whole 64x64 regions of
  * patterned content at several places of each texture. */
@@ -272,7 +272,7 @@ int main(void) {
     gfx_client_free(&lbg); gfx_client_free(&lfg);
 
     /* --- cached layers share GFX_LAYER_ALL (128 MiB): an app in the background holding all of it is freed for the app on
-       screen's layer; an app on screen alone gets 128 MiB of layers and is refused past that; a background app that
+       screen's layer; an app on screen with no other app's layers takes what it needs, past the room; a background app that
        finds no room is dropped and its layer not baked */
     gfx_client lb = {0}, lf = {0}, lx = {0};
     uint32_t clear_ops[] = { OP_CLEAR, 0x00000000u };
@@ -287,9 +287,14 @@ int main(void) {
     gfx_client_free(&lb);
     gfx_layer_drop(&lf, 1);
     good = !gfx_layer_def(&lf, 1, 4096, 4096, 1, clear_ops, 2) && !gfx_layer_def(&lf, 2, 4096, 4096, 1, clear_ops, 2);
-    int refused = gfx_layer_def(&lf, 3, S, S, 1, red_ops, 2) < 0;
-    CHECK(good && refused && !lf.dropped, "an app on screen alone gets 128 MiB of layers and is refused past that");
-    gfx_layer_drop(&lf, 2);
+    good &= !gfx_layer_def(&lf, 3, 4096, 4096, 1, red_ops, 2);       /* 192 MiB, past the room */
+    draw(&lf, (uint32_t[]){ OP_LAYER, 3, fp(0), fp(0) }, 4);
+    CHECK(good && !lf.dropped && at(S / 2, S / 2)[0] == 255, "an app on screen with no other app's layers is never refused for its own (192 MiB)");
+    gfx_client lq = {0};
+    lq.rank = 3;
+    CHECK(!gfx_layer_def(&lq, 1, S, S, 1, red_ops, 2) && lq.dropped && !lq.layers, "past the room, a background app gets no layer");
+    gfx_client_free(&lq);
+    gfx_layer_drop(&lf, 2); gfx_layer_drop(&lf, 3);
     good = !gfx_layer_def(&lf, 3, 2880, 2048, 1, red_ops, 2);
     lx.rank = 2;
     good &= !gfx_layer_def(&lx, 1, 4096, 4096, 1, red_ops, 2);

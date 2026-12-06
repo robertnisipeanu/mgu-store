@@ -41,7 +41,7 @@ static GLuint atlas_tex, ramp_tex;
 #define RAMP_H 256
 /* Glyph atlases share bounded texture pages (two 1024-wide columns, height 1024..4096):
  * an atlas is freed with its last client, a page with its last atlas. Apps share an atlas only when its id, size and
- * pixels (their Adler-32) are the same: apps that give one id to different glyphs each keep their own. */
+ * pixels (their CRC-32) are the same: apps that give one id to different glyphs each keep their own. */
 #define GLYPH_TEXTURES 256
 #define GLYPH_BYTES (64u << 20)
 static struct { uint32_t id, sum; int page, x, y, w, h, refs; } glyphs[GLYPH_TEXTURES];
@@ -52,8 +52,8 @@ static uint8_t ramp_used[RAMP_H];
 static char err[256];
 
 /* The pools: atlas pages (GLYPH_BYTES, GLYPH_TEXTURES atlases), ramp rows (RAMP_H), images (GFX_IMG_ALL) and cached
- * layers (GFX_LAYER_ALL) are shared by all apps. When one is full for an app that is protected (gfx_client.rank at GFX_PROTECTED or above, or
- * keep), the app ranked lowest below it that holds some of it has everything it holds freed and is marked dropped. An
+ * layers (GFX_LAYER_ALL) are shared by all apps. When one is full for an app that is protected (gfx_client.rank at
+ * GFX_PROTECTED or above, or keep), the app ranked lowest below it that holds some of it has everything it holds freed and is marked dropped. An
  * app that finds no room otherwise is marked dropped itself (no_room: but a protected one that fills the pool by
  * itself, and a keep one, are refused); a dropped app holds nothing and its uploads are ignored. Only a new connection
  * sends its resources again: the caller connects it anew (main.c, pools.h). An app's own limits are the same as when
@@ -96,7 +96,7 @@ static int free_below(gfx_client *c, int pool) {
     for (gfx_client *o = listed; o; o = o->gnext)
         if (o != c && !o->keep && holds(o, pool) && gfx_rank(o) < r && (!v || gfx_rank(o) < gfx_rank(v))) v = o;
     if (!v) return 0;
-    log_warn("%s: its fonts and pictures freed for %s: it connects again once shown", name_of(v), name_of(c));
+    log_warn("%s: everything it holds freed for %s: it connects again once shown", name_of(v), name_of(c));
     drop(v, c->rank);
     return 1;
 }
@@ -353,7 +353,7 @@ int gfx_atlas(gfx_client *c, uint32_t id, int w, int h, const uint8_t *alpha) {
     if (c->natlas >= 64 || w < 1 || h < 1 || w > ATLAS_W / 2 || h > ATLAS_H_MAX || !alpha) {
         snprintf(err, sizeof err, "atlas %u: invalid size or too many", id); return -1;
     }
-    uint32_t sum = (uint32_t)adler32(adler32(0L, Z_NULL, 0), alpha, (uInt)((size_t)w * h));
+    uint32_t sum = (uint32_t)crc32(crc32(0L, Z_NULL, 0), alpha, (uInt)((size_t)w * h));
     for (;;) {
         int slot = -1;
         for (int i = 0; i < GLYPH_TEXTURES; i++) {
@@ -413,6 +413,12 @@ static int ramp_row(gfx_client *c, uint32_t id) {
 }
 
 static size_t layers_all;                                /* cached layers' bytes of all apps (GFX_LAYER_ALL) */
+
+/* another app holds cached layers */
+static int layers_of_others(const gfx_client *c) {
+    for (gfx_client *o = listed; o; o = o->gnext) if (o != c && o->layers) return 1;
+    return 0;
+}
 
 static gfx_layer *find_layer(gfx_client *c, uint32_t id) {
     for (gfx_layer *l = c->layers; l; l = l->next) if (l->id == id) return l;
@@ -1278,14 +1284,25 @@ int gfx_layer_def(gfx_client *c, uint32_t id, float w, float h, float scale, con
     int pw = (int)ceilf(w * scale), ph = (int)ceilf(h * scale);
     if (pw < 1 || ph < 1 || pw > GFX_LAYER_SIDE || ph > GFX_LAYER_SIDE) { snprintf(err, sizeof err, "layer %u: bad size %dx%d", id, pw, ph); return -1; }
     size_t bytes = (size_t)pw * ph * 4;
-    while (layers_all + bytes > GFX_LAYER_ALL)
-        if (!free_below(c, POOL_LAYER)) return no_room(c, POOL_LAYER, "layer", id);
     gfx_layer *l = calloc(1, sizeof *l);
     if (!l) { snprintf(err, sizeof err, "layer %u: out of memory", id); return -1; }
     l->id = id; l->w = pw; l->h = ph; l->bytes = bytes;
-    glGenTextures(1, &l->tex);
-    glBindTexture(GL_TEXTURE_2D, l->tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pw, ph, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    for (;;) {
+        /* past GFX_LAYER_ALL: room from apps ranked below; an app on screen that no other app shares layers with
+           takes what it needs (the room only bounds what other apps keep) */
+        int pool = POOL_LAYER;
+        if (layers_all + bytes <= GFX_LAYER_ALL || (gfx_rank(c) >= GFX_PROTECTED && !layers_of_others(c))) {
+            for (int k = 0; k < 8 && glGetError() != GL_NO_ERROR; k++) {}    /* an older error must not fail this one */
+            glGenTextures(1, &l->tex);
+            glBindTexture(GL_TEXTURE_2D, l->tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pw, ph, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            if (glGetError() == GL_NO_ERROR) break;
+            glDeleteTextures(1, &l->tex);                /* the GPU refused it */
+            l->tex = 0;
+            pool = POOL_GPU;
+        }
+        if (!free_below(c, pool)) { free(l); return no_room(c, pool, "layer", id); }
+    }
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

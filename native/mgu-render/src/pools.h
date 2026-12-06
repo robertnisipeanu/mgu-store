@@ -21,7 +21,7 @@
 
 #define POOLS_BACK_US 30000000ull
 #define POOLS_HOLD_US 10000000ull
-#define POOLS_GRANTS 16
+#define POOLS_GRANTS 64          /* a grant for each app connected at once (main.c MAX_CLIENTS) */
 #define POOLS_ON_SCREEN (GFX_PROTECTED + (1ull << 60))   /* ranks of apps on screen: this and above */
 
 struct pools_app {

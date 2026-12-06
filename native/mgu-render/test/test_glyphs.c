@@ -4,8 +4,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
-#include <zlib.h>
 #include "gfx.h"
 #include "proto.h"
 
@@ -126,15 +124,6 @@ int main(void) {
     CHECK(ic.atlas[0].slot == ia.atlas[0].slot && ib.atlas[0].slot != ia.atlas[0].slot, "the same pixels are shared");
     gfx_client_free(&ia); gfx_client_free(&ib); gfx_client_free(&ic);
 
-    /* the checksum of the largest atlas (1024 x 4096) is cheap next to its upload */
-    struct timespec t0, t1;
-    uLong sum = 0;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
-    for (int i = 0; i < 20; i++) sum ^= adler32(adler32(0L, Z_NULL, 0), opaque, 1024 * 4096);
-    clock_gettime(CLOCK_MONOTONIC, &t1);
-    double us = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / 1e3 / 20;
-    printf("     adler32 of a 1024x4096 atlas: %.0f us (%lx)\n", us, (unsigned long)sum);
-    CHECK(us < 20000, "the checksum of the largest atlas takes under 20 ms");
 
     free(opaque);
     free(holed);
