@@ -7829,11 +7829,12 @@ function restoreAclAt(fd, record) {
     return top;
 }
 /* Name rel of getfacl's record (its bytes \ooo-quoted, latin1) reached
- * from the folder held open as fd through folders only, ending at no link. */
+ * from the folder held open as fd through folders only, ending at no link.
+ * Any backslash outside getfacl's quoting (\000 to \377) is refused. */
 function aclNameSafe(fd, rel) {
     if (rel === '.') return true;
-    if (/[\r\n]/.test(rel)) return false;
-    var parts = rel.replace(/\\([0-7]{3})/g, function (x, o) { return String.fromCharCode(parseInt(o, 8)); }).split('/');
+    if (/[\r\n]|\\(?![0-3][0-7]{2})/.test(rel)) return false;
+    var parts = rel.replace(/\\([0-3][0-7]{2})/g, function (x, o) { return String.fromCharCode(parseInt(o, 8)); }).split('/');
     var cur = fd, held = [], st;
     try {
         for (var i = 0; i < parts.length; i++) {
