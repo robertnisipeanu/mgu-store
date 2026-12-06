@@ -2,11 +2,11 @@
 
 ## Unreleased
 
+- Needs the deploy tool whose long `status --json` answer arrives whole (a head unit with many tools and apps), and installs it first, so the update is kept there. Why the deploy tool's answer could not be read goes to the log, and an answer of up to 8 MB is read.
+
 ## 0.8.68
 
 - The updater is a native program instead of Node: it runs in about a third of the memory, with less CPU for each check and install. Its files, requests and state stay as they were, so it updates from and back to the versions before it.
-- Needs the deploy tool whose long `status --json` answer arrives whole, and installs it first: on a head unit with many tools and apps, the update was not kept because the deploy tool's answer was cut short. Why the deploy tool's answer could not be read goes to the log, and an answer of up to 8 MB is read.
-- Needs the deploy tool whose long `status --json` answer arrives whole (a head unit with many tools and apps), and installs it first, so the update is kept there. Why the deploy tool's answer could not be read goes to the log, and an answer of up to 8 MB is read.
 
 ## 0.8.67
 
