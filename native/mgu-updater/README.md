@@ -195,6 +195,28 @@ an id wins. Sticks are only read, and no link on them is followed.
   that breaks is tried again, from where it stopped when the server
   allows.
 
+### Versions
+
+A row's status compares the installed version with its source's listing:
+`update` below it, `installed` at it, `newer` above it. Above it, the
+listing is still what the source wants, and the row is an `update` (the
+Store's Update, to a lower version), when:
+
+- the source lists the installed version under `withdrawn`; or
+- the source lists `highest`, the highest version it ever published
+  (docs/PUBLISHING.md, "2. Catalog"), the installed version is above it,
+  and the updater did not install that version from this source: a build
+  someone else published under the same id, or a local build.
+
+A version the updater installed from the source stays (a stick or a kept
+listing older than that install), as does every version above the listing
+of a source without `highest`. Another source's component of the same id
+keeps to its own source ("Ids"). A row goes back only once nothing
+installed needs it higher: no requirement above the listing, and no
+component requiring it that goes back to its own listing first. Nothing of
+this installs unasked; an app goes back through the deploy tool's
+`install --older`, which keeps its data, a tool as any install.
+
 ### Through a proxy
 
 Downloads can go through a proxy, for networks where GitHub is slow or

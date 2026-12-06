@@ -255,3 +255,39 @@ func TestBuildRefusals(t *testing.T) {
 		t.Errorf("a Python that cannot start says so and names mgu-python: %v", err)
 	}
 }
+
+// A source's `highest` and `withdrawn`: what it never published, or took
+// back, above its listing.
+func TestLeftBehind(t *testing.T) {
+	entry := func(extra O) O {
+		e, _ := checkExtras(merged(O{"id": "mgu-render", "kind": "tool", "version": "0.6.33"}, extra))
+		return e
+	}
+	if e := entry(O{"highest": "0.6.30", "withdrawn": []any{"x", "0.6.33", "0.6.31", 7.0}}); e["highest"] != nil || toJSON(e["withdrawn"]) != `["0.6.31"]` {
+		t.Errorf("a highest below the version is dropped, and withdrawn keeps x.y.z versions but the listed one: %s", toJSON(e))
+	}
+	if e := entry(O{"highest": "0.6"}); e["highest"] != nil || e["withdrawn"] != nil {
+		t.Error("a highest not x.y.z is dropped")
+	}
+	ours := O{"source": "mgu-store", "version": "0.6.34"}
+	cases := []struct {
+		name      string
+		entry     O
+		installed string
+		rec       O
+		want      bool
+	}{
+		{"a version the source never published", entry(O{"highest": "0.6.33"}), "0.6.34", nil, true},
+		{"a version never published, its origin recorded without a version", entry(O{"highest": "0.6.33"}), "0.6.34", O{"source": "mgu-store"}, true},
+		{"a version another source installed", entry(O{"highest": "0.6.33"}), "0.6.34", O{"source": "fork", "version": "0.6.34"}, true},
+		{"a version the source published", entry(O{"highest": "0.6.35"}), "0.6.34", nil, false},
+		{"a version the updater installed from the source (a listing older than that install)", entry(O{"highest": "0.6.33"}), "0.6.34", ours, false},
+		{"a source without highest (a catalog before it)", entry(nil), "0.6.34", nil, false},
+		{"a version the source withdrew", entry(O{"highest": "0.6.35", "withdrawn": []any{"0.6.34"}}), "0.6.34", ours, true},
+	}
+	for _, c := range cases {
+		if got := leftBehind(c.entry, c.installed, c.rec, "mgu-store"); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}

@@ -3558,6 +3558,154 @@ function testCrossSource(certs) {
         });
 }
 
+/* Versions above a source's listing (README.md, "Versions"): one the
+ * source never published (a stray build, a dev build), one it withdrew,
+ * one the updater installed from it (a listing older than that install),
+ * another source's of the same id, and a catalog without `highest`; each
+ * offered as an update only when the source wants its listing, a component
+ * that needs it higher going first; and a normal update as before. The
+ * Node updater 0.8.67's parser reads the same catalog. (An updater in this
+ * process, against catalogs in folders.) */
+function testLeftBehind() {
+    const { Updater } = require('./native');
+    const M = path.join(T, 'lb');
+    const opt = path.join(M, 'opt');
+    const oap = path.join(M, 'oap');
+    const state = path.join(M, 'state');
+    const store = path.join(M, 'store');
+    const fork = path.join(M, 'fork');
+    [M, opt, oap, state, store, fork, path.join(M, 'shm'), path.join(M, 'media')].forEach(mkdirp);
+    const deployLog = path.join(M, 'deploy.log');
+    fs.writeFileSync(deployLog, '');
+    Object.assign(process.env, { TOOL_ROOT: opt, OAP_ROOT: oap, FAKE_DEPLOY_LOG: deployLog });
+    delete process.env.FAKE_LEASE;
+    delete process.env.FAKE_PENDING;
+    const deploySh = path.join(M, 'mgu-deploy.sh');
+    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
+    fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
+    const deployed = () => fs.readFileSync(deployLog, 'utf8').split('\n').filter((l) => /^install/.test(l));
+    const tool = (id, version) => {
+        mkdirp(path.join(opt, id, 'versions', version));
+        fs.writeFileSync(path.join(opt, id, 'versions', version, 'component.json'), JSON.stringify({ id, kind: 'tool', version }));
+        fs.symlinkSync(`versions/${version}`, path.join(opt, id, 'current'));
+    };
+    // installed: the deploy tool, a renderer stamped above anything published, a tool the source withdrew, one
+    // the updater installed from it, one at the source's version, another source's tool, and an app built locally
+    [['mgu-deploy', '0.8.41'], ['mgu-render', '0.6.34'], ['lib-tool', '1.1.0'], ['kept-tool', '1.3.0'], ['pub-tool', '2.0.0'],
+        ['cluster-render', '0.9.8'], ['old-tool', '5.0.0']].forEach(([id, v]) => tool(id, v));
+    mkdirp(path.join(oap, 'oap_12201', 'data', 'apps'));
+    mkdirp(path.join(oap, 'oap_13001', 'source'));
+    fs.writeFileSync(path.join(oap, 'oap_12201', 'data', 'apps', 'robertn_dev.json'), JSON.stringify({ userId: 13001 }));
+    fs.writeFileSync(path.join(oap, 'oap_13001', 'source', 'package.json'), JSON.stringify({ name: 'robertn_dev', version: '0.5.0' }));
+    fs.writeFileSync(path.join(state, 'origins.json'), JSON.stringify({
+        'mgu-deploy': { source: 'mgu-store', version: '0.8.41', commit: null },
+        // recorded by an older updater (no version); a stray build replaced it since
+        'mgu-render': { source: 'mgu-store', commit: null },
+        'lib-tool': { source: 'mgu-store', version: '1.1.0', commit: null },
+        'kept-tool': { source: 'mgu-store', version: '1.3.0', commit: null },
+        'pub-tool': { source: 'mgu-store', version: '2.0.0', commit: null },
+        'cluster-render': { source: 'fork', version: '0.9.8', commit: null },
+        'old-tool': { source: 'fork', commit: null }
+    }));
+    const kit = (dir, id, version) => toolKit(dir, id, version, { [`${id}.sh`]: ['#!/bin/sh\n', 0o755] });
+    const listed = (dir, id, version, extra) => Object.assign(entry(kit(dir, id, version), 'tool', id), extra);
+    const ours = [
+        listed(store, 'mgu-deploy', '0.8.41', { highest: '0.8.41' }),
+        listed(store, 'mgu-render', '0.6.33', { highest: '0.6.33' }),
+        listed(store, 'lib-tool', '1.0.0', { highest: '1.2.0', withdrawn: ['1.1.0'] }),
+        listed(store, 'kept-tool', '1.2.0', { highest: '1.2.0' }),
+        listed(store, 'pub-tool', '2.0.0', { highest: '2.0.0' }),
+        listed(store, 'cluster-render', '0.9.0', { highest: '0.9.0' }),
+        Object.assign(entry(appTgz(store, 'robertn_dev', '0.4.0'), 'app', 'Dev app'), { highest: '0.4.0', requires: { 'mgu-render': '0.6.33' } })
+    ];
+    publish(store, ours, { schema: 2 });
+    // the other source: its own numbering, and a catalog from before `highest`
+    publish(fork, [listed(fork, 'cluster-render', '0.9.8', { highest: '0.9.8' }), listed(fork, 'old-tool', '4.0.0')], { schema: 2 });
+    const sources = path.join(M, 'sources.json');
+    fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [
+        { id: 'mgu-store', type: 'file', path: store, builtin: true },
+        { id: 'fork', type: 'file', path: fork }
+    ] }));
+    const conf = {
+        sources, credentials_dir: path.join(M, 'cred'), state_dir: state, tool_root: opt, oap_root: oap, mainapp_uid: '12201',
+        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
+        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
+        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
+        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
+        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
+        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
+        bootstrap_check_s: '6', privacy_tool: '', reboot: '', default_sources: ''
+    };
+    fs.writeFileSync(conf.mounts, '');
+    const u = new Updater(conf);
+    const st = () => u.state();
+    const row = (id, source) => st().components.find((c) => c.id === id && (!source || c.source === source)) || {};
+    const status = (id, source) => `${row(id, source).status} ${row(id, source).installed}->${row(id, source).version}`;
+    const idle = (what) => until(st, () => !st().busy && !st().components.some((c) => c.queued), 60000, what);
+    const install = (id) => ask(conf.socket, { op: 'install', id }).then((err) => idle(`${id} installed`).then(() => err));
+    return u.serve()
+        .then(() => u.check())
+        .then(() => {
+            ok('left behind: a version the source never published is offered its listing, once the app needing it goes first',
+                status('mgu-render') === 'newer 0.6.34->0.6.33', status('mgu-render'));
+            ok('left behind: an app built locally above anything the source published is offered its listing',
+                status('robertn_dev') === 'update 0.5.0->0.4.0', status('robertn_dev'));
+            ok('left behind: a version the source withdrew is offered its listing', status('lib-tool') === 'update 1.1.0->1.0.0', status('lib-tool'));
+            ok('left behind: a version the updater installed from the source stays (a listing older than that install)',
+                status('kept-tool') === 'newer 1.3.0->1.2.0', status('kept-tool'));
+            ok('left behind: another source\'s component of the id stays on its source, ours not offered over it',
+                status('cluster-render', 'fork') === 'installed 0.9.8->0.9.8' &&
+                !st().components.some((c) => c.id === 'cluster-render' && c.source === 'mgu-store' && c.status === 'update'),
+                JSON.stringify(st().components.filter((c) => c.id === 'cluster-render')));
+            ok('left behind: a source without highest keeps a version above its listing', status('old-tool') === 'newer 5.0.0->4.0.0', status('old-tool'));
+            ok('left behind: a version at the listing is installed', status('pub-tool') === 'installed 2.0.0->2.0.0', status('pub-tool'));
+            return install('robertn_dev');
+        })
+        .then((err) => {
+            ok('left behind: the app goes to its listing through the deploy tool\'s --older',
+                err === null && status('robertn_dev') === 'installed 0.4.0->0.4.0' &&
+                deployed().some((l) => /robertn_dev@0\.4\.0\.tgz --yes --older/.test(l)), `${err} ${JSON.stringify(deployed())}`);
+            ok('left behind: the install records the version it installed from the source', u.origins.robertn_dev.version === '0.4.0',
+                JSON.stringify(u.origins.robertn_dev));
+            ok('left behind: with the app at its listing, the renderer is offered its own', status('mgu-render') === 'update 0.6.34->0.6.33',
+                status('mgu-render'));
+            return install('mgu-render');
+        })
+        .then((err) => {
+            ok('left behind: the renderer goes to the published version as a tool install, no --older',
+                err === null && status('mgu-render') === 'installed 0.6.33->0.6.33' &&
+                deployed().some((l) => /mgu-render@0\.6\.33\.tgz --yes$/.test(l)), `${err} ${JSON.stringify(deployed())}`);
+            return install('lib-tool');
+        })
+        .then((err) => {
+            ok('left behind: the withdrawn version goes to the listing', err === null && status('lib-tool') === 'installed 1.0.0->1.0.0',
+                `${err} ${status('lib-tool')}`);
+            // a normal update, as before
+            ours[4] = listed(store, 'pub-tool', '2.0.1', { highest: '2.0.1' });
+            publish(store, ours, { schema: 2 });
+            return u.check();
+        })
+        .then(() => {
+            ok('left behind: a newer listing is an update as before', status('pub-tool') === 'update 2.0.0->2.0.1' &&
+                status('kept-tool') === 'newer 1.3.0->1.2.0' && status('cluster-render', 'fork') === 'installed 0.9.8->0.9.8', status('pub-tool'));
+            return install('pub-tool');
+        })
+        .then((err) => {
+            ok('left behind: the update installs', err === null && status('pub-tool') === 'installed 2.0.1->2.0.1', `${err} ${status('pub-tool')}`);
+            ok('left behind: nothing installed unasked, the other source\'s tool untouched',
+                !deployed().some((l) => /kept-tool|cluster-render|old-tool/.test(l)), JSON.stringify(deployed()));
+            // the Node updater 0.8.67 (its catalog.js, as published) reads the catalog: the new fields ignored
+            const old = require('./fixtures/catalog_0.8.67.js');
+            const parsed = old.parse(fs.readFileSync(path.join(store, 'catalog.json'), 'utf8'));
+            const rows = old.plan(parsed.components.map((e) => ({ entry: e, source: 'mgu-store' })),
+                [{ id: 'mgu-render', kind: 'tool', version: '0.6.34' }, { id: 'pub-tool', kind: 'tool', version: '2.0.0' }]);
+            const r = (id) => rows.find((x) => x.id === id) || {};
+            ok('left behind: the Node updater 0.8.67 reads the catalog with highest and withdrawn as before',
+                parsed.components.length === ours.length && r('mgu-render').status === 'newer' && r('pub-tool').status === 'update', JSON.stringify(rows));
+            u.server.close();
+        });
+}
+
 /* An App Manager index version 2 (listed from the index alone, icons kept by
  * the updater), and icons a catalog in a folder and a repo's mgu-store.json
  * name (an updater in this process; the index served from pubDir). */
@@ -7003,6 +7151,7 @@ function main() {
     const net = [['fetch', () => testFetch(certs, pubDir)], ['sources', () => testSources(certs)], ['requests', () => testRequests(certs)],
         ['proxy setting', () => testProxySetting(certs)], ['unit and services', () => testUnitServices(certs, pubDir)],
         ['index v2', () => testIndexV2(certs, pubDir)], ['codes', () => testCodes(certs, pubDir)], ['cross-source requirements', () => testCrossSource(certs)],
+        ['left behind', testLeftBehind],
         ['App Manager', () => testAppManager(certs, pubDir)], ['idrive7-apps installer', () => testIdrive7(certs)], ['icons', testIcons],
         ['app remove', testAppRemove], ['self-repair', testSelfRepair], ['firmware setup', testFirmwareSetup], ['undo', testUndo],
         ['python repo', testPythonRepo], ['build proxy lease', testProxyLease], ['id clash', testIdClash],

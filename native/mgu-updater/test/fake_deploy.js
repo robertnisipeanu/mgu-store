@@ -2,7 +2,7 @@
 'use strict';
 /**
  * Stand-in for the deploy tool's on-unit script in the updater tests:
- *   fake_deploy.js install --artifact <file> --yes
+ *   fake_deploy.js install --artifact <file> --yes [--older]
  *   fake_deploy.js uninstall <id> --yes
  *   fake_deploy.js rollback <id> --yes
  *   fake_deploy.js status --json
@@ -19,7 +19,8 @@
  * an app (package.json at the root or under package/, a source package's
  * mgu-app.json, an .mgu's meta.json) is recorded the way MainApp records
  * one: an $OAP_ROOT/oap_12201 registry entry naming its uid (one per app)
- * and that uid's source/package.json. Every call is logged
+ * and that uid's source/package.json; an app older than the one installed
+ * only with --older. Every call is logged
  * to $FAKE_DEPLOY_LOG; while $FAKE_DEPLOY_LOG.fail exists, install exits
  * with the status it holds, giving "test failure <status>" as its reason;
  * while $FAKE_DEPLOY_LOG.failafter exists, a tool install exits 1 once the
@@ -322,6 +323,13 @@ if (fs.existsSync(path.join(tmp, 'component.json'))) {
     mkdirp(apps);
     const reg = path.join(apps, `${pkg.name}.json`);
     const uid = fs.existsSync(reg) ? JSON.parse(fs.readFileSync(reg, 'utf8')).userId : 13000 + fs.readdirSync(apps).length;
+    // an older version only with --older, as the deploy tool
+    const had = fs.existsSync(reg) && JSON.parse(fs.readFileSync(path.join(oap, `oap_${uid}`, 'source', 'package.json'), 'utf8')).version;
+    const num = (v) => v.split('.').reduce((n, x) => n * 1000 + Number(x), 0);
+    if (had && num(pkg.version) < num(had) && process.argv.indexOf('--older') < 0) {
+        process.stderr.write(`mgu-deploy: ${pkg.name} ${had} is installed; ${pkg.version} is a downgrade, uninstall first\n`);
+        process.exit(2);
+    }
     mkdirp(path.join(oap, `oap_${uid}`, 'source'));
     fs.writeFileSync(reg, JSON.stringify({ userId: uid }));
     fs.writeFileSync(path.join(oap, `oap_${uid}`, 'source', 'package.json'), JSON.stringify(pkg));

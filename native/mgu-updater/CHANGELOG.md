@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A version above what its source lists is offered the source's version as an update, even a lower one, when the source took it back (`withdrawn`) or never published it (above the source's `highest`, and not installed from that source): a renderer, tool or app another repository published under the same id, or a local build. A version installed from the source, and another source's component of the same id, stay as they are. Needs the deploy tool that installs an older app with its data.
+
 ## 0.8.69
 
 - Needs the deploy tool whose long `status --json` answer arrives whole (a head unit with many tools and apps), and installs it first, so the update is kept there. Why the deploy tool's answer could not be read goes to the log, and an answer of up to 8 MB is read.
