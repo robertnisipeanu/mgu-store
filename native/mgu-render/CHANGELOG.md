@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.33
+
 - Up to 64 apps connected at once, so a head unit with many kit apps installed (each stays connected from its
   start) still lets the Store and every other app connect.
 - Cached layers (LAYER) share 128 MiB among the apps not on screen, by the rules of the other shared room: the app
