@@ -154,7 +154,6 @@ stick holding `catalog.json` at its root, in `mgu-repo/` or
 | `mguNeeds` | capabilities an installed tool must provide first (`["renderer"]`) |
 | `texts` | `{"<language code>": {"title", "description"}}`, by the Store's language codes (`de`, `pt-BR`, `zh-TW`): shown in the head unit's language |
 | `highest` | the highest version of the component this source ever published (`x.y.z`, at least `version`). A unit with a higher one that the updater did not install from this source (a build of someone else's, a local build) is offered `version` as an update (native/mgu-updater/README.md, "Versions") |
-| `withdrawn` | versions this source took back (`["x.y.z"]`): a unit on one is offered `version` as an update, even a lower one |
 
 - An app's artifact is an OAP package (as in the releases layout), or with
   `"build": "unit"` a source package: the app's folder with `mgu-app.json`

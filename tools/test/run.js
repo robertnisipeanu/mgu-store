@@ -1009,42 +1009,47 @@ function testReleaseVersions() {
 
 /* release.js: no version goes below the highest of its component ever published. */
 function testReleaseHighWater() {
-    const { highWater, regression, setHighest, plan, components } = require(path.join(REPO, 'release', 'release.js'));
+    const { highWater, regression, setHighest, plan, writePlan, components } = require(path.join(REPO, 'release', 'release.js'));
     process.env.MGU_RELEASE_LABELS = 'off';
     const cat = { components: [{ id: 'a', version: '1.0.2', highest: '1.0.4' }, { id: 'b', version: '2.0.0' }] };
     const high = highWater(cat, ['a@1.0.3', 'b@2.0.1', 'catalog', 'c@0.1.0', 'b@x']);
     check('high water: the catalog\'s highest, its versions and the tags', high.a === '1.0.4' && high.b === '2.0.1' && high.c === '0.1.0',
         JSON.stringify(high));
     check('high water: a version below it is refused',
-        /a@1\.0\.3 is older than 1\.0\.4, the highest version of a published/.test(regression({ id: 'a', version: '1.0.3' }, '1.0.4', [])));
-    check('high water: that version again, its release gone, is refused',
-        /was published before and its release is gone/.test(regression({ id: 'a', version: '1.0.4' }, '1.0.4', [])));
-    check('high water: that version with its release there completes it', regression({ id: 'a', version: '1.0.4' }, '1.0.4', ['a@1.0.4']) === null);
+        /a@1\.0\.3 is older than 1\.0\.4, the highest version of a published/.test(regression({ id: 'a', version: '1.0.3' }, '1.0.4', [], true)));
+    check('high water: that version again, neither its release there nor as its tag left it, is refused',
+        /was published before and its release is gone/.test(regression({ id: 'a', version: '1.0.4' }, '1.0.4', [], false)));
+    check('high water: that version with its release there completes it', regression({ id: 'a', version: '1.0.4' }, '1.0.4', ['a@1.0.4'], false) === null);
+    check('high water: that version as its tag left it publishes (a new folder or repository)',
+        regression({ id: 'a', version: '1.0.4' }, '1.0.4', [], true) === null);
     check('high water: a version above it, or a first one, is published',
-        regression({ id: 'a', version: '1.0.5' }, '1.0.4', []) === null && regression({ id: 'n', version: '0.0.1' }, undefined, []) === null);
+        regression({ id: 'a', version: '1.0.5' }, '1.0.4', [], false) === null && regression({ id: 'n', version: '0.0.1' }, undefined, [], false) === null);
     const e = { id: 'a', version: '1.0.2' };
     check('high water: an entry lists the highest published, never below its version',
         setHighest(e, '1.0.4') && e.highest === '1.0.4' && !setHighest(e, '1.0.4') && setHighest(e, '0.9.0') && e.highest === '1.0.2');
 
     // stamp: the next version starts above the highest published, whatever component.json says
+    const got = (steps) => steps.map((p) => `${p.c.id}@${p.version}`).join();
     let r = versionRepo();
     r.change('native/a/run.js', '1\n', 'Fix.');
     let steps = plan(components(r.root), [], r.root, { components: [{ id: 'a', version: '1.0.0', highest: '1.0.7' }] }, []);
-    check('high water: a change steps from the highest published, not from a lower component.json',
-        steps.map((p) => `${p.c.id}@${p.version}`).join() === 'a@1.0.8', steps.map((p) => `${p.c.id}@${p.version}`).join());
-    steps = plan(components(r.root), [], r.root, null, ['a@1.0.5']);
-    check('high water: a release of the target counts without its tag here', steps.map((p) => `${p.c.id}@${p.version}`).join() === 'a@1.0.6');
+    check('high water: a change steps from the highest published, not from a lower component.json', got(steps) === 'a@1.0.8', got(steps));
+    steps = plan(components(r.root), [], r.root, null, [{ tag: 'a@1.0.5', draft: true }]);
+    check('high water: a release of the target counts, a draft too', got(steps) === 'a@1.0.6', got(steps));
     r = versionRepo();
     r.g(['tag', 'a@1.2.0']);
     r.change('native/a/run.js', '1\n', 'Fix.');
-    steps = plan(components(r.root), [], r.root);
-    check('high water: a tag above component.json counts', steps.map((p) => `${p.c.id}@${p.version}`).join() === 'a@1.2.1');
+    check('high water: a tag above component.json counts', got(plan(components(r.root), [], r.root)) === 'a@1.2.1');
     check('high water: an unchanged component is not released for it', plan(components(r.root), ['b'], r.root).map((p) => p.c.id).join() === 'b');
     r = versionRepo();
     r.g(['tag', '-d', 'a@1.0.0']);
-    steps = plan(components(r.root), [], r.root, { components: [{ id: 'a', version: '1.0.0' }] }, []);
-    check('high water: a published version whose tag is gone gets the next one',
-        steps.map((p) => `${p.c.id}@${p.version}`).join() === 'a@1.0.1', steps.map((p) => `${p.c.id}@${p.version}`).join());
+    steps = plan(components(r.root), [], r.root, { components: [{ id: 'a', version: '1.0.0' }] }, [{ tag: 'a@1.0.0', draft: false }]);
+    check('high water: a version without its tag here whose release is there keeps its number, to complete',
+        got(steps) === 'a@1.0.0' && steps[0].level === 'new', got(steps));
+    steps = plan(components(r.root), [], r.root, { components: [{ id: 'a', version: '1.0.0' }] }, [{ tag: 'a@1.0.0', draft: true }]);
+    check('high water: a published version whose tag is gone (its release a draft) gets the next one', got(steps) === 'a@1.0.1', got(steps));
+    writePlan(r.root, steps);
+    check('high water: its CHANGELOG says no change', r.log().startsWith('# Changelog\n\n## Unreleased\n\n## 1.0.1\n\nNo changes.\n\n## 1.0.0\n'), r.log());
 }
 
 try {

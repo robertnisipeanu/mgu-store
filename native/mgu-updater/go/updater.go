@@ -1562,35 +1562,53 @@ func (u *updater) state() O {
 }
 
 // wantsLower: the rows (by index) whose installed version, above the
-// listing, the source wants replaced by its listing (leftBehind), each once
-// nothing installed needs it higher: no requirement above the listing, and
-// no component requiring it that goes back to its own listing first.
+// listing, the source never published (leftBehind), each once nothing
+// installed requires it above the listing (the installed component's
+// recorded requirements, else its listing's).
 func (u *updater) wantsLower(resolved []resolvedRow, rows []O) map[int]bool {
-	behind := map[string]int{}
+	out := map[int]bool{}
 	for i, row := range rows {
 		e := resolved[i].entry
-		if row["status"] != "newer" || truthy(e["blocked"]) || truthy(e["unlisted"]) {
+		id := str(e, "id")
+		if row["status"] != "newer" || truthy(e["blocked"]) || truthy(e["unlisted"]) ||
+			!leftBehind(e, jsStr(row["installed"]), obj(u.origins[unitOr(e)]), u.originOf(jsStr(resolved[i].source))) {
 			continue
 		}
-		if leftBehind(e, jsStr(row["installed"]), obj(u.origins[unitOr(e)]), u.originOf(jsStr(resolved[i].source))) {
-			behind[str(e, "id")] = i
-		}
-	}
-	out := map[int]bool{}
-	for id, i := range behind {
 		held := false
 		for _, o := range resolved {
 			oid := str(o.entry, "id")
 			if oid == id || u.installedVersion(oid, str(o.entry, "kind")) == "" {
 				continue
 			}
-			min := str(u.needs(o), id)
-			_, first := behind[oid]
-			held = held || (min != "" && (first || compareVersions(min, str(resolved[i].entry, "version")) > 0))
+			need := obj(o.entry["requires"])
+			if rec := obj(u.origins[unitOr(o.entry)]); rec != nil && obj(rec["requires"]) != nil {
+				need = obj(rec["requires"])
+			}
+			min := str(need, id)
+			held = held || (min != "" && compareVersions(min, str(e, "version")) > 0)
 		}
 		out[i] = !held
 	}
 	return out
+}
+
+// goesBack: whether id's row is offered its source's lower listing (wantsLower).
+func (u *updater) goesBack(id string) bool {
+	all := u.resolved().values()
+	var installed []*installedComp
+	for _, r := range all {
+		if c := u.installedOf(str(r.entry, "id"), str(r.entry, "kind"), r.entry["title"] == r.entry["id"]); c != nil {
+			installed = append(installed, c)
+		}
+	}
+	rows := plan(all, installed)
+	lower := u.wantsLower(all, rows)
+	for i, r := range all {
+		if str(r.entry, "id") == id {
+			return lower[i]
+		}
+	}
+	return false
 }
 
 func appInstall(raw string) any {

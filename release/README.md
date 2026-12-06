@@ -84,8 +84,10 @@ of its component ever published. That highest is the greatest of the
 published catalog's `version` and `highest` of the component, its tags
 `<id>@x.y.z` in the repository and the target's releases (drafts too): a
 deleted release or tag leaves the catalog's `highest`, and a lost catalog
-leaves the tags. The one exception is a version whose release is there to
-complete (a publish that stopped part-way).
+leaves the tags. That highest version itself publishes only while its
+release is there to complete (a publish that stopped part-way; not a
+draft), or while its component is as its tag left it (a new folder or
+repository: the same source gives the same bytes).
 
 Every component's version is set at release time. Pull requests leave it
 alone, and `versions` (the Versions workflow, on every pull request) fails
@@ -101,7 +103,10 @@ folder name. The Release workflow's `stamp`:
   "No changes." in its CHANGELOG; the step is taken from the highest
   version of the component ever published (above) when that is above the
   version in the tree, and a version in the tree at or below it without its
-  tag gets the patch after it;
+  tag here gets the patch after it ("No changes." where its CHANGELOG has
+  nothing new), unless its release is there to complete. `stamp` reads the
+  published catalog and releases only with `MGU_PUBLISH` set (the Release
+  workflow); without it, the repository's tags;
 - writes it into a tool's `component.json` and its `versionFiles`
   (`VERSION = 'x.y.z'`, relative to the tool's folder; the deploy tool's
   `unit/mgu-deploy.js`), or an app's `mgu-app.json` and its `package/`'s

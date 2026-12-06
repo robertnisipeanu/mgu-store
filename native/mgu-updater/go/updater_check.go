@@ -352,7 +352,9 @@ func (u *updater) answersByID(def O, codes O, used string, before O) O {
 	return out
 }
 
-// recordRequires: what each component installed from this source requires, recorded in its origin.
+// recordRequires: what each component installed from this source requires,
+// and the version when the source lists the installed one, recorded in its
+// origin.
 func (u *updater) recordRequires(id string, rt *runtime) {
 	origin := u.originOf(id)
 	changed := false
@@ -368,6 +370,10 @@ func (u *updater) recordRequires(id string, rt *runtime) {
 				r = O{}
 			}
 			o["requires"] = r
+			changed = true
+		}
+		if o != nil && o["source"] == origin && o["version"] != c["version"] && u.installedVersion(unit, str(c, "kind")) == str(c, "version") {
+			o["version"] = c["version"]
 			changed = true
 		}
 	}

@@ -4379,6 +4379,15 @@ function testAppOlder() {
         !r.out.includes(' over '), r.out);
     r = root.run(['install', '--older', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
     check('app older: --older takes one artifact, exit 2', r.status === 2 && r.out.includes('--older takes one --artifact'), r.out);
+    const uid = app().uid;
+    r = root.run(['install', '--older', '--artifact', appArtifact('fixture_app', '1.2.0', true, { mguHmi: ['ID8'] }), '--yes']);
+    check('app older: one not for this head unit is refused before the removal, exit 2',
+        r.status === 2 && r.out.includes('is for iDrive 8') && app().version === '1.3.0' && app().uid === uid, r.out);
+    fs.rmSync(root.p('var/opt/mgu-deploy/kept/fixture_app/fixture_app@1.3.0.tgz'), { force: true });
+    fs.rmSync(root.preinstalled('fixture_app', '1.3.0'), { force: true });
+    r = root.run(['install', '--older', '--artifact', appArtifact('fixture_app', '1.2.0', true), '--yes']);
+    check('app older: with the installed version\'s package not kept it is refused before the removal, exit 2',
+        r.status === 2 && r.out.includes('its package is not kept to come back to') && app().version === '1.3.0' && app().uid === uid, r.out);
 }
 
 function testRollback() {

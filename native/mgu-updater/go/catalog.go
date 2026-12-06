@@ -2,9 +2,8 @@ package main
 
 // Catalogs (release/README.md) and what they mean for this head unit:
 // parse and check a catalog (schema 1, or 2 with build / requires /
-// optional / uninstallable / mguHmi / mguProvides / author / icon /
-// highest / withdrawn, and the offers and codes of docs/PUBLISHING.md), and
-// compare the components every
+// optional / uninstallable / mguHmi / mguProvides / author / icon, and
+// the offers and codes of docs/PUBLISHING.md), and compare the components every
 // source lists with what is installed. A `signature` is ignored: trust is
 // HTTPS (and a token that reaches it) to the source the owner added, and
 // every download is checked against the size and sha256 it lists.
@@ -211,38 +210,21 @@ func checkExtras(c O) (O, error) {
 	c["title"] = title
 	c["description"] = desc
 	c["texts"] = textsOf(c["texts"], false)
-	if !isSemver(c["highest"]) || compareVersions(str(c, "highest"), str(c, "version")) < 0 {
-		delete(c, "highest")
-	}
-	var withdrawn []any
-	for _, v := range strList(c["withdrawn"]) {
-		if isSemver(v) && v != str(c, "version") {
-			withdrawn = append(withdrawn, v)
-		}
-	}
-	if withdrawn != nil {
-		c["withdrawn"] = withdrawn
-	} else {
-		delete(c, "withdrawn")
-	}
 	return c, nil
 }
 
 // leftBehind: whether installed, a version above entry's, is one entry's
-// source wants replaced by its listing: one it lists as withdrawn, or one
-// above the highest it ever published (`highest`) that the updater did not
-// install from it (rec, the installed component's origin record; origin,
-// the source's). A source that lists no `highest` keeps every version above
-// its listing.
+// source never published: above the highest it lists as published
+// (`highest`, x.y.z at least its version; a source without one keeps every
+// version above its listing), and not one the updater installed from it.
+// rec is the installed component's origin record, origin the source's: a
+// component another source installed keeps to that source.
 func leftBehind(entry O, installed string, rec O, origin string) bool {
-	if contains(strList(entry["withdrawn"]), installed) {
-		return true
-	}
 	h := str(entry, "highest")
-	if h == "" || compareVersions(installed, h) <= 0 {
+	if !isSemver(h) || compareVersions(h, str(entry, "version")) < 0 || compareVersions(installed, h) <= 0 {
 		return false
 	}
-	return !(rec != nil && rec["source"] == origin && rec["version"] == installed)
+	return rec == nil || (rec["source"] == origin && rec["version"] != installed)
 }
 
 // jsStr: a value as JavaScript's template string shows it.

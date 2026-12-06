@@ -10720,10 +10720,12 @@ function keepPackage(a) {
 /* install --older: an app artifact older than the installed version goes
  * in as a rollback goes (reinstallApp): the app uninstalled, its data set
  * aside, the artifact installed and the data carried over; when that
- * fails, the installed version comes back from its kept package. On
- * iDrive 8 only while the running MainApp-21 makes app changes in place.
- * Anything else installs as without --older (a tool takes an older
- * version as it is). */
+ * fails, the installed version comes back from its kept package. Refused
+ * before anything changes when that package is not kept, or when an
+ * install would be refused (another head unit, the coding or the app
+ * manager's data folder missing, the MainApp guard). On iDrive 8 only
+ * while the running MainApp-21 makes app changes in place. Anything else
+ * installs as without --older (a tool takes an older version as it is). */
 function installOlder(args) {
     if (args.artifacts.length !== 1) throw refuse('--older takes one --artifact');
     var file = path.resolve(args.artifacts[0]), a;
@@ -10736,12 +10738,17 @@ function installOlder(args) {
     }
     var app = a.kind === 'app' ? installedApp(a.id) : null;
     if (!app || semverCmp(a.version, app.version) >= 0) return cmdInstall(args);
+    var why = incompatible(a), noOap = codingStopsOap();
+    if (why) throw refuse(why);
+    if (noOap && !managerPid()) throw refuse(codingMissing(noOap));
+    if (!mgrDataReady()) throw refuse('the app manager has not created its data folder yet; install the app once it runs');
     guardRefuse('an app install');
     if (isId8()) {
         var m = inplaceManager();
         if (!m.pid) throw refuse(a.id + ': goes back to an earlier version once the app manager makes app changes in place (' + m.why + ')');
-        keepInstalledPackage(a.id);
     }
+    keepInstalledPackage(a.id);
+    if (!fs.existsSync(keptFile(a.id, app.version))) throw refuse(a.id + ' ' + app.version + ': its package is not kept to come back to');
     say('installing ' + a.id + ' ' + a.version + ' over ' + app.version);
     var err = asOuterInstall(function () { return reinstallApp(app, file, keptFile(a.id, app.version), a.version); },
         function (e) { return !e; }, args.keepSafeMode);

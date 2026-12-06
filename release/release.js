@@ -760,13 +760,21 @@ function localTags(repo) {
     return git(['tag', '-l'], { cwd: repo }).split('\n').filter(Boolean);
 }
 
+/* Whether component c is as its tag <id>@<version> left it. */
+function atTag(c, repo) {
+    const tag = `${c.id}@${c.version}`;
+    return tagExists(tag, repo) &&
+        cp.spawnSync('git', ['diff', '--quiet', tag, 'HEAD', '--'].concat(c.shipped, c.listed || []), { cwd: repo }).status === 0;
+}
+
 /* Why e may not be published: its version is not above high, the highest
- * of its component ever published, unless it is that version and its
- * release (one of releases, the target's) is there to complete. null when
- * it may. */
-function regression(e, high, releases) {
+ * of its component ever published, unless it is that version and either
+ * its release is there to complete (one of completable, the target's
+ * releases but drafts) or its component is as its tag left it (tagged:
+ * atTag; the same source gives the same bytes). null when it may. */
+function regression(e, high, completable, tagged) {
     const cmp = high ? compareVersions(e.version, high) : 1;
-    if (cmp > 0 || (cmp === 0 && releases.includes(`${e.id}@${e.version}`))) {
+    if (cmp > 0 || (cmp === 0 && (tagged || completable.includes(`${e.id}@${e.version}`)))) {
         return null;
     }
     return cmp < 0 ? `${e.id}@${e.version} is older than ${high}, the highest version of ${e.id} published`
@@ -817,22 +825,26 @@ function levelOf(commits) {
  * version; one whose version has no tag yet (stamped, not published; or
  * new) keeps it. Every next version is above the highest of the component
  * ever published (highWater of the published catalog, the repository's
- * tags and the target's releases): one at or below it without its tag
- * gets the step after that highest. A component that requires another one
+ * tags and the target's releases, drafts too): one at or below it without
+ * its tag here, unless its release is there to complete, gets the patch
+ * after that highest, with the CHANGELOG of a release of the same content. A component that requires another one
  * "next" brings that one along. Returns [{ c, version, level, resolved,
  * same, from }]; same: named with no change; from: the version stepped
  * from. */
 function plan(all, ids, repo = REPO, published = null, releases = []) {
     const byId = new Map(all.map((c) => [c.id, c]));
     const chosen = new Set(select(all, ids).map((c) => c.id));
-    const high = highWater(published, localTags(repo).concat(releases));
+    const high = highWater(published, localTags(repo).concat(releases.map((r) => r.tag)));
+    const completable = releases.filter((r) => !r.draft).map((r) => r.tag);
     const out = new Map();
     const consider = (c) => {
         const tag = `${c.id}@${c.version}`;
-        const floor = high[c.id] && compareVersions(high[c.id], c.version) > 0 ? high[c.id] : null;
+        const h = high[c.id];
+        const cmp = h ? compareVersions(c.version, h) : 1;
         if (!tagExists(tag, repo)) {
-            out.set(c.id, floor || high[c.id] === c.version ? { c, version: bumpVersion(high[c.id], 'patch'), level: 'patch', from: high[c.id] }
-                : { c, version: c.version, level: 'new' });
+            // a version published without its tag here, and not there to complete, gets the patch after the highest
+            out.set(c.id, cmp > 0 || (cmp === 0 && completable.includes(tag)) ? { c, version: c.version, level: 'new', from: c.version }
+                : { c, version: bumpVersion(h, 'patch'), level: 'patch', same: true, untagged: true, from: h });
             return;
         }
         const paths = c.shipped.concat(c.listed || []);
@@ -844,7 +856,7 @@ function plan(all, ids, repo = REPO, published = null, releases = []) {
             return;
         }
         const level = changed ? levelOf(commits) : 'patch';
-        const from = floor || c.version;
+        const from = cmp < 0 ? h : c.version;
         out.set(c.id, { c, version: bumpVersion(from, level), level, same: !changed, from });
     };
     all.filter((c) => chosen.has(c.id)).forEach(consider);
@@ -902,10 +914,13 @@ function cmdStamp(ids) {
         throw new Error('commit first: stamp writes the release commit');
     }
     const all = components();
-    const steps = plan(all, ids, REPO, publishTarget.published(), publishTarget.releaseTags());
+    // with MGU_PUBLISH (the Release workflow), above what the target holds too; else above the tags
+    const target = process.env.MGU_PUBLISH ? [publishTarget.published(), publishTarget.releases()] : [null, []];
+    const steps = plan(all, ids, REPO, target[0], target[1]);
     steps.forEach((p) => {
         const req = Object.keys(p.resolved).map((id) => `, requires ${id} ${p.resolved[id]}`).join('');
-        const how = p.level === 'new' ? 'not released yet' : `${p.level} from ${p.from}${p.same ? ', no change' : ''}`;
+        const how = p.level === 'new' ? 'not released yet' : `${p.level} from ${p.from}` +
+            (p.untagged ? ', published without its tag here' : p.same ? ', no change' : '');
         console.log(`releasing ${p.c.id}@${p.version} (${how}${req})`);
     });
     if (!steps.length) {
@@ -1015,8 +1030,9 @@ function cmdPublish(ids, dryRun, stamped) {
             'publish from that commit or a later one');
     }
     // what a deleted release or tag leaves: nothing goes below what was published
-    const releases = publishTarget.releaseTags();
-    const high = highWater(published, localTags(REPO).concat(releases));
+    const releases = publishTarget.releases();
+    const high = highWater(published, localTags(REPO).concat(releases.map((r) => r.tag)));
+    const completable = releases.filter((r) => !r.draft).map((r) => r.tag);
     const current = new Map(published.components.map((e) => [e.id, e]));
     // the catalog lists what the repository has: a component removed from it
     // (or renamed) leaves the catalog too
@@ -1058,7 +1074,7 @@ function cmdPublish(ids, dryRun, stamped) {
             } else if (p && p.version === e.version && p.artifact.sha256 !== e.artifact.sha256) {
                 skipped.push(`${e.id}@${e.version} is published with other content: the release gives it its next version`);
             } else if (!p || p.version !== e.version) {
-                const why = regression(e, high[e.id], releases);
+                const why = regression(e, high[e.id], completable, atTag(c, REPO));
                 if (why) {
                     skipped.push(why);
                 } else {

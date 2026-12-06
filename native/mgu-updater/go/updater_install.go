@@ -1302,8 +1302,9 @@ func (u *updater) install(item O) bool {
 		}
 		rec := obj(u.origins[id])
 		moved := entry["kind"] == "tool" && u.installedVersion(id, "tool") != "" && rec != nil && rec["source"] != u.originOf(str(item, "source"))
+		// an app older than the installed one only as asked, when its source never published the installed one
 		have := u.installedVersion(id, "app")
-		older := entry["kind"] == "app" && have != "" && compareVersions(str(entry, "version"), have) < 0
+		older := entry["kind"] == "app" && have != "" && compareVersions(str(entry, "version"), have) < 0 && !truthy(item["auto"]) && u.goesBack(id)
 		code := u.deploy(verified, moved, truthy(item["auto"]), false, older)
 		stopped := code == guardStopped
 		if code != 0 && !stopped {
