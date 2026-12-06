@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.69
+
 - Needs the deploy tool whose long `status --json` answer arrives whole (a head unit with many tools and apps), and installs it first, so the update is kept there. Why the deploy tool's answer could not be read goes to the log, and an answer of up to 8 MB is read.
 
 ## 0.8.68

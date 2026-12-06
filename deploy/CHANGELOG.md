@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.41
+
 - A long answer reaches its reader whole: `status --json` on a head unit with many tools and apps, which passes 256 KB, so the updater reads it and keeps its own update.
 
 ## 0.8.40
