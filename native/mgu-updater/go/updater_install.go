@@ -963,7 +963,7 @@ func (u *updater) artifact(rt *runtime, entry, own O, opts artOpts) (*got, error
 		donorCh = make(chan donorResult, 1)
 		conf := u.conf
 		go func() {
-			r := donorResult{nil, errors.New("internal error")}
+			r := donorResult{nil, errors.New(internalError)}
 			defer func() { donorCh <- r }()
 			defer logPanic("SDK donor")
 			d, err := sdkDonor(conf)
@@ -1024,6 +1024,7 @@ func (u *updater) artifact(rt *runtime, entry, own O, opts artOpts) (*got, error
 	u.busy["phase"] = "build"
 	u.changed()
 	u.building = true
+	defer func() { u.building = false }() // also after a fault: uids can be picked again
 	build := func(got []tarFile) (*got, error) {
 		made, err := prepare(got)
 		if err != nil {
@@ -1099,6 +1100,7 @@ func (u *updater) buildIn(made *madeOver, donor *donorInfo, to func(int64) (stri
 		need = maxB
 	}
 	rm := u.scratch.take(need)
+	defer rm.release() // also after a fault (release is once)
 	conf := cloneConf(u.conf)
 	l := readLease(u.conf)
 	run := func(dir string, ram bool) (*got, error) {
@@ -1218,7 +1220,8 @@ func (u *updater) install(item O) bool {
 	toolDir := filepath.Join(u.conf["tool_root"], id)
 	bounceBefore := u.lastBounceAt
 	before := ""
-	err := func() error {
+	// a fault is a failed install: its trial, download and room are put back below
+	err := safeCall("install "+id, func() error {
 		req := obj(entry["requires"])
 		for _, dep := range sortedKeys(req) {
 			min := jsStr(req[dep])
@@ -1343,7 +1346,7 @@ func (u *updater) install(item O) bool {
 			return nil
 		}
 		return u.bootstrapCheck(entry, toolDir, before, wasOnline)
-	}()
+	})
 	handover := false
 	if err == nil {
 		if !had && u.conf["stats_url"] != "" {
@@ -1773,26 +1776,37 @@ func (u *updater) deployTool(args []string) int {
 		go feed(stdout)
 		go feed(stderr)
 		var tmu sync.Mutex
-		timedOut := false
+		timedOut, exited := false, false // exited: reaped, its pid and group may be another's now
 		var kill *time.Timer
 		timer := time.AfterFunc(time.Duration(limitS*1000)*time.Millisecond, func() {
 			tmu.Lock()
 			defer tmu.Unlock()
+			if exited {
+				return
+			}
 			timedOut = true
 			logLine(fmt.Sprintf("deploy: still running after %s; stopping it", limit))
 			syscall.Kill(-c.Process.Pid, syscall.SIGTERM)
-			kill = time.AfterFunc(10*time.Second, func() { syscall.Kill(-c.Process.Pid, syscall.SIGKILL) })
+			kill = time.AfterFunc(10*time.Second, func() {
+				tmu.Lock()
+				defer tmu.Unlock()
+				if !exited {
+					syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+				}
+			})
 		})
 		// its exit, then its output: a process it started may hold the pipes open
 		err = c.Wait()
 		timer.Stop()
 		tmu.Lock()
+		exited = true
 		stopped, k := timedOut, kill
 		tmu.Unlock()
 		if k != nil {
 			k.Stop()
 		}
 		if stopped {
+			// what it started and left running at once, before its group can be gone
 			syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
 		}
 		waitTimeout(&wg, 2*time.Second)

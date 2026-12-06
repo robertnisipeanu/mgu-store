@@ -408,9 +408,24 @@ func runBuild(o buildOpts) (*got, error) {
 		if asRoot {
 			cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}}
 		}
-		stdout, _ := cmd.StdoutPipe()
-		stderr, _ := cmd.StderrPipe()
-		if err := cmd.Start(); err != nil {
+		// pipes of its own: its exit does not cut what it wrote last from being read
+		stdout, outW, err := os.Pipe()
+		if err != nil {
+			return nil, err
+		}
+		stderr, errW, err := os.Pipe()
+		if err != nil {
+			closeRead(stdout)
+			closeRead(outW)
+			return nil, err
+		}
+		defer closeRead(stdout)
+		defer closeRead(stderr)
+		cmd.Stdout, cmd.Stderr = outW, errW
+		err = cmd.Start()
+		closeRead(outW)
+		closeRead(errW)
+		if err != nil {
 			if python {
 				code := err.Error()
 				var pe *os.PathError
@@ -442,10 +457,11 @@ func runBuild(o buildOpts) (*got, error) {
 		var stopMu sync.Mutex
 		stopped := ""
 		over := false
+		exited := false // reaped: its pid and group may be another's now
 		stop := func(why string) {
 			stopMu.Lock()
 			defer stopMu.Unlock()
-			if stopped == "" {
+			if stopped == "" && !exited {
 				stopped = why
 				syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 				go killAll(uid, gid)
@@ -482,10 +498,12 @@ func runBuild(o buildOpts) (*got, error) {
 		}()
 		// exit, not the end of its output: a process the script started may hold it open
 		werr := cmd.Wait()
+		stopMu.Lock()
+		exited = true
+		stopMu.Unlock()
 		close(done)
 		<-sized
 		timer.Stop()
-		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		killAll(uid, gid)
 		waitTimeout(&wg, 2*time.Second)
 		code, signal := exitInfo(cmd.ProcessState, werr)
