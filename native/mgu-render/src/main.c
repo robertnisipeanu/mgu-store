@@ -721,7 +721,7 @@ static uint64_t cap_wait(const client *c, uint64_t now) {
 }
 
 static void render_layer(client *c) {
-    if (c->parked && c->dirty) { hold_frame(c); return; }
+    if (c->parked) return;                                /* its newest frame is drawn once it asks to show */
     if (!c->es || !c->dirty || c->frame_cb) return;
     if (c->g.dropped) { hold_frame(c); return; }
     uint64_t t0 = now_us();
@@ -762,13 +762,14 @@ static int unpark(client *c) {
     eglSwapInterval(edpy, 0);
     c->parked = 0;
     c->dirty = c->frame_words > 0;
+    c->tick_at = 0;
+    if (!c->dirty && c->want_tick) send_tick(c);          /* else its TICK comes once that frame is on screen */
     return 0;
 }
 static void park(client *c) {
-    if (c->frame_cb) {                                    /* a hidden surface's callback may never come */
-        wl_callback_destroy(c->frame_cb); c->frame_cb = NULL;
-        hold_frame(c);
-    }
+    /* no TICKs while parked, as for a hidden app whose frame callback does not come; want_tick stays */
+    if (c->frame_cb) { wl_callback_destroy(c->frame_cb); c->frame_cb = NULL; }
+    c->tick_at = 0;
     wl_surface_attach(c->ws, NULL, 0, 0);
     wl_surface_commit(c->ws);
     eglMakeCurrent(edpy, init_es, init_es, ectx);
@@ -1388,10 +1389,8 @@ static int handle(client *c, uint32_t type, const uint8_t *p, uint32_t len) {
             c->frames_shown = 0;
             if (c->mode == MODE_LAYER && surface_create(c) < 0) { send_error(c, "surface"); return -1; }
         } else if (c->mode == MODE_LAYER) {
-            if (c->cl) {                                  /* parked: placed there when it gets its surface again */
-                ivi_controller_layer_set_destination_rectangle(c->cl, x, y, ww, hh);
-                ivi_controller_commit_changes(ictl);
-            }
+            ivi_controller_layer_set_destination_rectangle(c->cl, x, y, ww, hh);
+            ivi_controller_commit_changes(ictl);
         } else {
             c->dirty = c->frame_words > 0;
         }
@@ -1441,7 +1440,7 @@ static int handle(client *c, uint32_t type, const uint8_t *p, uint32_t len) {
             c->tr_frames++;
             if (trace_on()) { uint64_t t = now_us(); trace(t, "frame-rx", c->app, c->tr_frames); trace(t, "frame-same", c->app, c->tr_frames); }
             c->want_tick = 1;
-            if (!c->tick_at) c->tick_at = now_us() + tick_us(c);
+            if (!c->tick_at && !c->parked) c->tick_at = now_us() + tick_us(c);
             return 0;
         }
         if (nw > c->frame_cap) {
@@ -1663,7 +1662,7 @@ static void record(client *c, uint32_t type, const uint8_t *msg, uint32_t len) {
 }
 
 static void in_trim(client *c, uint64_t t) {
-    if (c->inlen || c->incap <= IN_KEEP || t - c->last_msg < IN_IDLE_US) return;
+    if (c->inlen || c->incap <= IN_KEEP || t < c->last_msg + IN_IDLE_US) return;
     uint8_t *n = realloc(c->in, IN_KEEP);
     if (n) { c->in = n; c->incap = IN_KEEP; }
 }
@@ -2031,7 +2030,7 @@ int main(int argc, char **argv) {
             if (!c) continue;
             in_trim(c, tnow);
             /* apps send something at least every second while shown; 3 s of silence = hung */
-            if (shown(c) && !c->stale && c->last_msg && tnow - c->last_msg > WATCHDOG_US) {
+            if (shown(c) && !c->stale && c->last_msg && tnow > c->last_msg + WATCHDOG_US) {
                 c->stale = 1; log_warn("%s: no frames for 3 s - hidden", c->app); update_all();
             }
             if (c->deaf_until && tnow >= c->deaf_until) {
