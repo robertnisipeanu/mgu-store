@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removing, copying and handing over what is in an app's folders (an uninstall or rollback, the homes `status` removes and archives, what an app's new installs set aside, an app's folders moved to its new uid on iDrive 7, an update's copy of an app's folders and its putting back, an iDrive 8 queued change's trash) reaches into them only through folders held open, never through a link and never into a folder swapped in meanwhile, whatever the app moves. Names that are not UTF-8 are removed, copied, archived and moved like any other.
+
 ## 0.8.39
 
 - iDrive 8: the Store and Maps on cluster are built without joynr there too (iDrive 8's oap-sdk 50.24.2), which they do not use: about 30% less code to load at each start.

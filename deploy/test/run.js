@@ -1196,6 +1196,183 @@ function testRecoverUpdate() {
     check('recover: an uninstall removes what was set aside', un.status === 0 && displaced.every((d) => !fs.existsSync(d)), un.out);
 }
 
+/* A process of uid, in folder cwd, that at a change in folder watch (of entry on, when given) renames name to
+ * name.real and puts a link to target in its place, once; with watch a pair of folders, the one of them that did not
+ * change. stop() ends it: true when it swapped. */
+function linkSwapper(o) {
+    const ready = `/tmp/mgu-deploy-racer-${process.pid}-${o.tag}`, watch = [].concat(o.watch);
+    const racer = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), watch = ${JSON.stringify(watch)}, on = ${JSON.stringify(o.on || null)}; let done = false;
+        const ws = watch.map((d) => fs.watch(d, (ev, f) => { if (done || (on && String(f) !== on)) return;
+            const n = watch.length === 2 ? watch.filter((x) => x !== d)[0] : ${JSON.stringify(o.name || null)};
+            try { fs.renameSync(n, n + '.real'); fs.symlinkSync(${JSON.stringify(o.target)}, n); done = true; fs.writeFileSync(${JSON.stringify(ready)} + '.swapped', ''); ws.forEach((x) => x.close()); } catch (e) {} }));
+        fs.writeFileSync(${JSON.stringify(ready)}, ''); setTimeout(() => process.exit(0), 60000);`], { cwd: o.cwd, uid: o.uid, gid: o.uid, stdio: 'ignore' });
+    racer.unref();
+    for (let i = 0; i < 500 && !fs.existsSync(ready); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    if (!fs.existsSync(ready)) { racer.kill('SIGKILL'); throw new Error(`${o.tag}: the racer did not start`); }
+    return () => {
+        racer.kill('SIGKILL');
+        const swapped = fs.existsSync(`${ready}.swapped`);
+        fs.rmSync(ready, { force: true });
+        fs.rmSync(`${ready}.swapped`, { force: true });
+        return swapped;
+    };
+}
+const RACE_NAMES = Array.from({ length: 2000 }, (_, i) => `f${i}`);
+/* root's folder outside every app, with RACE_NAMES in it; intact(): all of them there, root's, as they were, and nothing else */
+function rootOutside(root, tag) {
+    const dir = root.p(`var/opt/outside-${tag}`);
+    RACE_NAMES.forEach((n) => write(path.join(dir, n), 'root\'s'));
+    return {
+        dir,
+        intact: () => fs.readdirSync(dir).length === RACE_NAMES.length && RACE_NAMES.every((n) => {
+            const st = lstatOrNullT(path.join(dir, n));
+            return st && st.isFile() && st.uid === 0 && fs.readFileSync(path.join(dir, n), 'utf8') === 'root\'s';
+        }),
+        left: () => fs.readdirSync(dir).length
+    };
+}
+/* RACE_NAMES in folder dir/sub (and in each of subs), dir and all in it uid's */
+function appFolder(dir, uid, subs) {
+    (subs || ['sub']).forEach((d) => RACE_NAMES.forEach((n) => write(path.join(dir, d, n), 'x')));
+    cp.execFileSync('chown', ['-R', `${uid}:${uid}`, dir]);
+}
+const ODD = Buffer.from([0x6f, 0xff, 0xfe]);
+const oddPath = (dir) => Buffer.concat([Buffer.from(`${dir}/`), ODD]);
+
+/* Root removes, copies and hands over what is in an app's folders through descriptors: an app's process that swaps a
+ * folder for a link meanwhile leads root nowhere outside the app, and names that are not UTF-8 are handled. */
+function testAppDataRaces() {
+    {
+        // iDrive 7 uninstall: the app's home, and (another app) what its new installs had set aside
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        root.run(['install', '--artifact', appArtifact('other_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId, data = path.join(root.home(uid), 'data');
+        appFolder(data, uid);
+        const ouid = readJson(root.entry('other_app')).userId;
+        const displaced = root.p('var/opt/public/oap/.mgu-deploy-displaced-other_app@kvs-999999');
+        appFolder(displaced, ouid);
+        const st = root.state();
+        st.displaced = { other_app: [displaced] };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+        const o1 = rootOutside(root, 'home'), o2 = rootOutside(root, 'displaced');
+        const s1 = linkSwapper({ cwd: data, watch: 'sub', name: 'sub', target: o1.dir, uid, tag: 'home' });
+        const un = root.run(['uninstall', 'fixture_app', '--yes']);
+        const w1 = s1();
+        check('races: an uninstall (iDrive 7) removing the app\'s home, a folder in it swapped for a link meanwhile: nothing outside goes, the home goes',
+            w1 && o1.intact() && un.status === 0 && !fs.existsSync(root.home(uid)), `${o1.left()} of ${RACE_NAMES.length} left outside\n${un.out}`);
+        const s2 = linkSwapper({ cwd: displaced, watch: 'sub', name: 'sub', target: o2.dir, uid: ouid, tag: 'displaced' });
+        const un2 = root.run(['uninstall', 'other_app', '--yes']);
+        const w2 = s2();
+        check('races: an uninstall removing what the app\'s new installs set aside, a folder in it swapped for a link meanwhile: nothing outside goes',
+            w2 && o2.intact() && un2.status === 0 && !fs.existsSync(displaced), `${o2.left()} of ${RACE_NAMES.length} left outside\n${un2.out}`);
+    }
+    {
+        // status (iDrive 7): a superseded home, and what a stopped removal of one left
+        const root = fakeRoot();
+        writeProvisioning(root);
+        const old = Date.now() / 1000 - 7200;
+        const home = (uid) => {
+            const h = root.home(uid);
+            write(path.join(h, 'source/package.json'), JSON.stringify({ name: 'ours_app', version: '1.0.0', mguLocalOnly: true }) + '\n');
+            write(path.join(h, 'data/app.log'), `${uid}\n`);
+            return h;
+        };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify({ apps: { ours_app: { uid: 13003, version: '1.0.0' } }, pending_reboot: [] }) + '\n');
+        home(13003);
+        write(root.entry('ours_app'), JSON.stringify({ userId: 13003, installationSource: 'PREINSTALLED' }), 0o660);
+        const h2 = home(13002), h4 = home(13004);
+        appFolder(path.join(h2, 'data'), 13002);
+        fs.writeFileSync(oddPath(path.join(h4, 'data')), 'odd');
+        const gone = root.p('var/opt/public/oap/.mgu-deploy-gone-13005-999999');
+        appFolder(gone, 13005);
+        [h2, h4].forEach((h) => ['', 'data', 'source'].forEach((n) => fs.utimesSync(path.join(h, n), old, old)));
+        const o1 = rootOutside(root, 'superseded'), o2 = rootOutside(root, 'gone');
+        const s1 = linkSwapper({ cwd: path.join(h2, 'data'), watch: 'sub', name: 'sub', target: o1.dir, uid: 13002, tag: 'superseded' });
+        const s2 = linkSwapper({ cwd: gone, watch: 'sub', name: 'sub', target: o2.dir, uid: 13005, tag: 'gone' });
+        const r = root.run(['status']);
+        const w1 = s1(), w2 = s2();
+        check('races: status removing a superseded home, a folder in it swapped for a link meanwhile: nothing outside goes, the home goes',
+            w1 && o1.intact() && r.status === 0 && !fs.existsSync(h2), `${o1.left()} of ${RACE_NAMES.length} left outside\n${r.out}`);
+        check('races: status removing what a stopped removal of a home left, a folder in it swapped for a link meanwhile: nothing outside goes',
+            w2 && o2.intact() && !fs.existsSync(gone), `${o2.left()} of ${RACE_NAMES.length} left outside\n${r.out}`);
+        const archives = fs.readdirSync(root.p('var/opt/public/mgu-deploy-home-backups'));
+        const a4 = archives.filter((n) => /-ours_app-13004\.tar\.gz$/.test(n))[0];
+        check('races: a superseded home whose data has a name that is not UTF-8 is archived whole, then goes',
+            !!a4 && !fs.existsSync(h4) && cp.execFileSync('tar', ['--quoting-style=literal', '-tzf', root.p(`var/opt/public/mgu-deploy-home-backups/${a4}`)]).includes(Buffer.concat([Buffer.from('oap_13004/data/'), ODD])),
+            `${archives.join(' ')}\n${r.out}`);
+    }
+    {
+        // iDrive 7: an app's key-value storage moved to its new uid, handed over first
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId, v = uid + 1, entry = readJson(root.entry('fixture_app'));
+        fs.cpSync(path.join(root.home(uid), 'source'), path.join(root.home(v), 'source'), { recursive: true });
+        fs.mkdirSync(path.join(root.home(v), 'data'), { recursive: true });
+        write(root.entry('fixture_app'), JSON.stringify(Object.assign(entry, { userId: v })), 0o660);
+        const kvs = path.join(root.home(uid), 'kvs');
+        appFolder(kvs, uid, ['a', 'b']);
+        const st = root.state();
+        st.homes_moving = { [uid]: 'fixture_app' };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+        const o = rootOutside(root, 'kvs');
+        // as one folder is handed over, the other becomes a link
+        const s = linkSwapper({ cwd: kvs, watch: ['a', 'b'], target: o.dir, uid, tag: 'kvs' });
+        const r = root.run(['status'], { MGU_DEPLOY_FAKE_CHOWN: '1' });
+        const w = s();
+        const moved = path.join(root.home(v), 'kvs'), real = ['a', 'b'].filter((d) => fs.existsSync(path.join(kvs, `${d}.real`)))[0];
+        check('races: an app\'s key-value storage handed to its new uid, a folder in it swapped for a link meanwhile: nothing outside changes hands',
+            w && o.intact() && r.status === 0, `${RACE_NAMES.filter((n) => fs.lstatSync(path.join(o.dir, n)).uid !== 0).length} outside changed hands\n${r.out}`);
+        const due = !fs.existsSync(moved) && JSON.stringify(root.state().homes_moving) === `{"${uid}":"fixture_app"}`;
+        const r2 = root.run(['status'], { MGU_DEPLOY_FAKE_CHOWN: '1' });
+        check('races: the key-value storage changed meanwhile moves at the next run, whole, the old uid\'s files the new uid\'s',
+            due && r2.status === 0 && !!real && !fs.existsSync(kvs) && fs.readdirSync(path.join(moved, `${real}.real`)).length === RACE_NAMES.length &&
+            fs.lstatSync(path.join(moved, `${real}.real`, 'f0')).uid === v && fs.lstatSync(moved).uid === v && o.intact(), `${r.out}\n${r2.out}`);
+    }
+    {
+        // iDrive 7 update: the folders MainApp's update removes, copied aside first; a name that is not UTF-8 in them
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId;
+        fs.mkdirSync(path.join(root.home(uid), 'rhmiData'), { recursive: true });
+        fs.writeFileSync(oddPath(path.join(root.home(uid), 'rhmiData')), 'odd');
+        const up = root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+        check('races: an update (iDrive 7) of an app with a name that is not UTF-8 in a folder it copies aside goes through',
+            up.status === 0 && readJson(path.join(root.home(uid), 'source/package.json')).version === '1.1.0', up.out);
+    }
+    {
+        // iDrive 7, at the next start: an update cut short put back, its folders copied into the app's home
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId, h = root.home(uid);
+        const saved = root.p('var/opt/mgu-deploy/app-home-999999'), aside = `${root.R}.app-home`;
+        fs.cpSync(path.join(h, 'source'), path.join(aside, 'source'), { recursive: true });
+        RACE_NAMES.forEach((n) => write(path.join(aside, 'rhmiData', n), 'saved'));
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+        const backups = root.p('var/opt/mgu-deploy/backups');
+        const backup = path.join(backups, fs.readdirSync(backups).filter((n) => /-install$/.test(n)).sort().pop());
+        fs.unlinkSync(root.entry('fixture_app'));
+        fs.renameSync(aside, saved);
+        const st = root.state();
+        st.inflight = { id: 'fixture_app', version: '1.1.0', pid: 999999, boot: 'boot-0', uid, backup };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+        // the app's uid can change its home (as by its group)
+        cp.execFileSync('chown', [`${uid}:${uid}`, h]);
+        const outside = root.p('var/opt/outside-putback');
+        fs.mkdirSync(outside);
+        const s = linkSwapper({ cwd: h, watch: '.', on: 'rhmiData', name: 'rhmiData', target: outside, uid, tag: 'putback' });
+        const r = root.run(['recover-update']);
+        const w = s();
+        check('races: an update cut short put back, the folder being filled swapped for a link meanwhile: nothing is written outside',
+            w && r.status === 0 && fs.readdirSync(outside).length === 0 && fs.readdirSync(path.join(h, 'rhmiData.real')).length === RACE_NAMES.length,
+            `${fs.readdirSync(outside).length} written outside\n${r.out}`);
+    }
+}
+
 /* The registry entry goes in whole: what a write cut short left (a
  * temporary file beside it) goes at the next start, and MainApp never sees
  * half an entry. */
@@ -10433,6 +10610,36 @@ function testId8Mounts() {
         xm && !!xd && xd.ino === ino && fs.existsSync(path.join(x.data, 'made.json')) && fs.existsSync(path.join(x.stash, 'settings.json')) &&
         stashes(x.root).length === 1, xa.out);
     if (xm) cp.spawnSync('umount', [aside]);
+
+    // a queued update with the homes on a filesystem of their own, as on the unit (the trash on another): the app's data,
+    // a name that is not UTF-8 in it, goes to the trash whole, and comes back with the version before
+    const q = id8Root(), art = (v) => rhmiApp('odd8', v, ['ID8'], { npm: true, acl: ACL, marked: true });
+    q.run(['install', '--artifact', art('1.0.0'), '--yes']);
+    q.noManager();
+    q.run(['apply-pending']);
+    const qh = q.p('var/opt/public/oap/oap_13001');
+    write(q.entry('odd8'), JSON.stringify({ userId: 13001, installationSource: 'PREINSTALLED' }));
+    write(path.join(qh, 'source/package.json'), JSON.stringify({ name: 'odd8', version: '1.0.0' }));
+    write(path.join(qh, 'data/x'), 'data\n');
+    fs.writeFileSync(oddPath(path.join(qh, 'data')), 'odd');
+    cp.execFileSync('chown', ['-R', '13001:13001', qh]);
+    const qu = q.run(['install', '--artifact', art('1.1.0'), '--yes']);
+    const pub = q.p('var/opt/public'), keepPub = `${q.R}.public`;
+    fs.renameSync(pub, keepPub);
+    fs.mkdirSync(pub);
+    const qm = mount(pub);
+    if (qm) cp.execFileSync('cp', ['-a', `${keepPub}/.`, pub]);
+    const qa = q.run(['apply-pending']);
+    const trash = q.p('var/opt/mgu-deploy/id8/trash'), bins = fs.existsSync(trash) ? fs.readdirSync(trash).sort() : [];
+    const trashed = bins.length ? path.join(trash, bins[bins.length - 1], qh, 'data') : '';
+    check('id8 queued update, the homes on a filesystem of their own: the app\'s data, a name that is not UTF-8 in it, goes to the trash whole',
+        qm && qu.status === 0 && qa.status === 0 && !fs.existsSync(qh) && !!trashed && fs.existsSync(oddPath(trashed)) &&
+        fs.readFileSync(path.join(trashed, 'x'), 'utf8') === 'data\n', `${qu.out}\n${qa.out}`);
+    const qb = q.run(['apply-pending']);
+    check('id8 queued update not installed by MainApp-21: the version before comes back from the trash with its data, the name that is not UTF-8 too',
+        qm && qa.status === 0 && !!trashed && qb.status === 0 && fs.existsSync(oddPath(path.join(qh, 'data'))) && fs.readFileSync(path.join(qh, 'data/x'), 'utf8') === 'data\n' &&
+        !fs.existsSync(oddPath(trashed)), qb.out);
+    if (qm) cp.spawnSync('umount', [pub]);
 }
 
 /* An app's rollback on iDrive 8: MainApp-21 uninstalls it and installs
@@ -12510,6 +12717,7 @@ const SUITES = [
     testAppUids,
     testAppHomes,
     testRecoverUpdate,
+    testAppDataRaces,
     testRecoverEntryWrite,
     testUninstallUidReused,
     testReleaseUids,
