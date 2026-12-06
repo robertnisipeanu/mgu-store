@@ -1387,8 +1387,13 @@ function testAppDataRaces() {
         // the copy holds a link where the record, taken a moment later, names a folder (the app swapped it in between)
         const o2 = rootOutside(root, 'acl-record');
         fs.symlinkSync(o2.dir, path.join(aside, 'source', 'a'));
+        // a folder named by a blank that holds the path of a folder outside, and a file whose name starts with a blank
+        const o3 = rootOutside(root, 'acl-blank'), blank = path.join(aside, 'source', ' ' + o3.dir);
+        RACE_NAMES.forEach((n) => write(path.join(blank, n), 'app'));
+        write(path.join(aside, 'source', ' readme.txt'), 'app');
         write(path.join(aside, 'acl.txt'), [path.join(h, 'source')].concat(RACE_NAMES.map((n) => path.join(h, 'source', n)),
-            RACE_NAMES.map((n) => path.join(h, 'source', 'a', n)))
+            RACE_NAMES.map((n) => path.join(h, 'source', 'a', n)), RACE_NAMES.map((n) => `${path.join(h, 'source')}/ ${o3.dir}/${n}`),
+            [path.join(h, 'source', ' readme.txt')])
             .map((p) => `# file: ${p}\n# owner: ${uid}\n# group: ${uid}\nuser::rwx\ngroup::r-x\nother::---\n`).join('\n'));
         root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
         const backups = root.p('var/opt/mgu-deploy/backups');
@@ -1405,18 +1410,21 @@ function testAppDataRaces() {
         const r = root.run(['recover-update'], { MGU_DEPLOY_SETFACL: path.join(HERE, 'fake_setfacl.sh'), FAKE_SETFACL_OWNER: String(uid),
             FAKE_SETFACL_LOG: log, MGU_DEPLOY_FAKE_CHOWN: '1' });
         const w = s(), runs = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
-        const real = fs.readdirSync(h).filter((n) => n.startsWith('.mgu-deploy-copy-') && n.endsWith('.real'))[0];
-        const put = real ? path.join(h, real) : path.join(h, 'source');
+        // the folder filled is the one setfacl ran in (a folder swapped before it was held open is left empty)
+        const put = runs.length === 1 ? runs[0] : path.join(h, 'source'), real = path.basename(put);
         check('races: an update cut short put back with its ACLs, the folder being filled swapped for a link meanwhile: nothing outside gets them, the folder does',
-            w && !!real && r.status === 0 && o.intact() && RACE_NAMES.every((n) => fs.lstatSync(path.join(put, n)).uid === uid) &&
+            w && /\.real$/.test(real) && r.status === 0 && o.intact() && RACE_NAMES.every((n) => fs.lstatSync(path.join(put, n)).uid === uid) &&
             runs.length === 1 && /\.mgu-deploy-copy-/.test(runs[0]), `${RACE_NAMES.filter((n) => fs.lstatSync(path.join(o.dir, n)).uid !== 0).length} outside changed hands; setfacl ran in ${runs.join(', ')}\n${r.out}`);
         check('races: ACLs recorded for a name that is a link in the copy (swapped between the copy and the record) go nowhere through it',
             r.status === 0 && o2.intact(), `${RACE_NAMES.filter((n) => fs.lstatSync(path.join(o2.dir, n)).uid !== 0).length} outside changed hands\n${r.out}`);
         check('races: the folder put back ends with the owner its record names', fs.lstatSync(put).uid === uid, `${fs.lstatSync(put).uid}`);
+        check('races: ACLs recorded for a name that starts with a blank stay with that name: nothing outside gets them, the file does',
+            r.status === 0 && o3.intact() && fs.lstatSync(path.join(put, ' readme.txt')).uid === uid,
+            `${RACE_NAMES.filter((n) => fs.lstatSync(path.join(o3.dir, n)).uid !== 0).length} outside changed hands\n${r.out}`);
         const l = lstatOrNullT(path.join(put, 'lnk'));
         check('races: a link of the app\'s put back keeps its owner and target, with no name of root\'s left beside it',
             !!l && l.isSymbolicLink() && l.uid === uid && fs.readlinkSync(path.join(put, 'lnk')) === '../source' &&
-            !fs.readdirSync(put).some((n) => n.startsWith('.mgu-deploy-')) && !fs.readdirSync(h).some((n) => n.startsWith('.mgu-deploy-') && n !== real), r.out);
+            !fs.readdirSync(put).some((n) => n.startsWith('.mgu-deploy-')) && !fs.readdirSync(h).some((n) => n.startsWith('.mgu-deploy-') && !n.endsWith('.real')), r.out);
     }
     {
         // iDrive 7: an app's data and key-value storage move to its new uid together; a kvs handover not finished leaves both
@@ -1493,8 +1501,11 @@ function testAppDataRaces() {
         const uid = readJson(root.entry('fixture_app')).userId, left = path.join(root.home(uid), '.mgu-deploy-copy-999999-0');
         RACE_NAMES.slice(0, 10).forEach((n) => write(path.join(left, 'sub', n), 'x'));
         fs.chmodSync(left, 0o700);
+        const late = root.run(['status'], { MGU_DEPLOY_DISCARD_BUDGET_MS: '-1' }), stayed = fs.existsSync(left);
         const r = root.run(['status']);
-        check('races: a folder a stopped copy left in an app\'s home goes at the next status', r.status === 0 && !fs.existsSync(left), r.out);
+        check('races: a folder a stopped copy left in an app\'s home goes at a status within its time, else at the next',
+            late.status === 0 && r.status === 0 && !fs.existsSync(left), `${late.out}\n${r.out}`);
+        check('races: a status out of time leaves it for the next', late.status === 0 && stayed, late.out);
     }
 }
 
