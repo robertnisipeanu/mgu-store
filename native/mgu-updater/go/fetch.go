@@ -408,8 +408,13 @@ func (s *connSettings) dial(ctx context.Context, addr string) (net.Conn, error) 
 	}
 	port, _ := strconv.Atoi(portText)
 	connectMs := s.connectMs
-	cctx, cancel := context.WithTimeout(ctx, time.Duration(connectMs)*time.Millisecond)
+	deadline := time.Now().Add(time.Duration(connectMs) * time.Millisecond)
+	cctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	// past the deadline, whether or not the context has said so yet (a dial checks the time itself)
+	late := func() bool {
+		return cctx.Err() == context.DeadlineExceeded || (ctx.Err() == nil && !time.Now().Before(deadline))
+	}
 	timeout := fmt.Sprintf("no connection in %d s", (connectMs+500)/1000)
 	lookup := lookupVia(s.dns)
 	var raw net.Conn
@@ -421,7 +426,7 @@ func (s *connSettings) dial(ctx context.Context, addr string) (net.Conn, error) 
 		}
 		raw, err = openTunnel(cctx, proxy, host, port, lookup)
 		if err != nil {
-			if cctx.Err() == context.DeadlineExceeded {
+			if late() {
 				return nil, proxyFailure(proxy, timeout, false)
 			}
 			var ne *netErr
@@ -433,7 +438,7 @@ func (s *connSettings) dial(ctx context.Context, addr string) (net.Conn, error) 
 	} else {
 		ip, err := lookup(cctx, host)
 		if err != nil {
-			if cctx.Err() == context.DeadlineExceeded {
+			if late() {
 				return nil, &netErr{msg: timeout, connect: true}
 			}
 			code := errCode(err)
@@ -445,7 +450,7 @@ func (s *connSettings) dial(ctx context.Context, addr string) (net.Conn, error) 
 		var d net.Dialer
 		raw, err = d.DialContext(cctx, "tcp", net.JoinHostPort(ip, portText))
 		if err != nil {
-			if cctx.Err() == context.DeadlineExceeded {
+			if late() {
 				return nil, &netErr{msg: timeout, connect: true}
 			}
 			code := errCode(err)
@@ -467,7 +472,7 @@ func (s *connSettings) dial(ctx context.Context, addr string) (net.Conn, error) 
 		if errors.As(err, &ne) {
 			return nil, ne
 		}
-		if cctx.Err() == context.DeadlineExceeded {
+		if late() {
 			return nil, &netErr{msg: timeout, connect: true}
 		}
 		code := errCode(err)
