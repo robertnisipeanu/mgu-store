@@ -3,8 +3,8 @@
 #   make target       build/target/mgu-updaterd (static linux/amd64)
 #   make test-target  build/test/mgu-updaterd: the same with the test suite's hooks (go/testhooks.go)
 #   make test         go/ checked: go vet, staticcheck (staticcheck.conf), errcheck
-#                     (errcheck.txt: the errors left unchecked on purpose), and its
-#                     unit tests under the race detector
+#                     (errcheck.txt: the errors left unchecked on purpose), its unit
+#                     tests under the race detector, and 20 s of fuzzing the tar reader
 
 GO      ?= go
 BUILD   ?= build
@@ -30,6 +30,7 @@ test:
 	cd go && GOOS=linux $(TOOLS)/staticcheck ./... && GOOS=linux $(TOOLS)/staticcheck -tags testhooks ./...
 	cd go && GOOS=linux $(TOOLS)/errcheck -ignoretests -exclude errcheck.txt ./...
 	cd go && $(GO) test -race ./...
+	cd go && $(GO) test -run '^$$' -fuzz FuzzUntgz -fuzztime 20s .
 
 clean:
 	rm -rf $(BUILD)

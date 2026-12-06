@@ -8,13 +8,17 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -812,5 +816,144 @@ func TestFaultsReleaseState(t *testing.T) {
 			t.Fatalf("install: the queue stopped after a fault: ran %v", ran)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// slowIconReader: a source whose icons take a while, counting how many are read at once.
+type slowIconReader struct {
+	mu       sync.Mutex
+	in, most int
+	listing  *listing
+	catalogs int
+}
+
+func (r *slowIconReader) isNetwork() bool { return false }
+func (r *slowIconReader) catalog([]string) (*listing, error) {
+	r.mu.Lock()
+	r.catalogs++
+	r.mu.Unlock()
+	return r.listing.clone(), nil
+}
+func (r *slowIconReader) icon(O) ([]byte, error) {
+	r.mu.Lock()
+	r.in++
+	if r.in > r.most {
+		r.most = r.in
+	}
+	r.mu.Unlock()
+	time.Sleep(30 * time.Millisecond)
+	r.mu.Lock()
+	r.in--
+	r.mu.Unlock()
+	return append([]byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}, bytes.Repeat([]byte{1}, 16)...), nil
+}
+func (r *slowIconReader) artifact(O, progressFn, artOpts) (*got, error) {
+	return nil, errors.New("none")
+}
+func (r *slowIconReader) files(string, progressFn, string, []string) ([]tarFile, bool, error) {
+	return nil, false, errors.New("none")
+}
+
+func TestIconsBoundedAndOnce(t *testing.T) {
+	u := testUpdater(t, map[string]string{})
+	r := &slowIconReader{}
+	rt := &runtime{def: O{"id": "isrc", "type": "file", "path": "/x"}, reader: r, status: "ok"}
+	for i := 0; i < 8; i++ {
+		rt.components = append(rt.components, O{"id": fmt.Sprintf("ic%d", i), "version": "1.0.0", "icon": O{"ref": fmt.Sprintf("ic%d.png", i)}})
+	}
+	var mu sync.Mutex
+	changes := 0
+	u.stub.onChanged = func() { mu.Lock(); changes++; mu.Unlock() }
+	u.mu.Lock()
+	u.src["isrc"] = rt
+	f := u.fetchIcons(rt)
+	u.mu.Unlock()
+	<-f.done
+	mu.Lock()
+	defer mu.Unlock()
+	if r.most < 2 || r.most > iconParallel || changes != 1 {
+		t.Errorf("icons: read side by side, at most %d at once (%d), one change for all (%d)", iconParallel, r.most, changes)
+	}
+}
+
+func TestCheckedKept(t *testing.T) {
+	u := testUpdater(t, map[string]string{})
+	r := &slowIconReader{listing: &listing{Mode: "catalog", Components: []O{{"id": "x", "kind": "app", "version": "1.0.0",
+		"artifact": O{"name": "x@1.0.0.tgz", "size": 1.0, "sha256": nil}}}, Offers: []O{}, Skipped: []string{}}}
+	rt := &runtime{def: O{"id": "s1", "type": "file", "path": "/x"}, reader: r, status: "ok", components: []O{}, offers: []O{}}
+	read := func() {
+		u.mu.Lock()
+		u.src["s1"] = rt
+		f := u.checkSource("s1", nil)
+		u.mu.Unlock()
+		<-f.done
+	}
+	read()
+	st1, err := os.Stat(u.cacheFile("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.mu.Lock()
+	t1 := rt.checkedAt
+	u.mu.Unlock()
+	time.Sleep(30 * time.Millisecond)
+	read()
+	st2, _ := os.Stat(u.cacheFile("s1"))
+	b, _ := os.ReadFile(u.checkedFile("s1"))
+	u.mu.Lock()
+	t2 := rt.checkedAt
+	u.mu.Unlock()
+	if !st1.ModTime().Equal(st2.ModTime()) || strings.TrimSpace(string(b)) != jsNum(t2.(float64)) || t2.(float64) <= t1.(float64) {
+		t.Errorf("checkSource: .checked kept (%q, %v), the unchanged listing not written again (%v %v)", b, t2, st1.ModTime(), st2.ModTime())
+	}
+}
+
+func TestBuildStreams(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node to build with")
+	}
+	dir := t.TempDir()
+	pkg, _ := tgz([]tarFile{{"package/package.json", []byte(`{"name":"bapp","version":"1.0.0"}`), 0o644}}, 1)
+	script := "const fs = require('fs'), path = require('path');\n" +
+		"process.stdout.write('chunk-one');\n" +
+		"setTimeout(() => { process.stdout.write('-chunk-two');\n" +
+		"  fs.writeFileSync(path.join(process.env.MGU_OUT, 'bapp@1.0.0.tgz'), Buffer.from('" + base64.StdEncoding.EncodeToString(pkg) + "', 'base64'));\n" +
+		"}, 30);\n"
+	var mu sync.Mutex
+	var logs []string
+	dst := filepath.Join(dir, "built.tgz")
+	g, err := runBuild(buildOpts{conf: map[string]string{"build_uid": "12995", "build_gid": "12995", "fetch_uid": "12991", "web_uid": "12996",
+		"state_dir": filepath.Join(dir, "state"), "build_max_bytes": strconv.Itoa(8 << 20), "build_timeout_s": "20", "node": node},
+		entry: O{"id": "bapp", "version": "1.0.0", "script": O{"node": "build.js", "args": []any{}}},
+		files: []tarFile{{"build.js", []byte(script), 0o644}},
+		log:   func(l string) { mu.Lock(); logs = append(logs, l); mu.Unlock() },
+		to:    func(int64) (string, error) { return dst, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(dst)
+	mu.Lock()
+	defer mu.Unlock()
+	if g.file != dst || !bytes.Equal(b, pkg) || g.sha != sha256hex(pkg) || !contains(logs, "build bapp: chunk-one-chunk-two") {
+		t.Errorf("runBuild: output in whole lines, the package streamed to the file it names: %v %v", g, logs)
+	}
+}
+
+// TestNothingStartsInHandover: what is queued while the updater hands over
+// waits for the new version.
+func TestNothingStartsInHandover(t *testing.T) {
+	u := testUpdater(t, map[string]string{})
+	ran := 0
+	u.stub.install = func(O) bool { ran++; return false }
+	u.mu.Lock()
+	u.handingOver = true
+	u.queue = []O{{"op": "install", "id": "late", "source": "s"}}
+	u.next()
+	busy, left := u.busy, len(u.queue)
+	u.mu.Unlock()
+	time.Sleep(50 * time.Millisecond)
+	if busy != nil || left != 1 || ran != 0 {
+		t.Errorf("handover: nothing started (%v), the request kept (%d)", busy, left)
 	}
 }

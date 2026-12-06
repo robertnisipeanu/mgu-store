@@ -67,7 +67,7 @@ func cliMain(args []string) int {
 		arg = args[1]
 	}
 	if !contains([]string{"status", "check", "install"}, cmd) || (cmd == "install" && arg == "") {
-		fmt.Println("usage: updater.js daemon | status [--json] | check | install <id>")
+		fmt.Println("usage: mgu-updaterd daemon | status [--json] | check | install <id>")
 		return 2
 	}
 	conn, err := net.DialTimeout("unix", conf["socket"], 10*time.Second)

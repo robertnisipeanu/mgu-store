@@ -25,9 +25,9 @@
  *
  * Network reads go through `net` (the updater's Fetcher: go/fetch.go as the
  * fetch uid). A GitHub source is read with the token the updater picked for
- * it (ctx.tokenFor; tokens.js), which goes to the API host (api.github.com)
+ * it (ctx.tokenFor; the updater's tokens), which goes to the API host (api.github.com)
  * only, and the fetch child drops on a redirect; an https source is read without
- * one, with its codes (ctx.codesFor; codes.js) in an MGU-Codes header to
+ * one, with its codes (ctx.codesFor; the updater's codes) in an MGU-Codes header to
  * its catalog's own host only, which the fetch child drops on a redirect too. Folders (a `file` source, a USB stick) are read without
  * following links, regular files only, every size bounded, never written.
  */

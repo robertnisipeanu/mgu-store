@@ -130,13 +130,10 @@ func TestNodeState(t *testing.T) {
 	u.takeQueue()
 	same("queue.json", u.queue, fixture("state/queue.json"))
 
-	// written back: the same
-	u.queue = objList(fixture("state/queue.json"))
-	written := map[string]string{"queue.json": toJSON(u.queue), "apply-seen.json": toJSON(u.applySeen),
-		"appmanager.json": toJSONIndent(u.adopted, 1)}
-	for name, text := range written {
-		same(name+" written", textJSON(t, text), fixture("state/"+name))
-	}
+	// written back: the same, through the updater's own writers
+	u.saveQueue()
+	u.saveApplySeen()
+	u.saveAdopted()
 	u.saveOrigins()
 	u.saveAliases()
 	u.saveBoot()
@@ -153,7 +150,7 @@ func TestNodeState(t *testing.T) {
 	if err := u.saveSources(u.stored); err != nil {
 		t.Fatal(err)
 	}
-	for _, rel := range []string{"state/origins.json", "state/aliases.json", "state/boot.json", "state/icon-failures.json",
+	for _, rel := range []string{"state/queue.json", "state/apply-seen.json", "state/appmanager.json", "state/origins.json", "state/aliases.json", "state/boot.json", "state/icon-failures.json",
 		"state/store-trial.json", "credentials/tokens.json", "credentials/codes.json", "state/stats.json", "sources.json"} {
 		same(rel+" written", jsonOf(t, filepath.Join(dir, rel)), fixture(rel))
 	}
@@ -180,7 +177,9 @@ func TestNodeUids(t *testing.T) {
 	conf := map[string]string{"state_dir": filepath.Join(dir, "state"), "tool_root": p("opt"), "oap_root": p("oap"), "mainapp_uid": "12201",
 		"uplink_tool": "mgu-uplink", "socket_group": "tm_oap_app", "etc_dir": p("etc"), "proc_dir": p("proc"),
 		"mainapp_config": p("mainapp/config/base.json")}
-	changed := newServiceUids(conf, func(string) {}).ensure()
+	uids := newServiceUids(conf, func(string) {})
+	changed := uids.ensure()
+	conf = uids.conf
 	if len(changed) != 0 || conf["build_uid"] != "12451" || conf["fetch_uid"] != "12452" || conf["web_uid"] != "12453" {
 		t.Errorf("uids.json: %v %v", changed, conf)
 	}

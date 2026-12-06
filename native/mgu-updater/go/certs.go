@@ -15,7 +15,6 @@ package main
 // signature checks to settle. The host name is the caller's to check.
 
 import (
-	"slices"
 	"bytes"
 	"crypto/x509"
 	"encoding/asn1"
@@ -24,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 
 	"golang.org/x/crypto/x509roots/fallback/bundle"

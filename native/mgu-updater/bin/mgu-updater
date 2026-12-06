@@ -5,7 +5,7 @@
 # updates, so recmgr never sees the service stop.
 #  - exit 75: a new version is in place (current points at it); start it.
 #  - While $D/trial exists the running version is on trial. The updater
-#    deletes trial once it works (updater.js commitTrial: its network
+#    deletes trial once it works (commitTrial in go/serve.go: its network
 #    path and the deploy tool; only the deploy tool for a local install). If it exits first, or has not
 #    deleted it within TRIAL_S seconds, current goes back to the version
 #    trial names (if that version is still on disk) and that one starts;

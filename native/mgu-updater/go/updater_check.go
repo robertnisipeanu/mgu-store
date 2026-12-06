@@ -1317,7 +1317,7 @@ func (u *updater) takeOver() {
 		keptIDs = []any{}
 	}
 	u.adopted = O{"at": rec["at"], "imported": keptIDs}
-	u.save(filepath.Join(u.conf["state_dir"], "appmanager.json"), toJSONIndent(u.adopted, 1), false)
+	u.saveAdopted()
 	u.changed()
 }
 
@@ -1374,7 +1374,7 @@ func (u *updater) takeOverIdrive7() {
 	}
 	u.saveOrigins()
 	u.adopted = merged(u.adopted, O{"imported": append(append([]any{}, arr(u.adopted["imported"])...), newImported...)})
-	u.save(filepath.Join(u.conf["state_dir"], "appmanager.json"), toJSONIndent(u.adopted, 1), false)
+	u.saveAdopted()
 	u.changed()
 }
 
