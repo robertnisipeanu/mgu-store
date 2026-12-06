@@ -130,6 +130,8 @@ var CFG = {
     codeCacheMs: Number(env('MGU_DEPLOY_CODE_CACHE_MS', '120000'))
 };
 var FAKE = process.env.MGU_DEPLOY_FAKE_ROOT === '1', FAKE_CHOWN = process.env.MGU_DEPLOY_FAKE_CHOWN === '1';
+/* in a fake root, ACLs are put back only with a setfacl of the test's own */
+var FAKE_ACL = FAKE && !!process.env.MGU_DEPLOY_SETFACL;
 /* the owner a folder made by root has (the fake root's tests name their own uid) */
 var ROOT_UID = FAKE ? Number(env('MGU_DEPLOY_FAKE_ROOT_UID', '-1')) : 0;
 // fake root whose rootfs writes still go through the sh window (the tests' power cuts)
@@ -233,14 +235,59 @@ function mkdirp(dir, mode) {
     fs.mkdirSync(dir, mode || 0o755);
     try { fs.chmodSync(dir, mode || 0o755); } catch (e) { /* mode set on create */ }
 }
-function rmrf(p) {
-    var st;
-    try { st = fs.lstatSync(p); } catch (e) { return; }
-    if (st.isDirectory() && !st.isSymbolicLink()) {
-        fs.readdirSync(p).forEach(function (n) { rmrf(path.join(p, n)); });
-        fs.rmdirSync(p);
-    } else {
-        fs.unlinkSync(p);
+/* p and all under it go, walked through descriptors (atWalk): no link is
+ * followed and no folder swapped in is entered, whatever an app moves
+ * meanwhile. What a pass leaves (a folder moved or added to meanwhile, one
+ * nested deeper than AT_DEPTH_MAX, moved up into p) goes at the next;
+ * what is still there after RMRF_PASSES keeps p (thrown), as does a
+ * folder of another filesystem (a mount point) or an error no pass can
+ * get past. */
+var RMRF_PASSES = 64;
+function rmrf(p) { rmrfAt(p, false, Infinity); }
+/* rmrf, thrown past deadline (monoMs) with what is left still there */
+function rmrfBy(p, deadline) { rmrfAt(p, false, deadline); }
+function rmrfAt(p, again, deadline) {
+    var st = lstatOrNull(p), fd, w, pass = 0;
+    if (!st) return;
+    if (!st.isDirectory()) {
+        try { fs.unlinkSync(p); } catch (e) { if (e.code === 'EISDIR' && !again) rmrfAt(p, true, deadline); else if (e.code !== 'ENOENT') throw e; }
+        return;
+    }
+    try { fd = openDir(p); } catch (e) {
+        if ((e.code === 'ELOOP' || e.code === 'ENOTDIR') && !again) rmrfAt(p, true, deadline);
+        else if (e.code !== 'ENOENT') throw e;
+        return;
+    }
+    try {
+        var dev = fs.fstatSync(fd).dev;
+        do {
+            w = { dev: dev, deadline: deadline, whole: true, visit: removeEntry, deep: function (q) { liftInto(fd, q); },
+                other: function (q) { throw fail(q + ' is on another filesystem'); } };
+            atWalk(fd, w);
+        } while (!w.whole && ++pass < RMRF_PASSES);
+    } finally { fs.closeSync(fd); }
+    fs.rmdirSync(p);
+}
+/* What an app moving entries meanwhile makes a removal meet: the next pass takes it up. */
+var MOVED_MEANWHILE = ['ENOENT', 'ENOTEMPTY', 'EEXIST', 'ENOTDIR', 'EISDIR'];
+/* atWalk's visit that removes the entry (st: its lstat); false when it
+ * stays for the next pass; any other error is thrown. */
+function removeEntry(p, st) {
+    try {
+        if (st.isDirectory()) fs.rmdirSync(p); else fs.unlinkSync(p);
+        return true;
+    } catch (e) {
+        if (MOVED_MEANWHILE.indexOf(e.code) < 0) throw e;
+        if (e.code === 'ENOTDIR') { try { fs.unlinkSync(p); } catch (e2) { /* the next pass */ } }
+        return e.code === 'ENOENT';
+    }
+}
+/* Folder p moved into the folder held open as fd, under a name free there. */
+function liftInto(fd, p) {
+    for (var n = 0; n < 100; n++) {
+        var to = atPath(fd, Buffer.from('.mgu-deploy-deep-' + process.pid + '-' + n));
+        if (lstatOrNull(to)) continue;
+        try { fs.renameSync(p, to); return; } catch (e) { if (e.code !== 'EEXIST' && e.code !== 'ENOTEMPTY' && e.code !== 'ENOTDIR') return; }
     }
 }
 function lstatOrNull(p) { try { return fs.lstatSync(p); } catch (e) { return null; } }
@@ -269,22 +316,24 @@ function rootDirMade(dir) {
 var SELF_FD = '/proc/self/fd/', AT_DEPTH_MAX = 256;
 function openDir(p) { var C = fs.constants; return fs.openSync(p, C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW); }
 function atPath(fd, name) { return Buffer.concat([Buffer.from(SELF_FD + fd + '/'), name]); }
-/* w.visit(p, st) for each entry under the folder held open as fd that is
- * on filesystem w.dev (st: its lstat; p: the entry through its folder's
- * descriptor), what is in a folder before the folder; a visit that returns
+/* w.visit(p, st, rel) for each entry under the folder held open as fd
+ * that is on filesystem w.dev (st: its lstat; p: the entry through its
+ * folder's descriptor; rel: its path below fd, a Buffer), what is in a
+ * folder before the folder; a visit that returns
  * false leaves the walk not whole. A folder AT_DEPTH_MAX deep goes to
- * w.deep(p) when given, else the walk stops there (w.tooDeep, thrown).
+ * w.deep(p) when given, else the walk stops there (w.tooDeep, thrown); an
+ * entry of another filesystem to w.other(p) when given.
  * w.whole: false when something was not walked or visited. Throws past
  * w.deadline (monoMs). */
-function atWalk(fd, w, depth) {
+function atWalk(fd, w, depth, under) {
     var names;
     depth = depth || 0;
     try { names = fs.readdirSync(SELF_FD + fd, { encoding: 'buffer' }); } catch (e) { w.whole = false; return; }
     names.forEach(function (n) {
         if (monoMs() > w.deadline) throw fail('out of time');
-        var p = atPath(fd, n), st = lstatOrNull(p), sub = null;
+        var p = atPath(fd, n), st = lstatOrNull(p), sub = null, rel = under ? Buffer.concat([under, Buffer.from('/'), n]) : n;
         if (!st) return;
-        if (st.dev !== w.dev) { w.whole = false; return; }
+        if (st.dev !== w.dev) { w.whole = false; if (w.other) w.other(p); return; }
         if (st.isDirectory()) {
             if (depth >= AT_DEPTH_MAX) {
                 w.whole = false;
@@ -293,9 +342,9 @@ function atWalk(fd, w, depth) {
                 return;
             }
             try { sub = openDir(p); } catch (e) { w.whole = false; return; }
-            try { atWalk(sub, w, depth + 1); } finally { fs.closeSync(sub); }
+            try { atWalk(sub, w, depth + 1, rel); } finally { fs.closeSync(sub); }
         }
-        if (w.visit(p, st) === false) w.whole = false;
+        if (w.visit(p, st, rel) === false) w.whole = false;
     });
 }
 /* An app's folder (or what is in its place) goes in two steps: renamed
@@ -324,7 +373,9 @@ function sweepDiscarded() {
     try { fd = openDir(dir); } catch (e) { return; }
     try {
         atWalk(fd, { dev: fs.fstatSync(fd).dev, deadline: monoMs() + CFG.discardBudgetMs,
-            visit: function (p, st) { try { if (st.isDirectory()) fs.rmdirSync(p); else fs.unlinkSync(p); } catch (e) { /* stays */ } },
+            visit: function (p, st) {
+                try { return removeEntry(p, st); } catch (e) { warn(p + ' stays: ' + e.message); return false; }
+            },
             deep: function (p) { try { fs.renameSync(p, discardName()); } catch (e) { /* stays */ } } });
     } catch (e) { /* out of time */ } finally { fs.closeSync(fd); }
 }
@@ -1064,6 +1115,18 @@ function syncStashes() {
     if (discarded) statusStep('app folders discarded', sweepDiscarded);
     if (!Object.keys(loadState().data_stash || {}).length) return;
     statusStep('data set aside', function () { var s = loadState(); if (settleStashes(s)) saveState(s); });
+}
+/* status, as root: what copyTree was filling in the app homes and the
+ * folders holding them when a run stopped (sweepCopies). */
+function syncCopies() {
+    var dirs = homeParents();
+    try { fsReaddir(CFG.oap).forEach(function (n) { if (/^oap_\d+$/.test(n)) dirs.push(path.join(CFG.oap, n)); }); } catch (e) { return; }
+    var left = dirs.filter(function (d) { return copiesLeft(d).length; });
+    if (!left.length) return;
+    statusStep('copies a stopped run left', function () {
+        var deadline = monoMs() + CFG.discardBudgetMs;
+        left.forEach(function (d) { sweepCopies(d, deadline); });
+    });
 }
 /* status, as root: an app held back from the repair (held) that the app
  * manager has registered at a later start than the hold is no longer held. */
@@ -5119,9 +5182,14 @@ function backUpHome(h) {
     if (!parts.length) return true;
     try {
         parts.forEach(function (p) {
-            var st = fs.lstatSync(p);
+            var st = fs.lstatSync(p), fd, w;
             if (!st.isDirectory()) { size += st.size; return; }
-            walk(p, '', []).forEach(function (e) { if (e.stat.isFile()) size += e.stat.size; });
+            fd = openDir(p);
+            try {
+                w = { dev: fs.fstatSync(fd).dev, deadline: Infinity, whole: true, visit: function (q, e) { if (e.isFile()) size += e.size; } };
+                atWalk(fd, w);
+            } finally { fs.closeSync(fd); }
+            if (!w.whole) throw fail(p + ' could not be read whole');
         });
     } catch (e) { warn((h.home || appHome(h.uid)) + ' stays: its data could not be read: ' + e.message); return false; }
     if (size > CFG.homeBackupMax) {
@@ -5130,7 +5198,15 @@ function backUpHome(h) {
     }
     mkdirp(HOME_BACKUPS, 0o700);
     var file = path.join(HOME_BACKUPS, timestamp() + '-' + (h.id || 'unknown') + '-' + h.uid + '.tar.gz'), tmp = file + '.tmp-' + process.pid;
-    var r = run(CFG.tar, ['-czf', tmp, '-C', '/'].concat(parts.map(function (p) { return p.replace(/^\/+/, ''); })), { allowFail: true, timeout: 60000 });
+    /* tar reads root's own copy of the data (copyTree), under the data's own paths */
+    var stage = path.join(HOME_BACKUPS, 'stage.tmp-' + process.pid), rel = parts.map(function (p) { return p.replace(/^\/+/, ''); }), r;
+    try {
+        rmrf(stage);
+        rel.forEach(function (p) { copyTree('/' + p, path.join(stage, p), true); });
+        r = run(CFG.tar, ['-czf', tmp, '-C', stage].concat(rel), { allowFail: true, timeout: 60000 });
+    } catch (e) {
+        r = { status: 1, stderr: e.message };
+    } finally { try { rmrf(stage); } catch (e) { /* swept later (sweepHomeBackups) */ } }
     var st = r.status === 0 && lstatOrNull(tmp);
     if (!st || st.size > CFG.homeBackupMax) {
         rmrf(tmp);
@@ -5792,12 +5868,8 @@ function putBackUpdate(state, fl) {
     /* the folders, the packages and the app list first, the entry last: until
      * the entry is back, a failure or a power cut leaves all of it for the
      * next start; the entry goes in whole (putBackEntry) */
-    UPDATE_REMOVES.forEach(function (n) {
-        var p = path.join(home, n), from = path.join(saved, n);
-        rmrf(p);
-        if (lstatOrNull(from)) copyTree(from, p);
-    });
-    if (!FAKE && fs.existsSync(path.join(saved, 'acl.txt'))) runOk(CFG.setfacl, ['--restore=' + path.join(saved, 'acl.txt')]);
+    var acl = (!FAKE || FAKE_ACL) && fs.existsSync(path.join(saved, 'acl.txt')) ? path.join(saved, 'acl.txt') : null;
+    UPDATE_REMOVES.forEach(function (n) { putBackFolder(path.join(home, n), path.join(saved, n), acl); });
     if (rest.length) restoreSnapshot(fl.backup, rest);
     // on the flash before the entry that makes MainApp load them
     run(CFG.sync, [], { allowFail: true });
@@ -5851,31 +5923,41 @@ function carryFromUid(state, id, oldUid) {
         var a = unmarkHome(state, 'homes_moving', oldUid), b = unmarkHome(state, 'homes_kept', oldUid);
         return a || b;
     }
-    if (!hs || !hs.isDirectory()) moved = false;
-    var to = dataFolders(app.uid);
-    var later = false;
-    dataFolders(oldUid).forEach(function (from, i) {
-        var fs0 = lstatOrNull(from), aside = null, ok = false;
-        if (!moved || !fs0 || !fs0.isDirectory()) return;
-        try {
-            // a home's folder aside beside the homes, out of the app's own; the data folder only once its data is handed over
-            var putAside = function () { aside = setAside(state, id, to[i], i < DATA_FOLDERS.length ? CFG.oap : path.dirname(to[i])); };
-            if (i === 0) {
-                ok = carryData(id, from, oldUid, false, false, putAside);
-                if (!ok && carryLater) later = true;
-            } else {
-                putAside();
-                ok = moveFolder(from, to[i], oldUid, app.uid);
+    var to = dataFolders(app.uid), cur = lstatOrNull(to[0]), held = [], later = false;
+    /* as carryData: not while the old uid runs, nor over a data folder that is no folder */
+    if (!hs || !hs.isDirectory() || (cur && !cur.isDirectory()) || appGid(app.uid) === null || appRunning(oldUid)) moved = false;
+    carryLater = false;
+    try {
+        /* each folder held open and handed over first, all within one budget: none moves before all are */
+        dataFolders(oldUid).forEach(function (from, i) {
+            var st = lstatOrNull(from), fd, h;
+            if (!moved || !st || !st.isDirectory()) return;
+            try { fd = openDir(from); } catch (e) { moved = false; return; }
+            held.push({ i: i, from: from, fd: fd, top: fs.fstatSync(fd) });
+            h = handData(fd, held[held.length - 1].top, oldUid, app.uid, false);
+            if (h !== true) { moved = false; if (carryLater) later = true; }
+        });
+        /* then each in place of the new install's, which is set aside (beside the homes, out of the app's own);
+         * once one has moved, the rest stay due until they follow */
+        var placed = false;
+        held.forEach(function (x) {
+            var aside = null, ok = false;
+            if (!moved) return;
+            try {
+                aside = setAside(state, id, to[x.i], x.i < DATA_FOLDERS.length ? CFG.oap : path.dirname(to[x.i]));
+                ok = x.i === 0 ? placeData(id, app.uid, x.from, to[0], null, false, x.top) : placeFolder(x.from, to[x.i], x.top);
+            } catch (e) { warn(id + "'s data was not carried over: " + e.message); }
+            if (!ok && (carryLater || placed)) later = true;
+            if (ok) placed = true;
+            // put back when the move failed; an empty one goes once it succeeded
+            if (aside && (!ok ? !lstatOrNull(to[x.i]) && tryRename(aside, to[x.i]) : emptyDir(aside) && tryRmdir(aside))) {
+                state.displaced[id] = state.displaced[id].filter(function (d) { return d !== aside; });
+                if (!state.displaced[id].length) delete state.displaced[id];
+                if (!Object.keys(state.displaced).length) delete state.displaced;
             }
-        } catch (e) { warn(id + "'s data was not carried over: " + e.message); }
-        // put back when the move failed; an empty one goes once it succeeded
-        if (aside && (!ok ? !lstatOrNull(to[i]) && tryRename(aside, to[i]) : emptyDir(aside) && tryRmdir(aside))) {
-            state.displaced[id] = state.displaced[id].filter(function (x) { return x !== aside; });
-            if (!state.displaced[id].length) delete state.displaced[id];
-            if (!Object.keys(state.displaced).length) delete state.displaced;
-        }
-        moved = ok;
-    });
+            moved = ok;
+        });
+    } finally { held.forEach(function (x) { fs.closeSync(x.fd); }); }
     /* not finished: the move stays due, for a later run */
     if (later) { say(id + "'s data moves on at a later run"); return true; }
     unmarkHome(state, 'homes_moving', oldUid);
@@ -5901,17 +5983,16 @@ function setAside(state, id, p, into) {
     if (!emptyDir(aside)) say(id + ': what its new install had in ' + p + ' is kept in ' + aside);
     return aside;
 }
-/* A folder of an app's home (kvs, share, a driver profile's copy), from
- * oldUid's home to newUid's: its entries of oldUid (owner or group) become
- * newUid's; links are left alone. True when moved. */
-function moveFolder(from, to, oldUid, newUid) {
-    walk(from, '', []).concat([{ path: from, stat: fs.lstatSync(from) }]).forEach(function (e) {
-        if (e.stat.isSymbolicLink()) return;
-        var u = e.stat.uid === oldUid ? newUid : e.stat.uid, g = e.stat.gid === oldUid ? newUid : e.stat.gid;
-        if (u !== e.stat.uid || g !== e.stat.gid) chownMaybe(e.path, u, g);
-    });
-    fs.renameSync(from, to);
-    return true;
+/* A folder of an app's home handed over (kvs, share, a driver profile's
+ * copy; top: its fstat) renamed to to, when it is still the one handed
+ * over; else what was put in its place goes. */
+function placeFolder(from, to, top) {
+    try { fs.renameSync(from, to); } catch (e) { carryLater = true; return false; }
+    var moved = lstatOrNull(to);
+    if (moved && moved.isDirectory() && moved.ino === top.ino && moved.dev === top.dev) return true;
+    rmrf(to);
+    carryLater = true;
+    return false;
 }
 /* ---- interrupted installs ---------------------------------------------------- */
 /* An app install this tool started and that did not finish (the head unit
@@ -6257,21 +6338,20 @@ function setUpElsewhere(a, existing, stage) {
  * now, what was oldUid's becoming the new uid's. A reinstall's own (fresh
  * true) replaces the data folder the new install has; one recorded
  * earlier goes in only while the app has no data folder or an empty one,
- * else it stays where it is; with setAside, once handed over, setAside()
- * moves the app's data folder out of the way first. True when moved;
- * false when not now (a later run takes it up again; carryLater when out
- * of time or its folder came back meanwhile); null when it never can be
+ * else it stays where it is. True when moved; false when not now (a later
+ * run takes it up again; carryLater when out of time or its folder came
+ * back meanwhile); null when it never can be
  * (folders nested deeper than AT_DEPTH_MAX). unbounded: a reinstall's own,
  * not held to carryBudgetMs: it runs within the time its caller allows
  * (the updater's deploy_timeout_s), and one killed midway is taken up
  * again by a later run. */
-function carryData(id, stash, oldUid, fresh, unbounded, setAside) {
+function carryData(id, stash, oldUid, fresh, unbounded) {
     var now = installedApp(id), ss = lstatOrNull(stash);
     carryLater = false;
     if (!now || !ss || !ss.isDirectory()) return false;
     var home = appHome(now.uid), dest = path.join(home, 'data'), hs = lstatOrNull(home), cur = lstatOrNull(dest);
     if (!hs || !hs.isDirectory() || (cur && !cur.isDirectory())) return false;
-    if (!fresh && !setAside && cur && fs.readdirSync(dest).length) return false;
+    if (!fresh && cur && fs.readdirSync(dest).length) return false;
     if (now.uid !== oldUid && (appGid(now.uid) === null || appRunning(oldUid))) return false;
     var fd;
     try { fd = openDir(stash); } catch (e) { return false; }
@@ -6280,11 +6360,6 @@ function carryData(id, stash, oldUid, fresh, unbounded, setAside) {
         if (now.uid !== oldUid) {
             var handed = handData(fd, top, oldUid, now.uid, unbounded);
             if (handed !== true) return handed;
-        }
-        if (setAside) {
-            setAside();
-            cur = lstatOrNull(dest);
-            if (cur && (!cur.isDirectory() || fs.readdirSync(dest).length)) { carryLater = true; return false; }
         }
         return placeData(id, now.uid, stash, dest, cur, fresh, top);
     } finally { fs.closeSync(fd); }
@@ -7571,22 +7646,206 @@ function uninstallLiveId8(id) {
     say(id + ' uninstalled');
     return { done: true };
 }
-function copyTree(src, dst) {
-    var st = fs.lstatSync(src);
+/* src copied to dst with its owners and modes, links as links, through
+ * descriptors on both sides (openDir, atPath): no link in src is followed
+ * and nothing swapped in on either side is entered, whatever an app moves
+ * meanwhile. Each folder made is root's alone (0700) until it is filled,
+ * then takes its owner and mode (and with times, its times). A folder is
+ * filled under a name of root's beside dst (what a stopped run left there
+ * goes first, sweepCopies), takes acl (aclFor's record: its own owner,
+ * mode and ACLs when the record has them) from within it while no one
+ * else can enter it, and is renamed to dst last. Only files, folders and links are copied: a socket, pipe or
+ * device node holds no data. Anything of another filesystem in src fails
+ * the copy before it is in place. */
+function copyTree(src, dst, times, acl) {
     mkdirp(path.dirname(dst));
-    if (st.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(src), dst);
-    else if (st.isDirectory()) {
-        fs.mkdirSync(dst, st.mode & 0o7777);
-        fs.readdirSync(src).forEach(function (n) { copyTree(path.join(src, n), path.join(dst, n)); });
-    } else copyFileFd(src, dst, st.mode & 0o7777);
-    if (st.isSymbolicLink()) {
-        /* Node 8 has lchown on macOS only */
-        if (!FAKE) run('chown', ['-h', st.uid + ':' + st.gid, dst], { allowFail: true });
+    var C = fs.constants, dfd = fs.openSync(path.dirname(dst), C.O_RDONLY | C.O_DIRECTORY), st = fs.lstatSync(src);
+    var name = Buffer.from(path.basename(dst)), sfd, wfd, tmp;
+    try {
+        if (!st.isDirectory()) { copyAt(src, st, dfd, name, 0, times, st.dev); return; }
+        sfd = openDir(src);
+        try {
+            st = fs.fstatSync(sfd);
+            sweepCopies(path.dirname(dst), monoMs() + CFG.discardBudgetMs);
+            /* one moved away or swapped before it is held open: what is in its place goes, and another is made */
+            for (var tries = 0; ; tries++) {
+                tmp = madeDirIn(dfd, '.mgu-deploy-copy-' + process.pid);
+                wfd = null;
+                try { wfd = openDir(atPath(dfd, tmp)); } catch (e) {
+                    if (e.code !== 'ELOOP' && e.code !== 'ENOTDIR' && e.code !== 'ENOENT') { dropTemp(dfd, tmp); throw e; }
+                }
+                if (wfd !== null && rootOnly(fs.fstatSync(wfd))) break;
+                if (wfd !== null) fs.closeSync(wfd);
+                dropTemp(dfd, tmp);
+                if (tries >= 10) throw fail(dst + ': the folder it is copied into was replaced');
+            }
+            try {
+                fillDir(sfd, wfd, 1, times, st.dev);
+                var own = !(acl && restoreAclAt(wfd, acl));
+                if (lstatOrNull(atPath(dfd, name))) throw fail(dst + ' is there already');
+                fs.renameSync(atPath(dfd, tmp), atPath(dfd, name));
+                tmp = null;
+                if (own) ownAs(wfd, st, times);
+            } finally {
+                fs.closeSync(wfd);
+                if (tmp) dropTemp(dfd, tmp);
+            }
+        } finally { fs.closeSync(sfd); }
+    } finally { fs.closeSync(dfd); }
+}
+function rootOnly(st) { return st.uid === process.geteuid() && !(st.mode & 0o077); }
+function dropTemp(dfd, name) { try { rmrf(atPath(dfd, name)); } catch (e) { warn(atPath(dfd, name) + ' stays: ' + e.message); } }
+/* The folders copyTree fills, left in dir by a run that stopped, go
+ * until deadline (monoMs); what is left goes at a later run. Not among
+ * status's inputs (fsReaddir): they are no part of its answer. */
+var COPY_TEMP = /^\.mgu-deploy-copy-(\d+)-\d+$/;
+function copiesLeft(dir) {
+    try { return fsReaddir(dir).filter(function (n) { var m = COPY_TEMP.exec(n); return m && !pidAlive(Number(m[1])); }); } catch (e) { return []; }
+}
+function sweepCopies(dir, deadline) {
+    copiesLeft(dir).forEach(function (n) {
+        if (monoMs() > deadline) return;
+        try { rmrfBy(path.join(dir, n), deadline); } catch (e) { warn(path.join(dir, n) + ' stays: ' + e.message); }
+    });
+}
+/* A folder made root's alone (0700) in the folder held open as fd, under
+ * prefix and a number that makes it new there; returns its name. */
+function madeDirIn(fd, prefix) {
+    for (var n = 0; ; n++) {
+        var name = Buffer.from(prefix + '-' + n);
+        try { fs.mkdirSync(atPath(fd, name), 0o700); return name; } catch (e) { if (e.code !== 'EEXIST' || n > 1000) throw e; }
+    }
+}
+/* What is in the folder held open as sfd copied into the one held open as wfd. */
+function fillDir(sfd, wfd, depth, times, dev) {
+    fs.readdirSync(SELF_FD + sfd, { encoding: 'buffer' }).forEach(function (n) {
+        var p = atPath(sfd, n), s = lstatOrNull(p);
+        if (s) copyAt(p, s, wfd, n, depth, times, dev);
+    });
+}
+/* sp (st: its lstat) copied as name into the folder held open as dfd. */
+function copyAt(sp, st, dfd, name, depth, times, dev) {
+    var C = fs.constants, dp = atPath(dfd, name), sfd, wfd;
+    if (st.isSymbolicLink()) { copyLink(sp, st, dfd, name); return; }
+    if (!st.isDirectory() && !st.isFile()) return;
+    if (st.dev !== dev) throw fail(sp + ' is on another filesystem');
+    if (st.isDirectory()) {
+        if (depth >= AT_DEPTH_MAX) throw fail(sp + ': folders nested deeper than ' + AT_DEPTH_MAX);
+        sfd = openDir(sp);
+        try {
+            st = fs.fstatSync(sfd);
+            if (st.dev !== dev) throw fail(sp + ' is on another filesystem');
+            fs.mkdirSync(dp, 0o700);
+            wfd = openDir(dp);
+            try {
+                if (!rootOnly(fs.fstatSync(wfd))) throw fail(dp + ' was replaced while it was copied');
+                fillDir(sfd, wfd, depth + 1, times, dev);
+                ownAs(wfd, st, times);
+            } finally { fs.closeSync(wfd); }
+        } finally { fs.closeSync(sfd); }
         return;
     }
-    if (!FAKE) fs.chownSync(dst, st.uid, st.gid);
-    /* the mode as it was, whatever the umask took off (after chown, which clears setuid) */
-    fs.chmodSync(dst, st.mode & 0o7777);
+    sfd = fs.openSync(sp, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK);
+    try {
+        st = fs.fstatSync(sfd);
+        if (!st.isFile()) return;
+        wfd = fs.openSync(dp, C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, 0o600);
+        try {
+            var buf = Buffer.allocUnsafe(IO_CHUNK), n, off;
+            while ((n = fs.readSync(sfd, buf, 0, buf.length, null)) > 0) {
+                off = 0;
+                while (off < n) off += fs.writeSync(wfd, buf, off, n - off);
+            }
+            ownAs(wfd, st, times);
+        } finally { fs.closeSync(wfd); }
+    } finally { fs.closeSync(sfd); }
+}
+/* The owner, then the mode as it was (chown clears setuid), whatever the umask took off. */
+function ownAs(fd, st, times) {
+    fchownMaybe(fd, st.uid, st.gid);
+    fs.fchmodSync(fd, st.mode & 0o7777);
+    if (times) fs.futimesSync(fd, st.atime, st.mtime);
+}
+/* A link takes its owner only in a folder of root's no one else can
+ * write in (each one this copy makes, while it is filled), made under a
+ * name new there and renamed: chown -h takes a path, and the link's own
+ * name may not be one. Node 8 has lchown on macOS only. */
+function copyLink(sp, st, dfd, name) {
+    var target = fs.readlinkSync(sp, { encoding: 'buffer' }), d = fs.fstatSync(dfd), tmp, n;
+    if ((FAKE && !FAKE_CHOWN) || (st.uid === process.geteuid() && st.gid === process.getegid()) || d.uid !== process.geteuid() || (d.mode & 0o022)) {
+        fs.symlinkSync(target, atPath(dfd, name));
+        return;
+    }
+    for (n = 0; ; n++) {
+        tmp = Buffer.from('.mgu-deploy-link-' + process.pid + '-' + n);
+        try { fs.symlinkSync(target, atPath(dfd, tmp)); break; } catch (e) { if (e.code !== 'EEXIST' || n > 1000) throw e; }
+    }
+    try {
+        run('chown', ['-h', st.uid + ':' + st.gid, '/proc/' + process.pid + '/fd/' + dfd + '/' + tmp], { allowFail: true });
+        fs.renameSync(atPath(dfd, tmp), atPath(dfd, name));
+    } catch (e) {
+        try { fs.unlinkSync(atPath(dfd, tmp)); } catch (e2) { /* gone */ }
+        throw e;
+    }
+}
+/* The blocks of getfacl's record in file for p and what is under it, their
+ * names relative to p, p's own last (restoreAclAt); null when none. */
+function aclFor(file, p) {
+    var text, top = null, rest = [];
+    try { text = fs.readFileSync(file).toString('latin1'); } catch (e) { return null; }
+    text.split(/\n\n+/).forEach(function (b) {
+        var m = /^# file: (.*)\n/.exec(b), rel;
+        if (!m) return;
+        rel = m[1] === p ? '.' : m[1].indexOf(p + '/') === 0 ? m[1].slice(p.length + 1) : null;
+        if (rel === null) return;
+        b = '# file: ' + rel + b.slice(m[0].length - 1);
+        if (rel === '.') top = b; else rest.push(b);
+    });
+    if (top === null && !rest.length) return null;
+    return rest.concat(top === null ? [] : [top]).join('\n\n') + '\n';
+}
+/* setfacl --restore of record (aclFor's) from within the folder held open
+ * as fd: each name is reached from that very folder, so what lies above it
+ * plays no part, and none below it can be swapped while no one else can
+ * enter it (it is opened last, by its own block). A block whose name
+ * crosses or ends at a link, or is not there, is left out: the record is
+ * of the folder as it was, not of this copy. Each other name goes to
+ * setfacl as ./<name>: setfacl skips blanks before a name, and one the
+ * app gave a leading blank would lead elsewhere. True when the folder's
+ * own block went on (its owner, mode, flags and ACLs). */
+function restoreAclAt(fd, record) {
+    var top = false, keep = [];
+    record.split(/\n\n+/).forEach(function (b) {
+        var m = /^# file: (.*)\n/.exec(b);
+        if (!m || !aclNameSafe(fd, m[1])) return;
+        if (m[1] === '.') top = true;
+        keep.push(m[1] === '.' ? b : '# file: ./' + m[1] + b.slice(m[0].length - 1));
+    });
+    if (!keep.length) return false;
+    var r = cp.spawnSync(CFG.setfacl, ['--restore=-'], { cwd: '/proc/' + process.pid + '/fd/' + fd, encoding: 'utf8', timeout: 120000,
+        input: Buffer.from(keep.join('\n\n') + '\n', 'latin1') });
+    if (r.error) throw fail(CFG.setfacl + ': ' + r.error.message);
+    if (r.status !== 0) throw fail(CFG.setfacl + ' --restore exited ' + r.status + (r.stderr ? ': ' + r.stderr.trim() : ''));
+    return top;
+}
+/* Name rel of getfacl's record (its bytes \ooo-quoted, latin1) reached
+ * from the folder held open as fd through folders only, ending at no link.
+ * Any backslash outside getfacl's quoting (\000 to \377) is refused. */
+function aclNameSafe(fd, rel) {
+    if (rel === '.') return true;
+    if (/[\r\n]|\\(?![0-3][0-7]{2})/.test(rel)) return false;
+    var parts = rel.replace(/\\([0-3][0-7]{2})/g, function (x, o) { return String.fromCharCode(parseInt(o, 8)); }).split('/');
+    var cur = fd, held = [], st;
+    try {
+        for (var i = 0; i < parts.length; i++) {
+            if (!parts[i] || parts[i] === '.' || parts[i] === '..') return false;
+            var p = atPath(cur, Buffer.from(parts[i], 'latin1'));
+            if (i === parts.length - 1) { st = lstatOrNull(p); return !!st && !st.isSymbolicLink(); }
+            try { cur = openDir(p); } catch (e) { return false; }
+            held.push(cur);
+        }
+        return false;
+    } finally { held.forEach(function (h) { fs.closeSync(h); }); }
 }
 /* An app's home, personal copies and vsomeip policy folder. */
 function id8AppFolders(uid) {
@@ -7596,11 +7855,19 @@ function id8AppFolders(uid) {
     });
     return out.concat([path.join(CFG.etc, 'vsomeip', uid + '_' + uid)]);
 }
-function moveTree(src, dst) {
+/* src moved to dst; acl (aclFor's record) goes on a folder before it is
+ * in place: on src (out of everyone's reach) when they share a device, so
+ * it is renamed; on its copy when it moves to another filesystem. */
+function moveTree(src, dst, acl) {
     mkdirp(path.dirname(dst));
+    var st = lstatOrNull(src), to = lstatOrNull(path.dirname(dst));
+    if (acl && st && st.isDirectory() && to && st.dev === to.dev) {
+        var fd = openDir(src);
+        try { restoreAclAt(fd, acl); } finally { fs.closeSync(fd); }
+    }
     try { fs.renameSync(src, dst); } catch (e) {
         if (e.code !== 'EXDEV') throw e;
-        copyTree(src, dst); rmrf(src);
+        copyTree(src, dst, false, acl); rmrf(src);
     }
 }
 /* Moves p into bin under its own path (/var/opt/x -> <bin>/var/opt/x),
@@ -7724,7 +7991,7 @@ function keepPreviousId8(c, uid, bin) {
     if (FAKE || !present.length) return kept;
     mkdirp(bin, 0o700);
     kept.acl = path.join(bin, c.id + '.acl');
-    fs.writeFileSync(kept.acl, runOk(CFG.getfacl, ['-R', '-p'].concat(present)).stdout, { mode: 0o600 });
+    aclRecord(present, kept.acl);
     return kept;
 }
 /* At the start after an update, before MainApp-21: with no registry entry
@@ -7752,8 +8019,11 @@ function confirmId8(u, bin) {
             if (!isRootfsPath(p) && lstatOrNull(p)) throw fail(p + ' is there again');
         });
         if (!(u.moved || []).length) throw fail('nothing of it was kept');
-        u.moved.forEach(function (p) { if (!isRootfsPath(p)) { moveTree(path.join(u.bin, p), p); log(p); } });
-        if (u.acl && lstatOrNull(u.acl)) runOk(CFG.setfacl, ['--restore=' + u.acl]);
+        u.moved.forEach(function (p) {
+            if (isRootfsPath(p)) return;
+            moveTree(path.join(u.bin, p), p, u.acl ? aclFor(u.acl, p) : null);
+            log(p);
+        });
         if (fs.existsSync(uidsFile())) {
             var lines = fs.readFileSync(uidsFile(), 'utf8').split('\n').filter(function (l) { return l.split('=')[1] !== u.id; });
             lines.splice(lines[lines.length - 1] === '' ? lines.length - 1 : lines.length, 0, u.line);
@@ -8865,6 +9135,7 @@ var answerUntil = Infinity;
 var fsStat = fs.statSync;
 var fsLstat = fs.lstatSync;
 var fsRead = fs.readFileSync;
+var fsReaddir = fs.readdirSync;
 var readsFrom = 0;
 function answerHoldsUntil(ms) { answerUntil = Math.min(answerUntil, ms); }
 /* size:mtime:ctime:inode (ms) as lstat gives them, for a link followed by
@@ -9667,12 +9938,17 @@ function beginAppTx(tx, a, existing) {
  * at its next start MainApp drops an app without its acl.json. */
 var UPDATE_REMOVES = ['source', 'someipInterfaces', 'rhmiData', 'rhmiDataStartWidget'];
 function folderDigest(dir) {
-    if (!lstatOrNull(dir)) return 'absent';
-    return walk(dir, '', []).map(function (e) {
-        var st = e.stat;
-        return [e.rel, st.mode, st.uid, st.gid, st.size, st.mtime.getTime(),
-            st.isSymbolicLink() ? fs.readlinkSync(e.path) : ''].join(':');
-    }).sort().join('\n');
+    var top = lstatOrNull(dir), out = [], fd;
+    if (!top) return 'absent';
+    if (!top.isDirectory()) return 'not a folder';
+    fd = openDir(dir);
+    try {
+        atWalk(fd, { dev: fs.fstatSync(fd).dev, deadline: Infinity, deep: function () { out.push('deep'); }, visit: function (p, st, rel) {
+            out.push([rel.toString('latin1'), st.mode, st.uid, st.gid, st.size, st.mtime.getTime(),
+                st.isSymbolicLink() ? fs.readlinkSync(p, { encoding: 'buffer' }).toString('latin1') : ''].join(':'));
+        } });
+    } finally { fs.closeSync(fd); }
+    return out.sort().join('\n');
 }
 /* Copied with their owners and modes; their ACLs (MainApp's grants to
  * the HMI's resource group and the app's groups, without which the HMI
@@ -9690,7 +9966,21 @@ function saveAppFolders(tx, a, existing) {
     });
     if (FAKE || !present.length) return;
     tx.saved.acl = path.join(tx.saved.dir, 'acl.txt');
-    fs.writeFileSync(tx.saved.acl, runOk(CFG.getfacl, ['-R', '-p'].concat(present)).stdout, { mode: 0o600 });
+    aclRecord(present, tx.saved.acl);
+}
+/* getfacl's record of paths (and all under them) in file, its bytes as
+ * they are: setfacl --restore finds a name that is not UTF-8 by them. */
+function aclRecord(paths, file) {
+    var r = cp.spawnSync(CFG.getfacl, ['-R', '-P', '-p'].concat(paths), { timeout: 120000, maxBuffer: 16 << 20 });
+    if (r.error) throw fail(CFG.getfacl + ': ' + r.error.message);
+    if (r.status !== 0) throw fail(CFG.getfacl + ' exited ' + r.status + (r.stderr && r.stderr.length ? ': ' + r.stderr.toString().trim() : ''));
+    fs.writeFileSync(file, r.stdout, { mode: 0o600 });
+}
+/* Folder p of an app's home as copied aside at from (gone when from is),
+ * with its ACLs from getfacl's record acl. */
+function putBackFolder(p, from, acl) {
+    rmrf(p);
+    if (lstatOrNull(from)) copyTree(from, p, false, acl ? aclFor(acl, p) : null);
 }
 /* The saved folders that changed go back; true when any did. */
 function restoreAppFolders(saved) {
@@ -9699,12 +9989,7 @@ function restoreAppFolders(saved) {
     var home = appHome(saved.uid), changed = UPDATE_REMOVES.filter(function (n) {
         return folderDigest(path.join(home, n)) !== saved.digests[n];
     });
-    changed.forEach(function (n) {
-        var p = path.join(home, n), from = path.join(saved.dir, n);
-        rmrf(p);
-        if (lstatOrNull(from)) copyTree(from, p);
-    });
-    if (changed.length && saved.acl) runOk(CFG.setfacl, ['--restore=' + saved.acl]);
+    changed.forEach(function (n) { putBackFolder(path.join(home, n), path.join(saved.dir, n), saved.acl); });
     if (changed.length) say('put back ' + changed.join(', ') + ' of ' + saved.id + ' ' + saved.version + ' in ' + home);
     return changed.length > 0;
 }
@@ -10798,7 +11083,7 @@ function runCommand() {
         if (args.command === 'status') {
             if (args.json) trackReads();
             statusReadOnly = !!args.readOnly;
-            syncMgrHome(); syncGuard(); syncApplyUnit(); syncStashes(); syncHeld(); syncAppHomes(); syncId7Parts();
+            syncMgrHome(); syncGuard(); syncApplyUnit(); syncStashes(); syncHeld(); syncAppHomes(); syncId7Parts(); syncCopies();
             var crashList, live, limits, listing, reloadBy = [];
             deferReload = true;
             statusBatch = { locked: false, paths: [], ops: [], steps: [] };
