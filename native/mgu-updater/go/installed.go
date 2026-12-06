@@ -131,7 +131,7 @@ func runCapture(timeout time.Duration, name string, args ...string) (string, str
 	defer cancel()
 	c := exec.CommandContext(ctx, name, args...)
 	var out, errb strings.Builder
-	c.Stdout, c.Stderr = &limitWriter{b: &out, max: 1 << 20}, &limitWriter{b: &errb, max: 1 << 20}
+	c.Stdout, c.Stderr = &limitWriter{b: &out, max: 8 << 20}, &limitWriter{b: &errb, max: 1 << 20}
 	err := c.Run()
 	return out.String(), errb.String(), err
 }
@@ -150,12 +150,22 @@ func (w *limitWriter) Write(p []byte) (int, error) {
 
 // deployStatus: the deploy tool's status --json, or nil. Blocks.
 func deployStatus(conf map[string]string) O {
-	out, _, err := runCapture(60*time.Second, conf["deploy"], "status", "--json")
+	const limit = 60 * time.Second
+	start := time.Now()
+	out, errOut, err := runCapture(limit, conf["deploy"], "status", "--json")
 	if err != nil {
+		why := err.Error()
+		if time.Since(start) >= limit {
+			why = fmt.Sprintf("no answer in %s", limit)
+		} else if l := lastLine(errOut); l != "" {
+			why += ": " + l
+		}
+		logLine("deploy tool status --json: " + why)
 		return nil
 	}
 	v, err := parseJSON([]byte(out))
 	if err != nil {
+		logLine(fmt.Sprintf("deploy tool status --json: not JSON (%d bytes): %s", len(out), err))
 		return nil
 	}
 	return obj(v)

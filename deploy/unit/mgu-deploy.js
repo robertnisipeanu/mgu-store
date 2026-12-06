@@ -11147,4 +11147,12 @@ function runCommand() {
         if (locked) releaseLock();
     }
 }
-process.exit(main());
+/* exitCode, not process.exit: the run ends once stdout and stderr have
+ * taken everything written to them. A pipe takes a long answer (status
+ * --json) in parts, and process.exit drops the parts not taken yet. A
+ * reader that goes away before the end (| head) gets no more, quietly, and
+ * the run keeps its exit status. */
+process.exitCode = main();
+[process.stdout, process.stderr].forEach(function (s) {
+    s.on('error', function (e) { if (e.code !== 'EPIPE') throw e; });
+});
