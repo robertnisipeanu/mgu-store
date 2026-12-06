@@ -1024,7 +1024,7 @@ func (u *updater) artifact(rt *runtime, entry, own O, opts artOpts) (*got, error
 	u.busy["phase"] = "build"
 	u.changed()
 	u.building = true
-	defer func() { u.building = false }() // also after a fault: uids can be picked again
+	defer func() { u.building = false }()
 	build := func(got []tarFile) (*got, error) {
 		made, err := prepare(got)
 		if err != nil {
@@ -1100,7 +1100,7 @@ func (u *updater) buildIn(made *madeOver, donor *donorInfo, to func(int64) (stri
 		need = maxB
 	}
 	rm := u.scratch.take(need)
-	defer rm.release() // also after a fault (release is once)
+	defer rm.release()
 	conf := cloneConf(u.conf)
 	l := readLease(u.conf)
 	run := func(dir string, ram bool) (*got, error) {
@@ -1552,7 +1552,7 @@ func (u *updater) restore(item O) bool {
 	verified := ""
 	bounceBefore := u.lastBounceAt
 	u.refresh(false)
-	err := func() error {
+	err := safeCall("restore "+id, func() error {
 		still := false
 		for _, l := range u.lost {
 			still = still || (l["id"] == id && l["version"] == item["version"])
@@ -1602,7 +1602,7 @@ func (u *updater) restore(item O) bool {
 			u.log(fmt.Sprintf("installed %s@%s again", id, str(item, "version")))
 		}
 		return nil
-	}()
+	})
 	if err != nil {
 		u.log(fmt.Sprintf("%s@%s: %s", id, str(item, "version"), err.Error()))
 		u.errors[id] = err.Error()
@@ -1775,39 +1775,33 @@ func (u *updater) deployTool(args []string) int {
 		wg.Add(2)
 		go feed(stdout)
 		go feed(stderr)
-		var tmu sync.Mutex
-		timedOut, exited := false, false // exited: reaped, its pid and group may be another's now
+		g := newProcGroup(c.Process.Pid)
+		timedOut := false // and kill: written under g's lock until g.exit()
 		var kill *time.Timer
 		timer := time.AfterFunc(time.Duration(limitS*1000)*time.Millisecond, func() {
-			tmu.Lock()
-			defer tmu.Unlock()
-			if exited {
-				return
-			}
-			timedOut = true
-			logLine(fmt.Sprintf("deploy: still running after %s; stopping it", limit))
-			syscall.Kill(-c.Process.Pid, syscall.SIGTERM)
-			kill = time.AfterFunc(10*time.Second, func() {
-				tmu.Lock()
-				defer tmu.Unlock()
-				if !exited {
-					syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
-				}
+			g.send(syscall.SIGTERM, func() {
+				timedOut = true
+				logLine(fmt.Sprintf("deploy: still running after %s; stopping it", limit))
+				kill = time.AfterFunc(10*time.Second, func() { g.send(syscall.SIGKILL, nil) })
 			})
 		})
 		// its exit, then its output: a process it started may hold the pipes open
-		err = c.Wait()
-		timer.Stop()
-		tmu.Lock()
-		exited = true
-		stopped, k := timedOut, kill
-		tmu.Unlock()
-		if k != nil {
-			k.Stop()
+		unreaped := untilExited(c.Process.Pid)
+		if !unreaped {
+			err = c.Wait()
 		}
-		if stopped {
-			// what it started and left running at once, before its group can be gone
+		timer.Stop()
+		g.exit()
+		stopped := timedOut
+		if kill != nil {
+			kill.Stop()
+		}
+		if stopped && unreaped {
+			// what it started and left running, while its unreaped exit keeps the group its own
 			syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+		}
+		if unreaped {
+			err = c.Wait()
 		}
 		waitTimeout(&wg, 2*time.Second)
 		closeRead(stdout)

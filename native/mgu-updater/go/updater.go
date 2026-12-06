@@ -491,6 +491,12 @@ var codesLock sync.Mutex
 
 func (u *updater) codesMu() *sync.Mutex { return &codesLock }
 
+func (u *updater) withCodes(f func()) {
+	u.codesMu().Lock()
+	defer u.codesMu().Unlock()
+	f()
+}
+
 func (u *updater) setTokenID(rt *runtime, id any) {
 	rt.tokenID = id
 	if s, ok := id.(string); ok && s != "" {
@@ -1330,7 +1336,7 @@ func (u *updater) watchInstalled() {
 	}
 	u.watchingInstalled = true
 	go u.locked(func() {
-		defer func() { u.watchingInstalled = false }() // also after a fault: the next change is looked at
+		defer func() { u.watchingInstalled = false }()
 		u.refresh(false)
 		u.changed()
 	})

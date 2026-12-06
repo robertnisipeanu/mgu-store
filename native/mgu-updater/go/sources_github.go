@@ -957,7 +957,6 @@ func (r *githubReader) probe() (O, error) {
 	var more bool
 	var e1, e2, e3 error
 	wg.Add(3)
-	// a fault in one of the three fails the probe
 	go func() {
 		defer wg.Done()
 		e1 = safeCall("probe releases", func() (e error) { releases, e = r.releasesList(1); return })

@@ -710,7 +710,8 @@ func (u *updater) accept(conn net.Conn, turn uint64) {
 			func() {
 				defer func() {
 					if p := recover(); p != nil {
-						res = fmt.Sprint(p)
+						logFault(fmt.Sprintf("request %v", req["op"]), p)
+						res = internalError
 					}
 				}()
 				res = u.handle(req, reply, c)
@@ -789,6 +790,25 @@ func (u *updater) handover() {
 	}
 	os.Remove(u.conf["socket"])
 	os.Exit(handoverExit)
+}
+
+// followCurrent: the version current names, when another updater put it
+// there, handed over to (on trial, as after an update). Locked.
+func (u *updater) followCurrent(hereDir string) {
+	target, err := filepath.EvalSymlinks(filepath.Join(u.conf["tool_root"], self, "current"))
+	if err != nil || u.busy != nil || u.handingOver || target == hereDir {
+		return
+	}
+	prev := hereDir
+	if root, err := filepath.EvalSymlinks(filepath.Join(u.conf["tool_root"], self)); err == nil {
+		if rel, err := filepath.Rel(root, hereDir); err == nil && regexp.MustCompile(`^versions/[^/]+$`).MatchString(rel) {
+			prev = rel
+		}
+	}
+	// without the trial a new version that does not come up is not put back: tried again next time
+	if u.save(filepath.Join(u.conf["tool_root"], self, "trial-local"), "", false) && u.save(filepath.Join(u.conf["tool_root"], self, "trial"), prev+"\n", false) {
+		u.handover()
+	}
 }
 
 func (u *updater) reached() bool {
@@ -954,7 +974,6 @@ func (u *updater) run() error {
 			u.checkUids()
 		}
 	})
-	current := filepath.Join(u.conf["tool_root"], self, "current")
 	hereDir, _ := filepath.EvalSymlinks(versionDir())
 	every(15*time.Second, func() {
 		online := readLeaseOnline(u.conf)
@@ -970,22 +989,7 @@ func (u *updater) run() error {
 			u.writeSecrets()
 		}
 		u.watchLost()
-		target, err := filepath.EvalSymlinks(current)
-		if err != nil {
-			return
-		}
-		if u.busy == nil && !u.handingOver && target != hereDir {
-			prev := hereDir
-			if root, err := filepath.EvalSymlinks(filepath.Join(u.conf["tool_root"], self)); err == nil {
-				if rel, err := filepath.Rel(root, hereDir); err == nil && regexp.MustCompile(`^versions/[^/]+$`).MatchString(rel) {
-					prev = rel
-				}
-			}
-			// without the trial a new version that does not come up is not put back: tried again next time
-			if u.save(filepath.Join(u.conf["tool_root"], self, "trial-local"), "", false) && u.save(trial, prev+"\n", false) {
-				u.handover()
-			}
-		}
+		u.followCurrent(hereDir)
 	})
 	up, _ := strconv.ParseFloat(u.conf["uplink_poll_s"], 64)
 	if up <= 0 {

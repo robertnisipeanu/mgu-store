@@ -1164,7 +1164,7 @@ func (u *updater) watchLost() {
 	}
 	u.watchingLost = true
 	go u.locked(func() {
-		defer func() { u.watchingLost = false }() // also after a fault: the next change is looked at
+		defer func() { u.watchingLost = false }()
 		u.refresh(false)
 		u.changed()
 	})

@@ -457,13 +457,12 @@ func runBuild(o buildOpts) (*got, error) {
 		var stopMu sync.Mutex
 		stopped := ""
 		over := false
-		exited := false // reaped: its pid and group may be another's now
+		g := newProcGroup(cmd.Process.Pid)
 		stop := func(why string) {
 			stopMu.Lock()
 			defer stopMu.Unlock()
-			if stopped == "" && !exited {
+			if stopped == "" && g.send(syscall.SIGKILL, nil) {
 				stopped = why
-				syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 				go killAll(uid, gid)
 			}
 		}
@@ -498,9 +497,7 @@ func runBuild(o buildOpts) (*got, error) {
 		}()
 		// exit, not the end of its output: a process the script started may hold it open
 		werr := cmd.Wait()
-		stopMu.Lock()
-		exited = true
-		stopMu.Unlock()
+		g.exit()
 		close(done)
 		<-sized
 		timer.Stop()

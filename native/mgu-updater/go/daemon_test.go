@@ -958,22 +958,26 @@ func TestNothingStartsInHandover(t *testing.T) {
 	}
 }
 
-// partlyFaultyReader: icons that read, but one whose read faults.
+// partlyFaultyReader: icons that take a while to read, but one whose read faults at once.
 type partlyFaultyReader struct{ faultyReader }
 
 func (partlyFaultyReader) icon(c O) ([]byte, error) {
 	if c["id"] == "bad" {
 		panic("bad icon")
 	}
+	time.Sleep(30 * time.Millisecond)
 	return append([]byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}, bytes.Repeat([]byte{2}, 16)...), nil
 }
 
-// TestFaultsReleaseMore: an icon whose read faults fails alone; an install
-// whose download faults fails as an install, leaving no build or room taken.
-func TestFaultsReleaseMore(t *testing.T) {
+// TestIconFaultAlone: an icon whose read faults fails alone; the icons after it are read.
+func TestIconFaultAlone(t *testing.T) {
 	u := testUpdater(t, map[string]string{})
 	rt := &runtime{def: O{"id": "stick", "type": "file", "path": "/nowhere"}, reader: partlyFaultyReader{}, status: "ok"}
-	for _, id := range []string{"bad", "ok1", "ok2", "ok3", "ok4", "ok5"} {
+	ids := []string{"bad"}
+	for i := 1; i <= 2*iconParallel; i++ {
+		ids = append(ids, fmt.Sprintf("ok%d", i))
+	}
+	for _, id := range ids {
 		rt.components = append(rt.components, O{"id": id, "version": "1.0.0", "icon": O{"ref": id + ".png"}})
 	}
 	u.mu.Lock()
@@ -982,38 +986,303 @@ func TestFaultsReleaseMore(t *testing.T) {
 	u.mu.Unlock()
 	<-f.done
 	u.mu.Lock()
-	kept := 0
+	defer u.mu.Unlock()
+	var missed []string
 	for _, c := range rt.components[1:] {
-		if exists(u.iconFile("stick", c)) {
-			kept++
+		if !exists(u.iconFile("stick", c)) {
+			missed = append(missed, str(c, "id"))
 		}
 	}
-	u.mu.Unlock()
-	if kept != 5 {
-		t.Errorf("icons: one faulting read leaves the others read: %d of 5 kept", kept)
+	if len(missed) != 0 || obj(u.iconFailures()[u.iconFailureKey("stick", rt.components[0])]) == nil {
+		t.Errorf("icons: not read after the faulting one: %v; its failure: %v", missed, u.iconFailures())
 	}
+}
 
-	rt.reader = faultyReader{}
-	rt.components = []O{{"id": "app1", "kind": "app", "title": "App", "version": "1.0.0",
-		"artifact": O{"name": "app1@1.0.0.tgz", "size": 10.0, "sha256": strings.Repeat("a", 64)}}}
-	u.mu.Lock()
-	u.queue = []O{{"op": "install", "id": "app1", "source": "stick"}}
-	u.next()
-	u.mu.Unlock()
-	deadline := time.Now().Add(5 * time.Second)
+// packageReader: a source whose artifact is pkg; and whose build files are
+// first only part of the repo, and fault when asked for the whole.
+type packageReader struct {
+	faultyReader
+	pkg   []byte
+	mu    sync.Mutex
+	reads int
+}
+
+func (r *packageReader) artifact(O, progressFn, artOpts) (*got, error) {
+	return &got{data: r.pkg, inMemory: true}, nil
+}
+func (r *packageReader) files(string, progressFn, string, []string) ([]tarFile, bool, error) {
+	r.mu.Lock()
+	r.reads++
+	n := r.reads
+	r.mu.Unlock()
+	if n > 1 {
+		panic("bad repo")
+	}
+	return []tarFile{{"build.js", []byte("// builds"), 0o644}}, true, nil
+}
+
+// installed: waits for the queue to run dry; the failure recorded for id.
+func installed(t *testing.T, u *updater, id string) string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		u.mu.Lock()
-		idle, why, building := u.busy == nil && len(u.queue) == 0, u.errors["app1"], u.building
+		idle, why := u.busy == nil && len(u.queue) == 0, u.errors[id]
 		u.mu.Unlock()
 		if idle && why != "" {
-			if why != internalError || building {
-				t.Errorf("install: a faulting download fails as %q (building %v)", why, building)
-			}
-			break
+			return why
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("install: a faulting download never ends")
+			t.Fatalf("install of %s: never ends", id)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func scratchUsed(u *updater) int64 {
+	u.scratch.mu.Lock()
+	defer u.scratch.mu.Unlock()
+	return u.scratch.used
+}
+
+// TestFaultsReleaseMore: a fault in an install once its trial, download and
+// room are taken, or in its build, fails it as an install, and each of them
+// is put back.
+func TestFaultsReleaseMore(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"opt/" + self, "scratch"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deploy := filepath.Join(dir, "deploy")
+	if err := os.WriteFile(deploy, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	u := testUpdater(t, map[string]string{"tool_root": filepath.Join(dir, "opt"), "scratch_dir": filepath.Join(dir, "scratch"), "deploy": deploy})
+	u.stub.checkUids = func() {}
+	pkg := []byte("an updater package")
+	r := &packageReader{pkg: pkg}
+	rt := &runtime{def: O{"id": "stick", "type": "file", "path": "/nowhere"}, reader: r, status: "ok",
+		components: []O{{"id": self, "kind": "tool", "title": "Updater", "version": "9.9.9",
+			"artifact": O{"name": self + "@9.9.9.tgz", "size": float64(len(pkg)), "sha256": sha256hex(pkg)}}}}
+	trial := filepath.Join(dir, "opt", self, "trial")
+	var verified string
+	var taken []bool
+	u.stub.deployTool = func(args []string) int {
+		verified = args[2]
+		taken = []bool{exists(trial), exists(verified), scratchUsed(u) > 0}
+		panic("bad deploy")
+	}
+	u.mu.Lock()
+	u.src["stick"] = rt
+	u.queue = []O{{"op": "install", "id": self, "source": "stick"}}
+	u.next()
+	u.mu.Unlock()
+	why := installed(t, u, self)
+	if why != internalError || !reflect.DeepEqual(taken, []bool{true, true, true}) || exists(trial) || exists(verified) || scratchUsed(u) != 0 {
+		t.Errorf("install: fails as %q; trial, download and room taken %v, then put back: %v %v %d", why, taken, exists(trial), exists(verified), scratchUsed(u))
+	}
+
+	rt.components = []O{{"id": "bapp", "kind": "app", "title": "B", "version": "1.0.0", "path": "apps/bapp", "script": O{"node": "build.js"},
+		"artifact": O{"name": "bapp@1.0.0.tgz", "size": 10.0, "sha256": strings.Repeat("a", 64)}}}
+	u.mu.Lock()
+	u.queue = []O{{"op": "install", "id": "bapp", "source": "stick"}}
+	u.next()
+	u.mu.Unlock()
+	why = installed(t, u, "bapp")
+	u.mu.Lock()
+	building := u.building
+	u.mu.Unlock()
+	if why != internalError || building || r.reads != 2 || scratchUsed(u) != 0 {
+		t.Errorf("build: fails as %q, building %v after %d reads, room %d", why, building, r.reads, scratchUsed(u))
+	}
+}
+
+// TestBuildInRoom: a fault in a build gives its room back.
+func TestBuildInRoom(t *testing.T) {
+	dir := t.TempDir()
+	u := testUpdater(t, map[string]string{"scratch_dir": dir})
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = u.buildIn(&madeOver{entry: O{"id": "x"}, files: []tarFile{{"build.js", []byte("x"), 0o644}}}, nil, nil)
+		t.Error("buildIn: no fault without a donor")
+	}()
+	if n := scratchUsed(u); n != 0 {
+		t.Errorf("buildIn: room left taken after a fault: %d", n)
+	}
+}
+
+// TestHandoverOnce: a handover under way is not started again, and the
+// watcher hands over to the version current names only when nothing else
+// runs and no handover is under way.
+func TestHandoverOnce(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "opt", self)
+	for _, v := range []string{"1.0.0", "2.0.0"} {
+		if err := os.MkdirAll(filepath.Join(root, "versions", v), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("versions/2.0.0", filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	here, _ := filepath.EvalSymlinks(filepath.Join(root, "versions", "1.0.0"))
+	u := testUpdater(t, map[string]string{"tool_root": filepath.Join(dir, "opt")})
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	// a second handover returns at once (a real one ends the process)
+	u.handingOver = true
+	u.handover()
+	handed := 0
+	u.stub.handover = func() { handed++ }
+	u.followCurrent(here)
+	if handed != 0 || exists(filepath.Join(root, "trial")) {
+		t.Errorf("watcher: handed over during a handover (%d)", handed)
+	}
+	u.handingOver = false
+	u.busy = O{"id": "a", "op": "install"}
+	u.followCurrent(here)
+	if handed != 0 {
+		t.Errorf("watcher: handed over while busy (%d)", handed)
+	}
+	u.busy = nil
+	u.followCurrent(here)
+	b, _ := os.ReadFile(filepath.Join(root, "trial"))
+	if handed != 1 || string(b) != "versions/1.0.0\n" || !exists(filepath.Join(root, "trial-local")) {
+		t.Errorf("watcher: one handover, on trial back to this version: %d %q", handed, b)
+	}
+}
+
+// TestProcGroup: a child's group is signalled until it has exited, never after.
+func TestProcGroup(t *testing.T) {
+	var sent []string
+	g := &procGroup{pid: 4242, kill: func(pid int, sig syscall.Signal) error {
+		sent = append(sent, fmt.Sprintf("%d %d", pid, int(sig)))
+		return nil
+	}}
+	also := 0
+	if !g.send(syscall.SIGTERM, func() { also++ }) {
+		t.Error("procGroup: a running child is signalled")
+	}
+	g.exit()
+	if g.send(syscall.SIGKILL, func() { also++ }) {
+		t.Error("procGroup: an exited child is not signalled")
+	}
+	if !reflect.DeepEqual(sent, []string{fmt.Sprintf("-4242 %d", int(syscall.SIGTERM))}) || also != 1 {
+		t.Errorf("procGroup: sent %v, also %d", sent, also)
+	}
+}
+
+// TestRunOnRetries: a job meets download children that end as they start a few times at most.
+func TestRunOnRetries(t *testing.T) {
+	ended := func() *fetchWorker { return &fetchWorker{ended: true, jobs: map[int]*fetchJobRun{}} }
+	started := 0
+	_, _, err := runOn(ended(), func() (*fetchWorker, error) { started++; return ended(), nil }, O{}, func(O) {}, func(O, error) {})
+	if err == nil || started != 3 {
+		t.Errorf("runOn: %v after %d new children", err, started)
+	}
+}
+
+// TestProxyNoted: a request's result is the proxy's state only while that proxy is set.
+func TestProxyNoted(t *testing.T) {
+	dir := t.TempDir()
+	u := testUpdater(t, map[string]string{"local_conf": filepath.Join(dir, "local.conf"), "lease": filepath.Join(dir, "no-lease.json")})
+	u.stub.check = func(bool, bool, bool) {}
+	f := u.fetcher
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if why := u.setProxy("http://127.0.0.1:3128"); why != nil {
+		t.Fatal(why)
+	}
+	f.noteProxy("http://127.0.0.1:3128", "proxy refused")
+	if f.proxyErr() != "proxy refused" {
+		t.Errorf("proxy: a failure through it: %v", f.proxyErr())
+	}
+	if why := u.setProxy("http://127.0.0.1:3129"); why != nil {
+		t.Fatal(why)
+	}
+	f.noteProxy("http://127.0.0.1:3128", "proxy refused")
+	if f.proxyErr() != nil {
+		t.Errorf("proxy: a failure through the one set before: %v", f.proxyErr())
+	}
+	f.noteProxy("http://127.0.0.1:3129", "proxy timed out")
+	f.noteProxy("http://127.0.0.1:3128", nil)
+	if f.proxyErr() != "proxy timed out" {
+		t.Errorf("proxy: a success through the one set before: %v", f.proxyErr())
+	}
+}
+
+// TestRequestFault: a request whose handling faults is answered with the
+// generic error, and leaves the codes free for the next one.
+func TestRequestFault(t *testing.T) {
+	u, sock := serving(t, func(*updater) []any { return []any{} })
+	u.mu.Lock()
+	u.stored = []O{{"id": "shop", "type": "https", "url": "https://updates.example/catalog.json"}}
+	u.codes = nil
+	secret := u.secret
+	u.mu.Unlock()
+	c, l := dial(t, sock)
+	say(c, O{"op": "code-remove", "source": "shop", "id": "c1", "secret": secret, "rid": 7.0})
+	deadline := time.Now().Add(5 * time.Second)
+	var got O
+	for got == nil && time.Now().Before(deadline) {
+		for _, m := range l.all() {
+			if m["rid"] == 7.0 {
+				got = m
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got["type"] != "error" || got["error"] != internalError {
+		t.Errorf("request: a fault answered as %v", got)
+	}
+	if !codesLock.TryLock() {
+		t.Fatal("codes: left locked after a fault")
+	}
+	codesLock.Unlock()
+}
+
+// TestRestoreFault: a fault restoring a lost app once its copy and room are
+// taken fails the restore, and puts both back.
+func TestRestoreFault(t *testing.T) {
+	dir := t.TempDir()
+	uid := strconv.Itoa(os.Getuid())
+	proc := filepath.Join(dir, "proc", "4201")
+	for _, d := range []string{"oap/oap_" + uid + "/data", "proc/4201", "scratch"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(filepath.Join(proc, "cmdline"), []byte("/usr/bin/node\x00/usr/lib/oap-mainapp/src/main.js\x00"), 0o644)
+	os.WriteFile(filepath.Join(proc, "stat"), []byte("4201 (node) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 111 0 0"), 0o644)
+	pkg := filepath.Join(dir, "a@1.0.0.tgz")
+	os.WriteFile(pkg, []byte("a kept package"), 0o600)
+	u := testUpdater(t, map[string]string{"oap_root": filepath.Join(dir, "oap"), "mainapp_uid": uid, "proc": filepath.Join(dir, "proc"),
+		"scratch_dir": filepath.Join(dir, "scratch")})
+	u.stub.refresh = func(bool) {}
+	u.stub.checkUids = func() {}
+	var verified string
+	var taken []bool
+	u.stub.deployTool = func(args []string) int {
+		verified = args[2]
+		taken = []bool{exists(verified), scratchUsed(u) > 0}
+		panic("bad deploy")
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.lost = []O{{"id": "a", "version": "1.0.0"}}
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				t.Errorf("restore: the fault reached its caller: %v", p)
+			}
+		}()
+		u.restore(O{"id": "a", "version": "1.0.0", "package": pkg})
+	}()
+	if !reflect.DeepEqual(taken, []bool{true, true}) || exists(verified) || scratchUsed(u) != 0 || u.errors["a"] != internalError || u.busy != nil {
+		t.Errorf("restore: copy and room taken %v, then put back (%v %d); failure %q, busy %v", taken, exists(verified), scratchUsed(u), u.errors["a"], u.busy)
 	}
 }

@@ -297,11 +297,11 @@ func (u *updater) sourceRemove(id string) any {
 	}
 	delete(u.src, id)
 	u.tokenIDs.Delete(id)
-	u.codesMu().Lock()
-	if err := u.codes.removeSource(id); err != nil {
-		u.log(fmt.Sprintf("source %s: codes not removed: %s", id, err.Error()))
-	}
-	u.codesMu().Unlock()
+	u.withCodes(func() {
+		if err := u.codes.removeSource(id); err != nil {
+			u.log(fmt.Sprintf("source %s: codes not removed: %s", id, err.Error()))
+		}
+	})
 	os.Remove(u.cacheFile(id))
 	os.Remove(u.checkedFile(id))
 	_ = exec.Command("rm", "-rf", filepath.Join(u.ctx.cacheDir, id)).Run() // a cache left behind is read again by no source
@@ -545,9 +545,7 @@ func (u *updater) codeAdd(req O, reply replyFn) any {
 			fail("no source " + sid)
 			return
 		}
-		u.codesMu().Lock()
-		_, err = u.codes.add(sid, code)
-		u.codesMu().Unlock()
+		u.withCodes(func() { _, err = u.codes.add(sid, code) })
 		if err != nil {
 			fail(err.Error())
 			return
@@ -568,11 +566,9 @@ func (u *updater) codeRemove(req O) any {
 	id, ok := req["id"].(string)
 	removed := false
 	var err error
-	u.codesMu().Lock()
 	if ok {
-		removed, err = u.codes.remove(sid, id)
+		u.withCodes(func() { removed, err = u.codes.remove(sid, id) })
 	}
-	u.codesMu().Unlock()
 	if err != nil {
 		return "the code cannot be removed: " + err.Error()
 	}
@@ -785,8 +781,9 @@ func (u *updater) setProxy(v any) any {
 	}
 	c := cloneConf(u.conf)
 	c["proxy"] = text
-	u.setConf(c)
+	// with the proxy's state, which only requests through the proxy set change (noteProxy)
 	u.fetcher.mu.Lock()
+	u.setConf(c)
 	u.fetcher.proxyError = nil
 	u.fetcher.mu.Unlock()
 	if p != nil {
@@ -818,7 +815,11 @@ func (u *updater) logs(req O, reply replyFn) any {
 	}
 	go func() {
 		defer logPanic("logs")
-		text, err := journal(unit, lines)
+		var text string
+		err := safeCall("logs", func() (err error) {
+			text, err = journal(unit, lines)
+			return err
+		})
 		u.locked(func() {
 			if err != nil {
 				reply(O{"type": "error", "op": "logs", "error": err.Error()})
@@ -888,7 +889,13 @@ func (u *updater) uplinkRequest(req O, reply replyFn) any {
 	op := req["op"]
 	go func() {
 		defer logPanic("uplink request")
-		e := func() string {
+		e := func() (e string) {
+			defer func() {
+				if p := recover(); p != nil {
+					logFault("uplink request", p)
+					e = internalError
+				}
+			}()
 			c, err := net.DialTimeout("unix", path, time.Duration(uplinkWaitMs)*time.Millisecond)
 			if err != nil {
 				if os.IsNotExist(err) || errorsIs(err, syscall.ENOENT) || errorsIs(err, syscall.ECONNREFUSED) {

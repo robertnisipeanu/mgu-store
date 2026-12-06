@@ -348,6 +348,23 @@ func (w *fetchWorker) run(msg O, onEvent func(O), onEnd func(O, error)) (id int,
 	return id, true
 }
 
+// runOn: msg run on w, or, when w ended just now (idle), on the next child,
+// a few times at most; the child it runs on and its id there.
+func runOn(w *fetchWorker, next func() (*fetchWorker, error), msg O, onEvent func(O), onEnd func(O, error)) (*fetchWorker, int, error) {
+	for tries := 0; ; tries++ {
+		if id, ok := w.run(msg, onEvent, onEnd); ok {
+			return w, id, nil
+		}
+		if tries == 3 {
+			return nil, 0, errors.New("the download child ends as it starts")
+		}
+		var err error
+		if w, err = next(); err != nil {
+			return nil, 0, err
+		}
+	}
+}
+
 // drop: stops waiting for job id (its events are no longer read).
 func (w *fetchWorker) drop(id int) {
 	w.mu.Lock()
@@ -546,8 +563,13 @@ func newFetcher(conf map[string]string, sc *scratch, log func(string)) *fetcher 
 	return f
 }
 
-func (f *fetcher) noteProxy(e any) {
+// noteProxy: the result of a request through proxy, while proxy is the one set.
+func (f *fetcher) noteProxy(proxy string, e any) {
 	f.mu.Lock()
+	if proxy != f.conf()["proxy"] {
+		f.mu.Unlock()
+		return
+	}
 	changed := e != f.proxyError
 	f.proxyError = e
 	f.mu.Unlock()
@@ -901,31 +923,24 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 			delete(job, k)
 		}
 	}
-	// a child that ended just now (idle): the job goes to a new one, a few times at most
-	for tries := 0; ; tries++ {
-		id, ok := w.run(O{"job": job}, onEvent, func(ev O, err error) { finish(ev, err) })
-		if ok {
-			mu.Lock()
-			runW, runID = w, id
-			mu.Unlock()
-			break
-		}
-		if tries == 3 {
-			return nil, errors.New("the download child ends as it starts")
-		}
-		if w, err = f.workerFor(); err != nil {
-			return nil, err
-		}
+	w, id, err := runOn(w, f.workerFor, O{"job": job}, onEvent, func(ev O, err error) { finish(ev, err) })
+	if err != nil {
+		return nil, err
+	}
+	mu.Lock()
+	runW, runID = w, id
+	failed := setFail != nil
+	mu.Unlock()
+	if failed {
+		w.drop(id)
+		w.kill()
 	}
 	e := <-ended
-	// the proxy's state: from requests through the proxy set now
-	if e.ev != nil && proxy != "" && proxy == f.conf()["proxy"] && !r.quiet {
+	if e.ev != nil && proxy != "" && !r.quiet {
 		if er, ok := e.ev["error"].(string); ok && strings.HasPrefix(er, "proxy ") {
-			f.noteProxy(er)
-		} else if truthy(e.ev["error"]) {
-			f.noteProxy(f.proxyErr())
-		} else {
-			f.noteProxy(nil)
+			f.noteProxy(proxy, er)
+		} else if !truthy(e.ev["error"]) {
+			f.noteProxy(proxy, nil)
 		}
 	}
 	if e.err != nil {

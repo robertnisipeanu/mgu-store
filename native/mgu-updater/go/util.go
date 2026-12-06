@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -505,4 +506,36 @@ func safeCall(what string, f func() error) (err error) {
 		}
 	}()
 	return f()
+}
+
+// procGroup: a child's process group, signalled from timers until the child
+// has exited; from then on its pid and group may be another's.
+type procGroup struct {
+	mu     sync.Mutex
+	pid    int
+	exited bool
+	kill   func(pid int, sig syscall.Signal) error
+}
+
+func newProcGroup(pid int) *procGroup { return &procGroup{pid: pid, kill: syscall.Kill} }
+
+// send: sig to the group and then also (both under its lock), unless the child has exited.
+func (g *procGroup) send(sig syscall.Signal, also func()) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.exited {
+		return false
+	}
+	_ = g.kill(-g.pid, sig)
+	if also != nil {
+		also()
+	}
+	return true
+}
+
+// exit: no signal from now on; what send's also wrote is the caller's to read.
+func (g *procGroup) exit() {
+	g.mu.Lock()
+	g.exited = true
+	g.mu.Unlock()
 }
