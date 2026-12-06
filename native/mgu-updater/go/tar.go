@@ -10,6 +10,7 @@ package main
 //	  order, owner 0:0, one mtime; fails for a name ustar cannot hold
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"errors"
@@ -25,21 +26,32 @@ type tarFile struct {
 	mode int
 }
 
-// gunzipBounded: data unpacked, failing past maxBytes without holding more.
+// gunzipBounded: data unpacked, failing past maxBytes without holding
+// more. Members one after another are unpacked in turn; bytes after the
+// last that start no member are ignored, as Node's zlib does.
 func gunzipBounded(r io.Reader, maxBytes int64) ([]byte, error) {
-	z, err := gzip.NewReader(r)
+	br := bufio.NewReader(r)
+	z, err := gzip.NewReader(br)
 	if err != nil {
 		return nil, fmt.Errorf("not a gzip archive (%s)", strings.TrimPrefix(err.Error(), "gzip: "))
 	}
 	var out bytes.Buffer
-	n, err := io.Copy(&out, io.LimitReader(z, maxBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("not a gzip archive (%s)", strings.TrimPrefix(err.Error(), "gzip: "))
+	for {
+		z.Multistream(false)
+		_, err := io.Copy(&out, io.LimitReader(z, maxBytes+1-int64(out.Len())))
+		if err != nil {
+			return nil, fmt.Errorf("not a gzip archive (%s)", strings.TrimPrefix(err.Error(), "gzip: "))
+		}
+		if int64(out.Len()) > maxBytes {
+			return nil, fmt.Errorf("unpacks to more than %d bytes", maxBytes)
+		}
+		if next, _ := br.Peek(2); len(next) < 2 || next[0] != 0x1f || next[1] != 0x8b {
+			return out.Bytes(), nil
+		}
+		if err := z.Reset(br); err != nil {
+			return nil, fmt.Errorf("not a gzip archive (%s)", strings.TrimPrefix(err.Error(), "gzip: "))
+		}
 	}
-	if n > maxBytes {
-		return nil, fmt.Errorf("unpacks to more than %d bytes", maxBytes)
-	}
-	return out.Bytes(), nil
 }
 
 func tarField(h []byte) string {
@@ -49,15 +61,46 @@ func tarField(h []byte) string {
 	return string(h)
 }
 
-func tarOctal(h []byte) int64 {
+// tarOctal: a number field as parseInt(field, 8) reads it: its leading
+// octal digits; ok false when it has none.
+func tarOctal(h []byte) (int64, bool) {
 	s := strings.TrimSpace(tarField(h))
-	if s == "" {
-		return 0
+	neg := false
+	if s != "" && (s[0] == '+' || s[0] == '-') {
+		neg = s[0] == '-'
+		s = s[1:]
 	}
-	n, _ := strconv.ParseInt(s, 8, 64)
-	return n
+	n, digits := int64(0), 0
+	for _, c := range s {
+		if c < '0' || c > '7' || n > 1<<40 {
+			break
+		}
+		n = n*8 + int64(c-'0')
+		digits++
+	}
+	if digits == 0 {
+		return 0, s == "" && !neg
+	}
+	if neg {
+		n = -n
+	}
+	return n, true
 }
 
+// leadingInt: the leading decimal digits of s as parseInt reads them; ok false without any.
+func leadingInt(s string) (int, bool) {
+	n, digits := 0, 0
+	for _, c := range s {
+		if c < '0' || c > '9' || n > 1<<30 {
+			break
+		}
+		n = n*10 + int(c-'0')
+		digits++
+	}
+	return n, digits > 0
+}
+
+// paxPath: the last path record of a pax extended header ("<len> path=<value>\n").
 func paxPath(data []byte) string {
 	text := string(data)
 	found := ""
@@ -67,17 +110,30 @@ func paxPath(data []byte) string {
 		if sp < 0 {
 			break
 		}
-		l, err := strconv.Atoi(text[i : i+sp])
-		if err != nil || l <= 0 || i+l > len(text) {
+		l, ok := leadingInt(text[i : i+sp])
+		if !ok || l <= 0 {
 			break
 		}
-		rec := text[i+sp+1 : i+l-1]
+		// a record shorter than its own length field, or past the end, holds what is there
+		start, end := i+sp+1, i+l-1
+		if end > len(text) {
+			end = len(text)
+		}
+		rec := ""
+		if start < end {
+			rec = text[start:end]
+		}
 		if eq := strings.IndexByte(rec, '='); eq >= 0 && rec[:eq] == "path" {
 			found = rec[eq+1:]
 		}
 		i += l
 	}
 	return found
+}
+
+func tarMode(h []byte) int {
+	m, _ := tarOctal(h)
+	return int(m) & 0o777
 }
 
 func safeTarName(name string) bool {
@@ -101,12 +157,13 @@ func untar(t []byte) ([]tarFile, error) {
 		if bytes.Count(h, []byte{0}) == 512 {
 			break
 		}
-		size := int(tarOctal(h[124:136]))
+		size64, ok := tarOctal(h[124:136])
+		size := int(size64)
 		typ := h[156]
 		if typ == 0 {
 			typ = '0'
 		}
-		if size < 0 || off+512+size > len(t) {
+		if !ok || size < 0 || size > len(t) || off+512+size > len(t) {
 			return nil, errors.New("the archive ends inside a member")
 		}
 		data := t[off+512 : off+512+size]
@@ -137,7 +194,7 @@ func untar(t []byte) ([]tarFile, error) {
 		if !safeTarName(name) {
 			return nil, fmt.Errorf("the archive names %s", name)
 		}
-		out = append(out, tarFile{name: name, data: data, mode: int(tarOctal(h[100:108])) & 0o777})
+		out = append(out, tarFile{name: name, data: data, mode: tarMode(h[100:108])})
 	}
 	return out, nil
 }
