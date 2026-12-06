@@ -777,7 +777,7 @@ func mapLimit(n, limit int, fn func(i int) error) error {
 				i := next
 				next++
 				mu.Unlock()
-				if err := fn(i); err != nil {
+				if err := safeCall("parallel step", func() error { return fn(i) }); err != nil {
 					mu.Lock()
 					if first == nil {
 						first = err

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -476,4 +477,23 @@ func errorsAs(err error, target any) bool { return errors.As(err, target) }
 // plus half a ms), so stamps match the ones Node's tools wrote and read.
 func fileMs(t time.Time) int64 {
 	return int64(math.Trunc(float64(t.Unix())*1e3 + float64(t.Nanosecond())/1e6 + 0.5))
+}
+
+// logPanic: deferred first in a goroutine: a fault in it is logged and the
+// daemon goes on; the goroutine's other deferred calls still run.
+func logPanic(what string) {
+	if p := recover(); p != nil {
+		logLine(fmt.Sprintf("internal error (%s): %v\n%s", what, p, debug.Stack()))
+	}
+}
+
+// safeCall: f's error; a fault in f is one too, logged with its stack.
+func safeCall(what string, f func() error) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			logLine(fmt.Sprintf("internal error (%s): %v\n%s", what, p, debug.Stack()))
+			err = fmt.Errorf("internal error: %v", p)
+		}
+	}()
+	return f()
 }

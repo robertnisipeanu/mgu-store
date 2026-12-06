@@ -850,6 +850,12 @@ func (u *updater) next() {
 	}
 	u.busy = O{"id": item["id"], "op": op, "phase": phase}
 	go u.locked(func() {
+		defer u.recovered(op+" "+str(item, "id"), func(why string) {
+			u.errors[str(item, "id")] = why
+			u.busy = nil
+			u.changed()
+			u.next()
+		})
 		var handover bool
 		switch item["op"] {
 		case "uninstall":
@@ -944,7 +950,13 @@ func (u *updater) artifact(rt *runtime, entry, own O, opts artOpts) (*got, error
 	if scripted {
 		donorCh = make(chan donorResult, 1)
 		conf := u.conf
-		go func() { d, err := sdkDonor(conf); donorCh <- donorResult{d, err} }()
+		go func() {
+			r := donorResult{nil, errors.New("internal error")}
+			defer func() { donorCh <- r }()
+			defer logPanic("SDK donor")
+			d, err := sdkDonor(conf)
+			r = donorResult{d, err}
+		}()
 	}
 	var donor *donorResult
 	waitDonor := func() *donorResult {
@@ -1443,7 +1455,8 @@ func (u *updater) bootstrapCheck(entry O, toolDir, before string, wasOnline bool
 		u.busy["phase"] = "check"
 		u.changed()
 		var ok O
-		u.unlocked(func() { ok = deployStatus(u.conf) })
+		conf := u.conf
+		u.unlocked(func() { ok = deployStatus(conf) })
 		if ok != nil {
 			return nil
 		}
@@ -1457,7 +1470,8 @@ func (u *updater) bootstrapCheck(entry O, toolDir, before string, wasOnline bool
 		return failed("does not run")
 	case entry["id"] == u.conf["uplink_tool"] && wasOnline:
 		var st O
-		u.unlocked(func() { st = deployStatus(u.conf) })
+		conf := u.conf
+		u.unlocked(func() { st = deployStatus(conf) })
 		if contains(pendingOf(st), str(entry, "id")) {
 			return nil
 		}
@@ -1639,6 +1653,7 @@ func (u *updater) checkUids() {
 	}
 	u.uidsPending = false
 	changed := u.uids.ensure()
+	u.setConf(u.uids.conf)
 	var roles []string
 	for _, c := range changed {
 		roles = append(roles, c.role)

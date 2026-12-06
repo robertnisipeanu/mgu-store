@@ -371,8 +371,10 @@ func newServiceUids(conf map[string]string, log func(string)) *serviceUids {
 }
 
 // ensure: keeps or picks a uid for every role; the roles whose uid differs from the one in use before.
+// conf: a new map with the uids in it (one handed out is never changed).
 func (s *serviceUids) ensure() []uidChange {
-	conf := s.conf
+	conf := cloneConf(s.conf)
+	defer func() { s.conf = conf }()
 	file := filepath.Join(conf["state_dir"], "uids.json")
 	kept, _ := readJSONObj(file)
 	if kept == nil {

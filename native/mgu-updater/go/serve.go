@@ -110,6 +110,7 @@ func (u *updater) writeSecrets() {
 	secret := u.secret
 	u.secretWrites.Add(1)
 	go func() {
+		defer logPanic("store secret")
 		err := writeAs(filepath.Join(store.data, "updater-secret"), secret, store.uid, store.gid, store.groups)
 		u.secretWrites.Done()
 		u.locked(func() {
@@ -286,6 +287,7 @@ func (u *updater) syncWebURL(force bool) {
 		text = url + "\n"
 	}
 	go func() {
+		defer logPanic("phone page address")
 		u.webURLQueue.Lock()
 		err := writeAs(filepath.Join(store.data, "web-url"), text, store.uid, store.gid, store.groups)
 		u.webURLQueue.Unlock()
@@ -600,6 +602,7 @@ func (u *updater) serve() error {
 // connect and whenever it changes; the direct answer to a request carries
 // its rid.
 func (u *updater) accept(conn net.Conn, turn uint64) {
+	defer logPanic("client")
 	c := &client{conn: conn}
 	c.close = func() { conn.Close() }
 	greet := func() {
@@ -816,7 +819,8 @@ func (u *updater) commitTrial(trial string) {
 			u.unlocked(func() { time.Sleep(3 * time.Second) })
 		}
 		var deploy O
-		u.unlocked(func() { deploy = deployStatus(u.conf) })
+		conf := u.conf
+		u.unlocked(func() { deploy = deployStatus(conf) })
 		if fetched() && deploy != nil {
 			os.Remove(trial)
 			os.Remove(local)
@@ -851,7 +855,8 @@ func (u *updater) run() error {
 		u.retireUids()
 		u.fetcher.clean()
 		dirs := []string{u.scratch.dir()}
-		u.unlocked(func() { cleanBuilds(cloneConf(u.conf), dirs) })
+		conf := u.conf
+		u.unlocked(func() { cleanBuilds(conf, dirs) })
 	})
 	if err := exec.Command("rm", "-rf", filepath.Join(u.conf["state_dir"], "verified"), filepath.Join(u.scratch.dir(), "verified")).Run(); err != nil {
 		u.log(fmt.Sprintf("state/verified not removed: %s; the next start retries", err.Error()))

@@ -11,6 +11,7 @@ package main
 // Its methods block; they are called without the daemon's lock.
 
 import (
+	"sync/atomic"
 	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
@@ -94,7 +95,7 @@ func freeBytes(dir string) int64 {
 // scratchReserve more when that is /run's), else state_dir.
 type scratch struct {
 	mu   sync.Mutex
-	conf map[string]string
+	confV atomic.Pointer[map[string]string]
 	used int64
 	own  *bool
 	read *struct {
@@ -112,17 +113,17 @@ type room struct {
 	release func()
 }
 
-func (s *scratch) dir() string { return confOr(s.conf, "scratch_dir", "/run/mgu-updater/scratch") }
+func (s *scratch) dir() string { return confOr(s.conf(), "scratch_dir", "/run/mgu-updater/scratch") }
 
 func (s *scratch) max() int64 {
-	if n, err := strconv.ParseInt(s.conf["scratch_max_bytes"], 10, 64); err == nil && n > 0 {
+	if n, err := strconv.ParseInt(s.conf()["scratch_max_bytes"], 10, 64); err == nil && n > 0 {
 		return n
 	}
 	return 128 << 20
 }
 
 func (s *scratch) mounted() bool {
-	for _, l := range fileLines(confOr(s.conf, "mounts", "/proc/mounts")) {
+	for _, l := range fileLines(confOr(s.conf(), "mounts", "/proc/mounts")) {
 		f := strings.Split(l, " ")
 		if len(f) > 2 && f[1] == s.dir() && f[2] == "tmpfs" {
 			return true
@@ -206,8 +207,8 @@ func (s *scratch) take(bytes int64) room {
 			})
 		}}
 	}
-	_ = mkdirp(s.conf["state_dir"], 0o755) // a download into it says why it fails
-	return room{dir: s.conf["state_dir"], ram: false, release: func() {}}
+	_ = mkdirp(s.conf()["state_dir"], 0o755) // a download into it says why it fails
+	return room{dir: s.conf()["state_dir"], ram: false, release: func() {}}
 }
 
 /* ---- the fetch child ---- */
@@ -275,15 +276,19 @@ func newFetchWorker(uid, gid int, asRoot bool, onOther func(O)) (*fetchWorker, e
 			}
 			w.mu.Unlock()
 			_, hasFile := ev["file"]
-			switch {
-			case job == nil:
-				w.onOther(ev)
-			case !truthy(ev["retry"]) && (truthy(ev["error"]) || truthy(ev["removed"]) || ((truthy(ev["done"]) || truthy(ev["notModified"])) && !hasFile)):
-				w.drop(id)
-				job.onEnd(ev, nil)
-			default:
-				job.onEvent(ev)
-			}
+			// one event the daemon cannot take ends no other download
+			_ = safeCall("download event", func() error {
+				switch {
+				case job == nil:
+					w.onOther(ev)
+				case !truthy(ev["retry"]) && (truthy(ev["error"]) || truthy(ev["removed"]) || ((truthy(ev["done"]) || truthy(ev["notModified"])) && !hasFile)):
+					w.drop(id)
+					job.onEnd(ev, nil)
+				default:
+					job.onEvent(ev)
+				}
+				return nil
+			})
 		}
 		werr := cmd.Wait()
 		w.mu.Lock()
@@ -470,7 +475,7 @@ type etagEntry struct {
 
 type fetcher struct {
 	stub       func(r req) (*got, error) // the unit tests' stand-in network; nil in the daemon
-	conf       map[string]string
+	confV      atomic.Pointer[map[string]string]
 	scratch    *scratch
 	ca         string
 	mu         sync.Mutex
@@ -485,8 +490,20 @@ type fetcher struct {
 	log        func(string)
 }
 
+// conf maps are never changed once handed out: a new setting is a new map
+// (updater.setConf), so a download reads its settings without the lock.
+
+func newScratch(conf map[string]string, log func(string)) *scratch {
+	s := &scratch{log: log}
+	s.confV.Store(&conf)
+	return s
+}
+
+func (s *scratch) conf() map[string]string { return *s.confV.Load() }
+
 func newFetcher(conf map[string]string, sc *scratch, log func(string)) *fetcher {
-	f := &fetcher{conf: conf, scratch: sc, datesSeen: map[string]bool{}, onProxy: func() {}, log: log}
+	f := &fetcher{scratch: sc, datesSeen: map[string]bool{}, onProxy: func() {}, log: log}
+	f.confV.Store(&conf)
 	if conf["ca_file"] != "" {
 		if b, err := os.ReadFile(conf["ca_file"]); err == nil {
 			f.ca = string(b)
@@ -521,8 +538,8 @@ func (f *fetcher) datesIgnored(host, code string) {
 	}
 }
 
-func (f *fetcher) uid() int { n, _ := strconv.Atoi(f.conf["fetch_uid"]); return n }
-func (f *fetcher) gid() int { n, _ := strconv.Atoi(f.conf["fetch_gid"]); return n }
+func (f *fetcher) uid() int { n, _ := strconv.Atoi(f.conf()["fetch_uid"]); return n }
+func (f *fetcher) gid() int { n, _ := strconv.Atoi(f.conf()["fetch_gid"]); return n }
 
 func (f *fetcher) workerFor() (*fetchWorker, error) {
 	f.mu.Lock()
@@ -597,8 +614,8 @@ func (f *fetcher) stop() {
 
 // clean: download folders an earlier run left.
 func (f *fetcher) clean() {
-	_ = mkdirp(f.conf["state_dir"], 0o755) // nothing left there to clean when it cannot be made
-	for _, d := range []string{f.conf["state_dir"], f.scratch.dir()} {
+	_ = mkdirp(f.conf()["state_dir"], 0o755) // nothing left there to clean when it cannot be made
+	for _, d := range []string{f.conf()["state_dir"], f.scratch.dir()} {
 		for _, n := range listDir(d) {
 			if strings.HasPrefix(n, "dl-") {
 				f.retire(filepath.Join(d, n), nil)
@@ -711,7 +728,7 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 	if os.Getuid() == 0 && !(f.uid() > 0) {
 		return nil, errors.New("no fetch uid (the log says why)")
 	}
-	l := readLease(f.conf)
+	l := readLease(f.conf())
 	if !l.online {
 		return nil, errors.New("no internet (the uplink is down)")
 	}
@@ -824,8 +841,8 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 		}
 	}
 	job := O{"url": r.url, "headers": r.headers, "dest": dest, "maxBytes": nilIfZero(r.maxBytes), "dns": l.dns,
-		"lease": nilIfEmpty(f.conf["lease"]), "ca": nilIfEmpty(f.ca), "method": orStr(r.method, "GET"), "body": r.body,
-		"keep": orStrings(r.keep), "proxy": nilIfEmpty(f.conf["proxy"]), "connectMs": nilIfZero(int64(r.connectMs)),
+		"lease": nilIfEmpty(f.conf()["lease"]), "ca": nilIfEmpty(f.ca), "method": orStr(r.method, "GET"), "body": r.body,
+		"keep": orStrings(r.keep), "proxy": nilIfEmpty(f.conf()["proxy"]), "connectMs": nilIfZero(int64(r.connectMs)),
 		"idleMs": nilIfZero(int64(r.idleMs)), "immutable": r.immutable, "fresh": r.fresh, "gunzip": r.gunzip}
 	if files != nil {
 		fl := make([]any, len(files))
@@ -844,7 +861,7 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 	}
 	id = w.run(O{"job": job}, onEvent, func(ev O, err error) { finish(ev, err) })
 	e := <-ended
-	if e.ev != nil && f.conf["proxy"] != "" && !r.quiet {
+	if e.ev != nil && f.conf()["proxy"] != "" && !r.quiet {
 		if er, ok := e.ev["error"].(string); ok && strings.HasPrefix(er, "proxy ") {
 			f.noteProxy(er)
 		} else if truthy(e.ev["error"]) {
@@ -1010,3 +1027,5 @@ func copyFileHashed(src string, to func(int64) (string, error), maxBytes int64, 
 	}
 	return &got{file: dst, size: total, sha: hex.EncodeToString(h.Sum(nil))}, nil
 }
+
+func (f *fetcher) conf() map[string]string { return *f.confV.Load() }

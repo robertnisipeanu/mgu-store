@@ -694,3 +694,123 @@ func TestStoreSecretOther(t *testing.T) {
 		t.Errorf("secret: rewritten when the Store's file holds another updater's secret, not when it holds this one's or none: %v %v %v", none, other, own)
 	}
 }
+
+// TestProxyDuringDownloads: the proxy set while downloads and an icon fetch
+// read the settings (run with -race: no read of a setting being written).
+func TestProxyDuringDownloads(t *testing.T) {
+	dir := t.TempDir()
+	u := testUpdater(t, map[string]string{"lease": filepath.Join(dir, "no-lease.json"), "local_conf": filepath.Join(dir, "local.conf")})
+	rt := &runtime{def: O{"id": "shop", "type": "https", "url": "https://updates.example/catalog.json"}, status: "ok",
+		components: []O{{"id": "a", "version": "1.0.0", "icon": O{"ref": "a.png", "sha256": nil}}}}
+	rt.reader = newReader(rt.def, u.ctx)
+	u.mu.Lock()
+	u.src["shop"] = rt
+	u.mu.Unlock()
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if _, err := u.fetcher.request(req{url: "https://updates.example/a", name: "a", maxBytes: 10}); err == nil {
+					t.Error("a download without internet got through")
+				}
+			}
+		}()
+	}
+	u.mu.Lock()
+	icons := u.fetchIcons(rt)
+	u.mu.Unlock()
+	for i := 0; i < 20; i++ {
+		u.mu.Lock()
+		proxy := "http://127.0.0.1:3128"
+		if i%2 == 1 {
+			proxy = ""
+		}
+		if why := u.setProxy(proxy); why != nil {
+			t.Errorf("proxy %q: %v", proxy, why)
+		}
+		u.mu.Unlock()
+	}
+	wg.Wait()
+	<-icons.done
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.conf["proxy"] != "" {
+		t.Errorf("the last proxy setting: %q", u.conf["proxy"])
+	}
+}
+
+// faultyReader: a source whose every read faults (a parser that breaks on what it reads).
+type faultyReader struct{}
+
+func (faultyReader) isNetwork() bool                               { return false }
+func (faultyReader) catalog([]string) (*listing, error)            { panic("bad header") }
+func (faultyReader) icon(O) ([]byte, error)                        { panic("bad icon") }
+func (faultyReader) artifact(O, progressFn, artOpts) (*got, error) { panic("bad artifact") }
+func (faultyReader) files(string, progressFn, string, []string) ([]tarFile, bool, error) {
+	panic("bad files")
+}
+
+// TestFaultsReleaseState: a fault reading a source, its icons or installing
+// leaves nothing waiting: the source failed, its icons done, the queue moving.
+func TestFaultsReleaseState(t *testing.T) {
+	u := testUpdater(t, map[string]string{})
+	rt := &runtime{def: O{"id": "stick", "type": "file", "path": "/nowhere"}, reader: faultyReader{}, status: "ok",
+		components: []O{{"id": "a", "version": "1.0.0", "icon": O{"ref": "a.png"}}}}
+	u.mu.Lock()
+	u.src["stick"] = rt
+	read := u.checkSource("stick", nil)
+	u.mu.Unlock()
+	select {
+	case <-read.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a source whose read faults is never done")
+	}
+	u.mu.Lock()
+	if rt.checking != nil || rt.status != "error" || !strings.Contains(jsStr(rt.err), "internal error") {
+		t.Errorf("source: %q %v %v", rt.status, rt.err, rt.checking != nil)
+	}
+	icons := u.fetchIcons(rt)
+	u.mu.Unlock()
+	select {
+	case <-icons.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("icons whose read faults are never done")
+	}
+	var mu sync.Mutex
+	var ran []string
+	u.stub.install = func(item O) bool {
+		mu.Lock()
+		ran = append(ran, str(item, "id"))
+		mu.Unlock()
+		if str(item, "id") == "bad" {
+			panic("bad package")
+		}
+		return false
+	}
+	u.mu.Lock()
+	u.queue = []O{{"op": "install", "id": "bad", "source": "stick"}, {"op": "install", "id": "good", "source": "stick"}}
+	u.next()
+	u.mu.Unlock()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		u.mu.Lock()
+		idle := u.busy == nil && len(u.queue) == 0
+		why := u.errors["bad"]
+		u.mu.Unlock()
+		mu.Lock()
+		n := len(ran)
+		mu.Unlock()
+		if idle && n == 2 {
+			if !strings.Contains(why, "internal error") {
+				t.Errorf("install: the failure recorded: %q", why)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("install: the queue stopped after a fault: ran %v", ran)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

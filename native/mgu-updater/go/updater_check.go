@@ -30,6 +30,7 @@ func (u *updater) freshTokens() {
 		f := newFuture()
 		u.renewing = f
 		go u.locked(func() {
+			defer u.recovered("token renewal", func(string) { u.renewing = nil; f.resolve() })
 			for _, t := range due {
 				var token string
 				var meta O
@@ -170,6 +171,7 @@ func (u *updater) checkSource(id string, read *readWith) *future {
 		f := newFuture()
 		w := rt.checking
 		go u.locked(func() {
+			defer u.recovered("source "+id, func(string) { f.resolve() })
 			u.await(w)
 			u.await(u.checkSource(id, read))
 			f.resolve()
@@ -187,6 +189,11 @@ func (u *updater) checkSource(id string, read *readWith) *future {
 	f := newFuture()
 	rt.checking = f
 	go u.locked(func() {
+		defer u.recovered("source "+id, func(why string) {
+			rt.checking, rt.status, rt.failed, rt.err = nil, "error", true, why
+			u.changed()
+			f.resolve()
+		})
 		u.freshTokens()
 		used := u.codesKey(rt.def)
 		var cat *listing
@@ -194,7 +201,12 @@ func (u *updater) checkSource(id string, read *readWith) *future {
 		if read != nil && read.codes == used {
 			cat = read.cat
 		} else {
-			cat, err = u.readSource(rt)
+			// what the source holds is untrusted: a fault reading it is a failed read
+			err = safeCall("source "+id, func() error {
+				var e error
+				cat, e = u.readSource(rt)
+				return e
+			})
 		}
 		if err == nil {
 			u.sourceRead(id, rt, cat, used)
@@ -485,6 +497,7 @@ func (u *updater) fetchIcons(rt *runtime) *future {
 	reader := rt.reader
 	sid := str(rt.def, "id")
 	go func() {
+		defer logPanic("icons of " + sid)
 		type outcome struct {
 			c       O
 			b       []byte
@@ -492,7 +505,10 @@ func (u *updater) fetchIcons(rt *runtime) *future {
 			missing bool
 		}
 		res := make([]outcome, len(todo))
-		// each icon's outcome in res; none ends the others
+		for i, c := range todo {
+			res[i] = outcome{c: c, err: errors.New("not read")}
+		}
+		// each icon's outcome in res; a fault reading one leaves it failed
 		_ = mapLimit(len(todo), iconParallel, func(i int) error {
 			c := todo[i]
 			b, err := reader.icon(c)
@@ -511,6 +527,7 @@ func (u *updater) fetchIcons(rt *runtime) *future {
 			return nil
 		})
 		u.locked(func() {
+			defer u.recovered("icons of "+sid, func(string) { rt.icons = nil; f.resolve() })
 			anyFetched, anyFailed := false, false
 			for _, o := range res {
 				if o.err == nil {
@@ -738,6 +755,7 @@ func (u *updater) check(auto, force, light bool) *future {
 	f := newFuture()
 	u.checking = f
 	go u.locked(func() {
+		defer u.recovered("check", func(string) { u.checking = nil; u.changed(); f.resolve() })
 		u.checkUids()
 		u.scanUsb()
 		u.scanTokens()
@@ -891,15 +909,24 @@ func (u *updater) answers(force bool) (O, *privacyAnswer) {
 	}
 	tool := u.conf["privacy_tool"]
 	since := nowMs() - 1000
+	conf := cloneConf(u.conf) // read while the lock is out
 	u.unlocked(func() {
 		done := make(chan struct{}, 2)
 		if !statusKept {
-			go func() { status = deployStatus(u.conf); done <- struct{}{} }()
+			go func() {
+				defer func() { done <- struct{}{} }()
+				defer logPanic("deploy status")
+				status = deployStatus(conf)
+			}()
 		} else {
 			done <- struct{}{}
 		}
 		if !privacyKept {
-			go func() { privacy = privacyState(u.conf); done <- struct{}{} }()
+			go func() {
+				defer func() { done <- struct{}{} }()
+				defer logPanic("app-privacy check")
+				privacy = privacyState(conf)
+			}()
 		} else {
 			done <- struct{}{}
 		}
@@ -1017,6 +1044,7 @@ func (u *updater) bootRefreshStart() {
 			f := newFuture()
 			u.bootRefresh_ = f
 			go u.locked(func() {
+				defer u.recovered("first refresh", func(string) { u.bootRefresh_ = nil; f.resolve() })
 				u.refresh(false)
 				u.bootRefresh_ = nil
 				u.changed()

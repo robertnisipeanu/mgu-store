@@ -356,6 +356,7 @@ func (w *webCtl) spawn(r *webRun) {
 	}
 	r.cmd, r.stdin = c, stdin
 	go func() {
+		defer logPanic("phone page output")
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 64<<10), 4<<20)
 		for sc.Scan() {
@@ -508,6 +509,7 @@ func (w *webCtl) apply(enabled bool) {
 	})
 	rule()
 	go func() {
+		defer logPanic("phone page rules")
 		ruleT := time.NewTicker(time.Duration(webRuleMs) * time.Millisecond)
 		pollT := time.NewTicker(time.Duration(webPollMs) * time.Millisecond)
 		defer ruleT.Stop()

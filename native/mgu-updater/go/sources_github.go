@@ -751,6 +751,12 @@ func (r *githubReader) wholeRepo(commit string, onProgress progressFn) ([]tarFil
 		}
 	}
 	if b != nil && total <= wholeBytes {
+		// kept on their own: the whole unpacked tarball goes once this read is done
+		kept := make([]tarFile, len(files))
+		for i, f := range files {
+			kept[i] = tarFile{f.name, append([]byte(nil), f.data...), f.mode}
+		}
+		files = kept
 		b.mu.Lock()
 		b.whole = &wholeRepo{key: key, files: files}
 		b.mu.Unlock()
@@ -951,14 +957,15 @@ func (r *githubReader) probe() (O, error) {
 	var more bool
 	var e1, e2, e3 error
 	wg.Add(3)
-	go func() { defer wg.Done(); releases, e1 = r.releasesList(1) }()
+	go func() { defer wg.Done(); defer logPanic("probe releases"); releases, e1 = r.releasesList(1) }()
 	go func() {
 		defer wg.Done()
+		defer logPanic("probe tags")
 		var tv any
 		tv, e2 = r.json(r.repoURL+"/tags?per_page=100", "tags.json")
 		tags = arr(tv)
 	}()
-	go func() { defer wg.Done(); names, more, e3 = r.branchList(1, nil) }()
+	go func() { defer wg.Done(); defer logPanic("probe branches"); names, more, e3 = r.branchList(1, nil) }()
 	wg.Wait()
 	for _, e := range []error{e1, e2, e3} {
 		if e != nil {

@@ -725,6 +725,7 @@ func (u *updater) ping() {
 	body := u.stats.body(u.statsInfo(), now)
 	u.pinging = true
 	go func() {
+		defer logPanic("usage ping")
 		ok := false
 		text := toJSON(body)
 		if len(text) <= statsMaxBytes {
@@ -775,7 +776,9 @@ func (u *updater) setProxy(v any) any {
 	if err := setLocalConf(localConfFile(u.conf), "proxy", text); err != nil {
 		return "cannot save the proxy: " + err.Error()
 	}
-	u.conf["proxy"] = text
+	c := cloneConf(u.conf)
+	c["proxy"] = text
+	u.setConf(c)
 	u.fetcher.mu.Lock()
 	u.fetcher.proxyError = nil
 	u.fetcher.mu.Unlock()
@@ -807,6 +810,7 @@ func (u *updater) logs(req O, reply replyFn) any {
 		return answeredLater
 	}
 	go func() {
+		defer logPanic("logs")
 		text, err := journal(unit, lines)
 		u.locked(func() {
 			if err != nil {
@@ -876,6 +880,7 @@ func (u *updater) uplinkRequest(req O, reply replyFn) any {
 	path := confOr(u.conf, "uplink_ctl", "/run/mgu-uplink/ctl.sock")
 	op := req["op"]
 	go func() {
+		defer logPanic("uplink request")
 		e := func() string {
 			c, err := net.DialTimeout("unix", path, time.Duration(uplinkWaitMs)*time.Millisecond)
 			if err != nil {
@@ -1056,6 +1061,7 @@ func (u *updater) reboot(tapped bool) any {
 	markRestart(u.conf)
 	timer = u.after(time.Duration(rebootWaitMs)*time.Millisecond, func() { failed("the head unit did not restart", true) })
 	go func() {
+		defer logPanic("restart")
 		out, errOut, err := runCapture(60*time.Second, argv[0], argv[1:]...)
 		u.locked(func() {
 			m := nsmErrorRe.FindStringSubmatch(out)
@@ -1098,8 +1104,10 @@ func (u *updater) leaveSafeMode() any {
 	}
 	u.leavingSafe = true
 	u.log("leaving safe mode")
+	conf := u.conf
 	go func() {
-		_, errOut, err := runCapture(120*time.Second, u.conf["deploy"], "safe-mode", "off", "--yes")
+		defer logPanic("safe mode off")
+		_, errOut, err := runCapture(120*time.Second, conf["deploy"], "safe-mode", "off", "--yes")
 		u.locked(func() {
 			if err != nil {
 				why := lastLine(errOut)

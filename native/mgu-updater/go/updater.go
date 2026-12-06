@@ -330,6 +330,26 @@ func (u *updater) locked(f func()) {
 	f()
 }
 
+// setConf: conf with these keys changed, as a new map: one handed out
+// before is never changed, so whoever reads it without the lock (a
+// download, a child's start) sees one whole setting. Locked.
+func (u *updater) setConf(c map[string]string) {
+	u.conf = c
+	u.uids.conf = c
+	u.scratch.confV.Store(&c)
+	u.fetcher.confV.Store(&c)
+}
+
+// recovered: deferred in a locked section others wait on: a fault in it is
+// logged, and release (given what to record) puts back the state it held
+// (a future, checking, busy), so nothing waits on it for ever.
+func (u *updater) recovered(what string, release func(why string)) {
+	if p := recover(); p != nil {
+		u.log(fmt.Sprintf("internal error (%s): %v\n%s", what, p, debug.Stack()))
+		release(fmt.Sprintf("internal error: %v", p))
+	}
+}
+
 // after: f with the lock after d.
 func (u *updater) after(d time.Duration, f func()) *time.Timer {
 	return time.AfterFunc(d, func() { u.locked(f) })
@@ -345,7 +365,9 @@ func newUpdater(conf map[string]string) *updater {
 	u.lastApply = applyInfo{failed: map[string]O{}, installed: []string{}}
 	u.uids = newServiceUids(conf, u.log)
 	picked := u.uids.ensure()
-	u.scratch = &scratch{conf: conf, log: u.log}
+	conf = u.uids.conf
+	u.conf = conf
+	u.scratch = newScratch(conf, u.log)
 	u.fetcher = newFetcher(conf, u.scratch, u.log)
 	u.fetcher.onProxy = func() { go u.locked(u.changed) }
 	if conf["proxy"] != "" {

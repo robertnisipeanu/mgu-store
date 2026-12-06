@@ -155,8 +155,14 @@ func startBuildProxy(conf map[string]string, l lease, log func(string), id strin
 	}
 	up := make(chan int, 1)
 	go func() {
-		sc := bufio.NewScanner(stdout)
 		listening := false
+		defer func() {
+			if !listening {
+				close(up)
+			}
+		}()
+		defer logPanic("build proxy")
+		sc := bufio.NewScanner(stdout)
 		for sc.Scan() {
 			ev := obj(func() any { v, _ := parseJSON(sc.Bytes()); return v }())
 			if ev == nil {
@@ -172,9 +178,6 @@ func startBuildProxy(conf map[string]string, l lease, log func(string), id strin
 			}
 		}
 		_ = c.Wait() // it ends when stopped
-		if !listening {
-			close(up)
-		}
 	}()
 	port, ok := <-up
 	if !ok {

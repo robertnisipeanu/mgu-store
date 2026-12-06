@@ -367,13 +367,15 @@ func testSet(u *updater, name string, v any) {
 	case "errors":
 		u.errors = objMapS(v)
 	case "conf":
+		c := cloneConf(u.conf)
 		for k, x := range obj(v) {
 			if x == nil {
-				delete(u.conf, k)
+				delete(c, k)
 			} else {
-				u.conf[k] = jsStr(x)
+				c[k] = jsStr(x)
 			}
 		}
+		u.setConf(c)
 	case "adopted":
 		u.adopted = obj(v)
 	case "storeTrial":
@@ -758,6 +760,7 @@ func testCall(u *updater, req O) any {
 			for _, c := range u.uids.ensure() {
 				l = append(l, O{"role": c.role, "from": c.from})
 			}
+			u.setConf(u.uids.conf)
 			out = l
 		})
 	case "checkUids":

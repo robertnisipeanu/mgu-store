@@ -144,6 +144,7 @@ func (d *deviceLogin) start() any {
 	d.changed()
 	d.log("login: requesting a device code")
 	go func() {
+		defer logPanic("sign-in")
 		a, err := d.post("/login/device/code", map[string]string{"client_id": d.clientID})
 		d.lock()
 		defer d.unlock()
