@@ -8,7 +8,10 @@
 #include <stddef.h>
 
 /* per-client render state the GPU side needs (atlases and layers are per client) */
-typedef struct gfx_layer { uint32_t id; unsigned tex, fbo; int w, h; struct gfx_layer *next; } gfx_layer;
+typedef struct gfx_layer { uint32_t id; unsigned tex, fbo; int w, h; size_t bytes; struct gfx_layer *next; } gfx_layer;
+/* cached layers: what all apps keep together (an app on screen alone may hold more, gfx.c) */
+#define GFX_LAYER_SIDE 4096
+#define GFX_LAYER_ALL (128u << 20)
 
 /* images share one id space per client:
    IMG_PICTURE  iterio / native MI_IMAGE: premultiplied, linear (+ mipmaps), corner radius

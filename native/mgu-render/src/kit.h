@@ -19,7 +19,7 @@
 #define KIT_HOLD1_US 30000000ull
 #define KIT_HOLD2_US 120000000ull
 #define KIT_STRIKES 3
-#define KIT_MAX_APPS 16
+#define KIT_MAX_APPS 64          /* an entry for each app connected at once (main.c MAX_CLIENTS) */
 
 struct kit {
     unsigned long ino;      /* the listener last seen at the community socket, 0 none */

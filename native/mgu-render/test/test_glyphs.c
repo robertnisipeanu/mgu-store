@@ -111,6 +111,20 @@ int main(void) {
     gfx_client_free(&gc);
     gfx_client_free(&gb);
 
+    /* two apps give one id and size to different glyphs: each draws its own; a third with the first one's pixels shares
+       it */
+    gfx_client ia = {0}, ib = {0}, ic = {0};
+    good = !gfx_atlas(&ia, 77, 16, 16, opaque) && !gfx_atlas(&ib, 77, 16, 16, clear) && !gfx_atlas(&ic, 77, 16, 16, opaque);
+    uint32_t g77[] = { GLYPH(77, RED, 0, 16, 0) };
+    draw(&ia, g77, sizeof g77 / sizeof *g77);
+    int a_drawn = red(8);
+    draw(&ib, g77, sizeof g77 / sizeof *g77);
+    int b_empty = px[(8 * 16 + 8) * 4] < 10;            /* its own glyphs: empty */
+    CHECK(good && a_drawn && b_empty, "atlases with one id and size but different pixels stay apart");
+    CHECK(ic.atlas[0].slot == ia.atlas[0].slot && ib.atlas[0].slot != ia.atlas[0].slot, "the same pixels are shared");
+    gfx_client_free(&ia); gfx_client_free(&ib); gfx_client_free(&ic);
+
+
     free(opaque);
     free(holed);
     CHECK(glGetError() == GL_NO_ERROR, "no GL errors");

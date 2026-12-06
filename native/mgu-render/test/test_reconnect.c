@@ -229,5 +229,24 @@ int main(void) {
     n = 1; pass();
     CHECK(recover(0), "the blocker closes: the waiter recovers");
 
+    /* 20 apps (more than 16) disconnected in one pass each come back with the rank of when they came on screen */
+    memset(&p, 0, sizeof p);
+    struct pools_app gone[20], back;
+    gfx_client gg;
+    int kept = 0;
+    for (int i = 0; i < 20; i++) {
+        char app[8]; snprintf(app, sizeof app, "k%d", i);
+        memset(&gone[i], 0, sizeof gone[i]);
+        gone[i].since = 1000 + (uint64_t)i;
+        pools_left(&p, &gone[i], 3000 + (uint32_t)i, app, now);
+    }
+    for (int i = 0; i < 20; i++) {
+        char app[8]; snprintf(app, sizeof app, "k%d", i);
+        pools_connect(&p, &back, &gg);
+        pools_hello(&p, &back, 3000 + (uint32_t)i, app, now + SEC);
+        kept += back.from == 1000 + (uint64_t)i && back.until > now;
+    }
+    CHECK(kept == 20, "20 apps disconnected in one pass all come back with their place");
+
     return fails ? 1 : 0;
 }

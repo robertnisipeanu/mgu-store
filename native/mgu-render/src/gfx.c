@@ -20,6 +20,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <zlib.h>
 #include "gfx.h"
 #include "log.h"
 #include "proto.h"
@@ -39,24 +40,26 @@ static GLuint atlas_tex, ramp_tex;
 #define RAMP_W 256
 #define RAMP_H 256
 /* Glyph atlases share bounded texture pages (two 1024-wide columns, height 1024..4096):
- * an atlas is freed with its last client, a page with its last atlas. */
+ * an atlas is freed with its last client, a page with its last atlas. Apps share an atlas only when its id, size and
+ * pixels (their CRC-32) are the same: apps that give one id to different glyphs each keep their own. */
 #define GLYPH_TEXTURES 256
 #define GLYPH_BYTES (64u << 20)
-static struct { uint32_t id; int page, x, y, w, h, refs; } glyphs[GLYPH_TEXTURES];
+static struct { uint32_t id, sum; int page, x, y, w, h, refs; } glyphs[GLYPH_TEXTURES];
 #define GLYPH_PAGES (GLYPH_BYTES / (ATLAS_W * ATLAS_H_MIN))
 static struct { GLuint tex; int h, entries; } glyph_pages[GLYPH_PAGES];
 static size_t glyph_bytes;
 static uint8_t ramp_used[RAMP_H];
 static char err[256];
 
-/* The pools: atlas pages (GLYPH_BYTES, GLYPH_TEXTURES atlases), ramp rows (RAMP_H) and images (GFX_IMG_ALL) are
- * shared by all apps. When one is full for an app that is protected (gfx_client.rank at GFX_PROTECTED or above, or
- * keep), the app ranked lowest below it that holds some of it has everything it holds freed and is marked dropped. An
- * app that finds no room otherwise is marked dropped itself (no_room: but a protected one that fills the pool by
- * itself, and a keep one, are refused); a dropped app holds nothing and its uploads are ignored. Only a new connection
- * sends its resources again: the caller connects it anew (main.c, pools.h). An app's own limits are the same as when
- * it had the pools to itself, so the app ranked highest gets all it sends that fits them. Video room (GFX_VIDEO_ALL)
- * is taken from apps ranked below in the same way; with none, the app's new frame size is not shown.
+/* The pools: atlas pages (GLYPH_BYTES, GLYPH_TEXTURES atlases), ramp rows (RAMP_H), images (GFX_IMG_ALL) and cached
+ * layers (GFX_LAYER_ALL) are shared by all apps. When one is full for an app that is protected (gfx_client.rank at
+ * GFX_PROTECTED or above, or keep), the app ranked lowest below it that holds some of it has everything it holds freed
+ * and is marked dropped. An app that finds no room otherwise is marked dropped itself (no_room: but a protected one
+ * that fills the pool by itself, and a keep one, are refused); a dropped app holds nothing and its uploads are
+ * ignored. Only a new connection sends its resources again: the caller connects it anew (main.c, pools.h). An app's
+ * own limits are the same as when it had the pools to itself, so the app ranked highest gets all it sends that fits
+ * them. Video room (GFX_VIDEO_ALL) is taken from apps ranked below in the same way; with none, the app's new frame
+ * size is not shown.
  */
 static gfx_client *listed;                               /* the clients that hold something (gfx_client.gnext) */
 static void (*rank_hook)(void);
@@ -65,13 +68,14 @@ static void release(gfx_client *c);
 void gfx_rank_hook(void (*refresh)(void)) { rank_hook = refresh; }
 static void list_client(gfx_client *c) { if (!c->listed) { c->listed = 1; c->gnext = listed; listed = c; } }
 static const char *name_of(const gfx_client *c) { return c->name && c->name[0] ? c->name : "app"; }
-enum { POOL_FONT, POOL_RAMP, POOL_IMAGE, POOL_VIDEO, POOL_GPU };   /* POOL_GPU: the GPU refused a texture */
+enum { POOL_FONT, POOL_RAMP, POOL_IMAGE, POOL_VIDEO, POOL_LAYER, POOL_GPU };   /* POOL_GPU: the GPU refused a texture */
 static int holds(const gfx_client *c, int pool) {
     switch (pool) {
     case POOL_FONT: return c->natlas;
     case POOL_RAMP: return c->nramp;
     case POOL_IMAGE: return c->images != NULL;
     case POOL_VIDEO: return c->video_bytes != 0;
+    case POOL_LAYER: return c->layers != NULL;
     default: return c->natlas || c->nramp || c->images || c->videos || c->layers;
     }
 }
@@ -93,7 +97,7 @@ static int free_below(gfx_client *c, int pool) {
     for (gfx_client *o = listed; o; o = o->gnext)
         if (o != c && !o->keep && holds(o, pool) && gfx_rank(o) < r && (!v || gfx_rank(o) < gfx_rank(v))) v = o;
     if (!v) return 0;
-    log_warn("%s: its fonts and pictures freed for %s: it connects again once shown", name_of(v), name_of(c));
+    log_warn("%s: everything it holds freed for %s: it connects again once shown", name_of(v), name_of(c));
     drop(v, c->rank);
     return 1;
 }
@@ -273,7 +277,7 @@ int gfx_init(void) {
 
 /* atlas id (w x h, alpha) into a free slot's place in the pages. 0; -1: no memory (err); -2: no room; -3: the GPU
    refused it */
-static int atlas_place(int slot, uint32_t id, int w, int h, const uint8_t *alpha) {
+static int atlas_place(int slot, uint32_t id, uint32_t sum, int w, int h, const uint8_t *alpha) {
     static const uint8_t zero[ATLAS_H_MAX];
     int page = -1, empty = -1, col = 0, y = 0;
     for (unsigned p = 0; p < GLYPH_PAGES && page < 0; p++) {
@@ -338,7 +342,7 @@ static int atlas_place(int slot, uint32_t id, int w, int h, const uint8_t *alpha
         }
         return -3;                                       /* the GPU refused it */
     }
-    glyphs[slot].id = id; glyphs[slot].page = page;
+    glyphs[slot].id = id; glyphs[slot].sum = sum; glyphs[slot].page = page;
     glyphs[slot].x = x; glyphs[slot].y = y; glyphs[slot].w = w; glyphs[slot].h = h;
     glyph_pages[page].entries++;
     return 0;
@@ -350,15 +354,16 @@ int gfx_atlas(gfx_client *c, uint32_t id, int w, int h, const uint8_t *alpha) {
     if (c->natlas >= 64 || w < 1 || h < 1 || w > ATLAS_W / 2 || h > ATLAS_H_MAX || !alpha) {
         snprintf(err, sizeof err, "atlas %u: invalid size or too many", id); return -1;
     }
+    uint32_t sum = (uint32_t)crc32(crc32(0L, Z_NULL, 0), alpha, (uInt)((size_t)w * h));
     for (;;) {
         int slot = -1;
         for (int i = 0; i < GLYPH_TEXTURES; i++) {
             if (!glyphs[i].refs) { if (slot < 0) slot = i; continue; }
-            if (glyphs[i].id == id && glyphs[i].w == w && glyphs[i].h == h) {
+            if (glyphs[i].id == id && glyphs[i].w == w && glyphs[i].h == h && glyphs[i].sum == sum) {
                 slot = i; break;
             }
         }
-        int t = slot < 0 ? -2 : glyphs[slot].refs ? 0 : atlas_place(slot, id, w, h, alpha);
+        int t = slot < 0 ? -2 : glyphs[slot].refs ? 0 : atlas_place(slot, id, sum, w, h, alpha);
         if (t == -1) return -1;
         if (t == 0) {
             glyphs[slot].refs++;
@@ -408,6 +413,13 @@ static int ramp_row(gfx_client *c, uint32_t id) {
     return -1;
 }
 
+static size_t layers_all;                                /* cached layers' bytes of all apps (GFX_LAYER_ALL) */
+
+static int layers_of_others(const gfx_client *c) {
+    for (gfx_client *o = listed; o; o = o->gnext) if (o != c && o->layers) return 1;
+    return 0;
+}
+
 static gfx_layer *find_layer(gfx_client *c, uint32_t id) {
     for (gfx_layer *l = c->layers; l; l = l->next) if (l->id == id) return l;
     return NULL;
@@ -417,7 +429,9 @@ void gfx_layer_drop(gfx_client *c, uint32_t id) {
     for (gfx_layer **pp = &c->layers; *pp; pp = &(*pp)->next) {
         if ((*pp)->id == id) {
             gfx_layer *l = *pp; *pp = l->next;
-            glDeleteTextures(1, &l->tex); glDeleteFramebuffers(1, &l->fbo); free(l);
+            glDeleteTextures(1, &l->tex); glDeleteFramebuffers(1, &l->fbo);
+            layers_all -= l->bytes;
+            free(l);
             return;
         }
     }
@@ -1268,13 +1282,28 @@ int gfx_layer_def(gfx_client *c, uint32_t id, float w, float h, float scale, con
     if (c->dropped) return 0;                            /* drawn without what was freed: not drawn at all */
     gfx_layer_drop(c, id);
     int pw = (int)ceilf(w * scale), ph = (int)ceilf(h * scale);
-    if (pw < 1 || ph < 1 || pw > 4096 || ph > 4096) { snprintf(err, sizeof err, "layer %u: bad size %dx%d", id, pw, ph); return -1; }
+    if (pw < 1 || ph < 1 || pw > GFX_LAYER_SIDE || ph > GFX_LAYER_SIDE) { snprintf(err, sizeof err, "layer %u: bad size %dx%d", id, pw, ph); return -1; }
+    size_t bytes = (size_t)pw * ph * 4;
     gfx_layer *l = calloc(1, sizeof *l);
     if (!l) { snprintf(err, sizeof err, "layer %u: out of memory", id); return -1; }
-    l->id = id; l->w = pw; l->h = ph;
-    glGenTextures(1, &l->tex);
-    glBindTexture(GL_TEXTURE_2D, l->tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pw, ph, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    l->id = id; l->w = pw; l->h = ph; l->bytes = bytes;
+    for (;;) {
+        /* GFX_LAYER_ALL bounds what the apps not on screen keep: the app on screen takes room from apps ranked below,
+           and past it once no other app holds any */
+        if (rank_hook) rank_hook();
+        int pool = POOL_LAYER;
+        if (layers_all + bytes <= GFX_LAYER_ALL || (gfx_rank(c) >= GFX_PROTECTED && !layers_of_others(c))) {
+            for (int k = 0; k < 8 && glGetError() != GL_NO_ERROR; k++) {}    /* an older error must not fail this one */
+            glGenTextures(1, &l->tex);
+            glBindTexture(GL_TEXTURE_2D, l->tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pw, ph, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            if (glGetError() == GL_NO_ERROR) break;
+            glDeleteTextures(1, &l->tex);                /* the GPU refused it */
+            l->tex = 0;
+            pool = POOL_GPU;
+        }
+        if (!free_below(c, pool)) { free(l); return no_room(c, pool, "layer", id); }
+    }
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1307,6 +1336,7 @@ int gfx_layer_def(gfx_client *c, uint32_t id, float w, float h, float scale, con
     fb_w = save_w; fb_h = save_h; fb_top_down = save_td;
     glBindFramebuffer(GL_FRAMEBUFFER, prev);
     l->next = c->layers; c->layers = l;
+    layers_all += bytes;
     list_client(c);
     return 0;
 }

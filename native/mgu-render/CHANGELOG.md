@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Up to 64 apps connected at once, so a head unit with many kit apps installed (each stays connected from its
+  start) still lets the Store and every other app connect.
+- Cached layers (LAYER) share 128 MiB among the apps not on screen, by the rules of the other shared room: the app
+  on screen gets room by freeing what apps seen least recently hold, and those connect again once shown. The app on
+  screen gets every layer it sends, past 128 MiB once no other app holds any. A layer the GPU refuses frees apps
+  ranked below, as fonts and pictures do.
+- A layer app that has not asked to show for 10 s gives up its buffers (w × h × 4 bytes each: about 5.5 MB at
+  1920x720, 8.8 MB at 2880x764), except the 4 hidden apps on screen most recently; display-bridge apps keep theirs.
+  Once it asks to show, its newest frame is drawn into new ones.
+- A client silent for 1 s has its emptied receive buffer cut back to 256 KiB.
+- Apps share a glyph atlas only when its pixels (their CRC-32) are the same too: two apps that give one id and size
+  to different glyphs each draw their own.
+
 ## 0.6.32
 
 - An app on screen draws all its text, ramps and pictures whatever other apps hold and in whatever order they

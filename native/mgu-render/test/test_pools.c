@@ -1,7 +1,8 @@
-/* The pools all apps share (glyph atlases, ramp rows, images) on Mesa EGL. The app on screen gets everything it sends
- * whatever other apps hold: the apps ranked lowest below it have all they hold freed and are marked dropped; an app
- * whose pixels exist nowhere else is never freed. What the app on screen draws is compared over whole 64x64 regions of
- * patterned content at several places of each texture. */
+/* The pools all apps share (glyph atlases, ramp rows, images, cached layers) on Mesa EGL. The app on screen gets
+ * everything it sends whatever other apps hold: the apps ranked lowest below it have all they hold freed and are
+ * marked dropped; an app whose pixels exist nowhere else is never freed. What the app on screen draws is compared over
+ * whole 64x64 regions of patterned content at several places of each texture.
+ */
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <stdio.h>
@@ -271,6 +272,36 @@ int main(void) {
     CHECK(good && !lbg.layers, "a dropped app's layer is not baked");
     gfx_client_free(&lbg); gfx_client_free(&lfg);
 
+    /* --- cached layers share GFX_LAYER_ALL (128 MiB): an app in the background holding all of it is freed for the app on
+       screen's layer; an app on screen with no other app's layers takes what it needs, past the room; a background app that
+       finds no room is dropped and its layer not baked */
+    gfx_client lb = {0}, lf = {0}, lx = {0};
+    uint32_t clear_ops[] = { OP_CLEAR, 0x00000000u };
+    lb.rank = 1;
+    good = !gfx_layer_def(&lb, 1, 4096, 4096, 1, clear_ops, 2) && !gfx_layer_def(&lb, 2, 4096, 4096, 1, clear_ops, 2);
+    lf.rank = P + 1;
+    uint32_t red_ops[] = { OP_CLEAR, 0xff0000ffu };
+    good &= !gfx_layer_def(&lf, 1, S, S, 1, red_ops, 2);
+    draw(&lf, use, 4);
+    CHECK(good && lb.dropped && !lb.layers && !lf.dropped && at(S / 2, S / 2)[0] == 255,
+          "with the layers' room full the app on screen's layer frees an app in the background, and draws");
+    gfx_client_free(&lb);
+    gfx_layer_drop(&lf, 1);
+    good = !gfx_layer_def(&lf, 1, 4096, 4096, 1, clear_ops, 2) && !gfx_layer_def(&lf, 2, 4096, 4096, 1, clear_ops, 2);
+    good &= !gfx_layer_def(&lf, 3, 4096, 4096, 1, red_ops, 2);       /* 192 MiB, past the room */
+    draw(&lf, (uint32_t[]){ OP_LAYER, 3, fp(0), fp(0) }, 4);
+    CHECK(good && !lf.dropped && at(S / 2, S / 2)[0] == 255, "an app on screen with no other app's layers is never refused for its own (192 MiB)");
+    gfx_client lq = {0};
+    lq.rank = 3;
+    CHECK(!gfx_layer_def(&lq, 1, S, S, 1, red_ops, 2) && lq.dropped && !lq.layers, "past the room, a background app gets no layer");
+    gfx_client_free(&lq);
+    gfx_layer_drop(&lf, 2); gfx_layer_drop(&lf, 3);
+    good = !gfx_layer_def(&lf, 3, 2880, 2048, 1, red_ops, 2);
+    lx.rank = 2;
+    good &= !gfx_layer_def(&lx, 1, 4096, 4096, 1, red_ops, 2);
+    CHECK(good && lx.dropped && !lx.layers && !lf.dropped, "a background app that finds no room for a layer is dropped, its layer not baked");
+    gfx_client_free(&lx); gfx_client_free(&lf);
+
     /* --- the pools with their policy (pools.c), pass by pass. X comes on screen, then Y; together they need more than
        the pools. Y takes X's room; X waits while Y ranks above it, and recovers (connects anew) once Y leaves */
     good = 1;
@@ -303,6 +334,21 @@ int main(void) {
     }
     CHECK(reconnects == 0 && (sim_g[0].dropped ^ sim_g[1].dropped) && sim_g[1].images,
           "two apps on screen from the same pass: the tie decides, no reconnects go round");
+    for (int i = 0; i < 3; i++) gfx_client_free(&sim_g[i]);
+
+    /* an app's SHOW and LAYER in one read (no pass between them): the layer is judged by the rank of now. Shown with the
+       layers' room full of its own: it gets the next one; hidden in the same way: it gets none past the room */
+    uint32_t sim_ops[] = { OP_CLEAR, 0xff0000ffu };
+    for (int i = 0; i < 3; i++) sim_connect(i);
+    sim_on[0] = 1; sim_on[1] = sim_on[2] = 0; sim_pass();
+    good = !gfx_layer_def(&sim_g[0], 1, 4096, 4096, 1, sim_ops, 2) && !gfx_layer_def(&sim_g[0], 2, 4096, 4096, 1, sim_ops, 2);
+    sim_on[0] = 0; sim_pass();                            /* it leaves the screen */
+    sim_on[0] = 1;                                        /* SHOW, then LAYER, before the next pass */
+    good &= !gfx_layer_def(&sim_g[0], 3, 1024, 1024, 1, sim_ops, 2) && !sim_g[0].dropped && sim_g[0].layers && sim_g[0].layers->id == 3;
+    CHECK(good, "SHOW and LAYER in one read: the app on screen alone gets its layer past the room");
+    sim_on[0] = 0;                                        /* hidden, then LAYER, before the next pass */
+    good = !gfx_layer_def(&sim_g[0], 4, 1024, 1024, 1, sim_ops, 2) && sim_g[0].dropped;
+    CHECK(good, "hidden and LAYER in one read: no layer past the room");
     for (int i = 0; i < 3; i++) gfx_client_free(&sim_g[i]);
     gfx_rank_hook(NULL);
 
