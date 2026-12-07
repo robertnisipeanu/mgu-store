@@ -213,7 +213,8 @@ the builtin installed while it named another repository.
 So an older copy of the source on a stick offers no way down from a
 version the unit has seen the source publish, and a source without `highest` keeps every version above its listing. A
 listing kept under a source's id from another repository (the builtin
-moved) is not that source's. A component another source installed keeps
+moved: the listing names another, or its artifacts are another GitHub
+repository's releases) is not that source's. A component another source installed keeps
 to that source ("Ids"). A row goes back only while nothing installed
 requires it above the listing (the installed component's recorded
 requirements, else an installed tool's own, else its listing's). Nothing

@@ -721,7 +721,7 @@ func (u *updater) addRuntime(def O) *runtime {
 	rt := &runtime{def: def, reader: newReader(def, u.ctx), status: "ok", channel: orNull(def["channel"]), components: []O{}, offers: []O{}}
 	if def["type"] != "usb" {
 		// a listing kept from another repository under this id (the builtin moved) is not this source's
-		if c, err := readJSONObj(u.cacheFile(str(def, "id"))); err == nil && (!isStr(c["from"]) || c["from"] == defKey(def)) {
+		if c, err := readJSONObj(u.cacheFile(str(def, "id"))); err == nil && !foreignListing(def, c) {
 			checked := 0.0
 			if b, err := os.ReadFile(u.checkedFile(str(def, "id"))); err == nil {
 				checked, _ = strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
@@ -1580,6 +1580,26 @@ func (u *updater) repoKey(id string) string {
 		}
 	}
 	return o
+}
+
+var githubAssetRe = regexp.MustCompile(`^https://(?:github\.com|api\.github\.com/repos)/([^/]+/[^/]+)/releases/`)
+
+// foreignListing: whether a kept listing is another repository's than def
+// reads: it names another (from), or, kept without that, a GitHub source's
+// listing whose artifacts are another repository's releases.
+func foreignListing(def, c O) bool {
+	if isStr(c["from"]) {
+		return c["from"] != defKey(def)
+	}
+	if def["type"] != "github" {
+		return false
+	}
+	for _, x := range objList(c["components"]) {
+		if m := githubAssetRe.FindStringSubmatch(str(obj(x["artifact"]), "url")); m != nil && !strings.EqualFold(m[1], str(def, "repo")) {
+			return true
+		}
+	}
+	return false
 }
 
 // defKey: the repository or catalog a source definition reads, in lower

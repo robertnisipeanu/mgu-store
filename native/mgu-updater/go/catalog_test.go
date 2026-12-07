@@ -287,3 +287,28 @@ func TestLeftBehind(t *testing.T) {
 		}
 	}
 }
+
+// A listing kept under a source's id from another repository (the builtin moved).
+func TestForeignListing(t *testing.T) {
+	ours := O{"id": "mgu-store", "type": "github", "repo": "robertnisipeanu/mgu-store"}
+	at := func(url string) O { return O{"components": []any{O{"id": "x", "artifact": O{"url": url}}}} }
+	cases := []struct {
+		name string
+		def  O
+		kept O
+		want bool
+	}{
+		{"one that names this repository", ours, O{"from": "github:robertnisipeanu/mgu-store"}, false},
+		{"one that names another", ours, O{"from": "github:theonelt83/mgu-store"}, true},
+		{"one kept without a name, its artifacts this repository's releases", ours, at("https://github.com/RobertNisipeanu/mgu-store/releases/download/x@1.0.0/x@1.0.0.tgz"), false},
+		{"one kept without a name, its artifacts another repository's releases", ours, at("https://github.com/TheoneLT83/mgu-store/releases/download/x@1.0.0/x@1.0.0.tgz"), true},
+		{"one kept without a name, its artifacts another repository's (API)", ours, at("https://api.github.com/repos/TheoneLT83/mgu-store/releases/assets/1"), true},
+		{"one kept without a name, artifacts elsewhere", ours, at("https://example.org/x.tgz"), false},
+		{"another kind of source without a name", O{"id": "s", "type": "https", "url": "https://example.org/catalog.json"}, at("https://github.com/a/b/releases/download/t/x.tgz"), false},
+	}
+	for _, c := range cases {
+		if got := foreignListing(c.def, c.kept); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
