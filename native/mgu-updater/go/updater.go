@@ -1629,22 +1629,33 @@ func listedUpTo(c O) string {
 	return v
 }
 
-// recordPublished: what each component of a source's listing shows its
-// repository published (listedUpTo), kept by repository so a copy that
-// goes (a stick taken out) still counts; it only rises. A stick counts
-// only as the copy its mgu-copy.json names.
+// recordPublished: what each installed component of a source's listing
+// shows its repository published (listedUpTo), kept by repository so a
+// copy that goes (a stick taken out) still counts; it only rises. Only the
+// repositories of the unit's sources are kept, and a stick counts only as
+// the copy of one of them its mgu-copy.json names.
 func (u *updater) recordPublished(id string, rt *runtime) {
 	if rt.def["type"] == "usb" && !truthy(rt.copyOf) {
 		return
 	}
 	key := u.repoKey(id)
+	ours := false
+	for _, d := range u.defs() {
+		ours = ours || (d["type"] != "usb" && defKey(d) == key)
+	}
+	if !ours {
+		return
+	}
 	known := obj(u.published[key])
 	if known == nil {
 		known = O{}
 	}
 	changed := false
 	for _, c := range rt.components {
-		if v := listedUpTo(c); v != "" && isID(c["id"]) && (!isSemver(known[str(c, "id")]) || compareVersions(v, str(known, str(c, "id"))) > 0) {
+		if !isID(c["id"]) || u.installedVersion(unitOr(c), str(c, "kind")) == "" {
+			continue
+		}
+		if v := listedUpTo(c); v != "" && (!isSemver(known[str(c, "id")]) || compareVersions(v, str(known, str(c, "id"))) > 0) {
 			known[str(c, "id")] = v
 			changed = true
 		}
@@ -1684,16 +1695,16 @@ func (u *updater) publishedUpTo(listed, key string) string {
 	return best
 }
 
-// installedNeeds: what the installed component of row o requires: its
-// origin's record, else an installed tool's component.json, else its listing.
+// installedNeeds: what the installed component of row o requires: an
+// installed tool's component.json, else its origin's record, else its listing.
 func (u *updater) installedNeeds(o resolvedRow) O {
-	if rec := obj(u.origins[unitOr(o.entry)]); rec != nil && obj(rec["requires"]) != nil {
-		return obj(rec["requires"])
-	}
 	if o.entry["kind"] == "tool" {
 		if c, err := readJSONObj(filepath.Join(u.conf["tool_root"], unitOr(o.entry), "current", "component.json")); err == nil {
 			return cleanRequires(c["requires"], unitOr(o.entry))
 		}
+	}
+	if rec := obj(u.origins[unitOr(o.entry)]); rec != nil && obj(rec["requires"]) != nil {
+		return obj(rec["requires"])
 	}
 	return obj(o.entry["requires"])
 }

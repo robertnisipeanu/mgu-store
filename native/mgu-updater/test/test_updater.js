@@ -3725,7 +3725,7 @@ function testLeftBehind() {
             const stick = path.join(media, 'OLD', 'mgu-repo', 'mgu-store');
             mkdirp(stick);
             publish(stick, [listed(stick, 'kept-tool', '1.2.0', { highest: '1.2.0' }), listed(stick, 'pub-tool', '2.0.0', { highest: '2.0.0' }),
-                listed(stick, 'mgu-render', '0.6.30', { highest: '0.6.30' })], { schema: 2 });
+                listed(stick, 'mgu-render', '0.6.30', { highest: '0.6.30' }), listed(stick, 'hold2', '2.5.0', { highest: '2.5.0' })], { schema: 2 });
             fs.writeFileSync(conf.mounts, `/dev/sda1 ${path.join(media, 'OLD')} vfat rw 0 0\n`);
             u.scanUsb();
             return until(st, () => (st().sources.find((x) => x.id === 'usb:OLD/mgu-repo/mgu-store') || {}).status === 'ok', 20000, 'the stick read')
@@ -3740,6 +3740,26 @@ function testLeftBehind() {
                 known['kept-tool'] === '1.3.0' && known['pub-tool'] === '2.0.1' && known['mgu-render'] === '0.6.33', JSON.stringify(known));
             ok('left behind: the other source\'s tools untouched', !deployed().some((l) => /cluster-render|old-tool|hold-tool|hold2/.test(l)),
                 JSON.stringify(deployed()));
+            // a new start with no kept listing of the source: only what was recorded stands between the stick and a way down
+            u.server.close();
+            fs.unlinkSync(u.cacheFile('mgu-store'));
+            const again = new Updater(conf);
+            const row2 = (id) => again.state().components.find((c) => c.id === id && c.source === 'usb:OLD/mgu-repo/mgu-store') || {};
+            return again.serve()
+                .then(() => again.scanUsb())
+                .then(() => until(() => again.state(), () => (again.state().sources.find((x) => x.id === 'usb:OLD/mgu-repo/mgu-store') || {}).status === 'ok',
+                    20000, 'the stick read again'))
+                .then(() => again.check())
+                .then(() => {
+                    ok('left behind: with the source unreadable and no kept listing, the older stick leads and offers no way down from what was recorded',
+                        ['kept-tool', 'pub-tool', 'mgu-render'].every((id) => row2(id).status === 'newer'),
+                        JSON.stringify(['kept-tool', 'pub-tool', 'mgu-render'].map(row2)));
+                    const rec = JSON.parse(fs.readFileSync(path.join(state, 'published.json'), 'utf8'))[`file:${store.toLowerCase()}`] || {};
+                    ok('left behind: a stick without its copy file never raises what is recorded', rec.hold2 === '2.0.0', JSON.stringify(rec));
+                    again.server.close();
+                });
+        })
+        .then(() => {
             // the Node updater 0.8.67 (its catalog.js, as published) reads the catalog: highest ignored
             const old = require('./fixtures/catalog_0.8.67.js');
             publish(store, ours, { schema: 2 });
@@ -3749,7 +3769,6 @@ function testLeftBehind() {
             const r = (id) => rows.find((x) => x.id === id) || {};
             ok('left behind: the Node updater 0.8.67 reads the catalog with highest as before',
                 parsed.components.length === ours.length && r('mgu-render').status === 'newer' && r('pub-tool').status === 'update', JSON.stringify(rows));
-            u.server.close();
         });
 }
 
