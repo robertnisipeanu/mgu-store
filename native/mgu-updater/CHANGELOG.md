@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A version above what its source lists is offered the source's version as an update, even a lower one, when the source never published it (above the source's `highest`, and not installed from that source): a renderer, tool or app another repository published under the same id, or a local build. A version installed from the source, and a component another source installed, stay as they are. Needs the deploy tool that installs an older app with its data.
+- A version above what its source lists is offered the source's version as an update, even a lower one, when the source's repository never published it (above its `highest` and every version its listings hold): a renderer, tool or app another repository published under the same id, a local build, or one the builtin installed while it named another repository. A version the source published, a source without `highest`, and a component another source installed stay as they are. Needs the deploy tool that installs an older app with its data.
 
 ## 0.8.69
 

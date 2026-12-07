@@ -256,33 +256,33 @@ func TestBuildRefusals(t *testing.T) {
 	}
 }
 
-// A source's `highest`: a version above it the source never published.
+// A source's `highest`, and what any listing of its repository holds: a
+// version above both the repository never published.
 func TestLeftBehind(t *testing.T) {
 	entry := func(extra O) O {
 		e, _ := checkExtras(merged(O{"id": "mgu-render", "kind": "tool", "version": "0.6.33"}, extra))
 		return e
 	}
-	ours := O{"source": "mgu-store", "version": "0.6.34"}
+	ours := O{"source": "mgu-store"}
 	cases := []struct {
 		name      string
 		entry     O
 		installed string
 		rec       O
+		published string
 		want      bool
 	}{
-		{"a version the source never published, installed outside the updater", entry(O{"highest": "0.6.33"}), "0.6.34", nil, true},
-		{"a version never published, its origin recorded without a version", entry(O{"highest": "0.6.33"}), "0.6.34", O{"source": "mgu-store"}, true},
-		{"a version never published, its origin recording another version", entry(O{"highest": "0.6.33"}), "0.6.34", O{"source": "mgu-store", "version": "0.6.30"}, true},
-		{"another source's component of the id", entry(O{"highest": "0.6.33"}), "0.6.34", O{"source": "fork", "version": "0.6.34"}, false},
-		{"another source's component, its origin without a version", entry(O{"highest": "0.6.33"}), "0.6.34", O{"source": "fork"}, false},
-		{"a version the source published", entry(O{"highest": "0.6.35"}), "0.6.34", nil, false},
-		{"a version the updater installed from the source (a listing older than that install)", entry(O{"highest": "0.6.33"}), "0.6.34", ours, false},
-		{"a source without highest (a catalog before it)", entry(nil), "0.6.34", nil, false},
-		{"a highest not x.y.z (a kept listing read unchecked)", entry(O{"highest": "0.6"}), "0.6.34", nil, false},
-		{"a highest below the listing", entry(O{"highest": "0.6.30"}), "0.6.34", nil, false},
+		{"a version the repository never published, installed outside the updater", entry(O{"highest": "0.6.33"}), "0.6.34", nil, "0.6.33", true},
+		{"a version never published, installed by this source (another repository's builtin under the same id)", entry(O{"highest": "0.6.33"}), "0.6.34", ours, "0.6.33", true},
+		{"another source's component of the id", entry(O{"highest": "0.6.33"}), "0.6.34", O{"source": "fork"}, "0.6.33", false},
+		{"a version the source lists as published", entry(O{"highest": "0.6.35"}), "0.6.34", nil, "0.6.35", false},
+		{"a version another listing of the repository holds (an older copy on a stick)", entry(O{"highest": "0.6.33"}), "0.6.34", ours, "0.6.40", false},
+		{"a source without highest (a catalog before it)", entry(nil), "0.6.34", nil, "0.6.33", false},
+		{"a highest not x.y.z (a kept listing read unchecked)", entry(O{"highest": "0.6"}), "0.6.34", nil, "", false},
+		{"a highest below the listing", entry(O{"highest": "0.6.30"}), "0.6.34", nil, "0.6.33", false},
 	}
 	for _, c := range cases {
-		if got := leftBehind(c.entry, c.installed, c.rec, "mgu-store"); got != c.want {
+		if got := leftBehind(c.entry, c.installed, c.rec, "mgu-store", c.published); got != c.want {
 			t.Errorf("%s: %v", c.name, got)
 		}
 	}

@@ -214,17 +214,19 @@ func checkExtras(c O) (O, error) {
 }
 
 // leftBehind: whether installed, a version above entry's, is one entry's
-// source never published: above the highest it lists as published
-// (`highest`, x.y.z at least its version; a source without one keeps every
-// version above its listing), and not one the updater installed from it.
-// rec is the installed component's origin record, origin the source's: a
-// component another source installed keeps to that source.
-func leftBehind(entry O, installed string, rec O, origin string) bool {
+// repository never published: entry lists `highest` (x.y.z, at least its
+// version; a source without one keeps every version above its listing),
+// and installed is above it and above published, the highest version any
+// listing of the same repository holds (an older copy of it on a stick
+// beside the source's own listing). rec is the installed component's
+// origin record, origin the source's: a component another source installed
+// keeps to that source.
+func leftBehind(entry O, installed string, rec O, origin, published string) bool {
 	h := str(entry, "highest")
-	if !isSemver(h) || compareVersions(h, str(entry, "version")) < 0 || compareVersions(installed, h) <= 0 {
+	if !isSemver(h) || compareVersions(h, str(entry, "version")) < 0 || (rec != nil && rec["source"] != origin) {
 		return false
 	}
-	return rec == nil || (rec["source"] == origin && rec["version"] != installed)
+	return compareVersions(installed, h) > 0 && (published == "" || compareVersions(installed, published) > 0)
 }
 
 // jsStr: a value as JavaScript's template string shows it.

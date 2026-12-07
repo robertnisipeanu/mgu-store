@@ -1302,9 +1302,10 @@ func (u *updater) install(item O) bool {
 		}
 		rec := obj(u.origins[id])
 		moved := entry["kind"] == "tool" && u.installedVersion(id, "tool") != "" && rec != nil && rec["source"] != u.originOf(str(item, "source"))
-		// an app older than the installed one only as asked, when its source never published the installed one
+		// an app older than the installed one only as asked, when this listing's source never published the installed one
 		have := u.installedVersion(id, "app")
-		older := entry["kind"] == "app" && have != "" && compareVersions(str(entry, "version"), have) < 0 && !truthy(item["auto"]) && u.goesBack(id)
+		older := entry["kind"] == "app" && have != "" && compareVersions(str(entry, "version"), have) < 0 && !truthy(item["auto"]) &&
+			u.goesBack(entry, str(item, "source"), have)
 		code := u.deploy(verified, moved, truthy(item["auto"]), false, older)
 		stopped := code == guardStopped
 		if code != 0 && !stopped {
@@ -1336,8 +1337,7 @@ func (u *updater) install(item O) bool {
 		if !truthy(req2) {
 			req2 = O{}
 		}
-		u.origins[id] = O{"source": u.originOf(str(item, "source")), "version": entry["version"], "commit": orNull(entry["commit"]),
-			"content": orNull(entry["content"]), "requires": req2}
+		u.origins[id] = O{"source": u.originOf(str(item, "source")), "commit": orNull(entry["commit"]), "content": orNull(entry["content"]), "requires": req2}
 		u.saveOrigins()
 		if truthy(entry["listedId"]) {
 			u.aliases[u.originOf(str(item, "source"))+":"+str(entry, "listedId")] = id

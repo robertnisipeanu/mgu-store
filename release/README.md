@@ -86,7 +86,8 @@ published catalog's `version` and `highest` of the component, its tags
 deleted release or tag leaves the catalog's `highest`, and a lost catalog
 leaves the tags. That highest version itself publishes only while its
 release is there to complete (a publish that stopped part-way; not a
-draft), or while its component is as its tag left it (a new folder or
+draft) and no tag of it is here, or while its component is as its tag
+left it (a new folder or
 repository: the same source gives the same bytes).
 
 Every component's version is set at release time. Pull requests leave it
@@ -104,7 +105,8 @@ folder name. The Release workflow's `stamp`:
   version of the component ever published (above) when that is above the
   version in the tree, and a version in the tree at or below it without its
   tag here gets the patch after it ("No changes." where its CHANGELOG has
-  nothing new), unless its release is there to complete. `stamp` reads the
+  nothing new), unless its release is there to complete (one the published
+  catalog does not list). `stamp` reads the
   published catalog and releases only with `MGU_PUBLISH` set (the Release
   workflow); without it, the repository's tags;
 - writes it into a tool's `component.json` and its `versionFiles`

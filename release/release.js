@@ -769,12 +769,14 @@ function atTag(c, repo) {
 
 /* Why e may not be published: its version is not above high, the highest
  * of its component ever published, unless it is that version and either
- * its release is there to complete (one of completable, the target's
- * releases but drafts) or its component is as its tag left it (tagged:
- * atTag; the same source gives the same bytes). null when it may. */
+ * its component ships as its tag left it (tagged: true; the same source
+ * gives the same bytes) or, without the tag here (tagged: null), its
+ * release is there to complete (one of completable, the target's releases
+ * but drafts). A component changed since its tag (tagged: false) needs its
+ * next version. null when it may. */
 function regression(e, high, completable, tagged) {
     const cmp = high ? compareVersions(e.version, high) : 1;
-    if (cmp > 0 || (cmp === 0 && (tagged || completable.includes(`${e.id}@${e.version}`)))) {
+    if (cmp > 0 || (cmp === 0 && (tagged === true || (tagged === null && completable.includes(`${e.id}@${e.version}`))))) {
         return null;
     }
     return cmp < 0 ? `${e.id}@${e.version} is older than ${high}, the highest version of ${e.id} published`
@@ -826,7 +828,8 @@ function levelOf(commits) {
  * new) keeps it. Every next version is above the highest of the component
  * ever published (highWater of the published catalog, the repository's
  * tags and the target's releases, drafts too): one at or below it without
- * its tag here, unless its release is there to complete, gets the patch
+ * its tag here, unless its release is there to complete (not one the
+ * published catalog lists), gets the patch
  * after that highest, with the CHANGELOG of a release of the same content. A component that requires another one
  * "next" brings that one along. Returns [{ c, version, level, resolved,
  * same, from }]; same: named with no change; from: the version stepped
@@ -835,7 +838,9 @@ function plan(all, ids, repo = REPO, published = null, releases = []) {
     const byId = new Map(all.map((c) => [c.id, c]));
     const chosen = new Set(select(all, ids).map((c) => c.id));
     const high = highWater(published, localTags(repo).concat(releases.map((r) => r.tag)));
-    const completable = releases.filter((r) => !r.draft).map((r) => r.tag);
+    // a version the published catalog lists is published, not one to complete
+    const listed = ((published && published.components) || []).map((e) => `${e.id}@${e.version}`);
+    const completable = releases.filter((r) => !r.draft && !listed.includes(r.tag)).map((r) => r.tag);
     const out = new Map();
     const consider = (c) => {
         const tag = `${c.id}@${c.version}`;
@@ -1074,7 +1079,7 @@ function cmdPublish(ids, dryRun, stamped) {
             } else if (p && p.version === e.version && p.artifact.sha256 !== e.artifact.sha256) {
                 skipped.push(`${e.id}@${e.version} is published with other content: the release gives it its next version`);
             } else if (!p || p.version !== e.version) {
-                const why = regression(e, high[e.id], completable, atTag(c, REPO));
+                const why = regression(e, high[e.id], completable, tagExists(`${e.id}@${e.version}`, REPO) ? atTag(c, REPO) : null);
                 if (why) {
                     skipped.push(why);
                 } else {

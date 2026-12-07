@@ -199,22 +199,27 @@ an id wins. Sticks are only read, and no link on them is followed.
 
 A row's status compares the installed version with its source's listing:
 `update` below it, `installed` at it, `newer` above it. Above it, the row
-is an `update` (the Store's Update, to the lower listing) when the source
-never published the installed version: the source lists `highest`, the
-highest version it ever published (docs/PUBLISHING.md, "2. Catalog"), the
-installed version is above it, and the updater did not install that
-version from this source. That is a build someone else published under the
-same id, or a local build.
+is an `update` (the Store's Update, to the lower listing) when the
+source's repository never published the installed version: the source
+lists `highest`, the highest version it ever published (docs/PUBLISHING.md,
+"2. Catalog"), and the installed version is above it and above every
+version and `highest` any listing of the same repository holds or held
+(the source's own listing, read or kept, and copies of it on sticks;
+`state/published.json` keeps, by repository, the highest each listing
+showed, a stick's only as the copy its `mgu-copy.json` names). That is
+a build someone else published under the same id, a local build, or one
+the builtin installed while it named another repository.
 
-A version the updater installed from the source stays (a stick or a kept
-listing older than that install; the origin records the version, and the
-source's listing of the installed version records it too), as does every
-version above the listing of a source without `highest`. A component
-another source installed keeps to that source ("Ids"). A row goes back
-only while nothing installed requires it above the listing. Nothing of
-this installs unasked: an app goes back through the deploy tool's
+So an older copy of the source on a stick offers no way down from a
+version the unit has seen the source publish, and a source without `highest` keeps every version above its listing. A
+listing kept under a source's id from another repository (the builtin
+moved) is not that source's. A component another source installed keeps
+to that source ("Ids"). A row goes back only while nothing installed
+requires it above the listing (the installed component's recorded
+requirements, else an installed tool's own, else its listing's). Nothing
+of this installs unasked: an app goes back through the deploy tool's
 `install --older` (its data kept) only when asked from the Store or the
-phone page; a tool as any install.
+phone page, for the listing being installed; a tool as any install.
 
 ### Through a proxy
 
