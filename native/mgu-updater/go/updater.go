@@ -164,6 +164,7 @@ type updater struct {
 	src               map[string]*runtime
 	origins           O
 	aliases           O
+	published         O // repository key -> id -> the highest version any of its listings held (publishedUpTo)
 	busy              O
 	queue             []O
 	errors            map[string]string
@@ -373,7 +374,7 @@ func (u *updater) after(d time.Duration, f func()) *time.Timer {
 func readLeaseOnline(conf map[string]string) bool { return readLease(conf).online }
 
 func newUpdater(conf map[string]string) *updater {
-	u := &updater{conf: conf, version: selfVersion(), src: map[string]*runtime{}, origins: O{}, aliases: O{}, errors: map[string]string{},
+	u := &updater{conf: conf, version: selfVersion(), src: map[string]*runtime{}, origins: O{}, aliases: O{}, published: O{}, errors: map[string]string{},
 		nextStart: map[string]string{}, applySeen: O{}, previous: map[string]string{}, lastVerify: map[string]O{}, providers: map[string][]O{},
 		clients: map[*client]bool{}, stale: map[string]O{}, setup: map[string]string{}, relayOnFail: map[string]bool{}, tried: map[string]bool{},
 		repairs: map[string]string{}, adopted: O{"at": nil, "imported": []any{}}}
@@ -439,6 +440,9 @@ func newUpdater(conf map[string]string) *updater {
 	}
 	if a, err := readJSONObj(filepath.Join(conf["state_dir"], "aliases.json")); err == nil {
 		u.aliases = a
+	}
+	if p, err := readJSONObj(filepath.Join(conf["state_dir"], "published.json")); err == nil {
+		u.published = p
 	}
 	if a, err := readJSONObj(filepath.Join(conf["state_dir"], "appmanager.json")); err == nil {
 		assign(u.adopted, a)
@@ -716,7 +720,8 @@ func objList(v any) []O {
 func (u *updater) addRuntime(def O) *runtime {
 	rt := &runtime{def: def, reader: newReader(def, u.ctx), status: "ok", channel: orNull(def["channel"]), components: []O{}, offers: []O{}}
 	if def["type"] != "usb" {
-		if c, err := readJSONObj(u.cacheFile(str(def, "id"))); err == nil {
+		// a listing kept from another repository under this id (the builtin moved) is not this source's
+		if c, err := readJSONObj(u.cacheFile(str(def, "id"))); err == nil && !foreignListing(def, c) {
 			checked := 0.0
 			if b, err := os.ReadFile(u.checkedFile(str(def, "id"))); err == nil {
 				checked, _ = strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
@@ -1561,6 +1566,175 @@ func (u *updater) state() O {
 	return st
 }
 
+// repoKey: the repository or catalog a source reads: a stick's copy
+// (mgu-copy.json) that of what it copies, else that of the source it
+// stands for (originOf).
+func (u *updater) repoKey(id string) string {
+	if rt := u.src[id]; rt != nil && rt.def["type"] == "usb" && truthy(rt.copyOf) {
+		return strings.ToLower(jsStr(rt.copyOf))
+	}
+	o := u.originOf(id)
+	for _, d := range u.defs() {
+		if d["id"] == o {
+			return defKey(d)
+		}
+	}
+	return o
+}
+
+var githubAssetRe = regexp.MustCompile(`^https://(?:github\.com|api\.github\.com/repos)/([^/]+/[^/]+)/releases/`)
+
+// foreignListing: whether a kept listing is another repository's than def
+// reads: it names another (from), or, kept without that, a GitHub source's
+// listing whose artifacts are another repository's releases.
+func foreignListing(def, c O) bool {
+	if isStr(c["from"]) {
+		return c["from"] != defKey(def)
+	}
+	if def["type"] != "github" {
+		return false
+	}
+	for _, x := range objList(c["components"]) {
+		if m := githubAssetRe.FindStringSubmatch(str(obj(x["artifact"]), "url")); m != nil && !strings.EqualFold(m[1], str(def, "repo")) {
+			return true
+		}
+	}
+	return false
+}
+
+// defKey: the repository or catalog a source definition reads, in lower
+// case, as a stick's mgu-copy.json names it.
+func defKey(d O) string {
+	switch d["type"] {
+	case "github":
+		return "github:" + strings.ToLower(str(d, "repo"))
+	case "https":
+		return strings.ToLower(str(d, "url"))
+	case "file":
+		return "file:" + strings.ToLower(str(d, "path"))
+	}
+	return str(d, "id")
+}
+
+// listedUpTo: the highest version a listing holds of a component, as its
+// version or its `highest`; "" when neither is x.y.z.
+func listedUpTo(c O) string {
+	v := str(c, "version")
+	if !isSemver(v) {
+		v = ""
+	}
+	if h := str(c, "highest"); isSemver(h) && v != "" && compareVersions(h, v) > 0 {
+		v = h
+	}
+	return v
+}
+
+// recordPublished: what each installed component of a source's listing
+// shows its repository published (listedUpTo), kept by repository so a
+// copy that goes (a stick taken out) still counts; it only rises. Only the
+// repositories of the unit's sources are kept, and a stick counts only as
+// the copy of one of them its mgu-copy.json names.
+func (u *updater) recordPublished(id string, rt *runtime) {
+	if rt.def["type"] == "usb" && !truthy(rt.copyOf) {
+		return
+	}
+	key := u.repoKey(id)
+	ours := false
+	for _, d := range u.defs() {
+		ours = ours || (d["type"] != "usb" && defKey(d) == key)
+	}
+	if !ours {
+		return
+	}
+	known := obj(u.published[key])
+	if known == nil {
+		known = O{}
+	}
+	changed := false
+	for _, c := range rt.components {
+		if !isID(c["id"]) || u.installedVersion(unitOr(c), str(c, "kind")) == "" {
+			continue
+		}
+		if v := listedUpTo(c); v != "" && (!isSemver(known[str(c, "id")]) || compareVersions(v, str(known, str(c, "id"))) > 0) {
+			known[str(c, "id")] = v
+			changed = true
+		}
+	}
+	if changed {
+		u.published[key] = known
+		u.save(filepath.Join(u.conf["state_dir"], "published.json"), toJSONIndent(u.published, 1), true)
+	}
+}
+
+// publishedUpTo: the highest version of listed id that its repository (key)
+// is known to have published: what any listing of it holds now, or held
+// when read (recordPublished); "" when none does.
+func (u *updater) publishedUpTo(listed, key string) string {
+	best := str(obj(u.published[key]), listed)
+	if !isSemver(best) {
+		best = ""
+	}
+	raise := func(v string) {
+		if isSemver(v) && (best == "" || compareVersions(v, best) > 0) {
+			best = v
+		}
+	}
+	for sid, rt := range u.src {
+		if u.repoKey(sid) != key {
+			continue
+		}
+		for _, c := range rt.components {
+			if str(c, "id") == listed {
+				raise(str(c, "version"))
+				if compareVersions(str(c, "highest"), str(c, "version")) >= 0 {
+					raise(str(c, "highest"))
+				}
+			}
+		}
+	}
+	return best
+}
+
+// installedNeeds: what the installed component of row o requires: an
+// installed tool's component.json, else its origin's record, else its listing.
+func (u *updater) installedNeeds(o resolvedRow) O {
+	if o.entry["kind"] == "tool" {
+		if c, err := readJSONObj(filepath.Join(u.conf["tool_root"], unitOr(o.entry), "current", "component.json")); err == nil {
+			return cleanRequires(c["requires"], unitOr(o.entry))
+		}
+	}
+	if rec := obj(u.origins[unitOr(o.entry)]); rec != nil && obj(rec["requires"]) != nil {
+		return obj(rec["requires"])
+	}
+	return obj(o.entry["requires"])
+}
+
+// goesBack: whether entry, from source, is offered over installed, a
+// version above it its repository never published (leftBehind), once
+// nothing installed requires it above entry's version.
+func (u *updater) goesBack(entry O, source, installed string) bool {
+	if truthy(entry["blocked"]) || truthy(entry["unlisted"]) || installed == "" || compareVersions(installed, str(entry, "version")) <= 0 {
+		return false
+	}
+	id, listed := str(entry, "id"), str(entry, "id")
+	if truthy(entry["listedId"]) {
+		listed = str(entry, "listedId")
+	}
+	if !leftBehind(entry, installed, obj(u.origins[unitOr(entry)]), u.originOf(source), u.publishedUpTo(listed, u.repoKey(source))) {
+		return false
+	}
+	for _, o := range u.resolved().values() {
+		oid := str(o.entry, "id")
+		if oid == id || u.installedVersion(oid, str(o.entry, "kind")) == "" {
+			continue
+		}
+		if min := str(u.installedNeeds(o), id); min != "" && compareVersions(min, str(entry, "version")) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func appInstall(raw string) any {
 	if m := appInstallRe.FindStringSubmatch(strings.TrimSpace(raw)); m != nil {
 		return O{"installUrl": m[1] + "/installations/new"}
@@ -1598,6 +1772,9 @@ func (u *updater) makeState() O {
 		o := obj(u.origins[str(row, "id")])
 		if row["status"] == "installed" && truthy(entry["revision"]) && o != nil && o["source"] == row["source"] && truthy(o["commit"]) &&
 			o["commit"] != entry["commit"] && !(truthy(entry["content"]) && o["content"] == entry["content"]) {
+			row["status"] = "update"
+		}
+		if row["status"] == "newer" && u.goesBack(entry, jsStr(resolved[i].source), jsStr(row["installed"])) {
 			row["status"] = "update"
 		}
 		var icon any

@@ -282,7 +282,7 @@ func (u *updater) sourceRead(id string, rt *runtime, cat *listing, used string) 
 				m = O{"key": rt.memo.key, "skipped": orSkips(cat.Skipped), "version": u.version}
 			}
 			return toJSON(O{"mode": rt.mode, "channel": rt.channel, "commit": rt.commit, "components": rt.components, "offers": rt.offers,
-				"codes": nilO(rt.codeAnswers), "checkedAt": at, "token": rt.tokenID, "public": rt.public, "memo": m})
+				"codes": nilO(rt.codeAnswers), "checkedAt": at, "token": rt.tokenID, "public": rt.public, "memo": m, "from": defKey(rt.def)})
 		}
 		var was any
 		prevText := ""
@@ -328,6 +328,7 @@ func (u *updater) sourceRead(id string, rt *runtime, cat *listing, used string) 
 	u.log(fmt.Sprintf("source %s%s%s: %s%s, %s%s%s", id, ch, tok, jsStr(rt.mode), commit, listed, errText, api))
 	u.fetchIcons(rt)
 	u.recordRequires(id, rt)
+	u.recordPublished(id, rt)
 	u.recordContents(id, rt)
 }
 

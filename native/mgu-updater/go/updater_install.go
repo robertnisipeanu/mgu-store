@@ -1302,7 +1302,11 @@ func (u *updater) install(item O) bool {
 		}
 		rec := obj(u.origins[id])
 		moved := entry["kind"] == "tool" && u.installedVersion(id, "tool") != "" && rec != nil && rec["source"] != u.originOf(str(item, "source"))
-		code := u.deploy(verified, moved, truthy(item["auto"]), false)
+		// an app older than the installed one only as asked, when this listing's source never published the installed one
+		have := u.installedVersion(id, "app")
+		older := entry["kind"] == "app" && have != "" && compareVersions(str(entry, "version"), have) < 0 && !truthy(item["auto"]) &&
+			u.goesBack(entry, str(item, "source"), have)
+		code := u.deploy(verified, moved, truthy(item["auto"]), false, older)
 		stopped := code == guardStopped
 		if code != 0 && !stopped {
 			why := u.deployError
@@ -1588,7 +1592,7 @@ func (u *updater) restore(item O) bool {
 			return cerr
 		}
 		u.log(fmt.Sprintf("%s@%s: install from its kept package", id, str(item, "version")))
-		code := u.deploy(verified, false, true, true)
+		code := u.deploy(verified, false, true, true, false)
 		if code != 0 && code != guardStopped {
 			why := u.deployError
 			if why == "" {
@@ -1639,9 +1643,13 @@ func (u *updater) adopt() bool {
 	return false
 }
 
-// deploy: the deploy tool's install of file. Locked.
-func (u *updater) deploy(file string, otherSource, keep, repair bool) int {
+// deploy: the deploy tool's install of file; older: an app older than the
+// installed one, which its source wants. Locked.
+func (u *updater) deploy(file string, otherSource, keep, repair, older bool) int {
 	args := []string{"install", "--artifact", file, "--yes"}
+	if older {
+		args = append(args, "--older")
+	}
 	if otherSource {
 		args = append(args, "--other-source")
 	}

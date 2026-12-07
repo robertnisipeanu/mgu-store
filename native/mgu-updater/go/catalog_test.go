@@ -255,3 +255,60 @@ func TestBuildRefusals(t *testing.T) {
 		t.Errorf("a Python that cannot start says so and names mgu-python: %v", err)
 	}
 }
+
+// A source's `highest`, and what any listing of its repository holds: a
+// version above both the repository never published.
+func TestLeftBehind(t *testing.T) {
+	entry := func(extra O) O {
+		e, _ := checkExtras(merged(O{"id": "mgu-render", "kind": "tool", "version": "0.6.33"}, extra))
+		return e
+	}
+	ours := O{"source": "mgu-store"}
+	cases := []struct {
+		name      string
+		entry     O
+		installed string
+		rec       O
+		published string
+		want      bool
+	}{
+		{"a version the repository never published, installed outside the updater", entry(O{"highest": "0.6.33"}), "0.6.34", nil, "0.6.33", true},
+		{"a version never published, installed by this source (another repository's builtin under the same id)", entry(O{"highest": "0.6.33"}), "0.6.34", ours, "0.6.33", true},
+		{"another source's component of the id", entry(O{"highest": "0.6.33"}), "0.6.34", O{"source": "fork"}, "0.6.33", false},
+		{"a version the source lists as published", entry(O{"highest": "0.6.35"}), "0.6.34", nil, "0.6.35", false},
+		{"a version another listing of the repository holds (an older copy on a stick)", entry(O{"highest": "0.6.33"}), "0.6.34", ours, "0.6.40", false},
+		{"a source without highest (a catalog before it)", entry(nil), "0.6.34", nil, "0.6.33", false},
+		{"a highest not x.y.z (a kept listing read unchecked)", entry(O{"highest": "0.6"}), "0.6.34", nil, "", false},
+		{"a highest below the listing", entry(O{"highest": "0.6.30"}), "0.6.34", nil, "0.6.33", false},
+	}
+	for _, c := range cases {
+		if got := leftBehind(c.entry, c.installed, c.rec, "mgu-store", c.published); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
+
+// A listing kept under a source's id from another repository (the builtin moved).
+func TestForeignListing(t *testing.T) {
+	ours := O{"id": "mgu-store", "type": "github", "repo": "robertnisipeanu/mgu-store"}
+	at := func(url string) O { return O{"components": []any{O{"id": "x", "artifact": O{"url": url}}}} }
+	cases := []struct {
+		name string
+		def  O
+		kept O
+		want bool
+	}{
+		{"one that names this repository", ours, O{"from": "github:robertnisipeanu/mgu-store"}, false},
+		{"one that names another", ours, O{"from": "github:theonelt83/mgu-store"}, true},
+		{"one kept without a name, its artifacts this repository's releases", ours, at("https://github.com/RobertNisipeanu/mgu-store/releases/download/x@1.0.0/x@1.0.0.tgz"), false},
+		{"one kept without a name, its artifacts another repository's releases", ours, at("https://github.com/TheoneLT83/mgu-store/releases/download/x@1.0.0/x@1.0.0.tgz"), true},
+		{"one kept without a name, its artifacts another repository's (API)", ours, at("https://api.github.com/repos/TheoneLT83/mgu-store/releases/assets/1"), true},
+		{"one kept without a name, artifacts elsewhere", ours, at("https://example.org/x.tgz"), false},
+		{"another kind of source without a name", O{"id": "s", "type": "https", "url": "https://example.org/catalog.json"}, at("https://github.com/a/b/releases/download/t/x.tgz"), false},
+	}
+	for _, c := range cases {
+		if got := foreignListing(c.def, c.kept); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}

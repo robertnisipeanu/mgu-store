@@ -2,8 +2,8 @@ package main
 
 // Catalogs (release/README.md) and what they mean for this head unit:
 // parse and check a catalog (schema 1, or 2 with build / requires /
-// optional / uninstallable / mguHmi / mguProvides / author / icon, and the
-// offers and codes of docs/PUBLISHING.md), and compare the components every
+// optional / uninstallable / mguHmi / mguProvides / author / icon, and
+// the offers and codes of docs/PUBLISHING.md), and compare the components every
 // source lists with what is installed. A `signature` is ignored: trust is
 // HTTPS (and a token that reaches it) to the source the owner added, and
 // every download is checked against the size and sha256 it lists.
@@ -211,6 +211,22 @@ func checkExtras(c O) (O, error) {
 	c["description"] = desc
 	c["texts"] = textsOf(c["texts"], false)
 	return c, nil
+}
+
+// leftBehind: whether installed, a version above entry's, is one entry's
+// repository never published: entry lists `highest` (x.y.z, at least its
+// version; a source without one keeps every version above its listing),
+// and installed is above it and above published, the highest version any
+// listing of the same repository holds (an older copy of it on a stick
+// beside the source's own listing). rec is the installed component's
+// origin record, origin the source's: a component another source installed
+// keeps to that source.
+func leftBehind(entry O, installed string, rec O, origin, published string) bool {
+	h := str(entry, "highest")
+	if !isSemver(h) || compareVersions(h, str(entry, "version")) < 0 || (rec != nil && rec["source"] != origin) {
+		return false
+	}
+	return compareVersions(installed, h) > 0 && (published == "" || compareVersions(installed, published) > 0)
 }
 
 // jsStr: a value as JavaScript's template string shows it.

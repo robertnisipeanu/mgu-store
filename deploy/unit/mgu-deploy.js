@@ -7,6 +7,7 @@
  *
  *   mgu-deploy.sh check [--artifact <file>...]
  *   mgu-deploy.sh install [--artifact <file>...] [--yes]
+ *   mgu-deploy.sh install --older --artifact <file> [--yes]   (an app older than the installed one)
  *   mgu-deploy.sh status [--json]
  *   mgu-deploy.sh uninstall <id> [--yes]
  *   mgu-deploy.sh remove-all [--json] | remove-all --yes   (everything the Store setup put on the unit)
@@ -10716,6 +10717,47 @@ function keepPackage(a) {
         });
     } catch (e) { warn(a.id + ' ' + a.version + "'s package is not kept: " + e.message); }
 }
+/* install --older: an app artifact older than the installed version goes
+ * in as a rollback goes (reinstallApp): the app uninstalled, its data set
+ * aside, the artifact installed and the data carried over; when that
+ * fails, the installed version comes back from its kept package. Refused
+ * before anything changes when that package is not kept, or when an
+ * install would be refused (another head unit, the coding or the app
+ * manager's data folder missing, the MainApp guard, the fallback that
+ * cannot be prepared). On iDrive 8 only
+ * while the running MainApp-21 makes app changes in place. Anything else
+ * installs as without --older (a tool takes an older version as it is). */
+function installOlder(args) {
+    if (args.artifacts.length !== 1) throw refuse('--older takes one --artifact');
+    var file = path.resolve(args.artifacts[0]), a;
+    var dir = path.join(CFG.run, 'older-' + process.pid), twin = path.join(DEPLOY_DIR, 'stage-' + process.pid), twinThere = fs.existsSync(twin);
+    rmrf(dir);
+    mkdirp(dir);
+    try { a = validateArtifact(file, dir); } finally {
+        rmrf(dir);
+        if (!twinThere) rmrf(twin);
+    }
+    var app = a.kind === 'app' ? installedApp(a.id) : null;
+    if (!app || semverCmp(a.version, app.version) >= 0) return cmdInstall(args);
+    var why = incompatible(a), noOap = codingStopsOap();
+    if (why) throw refuse(why);
+    if (noOap && !managerPid()) throw refuse(codingMissing(noOap));
+    if (!mgrDataReady()) throw refuse('the app manager has not created its data folder yet; install the app once it runs');
+    guardRefuse('an app install');
+    if (!isId8()) preflightFallback();
+    if (isId8()) {
+        var m = inplaceManager();
+        if (!m.pid) throw refuse(a.id + ': goes back to an earlier version once the app manager makes app changes in place (' + m.why + ')');
+    }
+    keepInstalledPackage(a.id);
+    if (!fs.existsSync(keptFile(a.id, app.version))) throw refuse(a.id + ' ' + app.version + ': its package is not kept to come back to');
+    say('installing ' + a.id + ' ' + a.version + ' over ' + app.version);
+    var err = asOuterInstall(function () { return reinstallApp(app, file, keptFile(a.id, app.version), a.version); },
+        function (e) { return !e; }, args.keepSafeMode);
+    if (err) throw fail(a.id + ': installing ' + a.version + ' failed: ' + err.message);
+    say(a.id + ' ' + a.version + ' installed');
+    return 0;
+}
 /* rollback <app>: uninstall, then install the newest kept older package.
  * The app's data folder is carried over to the new install's home. When
  * that install fails, the version that was there is installed again from
@@ -10988,6 +11030,8 @@ var HELP = [
     '  check [--artifact <file>...]     read-only checks; exits 2 on a hard problem',
     '  install [--artifact <file>...] [--skip-older] [--leave <id>...] [--keep-safe-mode] [--yes]',
     '                                    install tools/apps (default: ./artifacts/*.tgz); --keep-safe-mode: safe mode stays on',
+    '  install --older --artifact <file> [--keep-safe-mode] [--yes]',
+    '                                    an app older than the installed one, its data carried over (as rollback)',
     '  status [--json]                  installed components and pending reboots',
     '  status --read-only [--json]      the same, its upkeep left undone: changes nothing',
     '  relay [<id>...] [--keep-safe-mode] --yes',
@@ -11026,6 +11070,7 @@ function parseArgs(argv) {
         if (argv[i] === '--artifact') { out.artifacts.push(argv[++i]); }
         else if (argv[i] === '--json') out.json = true;
         else if (argv[i] === '--skip-older') out.skipOlder = true;
+        else if (argv[i] === '--older') out.older = true;
         else if (argv[i] === '--other-source') out.otherSource = true;
         else if (argv[i] === '--keep-safe-mode') out.keepSafeMode = true;
         else if (argv[i] === '--repair') out.repair = true;
@@ -11079,7 +11124,7 @@ function runCommand() {
             return 0;
         }
         if (args.command === 'check') return cmdCheck(args);
-        if (args.command === 'install') return cmdInstall(args);
+        if (args.command === 'install') return args.older ? installOlder(args) : cmdInstall(args);
         if (args.command === 'status') {
             if (args.json) trackReads();
             statusReadOnly = !!args.readOnly;

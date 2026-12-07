@@ -290,6 +290,7 @@ deploy/hu connect --arm-debug --keep-armed --hold 1800   # bootstrap only, see a
 ```
 mgu-deploy.sh check [--artifact <file>...]
 mgu-deploy.sh install [--artifact <file>...] [--skip-older] [--other-source] [--leave <id>...] [--keep-safe-mode] [--repair] [--yes]
+mgu-deploy.sh install --older --artifact <file> [--keep-safe-mode] [--yes]   # an app older than the installed one
 mgu-deploy.sh status [--read-only] [--json]   # --read-only: changes nothing
 mgu-deploy.sh relay [<id>...] [--keep-safe-mode] --yes   # a stale tool's files again, without its install step
 mgu-deploy.sh setup <id> --yes                # a tool laid again, its install step included
@@ -315,7 +316,11 @@ mgu-deploy.sh remove-unused                   # at boot
 `install` without `--artifact` takes every `*.tgz` and `*.mgu` in
 `./artifacts` beside the script. Tools install before apps, `app-privacy`
 first. `--other-source` (the updater's) installs a tool another source
-installed, deactivating the version it replaces first. Each artifact is its own transaction: when one fails, only its
+installed, deactivating the version it replaces first. An app older than
+the installed version is refused, but with `--older` (the updater's, when
+the app's source wants that version: native/mgu-updater/README.md,
+"Versions"), which installs it as `rollback` goes back: uninstalled, then
+installed from the artifact with its data carried over. Each artifact is its own transaction: when one fails, only its
 changes are undone, and the ones installed before it stay. One changing
 command runs at a time; another waits for it, up to an hour.
 

@@ -195,6 +195,34 @@ an id wins. Sticks are only read, and no link on them is followed.
   that breaks is tried again, from where it stopped when the server
   allows.
 
+### Versions
+
+A row's status compares the installed version with its source's listing:
+`update` below it, `installed` at it, `newer` above it. Above it, the row
+is an `update` (the Store's Update, to the lower listing) when the
+source's repository never published the installed version: the source
+lists `highest`, the highest version it ever published (docs/PUBLISHING.md,
+"2. Catalog"), and the installed version is above it and above every
+version and `highest` any listing of the same repository holds or held
+(the source's own listing, read or kept, and copies of it on sticks;
+`state/published.json` keeps, for each installed component and by the
+repository of one of the unit's sources, the highest each listing showed,
+a stick's only as the copy of one of them its `mgu-copy.json` names). That is
+a build someone else published under the same id, a local build, or one
+the builtin installed while it named another repository.
+
+So an older copy of the source on a stick offers no way down from a
+version the unit has seen the source publish, and a source without `highest` keeps every version above its listing. A
+listing kept under a source's id from another repository (the builtin
+moved: the listing names another, or its artifacts are another GitHub
+repository's releases) is not that source's. A component another source installed keeps
+to that source ("Ids"). A row goes back only while nothing installed
+requires it above the listing (an installed tool's own requirements,
+else the installed component's recorded ones, else its listing's). Nothing
+of this installs unasked: an app goes back through the deploy tool's
+`install --older` (its data kept) only when asked from the Store or the
+phone page, for the listing being installed; a tool as any install.
+
 ### Through a proxy
 
 Downloads can go through a proxy, for networks where GitHub is slow or

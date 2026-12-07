@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `install --older` installs an app older than the installed one, its data carried over, as a rollback does; the updater uses it when the app's source wants that version.
+
 ## 0.8.41
 
 - A long answer reaches its reader whole: `status --json` on a head unit with many tools and apps, which passes 256 KB, so the updater reads it and keeps its own update.

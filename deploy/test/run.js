@@ -4360,6 +4360,36 @@ function testAppRollback() {
     check('app rollback: an uninstall removes its kept packages', !fs.existsSync(root.p('var/opt/mgu-deploy/kept/fixture_app')));
 }
 
+/* install --older: an app older than the installed one, as its source wants it. */
+function testAppOlder() {
+    const root = fakeRoot();
+    const app = () => root.status().components.find((c) => c.id === 'fixture_app') || {};
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    let r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.4.0', true), '--yes']);
+    write(path.join(root.home(app().uid), 'data/settings.json'), '{"theme":"dark"}\n');
+    r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.2.0', true), '--yes']);
+    check('app older: without --older a lower version is refused, exit 2', r.status === 2 && r.out.includes('downgrade') && app().version === '1.4.0', r.out);
+    r = root.run(['install', '--older', '--artifact', appArtifact('fixture_app', '1.2.0', true), '--yes']);
+    const now = app();
+    check('app older: --older installs it, its data carried over', r.status === 0 && now.version === '1.2.0' &&
+        r.out.includes('installing fixture_app 1.2.0 over 1.4.0') &&
+        fs.readFileSync(path.join(root.home(now.uid), 'data/settings.json'), 'utf8') === '{"theme":"dark"}\n', r.out);
+    r = root.run(['install', '--older', '--artifact', appArtifact('fixture_app', '1.3.0', true), '--yes']);
+    check('app older: --older with a newer version is an update', r.status === 0 && app().version === '1.3.0' &&
+        !r.out.includes(' over '), r.out);
+    r = root.run(['install', '--older', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+    check('app older: --older takes one artifact, exit 2', r.status === 2 && r.out.includes('--older takes one --artifact'), r.out);
+    const uid = app().uid;
+    r = root.run(['install', '--older', '--artifact', appArtifact('fixture_app', '1.2.0', true, { mguHmi: ['ID8'] }), '--yes']);
+    check('app older: one not for this head unit is refused before the removal, exit 2',
+        r.status === 2 && r.out.includes('is for iDrive 8') && app().version === '1.3.0' && app().uid === uid, r.out);
+    fs.rmSync(root.p('var/opt/mgu-deploy/kept/fixture_app/fixture_app@1.3.0.tgz'), { force: true });
+    fs.rmSync(root.preinstalled('fixture_app', '1.3.0'), { force: true });
+    r = root.run(['install', '--older', '--artifact', appArtifact('fixture_app', '1.2.0', true), '--yes']);
+    check('app older: with the installed version\'s package not kept it is refused before the removal, exit 2',
+        r.status === 2 && r.out.includes('its package is not kept to come back to') && app().version === '1.3.0' && app().uid === uid, r.out);
+}
+
 function testRollback() {
     let root = fakeRoot({ recmgr: ['fixture-tool'], active: 'fixture-tool.service' });
     root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
@@ -12955,6 +12985,7 @@ const SUITES = [
     testCheck,
     testUninstallRequired,
     testAppRollback,
+    testAppOlder,
     testRollback,
     testPrivacyTool,
     testPrivacyOneBounce,
