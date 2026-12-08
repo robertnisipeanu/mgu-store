@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.8.70
+
+- A version above what its source lists is offered the source's version as an update, even a lower one, when the source's repository never published it (above its `highest` and every version its listings hold): a renderer, tool or app another repository published under the same id, a local build, or one the builtin installed while it named another repository. A version the source published, a source without `highest`, and a component another source installed stay as they are. Needs the deploy tool that installs an older app with its data.
+
+## 0.8.69
+
+- Needs the deploy tool whose long `status --json` answer arrives whole (a head unit with many tools and apps), and installs it first, so the update is kept there. Why the deploy tool's answer could not be read goes to the log, and an answer of up to 8 MB is read.
+
+## 0.8.68
+
+- The updater is a native program instead of Node: it runs in about a third of the memory, with less CPU for each check and install. Its files, requests and state stay as they were, so it updates from and back to the versions before it.
+
 ## 0.8.67
 
 - The check for updates that opening the Store starts reads the sources without asking the deploy tool again; at the head unit's start the first ask of the deploy tool waits until it has been up a minute; the Store gets the state once when it connects, in its language.

@@ -28,6 +28,8 @@ const path = require('path');
 const cp = require('child_process');
 const crypto = require('crypto');
 
+const { compareVersions, SEMVER } = require('../native/mgu-updater/js/catalog.js');
+
 const TARGET = process.env.MGU_PUBLISH || 'github:robertnisipeanu/mgu-store';
 const REPO = path.join(__dirname, '..');
 const KIND = TARGET.slice(0, TARGET.indexOf(':'));
@@ -47,7 +49,8 @@ function checkCatalog(catalog) {
     catalog.components.forEach((c) => {
         const a = c && c.artifact;
         if (!c || typeof c.id !== 'string' || typeof c.version !== 'string' || !a ||
-            a.name !== `${c.id}@${c.version}.tgz` || !/^[0-9a-f]{64}$/.test(a.sha256 || '') || !(a.size > 0)) {
+            a.name !== `${c.id}@${c.version}.tgz` || !/^[0-9a-f]{64}$/.test(a.sha256 || '') || !(a.size > 0) ||
+            (c.highest !== undefined && !(SEMVER.test(c.highest) && compareVersions(c.highest, c.version) >= 0))) {
             throw new Error(`entry ${c && c.id} is malformed`);
         }
     });
@@ -132,6 +135,11 @@ const targets = {
         listedUrl(entry) {
             return entry.artifact.url;
         },
+        /* The artifacts in the folder, as releases { tag: <id>@<version>, draft: false }. */
+        releases() {
+            return (fs.existsSync(WHERE) ? fs.readdirSync(WHERE) : []).map((n) => (/^(.+@\d+\.\d+\.\d+)\.tgz$/.exec(n) || [])[1])
+                .filter(Boolean).map((tag) => ({ tag, draft: false }));
+        },
         uploadArtifact(entry, file) {
             fs.mkdirSync(WHERE, { recursive: true });
             fs.copyFileSync(file, path.join(WHERE, entry.artifact.name));
@@ -172,6 +180,16 @@ const targets = {
                 throw new Error(`cannot read the published catalog from ${WHERE}: ${String(e.stderr).trim()}`);
             } finally {
                 fs.rmSync(dir, { recursive: true, force: true });
+            }
+        },
+        /* Every release of the repository, { tag, draft }: drafts too (a
+         * release whose tag was deleted is one). */
+        releases() {
+            try {
+                return gh(['api', '--paginate', `repos/${WHERE}/releases?per_page=100`, '--jq', '.[] | "\\(.tag_name) \\(.draft)"'])
+                    .split('\n').filter(Boolean).map((l) => ({ tag: l.split(' ')[0], draft: l.split(' ')[1] === 'true' }));
+            } catch (e) {
+                throw new Error(`cannot list the releases of ${WHERE}: ${String(e.stderr || e.message).trim()}`);
             }
         },
         /* A published entry's artifact url as this repository lists it

@@ -199,9 +199,12 @@ static int run(const struct scenario *sc, const char *mock)
             }
         pix_crc = crc32_rgb(px, W, H);
         int b = -1;
+        gfx_client pg = {0};
+        pg.rank = GFX_PROTECTED;
         for (int t = 0; t < 100 && (b = embed_buffer(1)) < 0; t++) pump(20);
-        CHECK(b >= 0 && embed_gl_picture(embed_gpu_index(b), pic, PW, PH, img, W, H) == 0, "%s: a picture drawn into a GPU buffer", sc->name);
+        CHECK(b >= 0 && embed_gl_picture(&pg, embed_gpu_index(b), pic, PW, PH, img, W, H) == 0, "%s: a picture drawn into a GPU buffer", sc->name);
         free(pic);
+        gfx_client_free(&pg);
         embed_filled();
         for (int t = 0; t < 100 && !embed_can_commit(); t++) pump(20);
         embed_commit();

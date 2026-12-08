@@ -179,7 +179,7 @@ an id wins. Sticks are only read, and no link on them is followed.
 - Sources are read at start (after `first_check_s`, which also covers an
   uplink that comes up before then), every `check_interval_s`, when the
   uplink comes up, when a stick is put in, and on request (the Store,
-  `updater.js check`).
+  `mgu-updaterd check`).
 - Installs run on request, one at a time; later requests queue. The deploy
   tool's own update goes first, the Store's last. The updater installs
   nothing unasked, except to set up again what a firmware update left not
@@ -194,6 +194,34 @@ an id wins. Sticks are only read, and no link on them is followed.
   clock may be days off; everything else about it is checked. A download
   that breaks is tried again, from where it stopped when the server
   allows.
+
+### Versions
+
+A row's status compares the installed version with its source's listing:
+`update` below it, `installed` at it, `newer` above it. Above it, the row
+is an `update` (the Store's Update, to the lower listing) when the
+source's repository never published the installed version: the source
+lists `highest`, the highest version it ever published (docs/PUBLISHING.md,
+"2. Catalog"), and the installed version is above it and above every
+version and `highest` any listing of the same repository holds or held
+(the source's own listing, read or kept, and copies of it on sticks;
+`state/published.json` keeps, for each installed component and by the
+repository of one of the unit's sources, the highest each listing showed,
+a stick's only as the copy of one of them its `mgu-copy.json` names). That is
+a build someone else published under the same id, a local build, or one
+the builtin installed while it named another repository.
+
+So an older copy of the source on a stick offers no way down from a
+version the unit has seen the source publish, and a source without `highest` keeps every version above its listing. A
+listing kept under a source's id from another repository (the builtin
+moved: the listing names another, or its artifacts are another GitHub
+repository's releases) is not that source's. A component another source installed keeps
+to that source ("Ids"). A row goes back only while nothing installed
+requires it above the listing (an installed tool's own requirements,
+else the installed component's recorded ones, else its listing's). Nothing
+of this installs unasked: an app goes back through the deploy tool's
+`install --older` (its data kept) only when asked from the Store or the
+phone page, for the listing being installed; a tool as any install.
 
 ### Through a proxy
 
@@ -546,29 +574,34 @@ answer`. The log never names the password.
 ## Command line
 
 ```sh
-node /var/opt/mgu-updater/current/updater.js status [--json]
-node /var/opt/mgu-updater/current/updater.js check
-node /var/opt/mgu-updater/current/updater.js install <id>
+/var/opt/mgu-updater/current/mgu-updaterd status [--json]
+/var/opt/mgu-updater/current/mgu-updaterd check
+/var/opt/mgu-updater/current/mgu-updaterd install <id>
 ```
+
+`node updater.js <command>` (`js/shim.js`) runs the same, for the installers
+and supervisors of earlier versions that start the updater that way.
 
 ## Files
 
 ```
-bin/mgu-updater          supervisor, the service's main process
-js/updater.js            daemon and command line
-js/sources.js            sources.json, USB media, reading each layout
-js/tokens.js             the tokens (credentials/)
-js/codes.js              an https source's codes (credentials/codes.json)
-js/catalog.js            catalog parsing (schema 1 and 2), installed-vs-source plan
-js/tar.js                .tar.gz in memory: reading a repo tarball, packing a component
-js/build.js              a repo's build script, as the build uid
-js/login.js              GitHub device-flow sign-in
-js/fetch.js              downloads, as the fetch uid
-js/certs.js              a server's certificate chain checked without its dates
+bin/mgu-updater          supervisor, the service's main process: runs mgu-updaterd
+                         (a version without one: its updater.js under Node)
+go/                      mgu-updaterd (make target), a static linux/amd64 program:
+                         the daemon and command line (main.go, cli.go, serve.go,
+                         updater*.go), sources and their layouts (sources*.go,
+                         catalog.go, tar.go), tokens, codes and sign-in (tokens.go,
+                         codes.go, login.go), its uids (uids.go), builds (build.go),
+                         usage statistics (stats.go), and, as the fetch uid,
+                         downloads (fetch.go, certs.go: certificates checked without
+                         their dates; tunnel.go, dns.go) and a network build's proxy
+                         (proxy.go)
+js/shim.js               installed as updater.js: runs mgu-updaterd beside it
+js/catalog.js, js/sources.js, js/tar.js
+                         the catalog and stick layouts for release/ and deploy/'s tools
 js/py/sitecustomize.py   a Python build's TLS: certificates checked without their dates
-js/client.js             socket client (Store app, command line)
+js/client.js             socket client (Store app)
 js/web.js                the phone page
-js/stats.js              the usage statistics ping
 updater.conf             defaults
 systemd/mgu-updater.service
 component.json           the tool component (deploy tool format); its unit runs in safe mode
@@ -577,8 +610,9 @@ component.json           the tool component (deploy tool format); its unit runs 
 ## Tests
 
 ```sh
-sh test/run.sh                          # Node 8.16.2 in Docker
+sh test/run.sh                          # Node 8.16.2 in Docker, against go/'s test build
 MGU_TEST_NODE_VERSION=8.9.4 sh test/run.sh
+make test                               # go/: go vet, staticcheck, errcheck, unit tests under -race
 ```
 
 They run offline, against a local HTTPS server standing in for GitHub and

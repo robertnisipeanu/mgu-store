@@ -76,10 +76,12 @@ jobs:
         with:
           go-version: 1.27.2
 
-      # the next versions, from the labels of the merged pull requests
+      # the next versions, from the labels of the merged pull requests, each
+      # above the highest of its component ever published
       - name: Stamp
         env:
           GH_TOKEN: ${{ github.token }}
+          MGU_PUBLISH: github:${{ github.repository }}
           COMPONENTS: ${{ inputs.components }}
           GIT_AUTHOR_NAME: github-actions[bot]
           GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com

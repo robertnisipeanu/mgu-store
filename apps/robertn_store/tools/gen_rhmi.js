@@ -108,7 +108,8 @@ const ID7 = DIR('ID7');
 const ID8 = DIR('ID8');
 const PROXIES = [48, 24, 12];
 
-/* Abstract components: kind button, row (two columns; a list too), label,
+/* Abstract components: kind button, row (two columns, a name and its
+ * state; a list too; on iDrive 8 one, the state after the name), label,
  * text (a label wrapped over several rows: an error in full), picture,
  * progress. */
 const button = (id, name, text) => ({ id, kind: 'button', name, text, focusable: 3 });
@@ -134,7 +135,7 @@ const WIDGETS = {
     ID8: {
         state: 'LT_State_Wide_List',
         button: (c) => ({ type: 'button', widget: 'LT_Button_MediaEntry_1Row', cells: media(c.text, null) }),
-        row: (c) => ({ type: 'button', widget: 'LT_Button_MediaEntry_1Row', cells: media(c.text, '') }),
+        row: (c) => ({ type: 'button', widget: 'LT_Button_MediaEntry_1Row', cells: media(c.text, null) }),
         label: (c) => ({ type: 'label', widget: 'LT_ScrollLabel', cells: { Text: c.text } }),
         text: (c) => ({ type: 'label', widget: 'LT_ScrollLabel', cells: { Text: c.text } }),
         picture: () => ({ type: 'label', widget: null, cells: {} }),

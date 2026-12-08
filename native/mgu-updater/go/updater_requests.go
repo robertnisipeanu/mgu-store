@@ -1,0 +1,1177 @@
+package main
+
+// The socket's requests (README.md, "The socket"): installs and removals,
+// sources, tokens, codes, sign-in, the proxy, usage statistics, the phone
+// page, the uplink's requests relayed, and restarting the head unit.
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+var privileged = []string{"reboot", "safe-mode-off", "uninstall", "rollback", "setup", "source-add", "source-probe", "source-remove", "login-start",
+	"login-cancel", "token-add", "token-remove", "web", "logs", "code-add", "code-remove", "uplink-prefer", "usb-phone", "wifi-enable", "wifi-5ghz",
+	"wifi-scan", "wifi-connect", "wifi-forget", "proxy-set", "stats"}
+
+var changes = []string{"install", "uninstall", "rollback", "setup"}
+
+var (
+	kindRe  = regexp.MustCompile(`^[a-z]{0,16}$`)
+	pskRe   = regexp.MustCompile(`^[\x20-\x7e]{8,63}$`)
+	labelRe = regexp.MustCompile(`^[^\x00-\x1f\x7f]{0,64}$`)
+)
+
+func ssidOK(v any) bool {
+	s, ok := v.(string)
+	return ok && len(s) > 0 && len(s) <= 32
+}
+
+// uplinkOp: a request's ctl.sock request, built from the Store's fields only, or why it is refused.
+func uplinkOp(r O) (O, string) {
+	switch r["op"] {
+	case "uplink-prefer":
+		if k, ok := r["kind"].(string); ok && kindRe.MatchString(k) {
+			return O{"op": "prefer", "kind": k}, ""
+		}
+		return nil, `uplink-prefer needs a kind ("" for none)`
+	case "wifi-enable", "wifi-5ghz", "usb-phone":
+		if b, ok := r["on"].(bool); ok {
+			return O{"op": r["op"], "on": b}, ""
+		}
+		return nil, fmt.Sprintf("%s needs on: true or false", jsStr(r["op"]))
+	case "wifi-scan":
+		return O{"op": "wifi-scan"}, ""
+	case "wifi-connect":
+		if !ssidOK(r["ssid"]) {
+			return nil, "a network name is 1 to 32 bytes"
+		}
+		psk, has := r["psk"]
+		if has && psk != "" {
+			if s, ok := psk.(string); !ok || !pskRe.MatchString(s) {
+				return nil, "a Wi-Fi password is 8 to 63 letters, digits and symbols"
+			}
+		}
+		m := O{"op": "wifi-connect", "ssid": r["ssid"]}
+		if truthy(psk) {
+			m["psk"] = psk
+		}
+		return m, ""
+	case "wifi-forget":
+		if ssidOK(r["ssid"]) {
+			return O{"op": "wifi-forget", "ssid": r["ssid"]}, ""
+		}
+		return nil, "a network name is 1 to 32 bytes"
+	}
+	return nil, "unknown op"
+}
+
+func (u *updater) authorized(secret any) bool {
+	s, _ := secret.(string)
+	return len(s) == len(u.secret) && subtle.ConstantTimeCompare([]byte(s), []byte(u.secret)) == 1
+}
+
+func (u *updater) storeRebootsWithoutSecret() bool {
+	v := u.installedVersion(u.conf["store_app"], "app")
+	return v != "" && compareVersions(v, storeRebootSecretSince) < 0
+}
+
+type replyFn func(O)
+
+// handle: one request; the reason it is refused, nil when the state
+// answers it, or answeredLater when it answers later through reply. Locked.
+func (u *updater) handle(req O, reply replyFn, c *client) any {
+	op := str(req, "op")
+	if contains(privileged, op) && !u.authorized(req["secret"]) && !(op == "reboot" && u.storeRebootsWithoutSecret()) {
+		return "forbidden"
+	}
+	idOr := func(need string, f func(string) any) any {
+		if id, ok := req["id"].(string); ok {
+			return f(id)
+		}
+		return need
+	}
+	switch op {
+	case "status":
+		return nil
+	case "check":
+		u.check(false, false, req["open"] == true)
+		return nil
+	case "install":
+		return idOr("install needs an id", func(id string) any { return u.request(id, false) })
+	case "reboot":
+		return u.reboot(u.authorized(req["secret"]))
+	case "safe-mode-off":
+		return u.leaveSafeMode()
+	case "uninstall":
+		return idOr("uninstall needs an id", func(id string) any { return u.requestUninstall(id, req["tools"]) })
+	case "rollback":
+		return idOr("rollback needs an id", func(id string) any { return u.requestRollback(id) })
+	case "setup":
+		return idOr("setup needs an id", func(id string) any { return u.requestSetup(id) })
+	case "hello":
+		u.hello(req, c)
+		return answeredLater
+	case "source-add":
+		return u.sourceAdd(req, "")
+	case "source-probe":
+		return u.sourceProbe(req, reply)
+	case "source-remove":
+		return u.sourceRemove(jsStr(req["id"]))
+	case "login-start":
+		return u.login.start()
+	case "login-cancel":
+		u.login.cancel()
+		return nil
+	case "token-add":
+		return u.tokenAdd(req, reply)
+	case "token-remove":
+		return u.tokenRemove(req["id"])
+	case "code-add":
+		return u.codeAdd(req, reply)
+	case "code-remove":
+		return u.codeRemove(req)
+	case "web":
+		return u.setWeb(req["enable"] == true)
+	case "proxy-set":
+		return u.setProxy(req["url"])
+	case "stats":
+		return u.setStats(req)
+	case "logs":
+		return u.logs(req, reply)
+	case "uplink-prefer", "wifi-enable", "wifi-5ghz", "usb-phone", "wifi-scan", "wifi-connect", "wifi-forget":
+		return u.uplinkRequest(req, reply)
+	}
+	return "unknown op " + jsStr(req["op"])
+}
+
+type laterT struct{}
+
+// answeredLater: a request answered through reply, or not at all.
+var answeredLater = laterT{}
+
+func (u *updater) saveSources(list []O) error {
+	if u.sourcesError != "" {
+		return fmt.Errorf("sources.json cannot be read (%s); it is left as it is", u.sourcesError)
+	}
+	if err := saveSources(u.conf["sources"], list); err != nil {
+		return err
+	}
+	u.stored = list
+	return nil
+}
+
+// sourceAdd: want: the id to give it when that is free (else a random one).
+func (u *updater) sourceAdd(req O, want string) any {
+	var def O
+	switch req["type"] {
+	case "github":
+		repo, _ := req["repo"].(string)
+		if !sourceRepoRe.MatchString(repo) {
+			return "repo must be <owner>/<repo>"
+		}
+		if ch := req["channel"]; ch != nil && !(isStr(ch) && channelRe.MatchString(ch.(string))) {
+			return "channel must be releases, tags, branch or branch:<name>"
+		}
+		for _, s := range u.stored {
+			if s["type"] == "github" && strings.EqualFold(str(s, "repo"), repo) {
+				return repo + " is already a source"
+			}
+		}
+		def = O{"id": u.freeSourceID(repoID(repo), repo), "type": "github", "repo": repo}
+		if truthy(req["channel"]) {
+			def["channel"] = req["channel"]
+		}
+	case "https":
+		d, err := checkStored(O{"id": u.freeSourceID(want, jsStr(req["url"])), "type": "https", "url": req["url"]})
+		if err != nil {
+			return "url must be https://"
+		}
+		for _, s := range u.stored {
+			if s["url"] == req["url"] {
+				return jsStr(req["url"]) + " is already a source"
+			}
+		}
+		def = d
+	default:
+		return "type must be github or https"
+	}
+	if err := u.saveSources(append(append([]O(nil), u.stored...), def)); err != nil {
+		return err.Error()
+	}
+	u.reclaimOrigins(def)
+	u.addRuntime(def)
+	ch := ""
+	if c := str(def, "channel"); c != "" {
+		ch = ", " + c
+	}
+	u.log(fmt.Sprintf("source %s: added (%s%s)", str(def, "id"), sourceLabel(def), ch))
+	u.checkSource(str(def, "id"), nil)
+	return nil
+}
+
+// sourceProbe: what a GitHub repo offers to be added on.
+func (u *updater) sourceProbe(req O, reply replyFn) any {
+	repo, _ := req["repo"].(string)
+	if !sourceRepoRe.MatchString(repo) {
+		return "repo must be <owner>/<repo>"
+	}
+	for _, s := range u.stored {
+		if s["type"] == "github" && strings.EqualFold(str(s, "repo"), repo) {
+			return repo + " is already a source"
+		}
+	}
+	answer := func(fields O) { reply(merged(O{"type": "probe", "repo": repo}, fields)) }
+	if !readLeaseOnline(u.conf) {
+		answer(O{"status": "offline"})
+		return answeredLater
+	}
+	go u.locked(func() {
+		defer u.recovered("probe "+repo, func(why string) { reply(O{"type": "error", "op": "source-probe", "error": why}) })
+		u.freshTokens()
+		cands := u.candidates(nil, false)
+		def := O{"id": nil, "type": "github", "repo": repo}
+		var p O
+		var err error
+		for i := range cands {
+			text := ""
+			if s, ok := cands[i].(string); ok {
+				text = u.tokens.text(s)
+			}
+			ctx := *u.ctx
+			ctx.tokenFor = func(string) string { return text }
+			r := newGithubReader(def, &ctx)
+			u.unlocked(func() { p, err = r.probe() })
+			if err == nil || !(asFetchErr(err).auth && i+1 < len(cands)) {
+				break
+			}
+		}
+		if err == nil {
+			answer(merged(O{"status": "ok"}, p))
+			return
+		}
+		u.log(fmt.Sprintf("probe %s: %s", repo, err.Error()))
+		fe := asFetchErr(err)
+		switch {
+		case fe.auth:
+			answer(O{"status": "auth-needed"})
+		case fe.rateLimited:
+			answer(O{"status": "rate-limited"})
+		default:
+			answer(O{"status": "error", "error": err.Error()})
+		}
+	})
+	return answeredLater
+}
+
+func (u *updater) sourceRemove(id string) any {
+	var def O
+	for _, s := range u.stored {
+		if s["id"] == id {
+			def = s
+		}
+	}
+	if def == nil {
+		return "no source " + id
+	}
+	if truthy(def["builtin"]) {
+		return "the Store's own source cannot be removed"
+	}
+	var list []O
+	for _, s := range u.stored {
+		if s["id"] != id {
+			list = append(list, s)
+		}
+	}
+	if err := u.saveSources(list); err != nil {
+		return err.Error()
+	}
+	delete(u.src, id)
+	u.tokenIDs.Delete(id)
+	u.withCodes(func() {
+		if err := u.codes.removeSource(id); err != nil {
+			u.log(fmt.Sprintf("source %s: codes not removed: %s", id, err.Error()))
+		}
+	})
+	os.Remove(u.cacheFile(id))
+	os.Remove(u.checkedFile(id))
+	_ = exec.Command("rm", "-rf", filepath.Join(u.ctx.cacheDir, id)).Run() // a cache left behind is read again by no source
+	u.ctx.batch.drop()
+	for c, v := range u.origins {
+		o := obj(v)
+		if o["source"] == id && u.installedOf(c, "", false) == nil {
+			delete(u.origins, c)
+		} else if o["source"] == id {
+			o["removed"] = sourceLabel(def)
+		}
+	}
+	u.saveOrigins()
+	u.log(fmt.Sprintf("source %s: removed", id))
+	u.changed()
+	return nil
+}
+
+// validateTokens: what GitHub says of each token. Locked.
+func (u *updater) validateTokens(only []string) {
+	if !readLeaseOnline(u.conf) {
+		return
+	}
+	u.freshTokens()
+	for _, t := range u.tokens.all() {
+		id := str(t, "id")
+		if only != nil && !contains(only, id) {
+			continue
+		}
+		text := u.tokens.text(id)
+		var a account
+		u.unlocked(func() { a = u.login.account(text) })
+		cur := u.tokens.get(id)
+		if a.status == "unknown" || cur == nil {
+			continue
+		}
+		fields := O{"rejected": true}
+		if a.status == "ok" {
+			fields = O{"login": a.login, "scopes": a.scopes, "rejected": false}
+		}
+		if truthy(cur["checkedAt"]) {
+			same := true
+			for k, v := range fields {
+				same = same && cur[k] == v
+			}
+			if same {
+				continue
+			}
+		}
+		if err := u.tokens.update(id, merged(fields, O{"checkedAt": nowMs()})); err != nil {
+			u.log(fmt.Sprintf("token %s: not updated: %s", id, err.Error()))
+		}
+		what := "GitHub does not accept it"
+		if fields["rejected"] != true {
+			what = jsStr(a.login)
+			if a.scopes != nil {
+				what += fmt.Sprintf(" (%s)", jsStr(a.scopes))
+			}
+		}
+		u.log(fmt.Sprintf("token %s: %s", id, what))
+		u.changed()
+	}
+}
+
+// scanTokens: the token files read again; on a change the sources that need one read. Locked.
+func (u *updater) scanTokens() bool {
+	if !u.tokens.scan() {
+		return false
+	}
+	u.tokensChanged()
+	var fresh []string
+	for _, t := range u.tokens.all() {
+		if !truthy(t["checkedAt"]) {
+			fresh = append(fresh, str(t, "id"))
+		}
+	}
+	if fresh == nil {
+		fresh = []string{}
+	}
+	go u.locked(func() { u.validateTokens(fresh) })
+	return true
+}
+
+func (u *updater) tokensChanged() {
+	for _, d := range u.stored {
+		if d["type"] != "github" {
+			continue
+		}
+		rt := u.src[str(d, "id")]
+		if rt.checking != nil {
+			rt.tokensChanged = true
+			continue
+		}
+		tid, _ := rt.tokenID.(string)
+		gone := tid != "" && u.tokens.get(tid) == nil
+		if gone {
+			u.setTokenID(rt, nil)
+		}
+		if gone || rt.status == "auth-needed" {
+			u.checkSource(str(d, "id"), nil)
+		}
+	}
+	u.changed()
+}
+
+func (u *updater) tokenAdd(req O, reply replyFn) any {
+	text := ""
+	if s, ok := req["token"].(string); ok {
+		text = strings.TrimSpace(s)
+	}
+	if !tokenRe.MatchString(text) {
+		return "a token is 1 to 1024 printable characters without spaces"
+	}
+	if l, has := req["label"]; has && l != nil {
+		if s, ok := l.(string); !ok || !labelRe.MatchString(s) {
+			return "a label is at most 64 characters"
+		}
+	}
+	label := ""
+	if s, ok := req["label"].(string); ok {
+		label = strings.TrimSpace(s)
+	}
+	go u.locked(func() {
+		defer u.recovered("token-add", func(why string) { reply(O{"type": "error", "op": "token-add", "error": why}) })
+		var a account
+		u.unlocked(func() { a = u.login.account(text) })
+		if a.status == "rejected" {
+			reply(O{"type": "error", "op": "token-add", "error": "GitHub does not accept this token"})
+			return
+		}
+		fields := O{}
+		if a.status == "ok" {
+			fields = O{"login": a.login, "scopes": a.scopes, "rejected": false, "checkedAt": nowMs()}
+		}
+		if label != "" {
+			fields["label"] = label
+		} else if a.login != nil {
+			fields["label"] = a.login
+		}
+		id, added, err := u.tokens.add(text, fields)
+		if err != nil {
+			reply(O{"type": "error", "op": "token-add", "error": err.Error()})
+			return
+		}
+		what := "already stored"
+		if added {
+			what = "added"
+		}
+		who := ""
+		if a.login != nil {
+			who = fmt.Sprintf(" (%s)", jsStr(a.login))
+		}
+		u.log(fmt.Sprintf("token %s: %s%s", id, what, who))
+		u.tokensChanged()
+		reply(u.state())
+	})
+	return answeredLater
+}
+
+func (u *updater) tokenRemove(idv any) any {
+	u.scanTokens()
+	id, ok := idv.(string)
+	if !ok || u.tokens.get(id) == nil {
+		return "no token " + jsStr(idv)
+	}
+	if err := u.tokens.remove(id); err != nil {
+		return "the token cannot be removed: " + err.Error()
+	}
+	u.log(fmt.Sprintf("token %s: removed", id))
+	u.tokensChanged()
+	return nil
+}
+
+func (u *updater) codeSource(id any) (O, string) {
+	for _, d := range u.stored {
+		if d["id"] == id {
+			if d["type"] != "https" {
+				return nil, "only an https source takes codes"
+			}
+			return d, ""
+		}
+	}
+	return nil, "no source " + jsStr(id)
+}
+
+func (u *updater) codeAdd(req O, reply replyFn) any {
+	def, why := u.codeSource(req["source"])
+	if def == nil {
+		return why
+	}
+	code := ""
+	if s, ok := req["code"].(string); ok {
+		code = strings.TrimSpace(s)
+	}
+	if !codeRe.MatchString(code) {
+		return "a code is 4 to 64 letters, digits or -"
+	}
+	sid := str(def, "id")
+	have := u.codeTexts(sid)
+	for _, c := range have {
+		if strings.EqualFold(c, code) {
+			return "this code is already added"
+		}
+	}
+	if len(have) >= codesMax {
+		return fmt.Sprintf("a source takes at most %d codes", codesMax)
+	}
+	if !readLeaseOnline(u.conf) {
+		return "no internet (the uplink is down)"
+	}
+	rt := u.src[sid]
+	fail := func(e string) { reply(O{"type": "error", "op": "code-add", "source": sid, "error": e}) }
+	u.log(fmt.Sprintf("source %s: adding a code", sid))
+	with := append(append([]string(nil), have...), code)
+	go u.locked(func() {
+		defer u.recovered("code-add "+sid, func(why string) { fail(why) })
+		var cat *listing
+		var err error
+		r := rt.reader
+		u.unlocked(func() { cat, err = r.catalog(with) })
+		if err != nil {
+			u.log(fmt.Sprintf("source %s: adding a code: %s", sid, err.Error()))
+			fail(err.Error())
+			return
+		}
+		ans := codeAnswer(cat.Codes, code)
+		if ans["ok"] != true {
+			u.log(fmt.Sprintf("source %s: the code was not accepted", sid))
+			if truthy(ans["status"]) {
+				fail(jsStr(ans["status"]))
+			} else {
+				fail("Not accepted")
+			}
+			return
+		}
+		still := false
+		for _, d := range u.stored {
+			still = still || d["id"] == sid
+		}
+		if !still {
+			fail("no source " + sid)
+			return
+		}
+		u.withCodes(func() { _, err = u.codes.add(sid, code) })
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+		u.log(fmt.Sprintf("source %s: code added", sid))
+		u.await(u.checkSource(sid, &readWith{cat: cat, codes: strings.Join(with, "\n")}))
+		reply(u.state())
+	})
+	return answeredLater
+}
+
+func (u *updater) codeRemove(req O) any {
+	def, why := u.codeSource(req["source"])
+	if def == nil {
+		return why
+	}
+	sid := str(def, "id")
+	id, ok := req["id"].(string)
+	removed := false
+	var err error
+	if ok {
+		u.withCodes(func() { removed, err = u.codes.remove(sid, id) })
+	}
+	if err != nil {
+		return "the code cannot be removed: " + err.Error()
+	}
+	if !removed {
+		return "no code " + jsStr(req["id"])
+	}
+	u.log(fmt.Sprintf("source %s: code removed", sid))
+	if rt := u.src[sid]; rt != nil && rt.codeAnswers != nil {
+		delete(rt.codeAnswers, id)
+	}
+	u.checkSource(sid, nil)
+	return nil
+}
+
+// signedIn: a device sign-in's token replaces the earlier sign-in's token of the same account. Locked.
+func (u *updater) signedIn(token string, meta O) {
+	fields := merged(meta, O{"label": meta["login"], "device": true, "rejected": false, "checkedAt": nowMs()})
+	var earlier O
+	if truthy(meta["login"]) {
+		for _, t := range u.tokens.all() {
+			if t["device"] == true && t["login"] == meta["login"] {
+				earlier = t
+				break
+			}
+		}
+	}
+	if earlier != nil && u.tokens.text(str(earlier, "id")) != token {
+		if err := u.tokens.setText(str(earlier, "id"), token, fields); err != nil {
+			u.log(fmt.Sprintf("token %s: not renewed: %s", str(earlier, "id"), err.Error()))
+		} else {
+			u.log(fmt.Sprintf("token %s: renewed by sign-in", str(earlier, "id")))
+		}
+	} else if id, _, err := u.tokens.add(token, fields); err != nil {
+		u.log("token not added: " + err.Error())
+	} else {
+		u.log(fmt.Sprintf("token %s: added by sign-in", id))
+	}
+	u.tokensChanged()
+}
+
+func (u *updater) setStats(req O) any {
+	if u.conf["stats_url"] == "" {
+		return "this updater sends no usage statistics"
+	}
+	on, ok := req["on"].(bool)
+	if !ok {
+		return "stats needs on: true or false"
+	}
+	if err := u.stats.set(on); err != nil {
+		return err.Error()
+	}
+	w := "off"
+	if on {
+		w = "on"
+	}
+	u.log("stats: " + w)
+	u.changed()
+	return nil
+}
+
+func (u *updater) publicRepo(sourceID string) string {
+	for _, d := range u.stored {
+		if d["id"] == sourceID {
+			rt := u.src[sourceID]
+			if d["type"] == "github" && rt != nil && rt.public {
+				return str(d, "repo")
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+func (u *updater) lists(id, unit string) bool {
+	rt := u.src[id]
+	if rt == nil {
+		return false
+	}
+	for _, c := range rt.components {
+		k := str(c, "id")
+		if a := u.aliases[id+":"+k]; truthy(a) {
+			k = jsStr(a)
+		}
+		if k == unit {
+			return true
+		}
+	}
+	return false
+}
+
+func (u *updater) statsInfo() O {
+	own := append(append([]string(nil), storeTools...), u.conf["store_app"])
+	apps := []any{}
+	for _, id := range sortedKeys(u.origins) {
+		if contains(own, id) {
+			continue
+		}
+		o := str(obj(u.origins[id]), "source")
+		src := ""
+		if u.lists(o, id) {
+			src = u.publicRepo(o)
+		}
+		if src == "" {
+			continue
+		}
+		if v := u.installedVersion(id, ""); v != "" {
+			apps = append(apps, O{"id": id, "v": v, "src": src})
+		}
+	}
+	from := func(id string) string {
+		if u.origins[id] == nil {
+			return "installer"
+		}
+		return u.publicRepo(str(obj(u.origins[id]), "source"))
+	}
+	entry := func(id, v string) any {
+		src := from(id)
+		if src != "" && v != "" {
+			return O{"v": v, "src": src}
+		}
+		return nil
+	}
+	version := func(id, kind string) any { return entry(id, u.installedVersion(id, kind)) }
+	var sources []any
+	for _, d := range u.stored {
+		if r := u.publicRepo(str(d, "id")); r != "" {
+			sources = append(sources, r)
+		}
+	}
+	u_ := obj(u.unit)
+	return O{"hmi": u_["hmi"], "firmware": u_["firmware"],
+		"versions": O{"store": version(u.conf["store_app"], "app"), "updater": entry(self, u.version),
+			"deploy": version(confOr(u.conf, "deploy_tool", "mgu-deploy"), "tool"), "render": version("mgu-render", "tool"),
+			"uplink": version(confOr(u.conf, "uplink_tool", "mgu-uplink"), "tool")},
+		"apps": apps, "sources": sources}
+}
+
+// ping: the day's ping, once a check has read a network source. Locked.
+func (u *updater) ping() {
+	url := u.conf["stats_url"]
+	now := nowMs()
+	if url == "" || u.pinging || !u.stats.due(now) {
+		return
+	}
+	read := false
+	for _, d := range u.defs() {
+		rt := u.src[str(d, "id")]
+		read = read || (rt != nil && rt.reader.isNetwork() && rt.status == "ok")
+	}
+	if !read {
+		return
+	}
+	body := u.stats.body(u.statsInfo(), now)
+	u.pinging = true
+	go func() {
+		defer logPanic("usage ping")
+		ok := false
+		// a fault is a ping not sent: the next check pings again
+		_ = safeCall("usage ping", func() error {
+			text := toJSON(body)
+			if len(text) <= statsMaxBytes {
+				_, err := u.fetcher.request(req{url: url, method: "POST", body: &text, name: "stats.txt", maxBytes: 4096, connectMs: 5000, idleMs: 5000,
+					quiet: true, headers: map[string]string{"Content-Type": "application/json", "User-Agent": "mgu-updater/" + u.version}})
+				st := errStatus(err)
+				ok = err == nil || (st >= 200 && st < 300)
+			}
+			return nil
+		})
+		u.locked(func() {
+			defer func() { u.pinging = false }()
+			if ok && u.stats.d.On {
+				u.stats.sent(body, now)
+			}
+			if ok {
+				u.log("stats: sent")
+			} else {
+				u.log("stats: not sent")
+			}
+		})
+	}()
+}
+
+func (u *updater) setWeb(enabled bool) any {
+	if !u.web.has() {
+		return "this updater has no phone page"
+	}
+	u.webEnabled = enabled
+	u.save(filepath.Join(u.conf["state_dir"], "web.json"), fmt.Sprintf(`{"enabled":%v}`, enabled), true)
+	u.web.apply(enabled)
+	u.syncWebURL(false)
+	u.changed()
+	return nil
+}
+
+// setProxy: the proxy downloads go through, kept in updater.local.conf. Locked.
+func (u *updater) setProxy(v any) any {
+	text := ""
+	if s, ok := v.(string); ok {
+		text = strings.TrimSpace(s)
+	}
+	var p *proxySpec
+	if text != "" {
+		var err error
+		if p, err = parseProxy(text); err != nil {
+			return err.Error()
+		}
+	}
+	if err := setLocalConf(localConfFile(u.conf), "proxy", text); err != nil {
+		return "cannot save the proxy: " + err.Error()
+	}
+	c := cloneConf(u.conf)
+	c["proxy"] = text
+	// with the proxy's state, which only requests through the proxy set change (noteProxy)
+	u.fetcher.mu.Lock()
+	u.setConf(c)
+	u.fetcher.proxyError = nil
+	u.fetcher.mu.Unlock()
+	if p != nil {
+		u.log(fmt.Sprintf("proxy: %s %s", p.Kind, p.Label))
+	} else {
+		u.log("proxy: none")
+	}
+	u.changed()
+	u.check(false, false, false)
+	return nil
+}
+
+func (u *updater) logs(req O, reply replyFn) any {
+	if !u.web.has() {
+		return "this updater has no phone page"
+	}
+	unit, _ := req["unit"].(string)
+	units := webUnits
+	if u.web.stub != nil {
+		units = u.web.stub.units
+	}
+	if !contains(units, unit) {
+		return "no journal for " + jsStr(req["unit"])
+	}
+	lines := numOf(req["lines"])
+	if u.web.stub != nil {
+		reply(O{"type": "logs", "unit": unit, "text": fmt.Sprintf("journal of %s, %s lines", unit, jsNum(lines))})
+		return answeredLater
+	}
+	go func() {
+		defer logPanic("logs")
+		var text string
+		err := safeCall("logs", func() (err error) {
+			text, err = journal(unit, lines)
+			return err
+		})
+		u.locked(func() {
+			if err != nil {
+				reply(O{"type": "error", "op": "logs", "error": err.Error()})
+			} else {
+				reply(O{"type": "logs", "unit": unit, "text": text})
+			}
+		})
+	}()
+	return answeredLater
+}
+
+// readUplink: the uplink's status.json; true when it changed.
+func (u *updater) readUplink() bool {
+	text := ""
+	if f := u.conf["uplink_status"]; f != "" {
+		if b, err := os.ReadFile(f); err == nil {
+			text = string(b)
+		}
+	}
+	if u.uplinkText != nil && text == *u.uplinkText {
+		return false
+	}
+	var st O
+	if text != "" {
+		v, err := parseJSON([]byte(text))
+		if err != nil {
+			return false
+		}
+		st = obj(v)
+	}
+	u.uplinkText = &text
+	if st == nil {
+		u.uplink = nil
+		return true
+	}
+	var wifi any
+	if obj(st["wifi"]) != nil {
+		wifi = st["wifi"]
+	}
+	pref := st["preferred"]
+	if !truthy(pref) {
+		pref = ""
+	}
+	up := O{"device": orNull(st["device"]), "state": orNull(st["state"]), "error": orNull(st["error"]), "preferred": pref, "wifi": wifi}
+	if b, ok := st["usbPhone"].(bool); ok {
+		up["usbPhone"] = b
+	}
+	u.uplink = up
+	return true
+}
+
+// uplinkRequest: a request relayed to the uplink's ctl.sock.
+func (u *updater) uplinkRequest(req O, reply replyFn) any {
+	msg, why := uplinkOp(req)
+	if msg == nil {
+		return why
+	}
+	extra := ""
+	if s, ok := msg["ssid"].(string); ok {
+		extra += " " + jsQuote(s)
+	}
+	if k, ok := msg["kind"]; ok {
+		extra += " " + jsQuote(jsStr(k))
+	}
+	u.log(fmt.Sprintf("uplink: %s%s", jsStr(req["op"]), extra))
+	path := confOr(u.conf, "uplink_ctl", "/run/mgu-uplink/ctl.sock")
+	op := req["op"]
+	go func() {
+		defer logPanic("uplink request")
+		e := func() (e string) {
+			defer func() {
+				if p := recover(); p != nil {
+					logFault("uplink request", p)
+					e = internalError
+				}
+			}()
+			c, err := net.DialTimeout("unix", path, time.Duration(uplinkWaitMs)*time.Millisecond)
+			if err != nil {
+				if os.IsNotExist(err) || errorsIs(err, syscall.ENOENT) || errorsIs(err, syscall.ECONNREFUSED) {
+					return "needs mgu-uplink 0.7.0 or newer, running"
+				}
+				return err.Error()
+			}
+			defer c.Close()
+			c.SetDeadline(time.Now().Add(time.Duration(uplinkWaitMs) * time.Millisecond))
+			b, _ := json.Marshal(msg)
+			if _, err := c.Write(append(b, '\n')); err != nil {
+				return "the uplink gave no answer"
+			}
+			buf := make([]byte, 0, 4096)
+			tmp := make([]byte, 4096)
+			for {
+				n, err := c.Read(tmp)
+				buf = append(buf, tmp[:n]...)
+				if i := strings.IndexByte(string(buf), '\n'); i >= 0 {
+					v, perr := parseJSON(buf[:i])
+					a := obj(v)
+					if perr == nil && a != nil && a["ok"] == true {
+						return ""
+					}
+					if a != nil && truthy(a["error"]) {
+						return jsStr(a["error"])
+					}
+					return "the uplink gave no answer"
+				}
+				if len(buf) > 4096 || err != nil {
+					return "the uplink gave no answer"
+				}
+			}
+		}()
+		u.locked(func() {
+			if e != "" {
+				u.log(fmt.Sprintf("uplink: %s refused: %s", jsStr(op), e))
+				reply(O{"type": "error", "op": op, "error": e})
+				return
+			}
+			if u.readUplink() {
+				u.changed()
+			}
+			reply(u.state())
+		})
+	}()
+	return answeredLater
+}
+
+/* ---- restarting the head unit ---- */
+
+func (u *updater) rebootTimes(now float64) []float64 {
+	var out []float64
+	o, err := readJSONObj(filepath.Join(u.conf["state_dir"], "reboots.json"))
+	if err != nil {
+		return out
+	}
+	for _, x := range arr(o["at"]) {
+		if t, ok := x.(float64); ok && t <= now && now-t < hourMs {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+type rebootHold struct {
+	why string
+	ms  float64
+}
+
+func (u *updater) rebootWait(now float64) *rebootHold {
+	up, ok := uptimeS(u.conf)
+	if !ok {
+		return &rebootHold{why: "the head unit's uptime is unknown"}
+	}
+	times := u.rebootTimes(now)
+	var waits []rebootHold
+	if up < rebootMinUptimeS {
+		waits = append(waits, rebootHold{"too soon after start-up", (rebootMinUptimeS - up) * 1000})
+	}
+	last := -1e300
+	for _, t := range times {
+		if t > last {
+			last = t
+		}
+	}
+	if now-last < rebootSpacingMs {
+		waits = append(waits, rebootHold{"too soon after the last restart", last + rebootSpacingMs - now})
+	}
+	if len(times) >= rebootHourMax {
+		first := times[0]
+		for _, t := range times {
+			if t < first {
+				first = t
+			}
+		}
+		waits = append(waits, rebootHold{fmt.Sprintf("%d restarts in the last hour", len(times)), first + hourMs - now})
+	}
+	var best *rebootHold
+	for i := range waits {
+		if best == nil || waits[i].ms > best.ms {
+			best = &waits[i]
+		}
+	}
+	return best
+}
+
+var nsmErrorRe = regexp.MustCompile(`\[Error\.\s*([^\]]*)\]`)
+
+// reboot: the head unit restarted with the `reboot` command, on the Store's request.
+func (u *updater) reboot(tapped bool) any {
+	if u.busy != nil || len(u.queue) > 0 {
+		return "an install is running"
+	}
+	if u.rebooting {
+		return nil
+	}
+	argv := strings.Fields(u.conf["reboot"])
+	if len(argv) == 0 {
+		return "no reboot command configured"
+	}
+	now := nowMs()
+	record := func(times []float64) error {
+		parts := make([]string, len(times))
+		for i, t := range times {
+			parts[i] = jsNum(t)
+		}
+		return writeDurable(filepath.Join(u.conf["state_dir"], "reboots.json"), `{"at":[`+strings.Join(parts, ",")+`]}`)
+	}
+	if !tapped {
+		if w := u.rebootWait(now); w != nil {
+			if w.ms > 0 {
+				mins := int((w.ms + 59999) / 60000)
+				if mins < 1 {
+					mins = 1
+				}
+				return u.rebootRefused(fmt.Sprintf("%s, possible in %d min", w.why, mins), w.ms)
+			}
+			return u.rebootRefused(w.why, w.ms)
+		}
+		_ = mkdirp(u.conf["state_dir"], 0o755) // record says why it fails
+		if err := record(append(u.rebootTimes(now), now)); err != nil {
+			return u.rebootRefused("cannot record the restart: "+err.Error(), 0)
+		}
+	}
+	var timer *time.Timer
+	failed := func(why string, counts bool) {
+		if !u.rebooting {
+			return
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+		u.rebooting = false
+		u.rebootError = why
+		u.log("restart failed: " + why)
+		if !counts && !tapped {
+			var keep []float64
+			for _, t := range u.rebootTimes(nowMs()) {
+				if t != now {
+					keep = append(keep, t)
+				}
+			}
+			if err := record(keep); err != nil {
+				u.log("restart record: " + err.Error())
+			}
+		}
+		u.changed()
+	}
+	if u.rebootErrT != nil {
+		u.rebootErrT.Stop()
+	}
+	u.rebooting = true
+	u.rebootError = nil
+	u.changed()
+	u.log("restarting the head unit: " + strings.Join(argv, " "))
+	markRestart(u.conf)
+	timer = u.after(time.Duration(rebootWaitMs)*time.Millisecond, func() { failed("the head unit did not restart", true) })
+	go func() {
+		defer logPanic("restart")
+		out, errOut, err := runCapture(60*time.Second, argv[0], argv[1:]...)
+		u.locked(func() {
+			m := nsmErrorRe.FindStringSubmatch(out)
+			if err != nil || m != nil {
+				why := ""
+				if m != nil {
+					why = m[1]
+				} else if l := lastLine(errOut); l != "" {
+					why = l
+				} else {
+					why = firstLine(execErrText(err, argv[0]))
+				}
+				failed(why, false)
+			}
+		})
+	}()
+	return nil
+}
+
+// execErrText: an exec failure as Node's execFile says it.
+func execErrText(err error, cmd string) string {
+	if ee, ok := err.(*exec.ExitError); ok {
+		return fmt.Sprintf("Command failed: %s", strings.TrimSpace(cmd+" exit "+strconv.Itoa(ee.ExitCode())))
+	}
+	if err != nil {
+		if os.IsNotExist(err) || strings.Contains(err.Error(), "no such file") {
+			return fmt.Sprintf("spawn %s ENOENT", cmd)
+		}
+		return err.Error()
+	}
+	return ""
+}
+
+func (u *updater) leaveSafeMode() any {
+	if u.busy != nil || len(u.queue) > 0 {
+		return "an install is running"
+	}
+	if u.safeMode == nil || u.leavingSafe {
+		return nil
+	}
+	u.leavingSafe = true
+	u.log("leaving safe mode")
+	conf := u.conf
+	go func() {
+		defer logPanic("safe mode off")
+		var errOut string
+		err := safeCall("safe mode off", func() error {
+			var e error
+			_, errOut, e = runCapture(120*time.Second, conf["deploy"], "safe-mode", "off", "--yes")
+			return e
+		})
+		u.locked(func() {
+			defer func() { u.leavingSafe = false }()
+			if err != nil {
+				why := lastLine(errOut)
+				if why == "" {
+					why = err.Error()
+				}
+				u.log("safe mode not left: " + why)
+			}
+			u.refresh(false)
+			u.changed()
+		})
+	}()
+	return nil
+}
+
+// rebootRefused: rebootError says why for ms, and the request is answered with it.
+func (u *updater) rebootRefused(why string, ms float64) any {
+	u.log("restart refused: " + why)
+	if u.rebootErrT != nil {
+		u.rebootErrT.Stop()
+	}
+	u.rebootError = why
+	if ms > 0 {
+		u.rebootErrT = u.after(time.Duration(ms)*time.Millisecond, func() {
+			if u.rebootError == why {
+				u.rebootError = nil
+				u.changed()
+			}
+		})
+	}
+	u.changed()
+	return why
+}
+
+func errorsIs(err error, target error) bool {
+	for e := err; e != nil; {
+		if e == target {
+			return true
+		}
+		if w, ok := e.(interface{ Unwrap() error }); ok {
+			e = w.Unwrap()
+		} else {
+			return false
+		}
+	}
+	return false
+}

@@ -79,8 +79,19 @@ int unpack_zlib(const uint8_t *p, size_t len, size_t n, uint8_t **out, char *err
 
 static const uint8_t SIG[8] = { 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a };
 
+/* scaled down, never up, to max a side (at least 1 px); max outside 1..UNPACK_PNG_SIDE is UNPACK_PNG_SIDE */
+static void png_fit(uint32_t w, uint32_t h, int max, uint32_t *nw, uint32_t *nh) {
+    if (max < 1 || max > UNPACK_PNG_SIDE) max = UNPACK_PNG_SIDE;
+    double k = (double)max / (double)(w > h ? w : h);
+    *nw = w; *nh = h;
+    if (k >= 1) return;
+    *nw = (uint32_t)floor(w * k + 0.5); *nh = (uint32_t)floor(h * k + 0.5);
+    if (*nw < 1) *nw = 1;
+    if (*nh < 1) *nh = 1;
+}
+
 int unpack_png(const uint8_t *p, size_t len, int max, uint8_t **out, int *ow, int *oh, char *err, size_t errlen) {
-    *out = NULL;
+    if (out) *out = NULL;
     if (len < 8 || memcmp(p, SIG, 8)) return fail(err, errlen, "not a PNG file");
     const uint8_t *ihdr = NULL, *plte = NULL, *trns = NULL;
     size_t plte_n = 0, trns_n = 0, ihdr_n = 0;
@@ -107,6 +118,12 @@ int unpack_png(const uint8_t *p, size_t len, int max, uint8_t **out, int *ow, in
     if (!ch || !(depth == 8 || (type == 3 && (depth == 1 || depth == 2 || depth == 4))))
         return fail(err, errlen, "colour type %d at %d bit", type, depth);
     if (type == 3 && plte_n < 3) return fail(err, errlen, "palette missing");
+    if (!out) {                                          /* its size only */
+        uint32_t nw, nh;
+        png_fit(w, h, max, &nw, &nh);
+        *ow = (int)nw; *oh = (int)nh;
+        return 0;
+    }
     size_t bits = (size_t)ch * depth, stride = (w * bits + 7) / 8, bpp = bits >= 8 ? bits / 8 : 1;
     size_t rawn = (size_t)h * (stride + 1), rgban = (size_t)w * h * 4;
     uint8_t *raw = map(rawn), *rgba = raw ? map(rgban) : NULL;
@@ -166,16 +183,12 @@ int unpack_png(const uint8_t *p, size_t len, int max, uint8_t **out, int *ow, in
         }
     }
     unpack_free(raw, rawn);
-    if (max < 1 || max > UNPACK_PNG_SIDE) max = UNPACK_PNG_SIDE;
-    double k = (double)max / (double)(w > h ? w : h);
-    uint32_t nw = w, nh = h;
+    uint32_t nw, nh;
+    png_fit(w, h, max, &nw, &nh);
     uint8_t *dst = rgba;
     size_t dstn = rgban;
-    if (k < 1) {
+    if (nw != w || nh != h) {
         /* whole-pixel boxes weighted by alpha (no dark fringes) */
-        nw = (uint32_t)floor(w * k + 0.5); nh = (uint32_t)floor(h * k + 0.5);
-        if (nw < 1) nw = 1;
-        if (nh < 1) nh = 1;
         dstn = (size_t)nw * nh * 4;
         if (!(dst = map(dstn))) { unpack_free(rgba, rgban); return fail(err, errlen, "out of memory"); }
         for (uint32_t y = 0; y < nh; y++) {

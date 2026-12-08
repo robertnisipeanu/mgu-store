@@ -4,6 +4,30 @@
 
 - In-page drawing: the page template follows `embed_area` (the box ends at the screen's bottom edge) and the new `embed_page = fullscreen` makes the page without the line under its title bar. Set them in the unit's local configuration; both take effect when the page template is made again. The defaults are the published box and the player page.
 
+## 0.6.33
+
+- Up to 64 apps connected at once, so a head unit with many kit apps installed (each stays connected from its
+  start) still lets the Store and every other app connect.
+- Cached layers (LAYER) share 128 MiB among the apps not on screen, by the rules of the other shared room: the app
+  on screen gets room by freeing what apps seen least recently hold, and those connect again once shown. The app on
+  screen gets every layer it sends, past 128 MiB once no other app holds any. A layer the GPU refuses frees apps
+  ranked below, as fonts and pictures do.
+- A layer app that has not asked to show for 10 s gives up its buffers (w × h × 4 bytes each: about 5.5 MB at
+  1920x720, 8.8 MB at 2880x764), except the 4 hidden apps on screen most recently; display-bridge apps keep theirs.
+  Once it asks to show, its newest frame is drawn into new ones.
+- A client silent for 1 s has its emptied receive buffer cut back to 256 KiB.
+- Apps share a glyph atlas only when its pixels (their CRC-32) are the same too: two apps that give one id and size
+  to different glyphs each draw their own.
+
+## 0.6.32
+
+- An app on screen draws all its text, ramps and pictures whatever other apps hold and in whatever order they
+  started. Glyph atlases, ramp rows and images are shared by all apps; when the app on screen needs room, the apps
+  seen least recently have everything freed. Such an app keeps its last frame on screen and is disconnected once it is
+  on screen (every client then sends everything again): at once if it was freed in the background, otherwise when the
+  app that took its room is not on screen above it. Display-bridge apps included; their picture is never freed while
+  they are on screen. An app is refused only past its own limits.
+
 ## 0.6.31
 
 - The native foreground gate runs on every head unit software: on vsomeip 3.1, and on vsomeip 2 from 2.10 on (the

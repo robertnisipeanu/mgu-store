@@ -142,8 +142,42 @@ Daemon to client:
 
 Pixmaps and X_PNG's pictures share the id space of IMAGE pictures. Pictures, upstream images and
 pixmaps count towards 64 per app and 96 MiB for all apps; pictures also
-towards 32 MiB per app. An upload past them gets an ERROR and draws nothing.
-Videos have limits of their own (below).
+towards 32 MiB per app. An upload past an app's own limits gets an ERROR and
+draws nothing. Videos have limits of their own (below).
+
+### Room shared by all apps
+
+Glyph atlases (64 MiB), ramp rows (256), images (96 MiB) and cached layers
+(LAYER, 128 MiB: w × h × 4 bytes each at the placement's scale) are shared by
+all apps, in every dialect. Apps share an atlas when its id, size and pixels are
+the same; atlases with the same id and size but other pixels are each app's own.
+The app on screen gets the cached layers it sends past 128 MiB once no other app
+holds any: the 128 MiB bound what the other apps keep. An app is on screen while
+the foreground gate has it in front (native, display-bridge and embed apps the
+gate covers, from their first message), or, any other app, while it asks to show
+and the gate does not hide it. Nothing counts before an app's first message (its HELLO, whatever its id).
+
+- An app on screen gets all it sends within its own limits: when there is no
+  room, the apps seen least recently have everything they hold freed, then
+  apps that came on screen before it. A display-bridge app's picture is never
+  freed while the app is on screen.
+- An app whose resources were freed, or that found no room, holds nothing and
+  its uploads are ignored, without an ERROR; X_PNG still gets its X_PICTURE,
+  with the size the picture would have. Its last frame stays on screen as it
+  was drawn, its TICKs keep coming, and touch and the controller do not go to
+  it.
+- It is disconnected once it is on screen: at once when it was freed while
+  not on screen, otherwise when the app that took the room is not on screen
+  above it (a display-bridge app on screen is above every app); while it is,
+  the app stays frozen, even if room frees up meanwhile. Every client connects again and sends everything anew;
+  its next connection (the same uid and app id, within 30 s) keeps the place it
+  had: on screen at once, or, before it asks to show, while the gate does not
+  hide it, for up to 10 s.
+- An app on screen that fills the room by itself gets an ERROR for what does
+  not fit.
+
+Video room (32 MiB) is taken from apps ranked below in the same way; with
+none, a new frame size is not shown (below).
 
 ## Video
 
@@ -205,7 +239,12 @@ taken for hung and hidden until it talks again, as IterioDev's kit does.
   renderers use `0x4d47…`) on top of the
   centre screen, input region empty, placed by PLACE in screen pixels. Shown
   while: SHOW, at least one frame drawn, not silent for 3 s, in front (below),
-  and no camera or video surface (`yield_surfaces`) visible (on iDrive 8: visible with a buffer).
+  and no camera or video surface (`yield_surfaces`) visible (on iDrive 8:
+  visible with a buffer). A layer app that has not asked to show (SHOW and in
+  front) for 10 s gives up its buffers, unless it is one of the 4 hidden apps
+  on screen most recently; display-bridge apps keep theirs. Once it asks to
+  show, its newest frame is drawn into new ones, and the 3 s of silence count
+  from that frame.
 - **embed** (native, X_MODE 2): inside the app's HMI page. The page names the
   template `LT_State_A4A_WelcomeApp` as its state's widget; the HMI draws the
   ivi surface `embed_surface_id` from its own compositor (`wayland-1`) in the

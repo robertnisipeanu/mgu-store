@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "id": "mgu-store",
+      "type": "github",
+      "repo": "robertnisipeanu/mgu-store",
+      "builtin": true
+    },
+    {
+      "id": "idrive7-apps",
+      "type": "github",
+      "repo": "cauliflowermossgrape/idrive7-apps",
+      "channel": "branch"
+    },
+    {
+      "id": "shop",
+      "type": "https",
+      "url": "https://updates.example/catalog.json"
+    },
+    {
+      "id": "folder",
+      "type": "file",
+      "path": "/var/opt/repo"
+    }
+  ]
+}

@@ -26,7 +26,7 @@
  *                       <lines> --no-pager`, for the privileged `logs` op;
  *                       unit one of web.UNITS, lines clamped to 1..1000.
  *
- * Conf keys (defaults): web_uid and web_gid (the updater's own, uids.js;
+ * Conf keys (defaults): web_uid and web_gid (the updater's own, go/uids.go;
  * the gid the group that may use the updater socket), web_port (8470), web_iface
  * (wlan_bridge), web_secret (/run/mgu-updater/web-secret), and the updater's
  * socket, log_file, lease and uplink_status.

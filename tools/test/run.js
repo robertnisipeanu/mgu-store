@@ -221,19 +221,20 @@ function testFastStart() {
         '    a.initialized().then(() => a.shutdown()).then(() => setTimeout(() => process.stdout.write(JSON.stringify({\n' +
         '        log: global.sdkLog, atInit, same: a.entry.same, error: a.entry.error instanceof Error && a.entry.error.name,\n' +
         '        detail: a.entry.error.detailMessage, factory: a.factory\n    })), 3200));\n});\na.start();\n';
-    const build = (extra, source) => {
+    const fastDonor50 = donor.fastTgz(path.join(tmp('donor'), 'fast_donor@1.0.0.tgz'), '50.24.2');
+    const build = (extra, source, from) => {
         const dir = sourceApp(Object.assign({ sdk: SDK, fastStart: true }, extra));
         write(path.join(dir, 'src', 'app.js'), source || APP);
         const out = path.join(tmp('out'), 'fast.tgz');
-        const r = link.build(dir, out, { donors: [fastDonor], epoch: 1700000000 });
+        const r = link.build(dir, out, { donors: [from || fastDonor], epoch: 1700000000 });
         const x = extract(out);
         const run = cp.spawnSync(process.execPath, [path.join(x, 'javascript', 'app.js'), '--startReason', 'ENTRY_POINT'], { encoding: 'utf8' });
         let res = null;
         try { res = JSON.parse(run.stdout); } catch (e) { res = { stdout: run.stdout, stderr: run.stderr }; }
         return { r, app: members(out)['javascript/app.js'].toString(), res, bj: JSON.parse(members(out)['javascript/build.json']) };
     };
-    const known = (ids) => {
-        const add = donor.fastKnown(ids);
+    const known = (ids, noStart, shape) => {
+        const add = donor.fastKnown(ids, noStart, shape);
         Object.assign(link.KNOWN_SDK, add);
         return () => Object.keys(add).forEach((k) => delete link.KNOWN_SDK[k]);
     };
@@ -284,6 +285,33 @@ function testFastStart() {
     check('fast start: a module that reaches joynr and is of no known form keeps joynr in, and no stand-in',
         reach.r.fastStart.joynr === true && ids(reach.app).indexOf(30) >= 0 && reach.res.same === true &&
         ids(reach.app).filter((id) => id > 10001).length === 1, JSON.stringify(reach.res));
+
+    forget = known(undefined, true);
+    const trimmed = build({});
+    forget();
+    const trimmedIds = ids(trimmed.app);
+    check('fast start: an OnlineApp FAST_START is not written for keeps its own steps, joynr out of the bundle',
+        JSON.stringify(trimmed.res.log) === '["start","status","rhmi ENTRY_POINT","units","started","initialized"]' &&
+        trimmed.res.same === true && trimmed.res.error === 'ApplicationException' && trimmed.r.fastStart.joynr === false &&
+        [10, 11, 21, 30, 31, 32].every((id) => trimmedIds.indexOf(id) < 0) && trimmedIds.filter((id) => id > 10001).length === 5,
+        `${trimmedIds.join(' ')} ${JSON.stringify(trimmed.res)}`);
+
+    // oap-sdk 50.24.2's generated enums: classes on joynr's JoynrEnum, which leaves the bundle for its stand-in
+    forget = known([2, 10, 11, 13, 14, 15, 16, 17], true, '50.24.2');
+    const fifty = build({}, undefined, fastDonor50);
+    forget();
+    const fiftyIds = ids(fifty.app);
+    check('fast start: oap-sdk 50.24.2\'s enums on the JoynrEnum stand-in: equal to themselves only, joynr and JoynrEnum out',
+        fifty.r.fastStart && fifty.r.fastStart.joynr === false && fifty.res.same === true && fifty.res.error === 'ApplicationException' &&
+        [30, 33, 34].every((id) => fiftyIds.indexOf(id) < 0) && /JoynrEnum, for the oap-sdk's generated enums/.test(fifty.app),
+        `${fiftyIds.join(' ')} ${JSON.stringify(fifty.res)}`);
+
+    forget = known(undefined, true);
+    const trimmedNamed = build({}, APP.replace('class App extends OnlineApp {}', 'class App extends OnlineApp { joynrNote() {} }'));
+    forget();
+    check('fast start: such an OnlineApp with an app that names joynr links the sdk as it is',
+        trimmedNamed.app === build({ fastStart: undefined }, APP.replace('class App extends OnlineApp {}', 'class App extends OnlineApp { joynrNote() {} }')).app &&
+        trimmedNamed.r.fastStart === null, JSON.stringify(trimmedNamed.r));
 
     forget = known([2, 10, 11, 14, 15, 16, 17]);
     const units = build({});
@@ -979,7 +1007,59 @@ function testReleaseVersions() {
         relSteps.map((p) => `${p.c.id}@${p.version}`).join(','));
 }
 
+/* release.js: no version goes below the highest of its component ever published. */
+function testReleaseHighWater() {
+    const { highWater, regression, setHighest, plan, writePlan, components } = require(path.join(REPO, 'release', 'release.js'));
+    process.env.MGU_RELEASE_LABELS = 'off';
+    const cat = { components: [{ id: 'a', version: '1.0.2', highest: '1.0.4' }, { id: 'b', version: '2.0.0' }] };
+    const high = highWater(cat, ['a@1.0.3', 'b@2.0.1', 'catalog', 'c@0.1.0', 'b@x']);
+    check('high water: the catalog\'s highest, its versions and the tags', high.a === '1.0.4' && high.b === '2.0.1' && high.c === '0.1.0',
+        JSON.stringify(high));
+    check('high water: a version below it is refused',
+        /a@1\.0\.3 is older than 1\.0\.4, the highest version of a published/.test(regression({ id: 'a', version: '1.0.3' }, '1.0.4', [], true)));
+    check('high water: that version again, neither its release there nor as its tag left it, is refused',
+        /was published before and its release is gone/.test(regression({ id: 'a', version: '1.0.4' }, '1.0.4', [], false)));
+    check('high water: that version with its release there and no tag of it here completes it',
+        regression({ id: 'a', version: '1.0.4' }, '1.0.4', ['a@1.0.4'], null) === null);
+    check('high water: that version changed since its tag is refused, its release there or not',
+        /was published before/.test(regression({ id: 'a', version: '1.0.4' }, '1.0.4', ['a@1.0.4'], false)));
+    check('high water: that version as its tag left it publishes (a new folder or repository)',
+        regression({ id: 'a', version: '1.0.4' }, '1.0.4', [], true) === null);
+    check('high water: a version above it, or a first one, is published',
+        regression({ id: 'a', version: '1.0.5' }, '1.0.4', [], false) === null && regression({ id: 'n', version: '0.0.1' }, undefined, [], false) === null);
+    const e = { id: 'a', version: '1.0.2' };
+    check('high water: an entry lists the highest published, never below its version',
+        setHighest(e, '1.0.4') && e.highest === '1.0.4' && !setHighest(e, '1.0.4') && setHighest(e, '0.9.0') && e.highest === '1.0.2');
+
+    // stamp: the next version starts above the highest published, whatever component.json says
+    const got = (steps) => steps.map((p) => `${p.c.id}@${p.version}`).join();
+    let r = versionRepo();
+    r.change('native/a/run.js', '1\n', 'Fix.');
+    let steps = plan(components(r.root), [], r.root, { components: [{ id: 'a', version: '1.0.0', highest: '1.0.7' }] }, []);
+    check('high water: a change steps from the highest published, not from a lower component.json', got(steps) === 'a@1.0.8', got(steps));
+    steps = plan(components(r.root), [], r.root, null, [{ tag: 'a@1.0.5', draft: true }]);
+    check('high water: a release of the target counts, a draft too', got(steps) === 'a@1.0.6', got(steps));
+    r = versionRepo();
+    r.g(['tag', 'a@1.2.0']);
+    r.change('native/a/run.js', '1\n', 'Fix.');
+    check('high water: a tag above component.json counts', got(plan(components(r.root), [], r.root)) === 'a@1.2.1');
+    check('high water: an unchanged component is not released for it', plan(components(r.root), ['b'], r.root).map((p) => p.c.id).join() === 'b');
+    r = versionRepo();
+    r.g(['tag', '-d', 'a@1.0.0']);
+    steps = plan(components(r.root), [], r.root, null, [{ tag: 'a@1.0.0', draft: false }]);
+    check('high water: a version without its tag here whose release is there keeps its number, to complete',
+        got(steps) === 'a@1.0.0' && steps[0].level === 'new', got(steps));
+    steps = plan(components(r.root), [], r.root, { components: [{ id: 'a', version: '1.0.0' }] }, [{ tag: 'a@1.0.0', draft: false }]);
+    check('high water: a version the published catalog lists, its tag not here, gets the next one (not one to complete)',
+        got(steps) === 'a@1.0.1', got(steps));
+    steps = plan(components(r.root), [], r.root, { components: [{ id: 'a', version: '1.0.0' }] }, [{ tag: 'a@1.0.0', draft: true }]);
+    check('high water: a published version whose tag is gone (its release a draft) gets the next one', got(steps) === 'a@1.0.1', got(steps));
+    writePlan(r.root, steps);
+    check('high water: its CHANGELOG says no change', r.log().startsWith('# Changelog\n\n## Unreleased\n\n## 1.0.1\n\nNo changes.\n\n## 1.0.0\n'), r.log());
+}
+
 try {
+    testReleaseHighWater();
     testReleaseRequires();
     testReleaseTexts();
     testReleaseIcons();
