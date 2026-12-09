@@ -362,8 +362,40 @@ function run() {
         return tick();
     }).then(() => {
         eq([listRow('storeAppList', 0)[0], listRow('storeAppList', 1)[0]], ['DOOM (robertnisipeanu/mgu-store)', 'DOOM (robertnisipeanu/more)']);
-        app._client.emit('state', ST);
-        return tick();
+        app._client.emit('state', Object.assign({}, ST, { components: [
+            comp({ source: 'mgu-store' }), comp({ id: 'quake', title: 'Quake', source: 'idrive7-apps' }),
+            comp({ id: 'renderer', kind: 'tool', title: 'Renderer', source: 'mgu-store' }),
+            comp({ id: 'helper', kind: 'tool', title: 'Helper', source: 'idrive7-apps' })
+        ] }));
+        const press = (name, row) => {
+            app._lastPress = {};
+            app._components[name].emit('action', { row });
+        };
+        eq([app._rows.all, app._rows.app, app._rows.tool], [['doom', 'quake', 'renderer', 'helper'], ['doom', 'quake'], ['renderer', 'helper']],
+            'fallback categories start with all repositories');
+        press('storeNavAll', 0);
+        press('storeAllRepository', 0);
+        return tick().then(() => {
+            const label = (name) => (last(new RegExp(`^${name}\\.0\\.Text=`)) || '').split('=').slice(1).join('=');
+            eq(listRow('storeAllRepositories', 2)[0], 'someone/idrive7-apps', 'fallback choices use repository display names');
+            eq(last(/^storeAllList\.Visible=/), 'storeAllList.Visible=0', 'the expanded selector hides the entries');
+            press('storeAllRepositories', 2);
+            eq([app._rows.all, app._rows.app, app._rows.tool], [['quake', 'helper'], ['quake'], ['helper']],
+                'fallback categories intersect with the chosen repository');
+            press('storeNavApps', 0);
+            eq(label('storeAppRepository'), 'someone/idrive7-apps', 'Apps keeps the selection');
+            press('storeNavTools', 0);
+            eq(label('storeToolRepository'), 'someone/idrive7-apps', 'Tools keeps the selection');
+            press('storeToolRepository', 0);
+            press('storeToolRepositories', 0);
+            eq(app._rows.tool, ['renderer', 'helper'], 'selecting All repositories restores the category');
+            press('storeAppRepository', 0);
+            press('storeAppRepositories', 2);
+            app._client.emit('state', Object.assign({}, ST, { sources: ST.sources.slice(0, 1) }));
+            eq(label('storeAppRepository'), 'All repositories', 'removing the selected repository resets the fallback selector');
+            app._client.emit('state', ST);
+            return tick();
+        });
     }).then(() => {
 
         // without the secret nothing is sent
@@ -1264,9 +1296,17 @@ function runDrawn() {
     const drawn = app._drawn;
     const gpu = drawn.gpu;
     const mode = HMI === 'ID8' ? 'layer' : 'embed';
-    const host = (d) => `ST_OnlineApps_Store${mode === 'embed' ? 'Embed' : 'Layer'}${d}`;
-    const proxy = (d, i) => `store${mode === 'embed' ? 'Embed' : 'Layer'}${d}P${i}`;
+    const { hostName, proxyName, proxyCount, REPOSITORY_CHOICES, REPOSITORY_HOST, REPOSITORY_SELECTOR } = require(path.join(SRC, 'store_rhmi.js'));
+    const host = (key) => hostName(mode, key);
+    const proxy = (key, i) => proxyName(mode, key, i);
     const lastText = (name) => (last(new RegExp(`^${name}\\.0\\.Text=`)) || '').split('=').slice(1).join('=');
+    const saveRepositoryState = () => ({ slots: drawn.repositorySlots.slice(), repository: drawn.repository,
+        overflow: drawn.repositoryOverflow });
+    const restoreRepositoryState = (saved) => {
+        drawn.repositorySlots = saved.slots;
+        drawn.repository = saved.repository;
+        drawn.repositoryOverflow = saved.overflow;
+    };
     // a tap (down and up) on the drawn key showing label
     const tap = (label) => {
         const k = drawn.items.find((i) => i.label === label);
@@ -1280,6 +1320,367 @@ function runDrawn() {
             comp({ id: 'mgu-render', kind: 'tool', title: 'Renderer', version: '0.1.0', installed: null, status: 'available',
                 provides: 'renderer' }),
             comp({ id: 'mgu-renderd', kind: 'tool', title: 'GPU renderer', version: '1.1.0', installed: '1.1.0', provides: 'renderer' })] });
+    const appArea = HMI === 'ID8' ? { x: 0, y: 196, w: 2880, h: 764 } : { x: 108, y: 82, w: 1790, h: 638 };
+    const screenSize = HMI === 'ID8' ? { w: 2880, h: 960 } : { w: 1920, h: 720 };
+
+    function repositoryFocus() {
+        const saved = saveRepositoryState();
+        const catalog = Object.assign({}, st, { components: st.components.concat([
+            comp({ id: 'repo-app', title: 'Repository app', source: 'idrive7-apps' }),
+            comp({ id: 'repo-tool', title: 'Repository tool', kind: 'tool', source: 'idrive7-apps' })
+        ]) });
+        const selector = REPOSITORY_SELECTOR;
+        let hostKey = 1;
+        let slot = selector;
+        const component = () => app._components[proxy(hostKey, slot)];
+        const visible = (i) => last(new RegExp(`^${proxy(hostKey, i)}\\.Visible=`)) === `${proxy(hostKey, i)}.Visible=1`;
+        const focused = () => drawn.items[drawn.drawnFocus];
+        const focus = (i, label) => {
+            slot = i;
+            eq([visible(slot), lastText(proxy(hostKey, slot))], [true, label], 'the HMI has a proxy for the control');
+            component().emit('focus', { value: true });
+            eq(focused().label, label, 'native focus and the drawn highlight agree');
+        };
+        const turn = (step, label) => {
+            let next = slot + step;
+            while (next >= 0 && next < proxyCount(hostKey) && !visible(next)) {
+                next += step;
+            }
+            focus(next, label);
+        };
+        const slotOf = (label) => Array.from({ length: proxyCount(hostKey) }, (_, i) => i)
+            .find((i) => visible(i) && lastText(proxy(hostKey, i)) === label);
+        const press = () => component().emit('action', {});
+        const rawPress = (key, i) => app.rhmiApplication.emit('userEvent',
+            { eventType: 'ACTION', sourceId: app._components[proxy(key, i)].getId() });
+        const enter = (key) => {
+            app._states[host(1)].emit('focus', { focus: false });
+            app._states[host(key)].emit('visible', { visible: true });
+            app._states[host(key)].emit('focus', { focus: true });
+            hostKey = key;
+        };
+        const back = () => {
+            app._states[host(hostKey)].emit('focus', { focus: false });
+            app._states[host(hostKey)].emit('visible', { visible: false });
+            app._states[host(1)].emit('focus', { focus: true });
+            hostKey = 1;
+        };
+        const open = () => {
+            press();
+            eq([drawn.stack.length, drawn.top().name, states[states.length - 1]], [2, REPOSITORY_HOST, `open ${host(REPOSITORY_HOST)}`],
+                'the dropdown opens in a separate native focus scope');
+            enter(REPOSITORY_HOST);
+        };
+        const returned = (label) => {
+            eq([drawn.stack.length, states[states.length - 1]], [1, `close ${host(REPOSITORY_HOST)}`]);
+            back();
+            slot = selector;
+            eq([focused().control, focused().label, lastText(proxy(1, slot))], ['repository', label, label],
+                'the returning native slot still represents the same control and highlight');
+        };
+        const tiles = () => drawn.items.filter((it) => it.control === 'grid').map((it) => it.label);
+        app._client.emit('state', catalog);
+        focus(selector, 'All repositories');
+        open();
+        focus(0, 'All repositories');
+        press();                             // collapse from the chooser's own selector
+        returned('All repositories');
+        focus(9, 'DOOM');
+        press();
+        eq([drawn.top().id, states[states.length - 1]], ['doom', `open ${host(2)}`]);
+        enter(2);
+        focus(0, 'Update to 1.0.1');
+        const requests = sent.length;
+        rawPress(REPOSITORY_HOST, 0);         // the delayed duplicate from the chooser must not update DOOM
+        eq([sent.length, drawn.top().id, focused().label], [requests, 'doom', 'Update to 1.0.1'],
+            'chooser actions cannot dispatch in app details');
+        back();
+        focus(selector, 'All repositories');
+        open();
+        focus(slotOf('Installed'), 'Installed');
+        press();
+        back();
+        rawPress(1, selector);              // the opener's own duplicate cannot press an Installed row
+        eq([drawn.tab, visible(selector), sent.length], ['installed', false, requests], 'the Store selector has no action on other tabs');
+        focus(0, 'Store');
+        press();
+        focus(selector, 'All repositories');
+        open();
+        rawPress(1, selector);              // the selector's action also arrives as a raw userEvent
+        eq(drawn.top().name, 'repositories', 'an action from the covered Store does not dispatch');
+        focus(0, 'All repositories');
+        turn(1, 'All repositories');
+        turn(1, 'robertnisipeanu/mgu-store');
+        turn(1, 'someone/idrive7-apps');
+        press();
+        returned('someone/idrive7-apps');
+        eq(tiles(), ['Repository app'], 'selecting the repository shows only its apps');
+
+        turn(-1, 'Tools');
+        turn(1, 'someone/idrive7-apps');
+        turn(1, 'Repository app');
+        turn(-1, 'someone/idrive7-apps');
+        open();                             // the next press on the selector opens it, never a tile
+        focus(3, 'someone/idrive7-apps');
+        const renamed = Object.assign({}, ST.sources[1], { label: 'Renamed repository' });
+        const relabelled = Object.assign({}, catalog, { sources: [ST.sources[0], renamed] });
+        app._client.emit('state', relabelled);
+        eq([focused().label, lastText(proxy(REPOSITORY_HOST, 3))], ['Renamed repository', 'Renamed repository'],
+            'a label refresh keeps native focus on the same choice');
+        const reordered = Object.assign({}, catalog, { sources: [renamed, ST.sources[0]] });
+        app._client.emit('state', reordered);
+        returned('Renamed repository');
+        rawPress(REPOSITORY_HOST, 3);       // a late press from the invalidated menu
+        eq([drawn.top().name, drawn.repository], ['main', 'idrive7-apps'], 'a stale choice cannot act in Store');
+        open();
+        focus(2, 'robertnisipeanu/mgu-store');
+        rawPress(REPOSITORY_HOST, 3);       // the same delayed event while the reopened native host is active
+        eq([drawn.top().name, drawn.repository, focused().label], [REPOSITORY_HOST, 'idrive7-apps', 'robertnisipeanu/mgu-store'],
+            'the stale choice cannot select a different repository after a reorder');
+        focus(3, 'Renamed repository');
+        press();
+        returned('Renamed repository');
+
+        open();
+        focus(slotOf('Tools'), 'Tools');
+        press();
+        returned('Renamed repository');
+        eq([drawn.filter, drawn.repository, tiles()], ['tool', 'idrive7-apps', ['Repository tool']],
+            'changing category from the chooser closes it without changing the repository');
+
+        [['All', 5, ['Repository app', 'Repository tool']], ['Tools', 7, ['Repository tool']], ['Apps', 6, ['Repository app']]]
+            .forEach(([label, index, entries]) => {
+                focus(index, label);
+                press();
+                eq([drawn.repository, lastText(proxy(1, selector)), tiles()], ['idrive7-apps', 'Renamed repository', entries],
+                    'changing category keeps the repository and combines both filters');
+            });
+        focus(selector, 'Renamed repository');
+        app._client.emit('state', Object.assign({}, catalog, { sources: [ST.sources[0]], safeMode: { reason: 'test' } }));
+        eq([drawn.repository, focused().control, focused().label, lastText(proxy(1, selector))],
+            [null, 'repository', 'All repositories', 'All repositories'], 'removing the selected source restores All even when the header changes');
+        open();
+        eq(visible(3), false, 'a removed source leaves a hidden proxy rather than a different choice');
+        focus(2, 'robertnisipeanu/mgu-store');
+        press();
+        returned('robertnisipeanu/mgu-store');
+        app._client.emit('state', Object.assign({}, catalog, { sources: [] }));
+        eq([drawn.repository, focused().control, focused().act, lastText(proxy(1, selector))],
+            [null, 'repository', null, 'All repositories'], 'removing the last source leaves the disabled selector on the same native slot');
+        const dispatched = () => logged.filter((line) => line.indexOf('press ') === 0).length;
+        const before = dispatched();
+        press();
+        eq(dispatched(), before, 'pressing the disabled selector dispatches no action');
+        turn(1, 'DOOM');
+        turn(-1, 'All repositories');
+        app._client.emit('state', st);
+        restoreRepositoryState(saved);
+    }
+
+    function tabFocus() {
+        const saved = saveRepositoryState();
+        app._client.emit('state', st);
+        drawn.setTab('store');
+        app._components[proxy(1, 9)].emit('focus', { value: true });
+        eq(drawn.nativeFocus, 9);
+        tap('Installed');
+        eq([drawn.tab, drawn.nativeFocus, drawn.focus, drawn.proxyPressScope(1, 8)],
+            ['installed', null, -1, null], 'a touch tab switch clears content native focus');
+        app._components[proxy(1, 1)].emit('focus', { value: true });
+        tap('Store');
+        eq([drawn.tab, drawn.nativeFocus, drawn.focus], ['store', 1, 1],
+            'side-nav native focus survives a touch tab switch');
+        drawn._focus(-1);
+        app._client.emit('state', st);
+        restoreRepositoryState(saved);
+    }
+
+    function repositoryIdentity() {
+        const saved = saveRepositoryState();
+        const source = (id, label, usb) => ({ id, type: usb ? 'usb' : 'github', label, builtin: false, usb: !!usb,
+            channel: usb ? null : 'releases', status: 'ok', error: null, auth: null, checkedAt: 1, components: 0 });
+        const list = [source(null, 'Bad null'), source('', 'Bad empty'), source(42, 'Bad number'),
+            source(undefined, 'Bad undefined'), source('valid', 'Valid'),
+            source('valid', 'Duplicate valid'), source('usb:STICK', 'USB stick', true)];
+        drawn.repositorySlots = [];
+        drawn.repository = null;
+        drawn.repositoryOverflow = null;
+        app._client.emit('state', Object.assign({}, st, { sources: list, components: [] }));
+        drawn.setTab('store');
+        drawn.toggleRepositories();
+        eq(drawn.repositorySlots, ['valid'], 'only a valid non-empty repository id gets a slot');
+        eq(drawn.items.filter((it) => it.act && it.act.do === 'repository').map((it) => it.label),
+            ['All repositories', 'Valid'], 'invalid and duplicate repository ids do not add choices');
+        drawn.toggleRepositories();
+        app._client.emit('state', Object.assign({}, st, { sources: [source('usb:STICK', 'USB stick', true)], components: [] }));
+        drawn.refresh();
+        drawn.toggleRepositories();
+        const selector = drawn.items.find((it) => it.control === 'repository');
+        eq([drawn.top().name, selector.label, selector.act], ['main', 'All repositories', null],
+            'USB-only sources leave the repository selector disabled');
+        app._client.emit('state', st);
+        drawn.setTab('store');
+        restoreRepositoryState(saved);
+    }
+
+    function repositorySlotAllocation() {
+        const saved = saveRepositoryState();
+        const source = (i) => ({ id: `slot-${i}`, type: 'github', label: `owner/slot-${i}`, builtin: false, usb: false,
+            channel: 'releases', status: 'ok', error: null, auth: null, checkedAt: 1, components: 0 });
+        const stateWith = (list) => Object.assign({}, st, { sources: list, components: [] });
+        let list;
+        const emit = (next) => { list = next; app._client.emit('state', stateWith(list)); drawn.refresh(); };
+        const rows = () => drawn.items.filter((it) => it.act && it.act.do === 'repository');
+        const order = () => drawn.proxyBindings.order;
+        const proxyOf = (id) => order().findIndex((index) => index >= 0 &&
+            drawn.items[index].act && drawn.items[index].act.id === id);
+        const selectorLabel = () => (drawn.items.find((it) => it.control === 'repository') || {}).label;
+        const enter = () => {
+            app._states[host(1)].emit('focus', { focus: false });
+            app._states[host(REPOSITORY_HOST)].emit('visible', { visible: true });
+            app._states[host(REPOSITORY_HOST)].emit('focus', { focus: true });
+        };
+        const leave = () => {
+            app._states[host(REPOSITORY_HOST)].emit('focus', { focus: false });
+            app._states[host(REPOSITORY_HOST)].emit('visible', { visible: false });
+            app._states[host(1)].emit('focus', { focus: true });
+        };
+        const open = () => {
+            drawn.setTab('store');
+            drawn.toggleRepositories();
+            eq(drawn.top().name, REPOSITORY_HOST, 'the repository chooser opens');
+            enter();
+        };
+        const close = () => {
+            if (drawn.top().name === REPOSITORY_HOST) {
+                drawn.toggleRepositories();
+            }
+            leave();
+        };
+        const focusNative = (slot, label) => {
+            app._components[proxy(REPOSITORY_HOST, slot)].emit('focus', { value: true });
+            eq(drawn.items[drawn.drawnFocus].label, label, 'native focus highlights the reused slot');
+        };
+        const pressNative = (slot) => app._components[proxy(REPOSITORY_HOST, slot)].emit('action', {});
+        const baseline = () => {
+            if (drawn.top().name === REPOSITORY_HOST) {
+                drawn.toggleRepositories();
+            }
+            leave();
+            drawn.repositorySlots = [];
+            drawn.repository = null;
+            drawn.repositoryOverflow = null;
+            emit(Array.from({ length: REPOSITORY_CHOICES }, (_, i) => source(i)));
+            drawn.setTab('store');
+        };
+        const at = 10;
+        baseline();
+        open();
+        eq([drawn.repositorySlots.length, rows().length], [REPOSITORY_CHOICES, REPOSITORY_CHOICES + 1],
+            '46 repository slots are shown after All repositories');
+        eq(list.every((s) => proxyOf(s.id) >= 0), true, 'each of the 46 repositories has a native proxy');
+        eq(order().slice(0, REPOSITORY_CHOICES + 2).every((index) => index >= 0), true,
+            'the selector, All repositories and all 46 choices fill the chooser slots');
+        close();
+
+        list = list.filter((_, i) => i !== at);
+        emit(list);
+        eq(drawn.repositorySlots[at], null, 'a removed repository releases its slot');
+        open();
+        eq(rows().length, REPOSITORY_CHOICES, 'the chooser lists All repositories and the remaining 45');
+        close();
+
+        let added = source(100);
+        emit(list.concat(added));
+        open();
+        eq([drawn.repositorySlots.length, drawn.repositorySlots[at], proxyOf(added.id) >= 0],
+            [REPOSITORY_CHOICES, added.id, true], 'a new repository reuses the released slot');
+        eq(rows().length, REPOSITORY_CHOICES + 1, 'the chooser shows All repositories and all 46 repositories');
+        const addedSlot = proxyOf(added.id);
+        focusNative(addedSlot, added.label);
+        pressNative(addedSlot);
+        eq([drawn.repository, drawn.top().name, selectorLabel()], [added.id, 'main', added.label],
+            'native focus and press select the repository in the reused slot');
+        leave();
+
+        list = list.filter((s) => s.id !== added.id);
+        emit(list);
+        eq([drawn.repository, selectorLabel()], [null, 'All repositories'],
+            'removing the selected repository resets it to All repositories');
+        added = source(101);
+        emit(list.concat(added));
+        open();
+        eq([drawn.repositorySlots[at], proxyOf(added.id) >= 0], [added.id, true], 'the next repository reuses the freed slot');
+        close();
+
+        for (let cycle = 0; cycle < 3; cycle++) {
+            const removed = drawn.repositorySlots[at];
+            emit(list.filter((s) => s.id !== removed));
+            const addedAgain = source(110 + cycle);
+            emit(list.concat(addedAgain));
+            open();
+            eq([drawn.repositorySlots.length, drawn.repositorySlots[at], proxyOf(addedAgain.id) >= 0],
+                [REPOSITORY_CHOICES, addedAgain.id, true], `remove/re-add cycle ${cycle + 1} reuses the same slot`);
+            close();
+        }
+
+        const extra = source(200);
+        emit(list.concat(extra));
+        open();
+        eq([drawn.repositorySlots.length, drawn.repositorySlots.indexOf(extra.id), proxyOf(extra.id)],
+            [REPOSITORY_CHOICES, -1, -1], 'capacity exhaustion leaves no native slot for the extra repository');
+        eq(rows().some((it) => it.act.id === extra.id), false, 'an unmapped repository is not selectable in the chooser');
+        const warnings = () => logged.filter((line) => line.indexOf('repository chooser: no native slot') === 0).length;
+        const warned = warnings();
+        eq(warned > 0, true, 'capacity exhaustion is reported once');
+        emit(list);
+        eq(warnings(), warned, 'the same state does not repeat the warning');
+        close();
+        open();
+        eq(warnings(), warned, 'opening the chooser again does not repeat the warning');
+        drawn.setRepository(extra.id);
+        emit(list);
+        eq([drawn.repository, selectorLabel()], [null, 'All repositories'],
+            'an unmapped selected repository resets to All repositories');
+        close();
+
+        const freed = drawn.repositorySlots[at];
+        emit(list.filter((s) => s.id !== freed));
+        open();
+        eq([drawn.repositorySlots.length, drawn.repositorySlots[at], proxyOf(extra.id) >= 0, rows().some((it) => it.act.id === extra.id)],
+            [REPOSITORY_CHOICES, extra.id, true, true], 'freeing a slot makes the omitted repository available again');
+        const extraSlot = proxyOf(extra.id);
+        focusNative(extraSlot, extra.label);
+        pressNative(extraSlot);
+        eq(drawn.repository, extra.id, 'the recovered repository is pressable');
+        leave();
+
+        baseline();
+        list = list.filter((_, i) => i !== at && i !== at + 1);
+        const first = source(300);
+        const second = source(301);
+        const third = source(302);
+        emit(list.concat([first, second, third]));
+        open();
+        eq([drawn.repositorySlots[at], drawn.repositorySlots[at + 1], proxyOf(first.id) >= 0,
+            proxyOf(second.id) >= 0, proxyOf(third.id) >= 0, rows().some((it) => it.act.id === third.id)],
+            [first.id, second.id, true, true, false, false], 'two holes take two new repositories; the third is omitted');
+        close();
+
+        baseline();
+        const duplicate = Object.assign({}, list[20], { label: 'duplicate label' });
+        emit(list.concat(duplicate));
+        open();
+        eq([drawn.repositorySlots.filter((id) => id === duplicate.id).length,
+            rows().filter((it) => it.act.id === duplicate.id).length], [1, 1],
+            'a duplicate repository id keeps one slot and one chooser row');
+        close();
+
+        app._client.emit('state', st);
+        drawn.setTab('store');
+        restoreRepositoryState(saved);
+        leave();
+    }
     // an install of id running, then ending with its row changed by o
     const ends = (id, o) => {
         app._client.emit('state', Object.assign({}, st, { busy: { id, op: 'install', phase: 'install' } }));
@@ -1292,13 +1693,13 @@ function runDrawn() {
     gpuLog.length = 0;
     app._client.emit('state', st);
     gpu.ready = true;
-    gpu.emit('ready', { w: 1920, h: 720 }, { version: 1, modes: ['layer', 'embed'], embedBox: { x: 104, y: 88, w: 1796, h: 632 },
-        appArea: { x: 108, y: 82, w: 1790, h: 638 }, controller: false, touch: true, pixmap: true });
+    gpu.emit('ready', screenSize, { version: 1, modes: ['layer', 'embed'], embedBox: { x: 104, y: 88, w: 1796, h: 632 },
+        appArea, controller: false, touch: true, pixmap: true });
     return tick().then(() => {
         eq(app._ui, mode, `the renderer offering embed: ${mode} (the host states this HMI has)`);
         eq(fpsAsked, 60, 'at most 60 frames a second');
-        eq(gpuLog.slice(0, 2), [`mode ${mode}`, mode === 'embed' ? 'place 104,88 1796x632 1.000' : 'place 108,82 1790x638 1.000'],
-            'iDrive 7: the compact layout, at scale 1');
+        eq(gpuLog.slice(0, 2), [`mode ${mode}`, mode === 'embed' ? 'place 104,88 1796x632 1.000' : 'place 0,196 2880x764 1.011'],
+            'the layout and placement for this head unit');
         eq(states.slice(0, 2), [`map ${host(1)}`, `open ${host(1)}`], 'the tile maps to the drawn screens; the Store on screen moves there');
         eq([frames.length, drawn.items.length], [0, 0], 'nothing built while the host state is not shown');
         const ownFrame = gpu.frame;
@@ -1317,13 +1718,17 @@ function runDrawn() {
         app._client.emit('state', Object.assign({}, st, { catalog: { checking: true, checkedAt: 2 } }));
         eq(writes.slice(wBefore).filter((w) => !/^store(Layer|Embed)/.test(w)), [], 'drawn UI skips RHMI widget updates');
         app._client.emit('state', st);
-        eq(gpu.claims, [mode === 'embed' ? { x: 0, y: 0, w: 1796, h: 632 } : { x: 0, y: 0, w: 1790, h: 638 }], 'touch claimed: the box');
+        eq(gpu.claims, [mode === 'embed' ? { x: 0, y: 0, w: 1796, h: 632 } : { x: 106, y: 100, w: 2754, h: 756 }], 'touch claimed: the box');
         eq(frames.length > 0 && drawn.items.some((i) => i.label === 'DOOM'), true, 'the Store tab drawn');
         eq(drawn.filter, 'app', 'the Store tab opens on Apps');
         eq(app._drawnModel().version, 'test', 'the Store\'s version, from where this HMI\'s oap-sdk keeps package.json');
-        eq([lastText(proxy(1, 0)), lastText(proxy(1, 3)), lastText(proxy(1, 4)), lastText(proxy(1, 7))],
-            ['Store', 'Settings', 'All', 'DOOM'], 'proxies in focus order: side menu, filters, tiles');
+        eq([0, 3, 5, 8, 9].map((i) => lastText(proxy(1, i))),
+            ['Store', 'Settings', 'All', 'All repositories', 'DOOM'], 'proxies in focus order: side menu, filters, tiles');
         eq(last(new RegExp(`^${proxy(1, 12)}\\.Visible`)), `${proxy(1, 12)}.Visible=0`, 'unused proxies hidden');
+        repositoryFocus();
+        tabFocus();
+        repositoryIdentity();
+        repositorySlotAllocation();
         // a drag moves the grid's rows: each move one frame of two cached layers (the page as the drag started,
         // the rows); the release keeps them, and the next drag draws from them
         const many = Object.assign({}, st, { components: st.components.concat(Array.from({ length: 30 }, (_, i) =>
@@ -1504,11 +1909,11 @@ function runDrawn() {
         });
     }).then(() => {
         // focus moves with the HMI's
-        app._components[proxy(1, 8)].emit('focus', { value: true });
+        app._components[proxy(1, 9)].emit('focus', { value: true });
         eq(drawn.focus, 8);
         // a tile press opens its page at depth 2
         reset();
-        app._components[proxy(1, 7)].emit('action', {});
+        app._components[proxy(1, 9)].emit('action', {});
         return tick();
     }).then(() => {
         eq(states, [`open ${host(2)}`], 'the app page is the next host state');
@@ -1556,7 +1961,7 @@ function runDrawn() {
     }).then(() => {
         eq(drawn.stack.length, 1, 'BACK leaves the page');
         eq(gpu.visible, true, 'and the tabs show');
-        eq(drawn.focus, 7, 'the focus back on the tile the page opened from');
+        eq(drawn.focus, 8, 'the focus back on the tile the page opened from');
         // touch: under Tools, a tap on Renderer's tile opens it; Install installs it beside the other renderer
         app._act({ do: 'filter', filter: 'tool' });
         reset();
@@ -2000,8 +2405,10 @@ function runDrawn() {
             ccu(100);
             eq(drawn.focus, 6, 'nothing while an HMI popup has the focus');
             drawn.focusLost = false;
-            ccu(101);
-            eq(drawn.focus, 7);
+             ccu(101);
+             eq(drawn.focus, 7);
+            const doomFocus = drawn.items.findIndex((it) => it.label === 'DOOM');
+            drawn.focus = doomFocus;
             reset();
             ccu(101, 'DREHGEBER_KURZ_GEDRUECKT');
             ccu(101, 'DREHGEBER_KURZ_GEDRUECKT');
@@ -2011,11 +2418,11 @@ function runDrawn() {
             eq(states.length, 1, 'once while held, an invalid sample in between');
             ccu(101);
             drawn.pop();
-            drawn.focus = 7;
+            drawn.focus = doomFocus;
             reset();
             ccu(101, 'DREHGEBER_KURZ_GEDRUECKT', 1);
             drawn.pop();
-            drawn.focus = 7;
+            drawn.focus = doomFocus;
             ccu(101, 'DREHGEBER_KURZ_GEDRUECKT', 2);
             eq(states.filter((x) => x.indexOf('open') === 0).length, 2, 'a new sequence number while pushed is a new push');
             ccu(101);
@@ -2098,7 +2505,7 @@ function runDrawn() {
         const rows = () => drawn.items.map((i) => i.label).filter((l) => ['Alpha', 'Beta', 'DOOM'].indexOf(l) >= 0);
         const focused = () => (drawn.items[drawn.focus] || {}).label;
         drawn.setTab('installed');
-        drawn.focus = 0;
+        app._components[proxy(1, 0)].emit('focus', { value: true });
         app._client.emit('state', inst({}));
         eq(rows(), ['DOOM', 'Alpha', 'Beta'], 'a restart pending first');
         eq(drawn.items.map((i) => i.label).slice(4, 5), ['Restart now'], 'a restart pending: Restart now');
@@ -2368,7 +2775,7 @@ function runEntryOpen() {
         return app._onEntryPointExecute('tile-uuid', fallback);
     };
     return tap().then(() => {
-        const root = app._ui === 'widgets' ? 'ST_OnlineApps_Store' : app._hosts.find((h) => h.mode === app._ui && h.depth === 1).name;
+        const root = app._ui === 'widgets' ? 'ST_OnlineApps_Store' : app._hosts.find((h) => h.mode === app._ui && h.key === 1).name;
         eq(states, ['open entry', `open ${root}`], 'refused: the root screen opens directly');
         states.length = 0;
         return app._onEntryPointExecute('tile-uuid');
@@ -2429,7 +2836,7 @@ function runEntryFollows() {
     };
     states.length = 0;
     return app._registerEntryPoints().then(() => {
-        const root = (mode) => (mode === 'widgets' ? 'ST_OnlineApps_Store' : app._hosts.find((h) => h.mode === mode && h.depth === 1).name);
+        const root = (mode) => (mode === 'widgets' ? 'ST_OnlineApps_Store' : app._hosts.find((h) => h.mode === mode && h.key === 1).name);
         eq(states, [`map ${root(ui)}`, `map ${root(other)}`], 'the tile maps again to the screens the renderer chose');
         rhmi.mapEntryState = own;
         app._ui = ui;
@@ -2465,6 +2872,26 @@ function runEntryAfterRemap() {
     });
 }
 
+/* Every app-local require names a module the manifest lists, as the linker resolves it. */
+function checkManifestModules() {
+    const appDir = path.join(__dirname, '..');
+    const manifest = require(path.join(appDir, 'mgu-app.json'));
+    const local = new Set(manifest.modules.map((file) => `./${path.basename(file)}`));
+    const missing = [];
+    manifest.modules.forEach((file) => {
+        const source = fs.readFileSync(path.join(appDir, file), 'utf8');
+        const re = /require\('(\.[^']+)'\)/g;
+        let match;
+        while ((match = re.exec(source)) !== null) {
+            if (match[1].indexOf('./') === 0 && !local.has(match[1])) {
+                missing.push(`${file}: ${match[1]}`);
+            }
+        }
+    });
+    eq(missing, [], 'mgu-app.json lists every app-local require');
+}
+
+checkManifestModules();
 run().then(runWidgetsExtra).then(runLanguage).then(runAbsentContext).then(runClusterClock).then(runEntryPoint).then(runEntryOpen).then(runEntryFollows).then(runEntryAfterRemap).then(runDrawn).then(runTiming).then(() => {
     cleanUp();
     console.log(`store: ${checks} checks pass`);

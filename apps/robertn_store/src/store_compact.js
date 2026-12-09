@@ -44,7 +44,7 @@ function compact(W, H) {
     const back = () => el('back', 'vbutton', X, M, 64, 64, { text: '', vicon: 'back', style: 'round', color: '#f4f7fb' }, 'event:back');
     const BTN_H = 76;
     const GRID_Y = HEAD + 10;
-    const grid = () => el('grid', 'appGrid', X - 8, GRID_Y, CW + 8, B - GRID_Y, { items: '', cols: 5, tileH: Math.floor((B - GRID_Y) / 3),
+    const grid = (y = GRID_Y) => el('grid', 'appGrid', X - 8, y, CW + 8, B - y, { items: '', cols: 5, tileH: Math.floor((B - y) / 3),
         iconK: 0.46, titleSize: 28, subSize: 22, empty: '' });
     const LIST = { rowH: 92, titleSize: 28, subSize: 22, ctlK: 0.85 };
     const list = (name, x, y, w, h, extra) => el(name, 'appList', x, y, w, h, Object.assign({ items: '' }, LIST, extra || {}));
@@ -69,7 +69,10 @@ function compact(W, H) {
             { vicon: 'unlock', color: BLUE, hidden: true, shift: { subtitle: [0, -SAFE_W - 16] } }),
         el('filter', 'tabs', filterX, M + 2, FILTER_W, 60, { items: 'All,Apps,Tools', sel: 0, style: 'joined', size: 24 }),
         el('online', 'chips', R - ONLINE_W, M + 8, ONLINE_W, 48, { items: '', align: 'right' }),
-        grid()
+        button('repository', X, GRID_Y, FILTER_W, 52, '', 'outline', 24, { hidden: true }),
+        text('repositoryNote', X + FILTER_W + 16, GRID_Y, R - X - FILTER_W - 16, 52, '', 22, 'label', DIM),
+        list('repositories', X, GRID_Y + 64, FILTER_W, B - GRID_Y - 64, { hidden: true, rowH: 64 }),
+        grid(GRID_Y + 64)
     ]);
     const usb = screen('usb', 2, [title('USB'), after('subtitle', X + 130, CW - 130), grid()]);
 

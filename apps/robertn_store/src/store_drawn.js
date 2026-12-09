@@ -36,6 +36,8 @@ const kit = require('./kit_record.js');
 const png = require('./kit_png.js');
 const { setPicture, setPictureSource } = require('./am_widgets.js');
 const { frame, layoutOf, dragOf, dragFrame, hit, placement, toward } = require('./store_frame.js');
+const { REPOSITORY_HOST, REPOSITORY_CHOICES, hostName, proxyName, proxyCount, repositoryIds } = require('./store_rhmi.js');
+const { TABS } = require('./store_ui.js');
 
 const DEPTHS = 3;
 const ICON_BYTES = 128 * 1024;          // a package picture: at most this big
@@ -110,6 +112,9 @@ function snapshotModel(m) {
         held: m.held ? { apps: m.held.apps, services: m.held.services, restart: m.held.restart } : null
     });
 }
+
+const isRepositoryPicker = (page) => page.name === REPOSITORY_HOST;
+const sourcesOf = (m) => m.connected && m.st && m.st.sources;
 
 /* While mgu-render's stats-log is on, once a second a line into out: the frames built and sent, their build and send
  * times, the touch events and the time they took, and the process's CPU, so its share outside drawing shows. */
@@ -189,8 +194,7 @@ class Drawn extends EventEmitter {
     /**
      * host: { log, model() (the updater's side of store_ui.js's model),
      * act(act) (a press), set(name, text), show(name, on), openState(name),
-     * closeState(name), hostName(mode, depth), proxyName(mode, depth, i),
-     * proxies (count per depth), modes (the host modes the RHMI has) }.
+     * closeState(name), modes (the host modes the RHMI has) }.
      */
     constructor(host, opts) {
         super();
@@ -208,14 +212,18 @@ class Drawn extends EventEmitter {
         this.stack = [{ name: 'main' }];
         this.tab = 'store';
         this.filter = 'app';
-        this.focus = 0;
+        this.repository = null;
+        this.repositorySlots = [];          // a source's native button is never reassigned during this Store session
+        this.repositoryOverflow = null;      // the sources with no native slot, as last warned
+        this._focus(0);
         this.scroll = {};
         this.items = [];
+        this.proxyBindings = null;
         this.regions = [];
         this.lists = null;                  // the Installed lists' rows as drawn: { apps, services } (ids) and restart (Restart now shown), kept under its pages
         this.listsItems = [];               // and the Installed screen's items then
         this.dragHeld = null;               // the rows held as a drag took the focus off them
-        this.visibleHosts = new Set();      // depths whose host state is visible
+        this.visibleHosts = new Set();      // native hosts the HMI has shown
         this.focusLost = false;             // the top host state lost the HMI focus (a popup)
         this.suspended = false;             // the HMI's speller is up
         this.closedHide = false;
@@ -344,7 +352,8 @@ class Drawn extends EventEmitter {
 
     reset() {
         this.stack = [{ name: 'main' }];
-        this.focus = 0;
+        this._focus(0);
+        this.proxyBindings = null;
         this._page();
     }
 
@@ -361,8 +370,14 @@ class Drawn extends EventEmitter {
         return this.stack[this.stack.length - 1];
     }
 
-    hostOf(depth) {
-        return this.host.hostName(this.mode, depth);
+    _hostKey(depth) {
+        const page = this.stack[depth - 1];
+        return page && (isRepositoryPicker(page) ? REPOSITORY_HOST : depth);
+    }
+
+    _hostDepth(key) {
+        const depth = key === REPOSITORY_HOST ? 2 : key;
+        return this._hostKey(depth) === key ? depth : 0;
     }
 
     /* A page over the current one: the next depth's host state. At DEPTHS
@@ -371,17 +386,19 @@ class Drawn extends EventEmitter {
         if (!this.mode) {
             return null;
         }
+        this.closePage(isRepositoryPicker);
         const top = this.top();
         top.focus = this.focus;                 // where the HMI's focus comes back to
+        top.nativeFocus = this.nativeFocus;
+        this._focus(0);
         let replaced = null;
         if (this.stack.length >= DEPTHS) {
             replaced = top;
             this.stack[DEPTHS - 1] = page;
         } else {
             this.stack.push(page);
-            this.host.openState(this.hostOf(this.stack.length));
+            this.host.openState(hostName(this.mode, this._hostKey(this.stack.length)));
         }
-        this.focus = 0;
         this._page();
         this.render();
         return replaced;
@@ -397,10 +414,10 @@ class Drawn extends EventEmitter {
 
     pop() {
         if (this.stack.length > 1) {
-            const depth = this.stack.length;
+            const key = this._hostKey(this.stack.length);
             this.stack.pop();
             this._backTo();
-            this.host.closeState(this.hostOf(depth));
+            this.host.closeState(hostName(this.mode, key));
             this._page();
             this.render();
         }
@@ -414,23 +431,79 @@ class Drawn extends EventEmitter {
     }
 
     _backTo() {
-        const f = this.top().focus;
-        this.focus = typeof f === 'number' ? f : -1;
+        const { focus, nativeFocus } = this.top();
+        this._focus(typeof focus === 'number' ? focus : -1, nativeFocus);
+    }
+
+    _focus(index, slot = null) {
+        this.focus = index;
+        this.nativeFocus = slot;
     }
 
     setTab(tab) {
         while (this.stack.length > 1) {
             this.pop();
         }
+        const changed = tab !== this.tab;
         this.tab = tab;
+        if (changed && (Number.isInteger(this.nativeFocus) ? this.nativeFocus : this.focus) >= TABS.length) {
+            this._focus(-1);
+        }
         this._page();
         this.render();
     }
 
     setFilter(filter) {
         this.filter = filter;
-        this._page();
-        this.render();
+        if (isRepositoryPicker(this.top())) {
+            this.pop();
+        } else {
+            this._page();
+            this.render();
+        }
+    }
+
+    toggleRepositories() {
+        if (isRepositoryPicker(this.top())) {
+            this.pop();
+        } else {
+            const sources = sourcesOf(this.host.model());
+            this.syncRepository(sources);
+            const ids = repositoryIds(sources);
+            if (ids.some((id) => this.repositorySlots.indexOf(id) >= 0)) {
+                delete this.scroll['store.repositories'];
+                this.push({ name: REPOSITORY_HOST, ids, slots: this.repositorySlots.slice() });
+            }
+        }
+    }
+
+    /* A source keeps its native button for this Store session. A removed
+     * source's button is reused before a new one is added; at capacity the
+     * source is left out of the chooser rather than becoming selectable
+     * without a native button. */
+    _assignRepositorySlots(ids) {
+        const slots = this.repositorySlots;
+        const missing = [];
+        ids.forEach((id) => {
+            if (slots.indexOf(id) >= 0) {
+                return;
+            }
+            const hole = slots.indexOf(null);
+            if (hole >= 0) {
+                slots[hole] = id;
+            } else if (slots.length < REPOSITORY_CHOICES) {
+                slots.push(id);
+            } else if (missing.indexOf(id) < 0) {
+                missing.push(id);
+            }
+        });
+        return missing;
+    }
+
+    setRepository(id) {
+        this.repository = id;
+        delete this.scroll['store.grid'];
+        this.closePage(isRepositoryPicker);
     }
 
     suspend(on) {
@@ -439,9 +512,13 @@ class Drawn extends EventEmitter {
     }
 
     /* The HMI showed or hid a host state. */
-    hostVisible(depth, visible) {
+    hostVisible(key, visible) {
         if (visible) {
-            this.visibleHosts.add(depth);
+            const depth = this._hostDepth(key);
+            if (!depth) {
+                return;
+            }
+            this.visibleHosts.add(key);
             if (depth < this.stack.length) {
                 this.stack.length = depth;
                 this._backTo();
@@ -450,7 +527,7 @@ class Drawn extends EventEmitter {
             this.focusLost = false;
             this.render();
         } else {
-            this.visibleHosts.delete(depth);
+            this.visibleHosts.delete(key);
         }
         this._updateShow();
     }
@@ -458,7 +535,11 @@ class Drawn extends EventEmitter {
     /* The HMI's focus on a host state. A state under the top one keeps its
      * visibility while pages cover it and gets the focus back when they
      * close (BACK); the top one loses it to an HMI popup. */
-    hostFocus(depth, focus) {
+    hostFocus(key, focus) {
+        const depth = this._hostDepth(key);
+        if (!depth) {
+            return;
+        }
         if (focus && depth < this.stack.length) {
             this.stack.length = depth;
             this._backTo();
@@ -474,19 +555,50 @@ class Drawn extends EventEmitter {
         this._updateShow();
     }
 
-    proxyFocus(depth, i, value) {
-        if (depth === this.stack.length && value) {
-            this.focus = i;
+    proxyFocus(key, slot, value) {
+        const index = this._proxyIndex(key, slot);
+        if (!this.items[index]) {
+            return;
+        }
+        if (value) {
+            this._focus(index, slot);
+            this.render();
+        } else if (key === REPOSITORY_HOST && this.nativeFocus === slot) {
+            this._focus(-1);
             this.render();
         }
     }
 
-    proxyPress(depth, i) {
-        this._proxyInput();
-        if (depth === this.stack.length && this.items[i]) {
-            this.focus = i;
-            this.host.act(this.items[i].act);
+    proxyPress(key, slot) {
+        if (!this.proxyPressScope(key, slot)) {
+            return;
         }
+        const index = this._proxyIndex(key, slot);
+        const page = this.top();
+        this._proxyInput();
+        this._focus(index, slot);
+        this.host.act(this.items[index].act);
+        if (this.top() === page && this.focus !== this.drawnFocus) {
+            this.render();
+        }
+    }
+
+    _proxyIndex(key, slot) {
+        const bindings = this.proxyBindings;
+        return bindings && bindings.page === this.top() && key === this._hostKey(this.stack.length) ? bindings.order[slot] : -1;
+    }
+
+    /* A chooser press requires native focus on that same button. RHMI
+     * carries a button id, but no identifier for the opening of the page. */
+    proxyPressScope(key, slot) {
+        const item = this.items[this._proxyIndex(key, slot)];
+        if (!item || !item.act) {
+            return null;
+        }
+        if (key === REPOSITORY_HOST && (!this.on_ || this.focusLost || !this.visibleHosts.has(key) || this.nativeFocus !== slot)) {
+            return null;
+        }
+        return this.proxyBindings.key;
     }
 
     /* An HMI that presses the page template's buttons drives embed mode
@@ -548,18 +660,25 @@ class Drawn extends EventEmitter {
         const b0 = this.timing.on ? usNow() : 0;
         const t0 = this.timing.on ? msNow() : 0;
         const m = pre || this._model();
+        const page = this.top();
+        if (isRepositoryPicker(page) && !deepEqual(page.ids, repositoryIds(sourcesOf(m)))) {
+            // A native press queued against this list must not select a different row.
+            this.pop();
+            return;
+        }
         const modelSame = !forceGen && !!this.drawn && deepEqual(m, this.drawn);
         const prevScroll = Object.assign({}, this.scroll);
         this.drawn = snapshotModel(m);
-        this.drawnFocus = this.focus;
         const tm = t0 ? msNow() : 0;
-        let r = frame(m, { textScale: this.scale, focus: this.focus, scroll: this.scroll, layout: this.layout });
+        const opts = { textScale: this.scale, focus: this.focus, nativeFocus: this.nativeFocus, scroll: this.scroll, layout: this.layout };
+        let r = frame(m, opts);
         // a page whose items shrank under the focus (a button hidden): the focus on its last item
-        if (this.focus >= r.items.length && r.items.length) {
-            this.focus = r.items.length - 1;
-            this.drawnFocus = this.focus;
-            r = frame(m, { textScale: this.scale, focus: this.focus, scroll: this.scroll, layout: this.layout });
+        if (r.focus >= r.items.length && r.items.length) {
+            opts.focus = r.items.length - 1;
+            r = frame(m, opts);
         }
+        this.focus = r.focus;
+        this.drawnFocus = this.focus;
         if (t0) { this.timing.model += tm - t0; this.timing.layout += msNow() - tm; }
         let scrollChanged = false;
         const sk = Object.keys(this.scroll);
@@ -577,8 +696,7 @@ class Drawn extends EventEmitter {
             this.gen++;
         }
         const rec = r.rec;
-        this.items = r.items;
-        this.regions = r.regions;
+        this._adoptLayout(r);
         if (r.screen === 'installed') {
             this.lists = { apps: r.values.apps.items.map((i) => i.id), services: r.values.services.items.map((i) => i.id),
                 restart: !r.values.restartNow.hidden };
@@ -645,8 +763,41 @@ class Drawn extends EventEmitter {
         this.render(false, pre, !!pictures);
     }
 
+    syncRepository(sources) {
+        if (Array.isArray(sources)) {
+            const current = repositoryIds(sources);
+            const ids = new Set(current);
+            if (!ids.has(this.repository)) {
+                this.repository = null;
+            }
+            // A removed choice leaves a hidden slot, even if its source id is added again.
+            this.repositorySlots.forEach((id, i) => {
+                if (!ids.has(id)) {
+                    this.repositorySlots[i] = null;
+                }
+            });
+            if (this.mode) {
+                const missing = this._assignRepositorySlots(current);
+                const overflow = missing.join('\0');
+                if (overflow !== this.repositoryOverflow) {
+                    this.repositoryOverflow = overflow;
+                    if (missing.length) {
+                        this.log.warn(`repository chooser: no native slot for ${missing.length} repositories (limit ${REPOSITORY_CHOICES})`);
+                    }
+                }
+                // A selected source without a native choice cannot be shown in the chooser.
+                if (this.repository !== null && this.repositorySlots.indexOf(this.repository) < 0) {
+                    this.repository = null;
+                }
+            }
+        }
+    }
+
     _model() {
-        return Object.assign(this.host.model(), { stack: this.stack, tab: this.tab, filter: this.filter, held: this._held() });
+        const m = this.host.model();
+        this.syncRepository(sourcesOf(m));
+        return Object.assign(m, { stack: this.stack, tab: this.tab, filter: this.filter, held: this._held(),
+            repository: this.repository, repositoriesOpen: isRepositoryPicker(this.top()) });
     }
 
     /* The Installed lists' rows and its Restart now as drawn while the focus
@@ -781,10 +932,9 @@ class Drawn extends EventEmitter {
             return;
         }
         this.timing.trace('settle-start', this.timing.sent);
-        const l = layoutOf(this._model(), { focus: this.focus, scroll: this.scroll, layout: this.layout });
-        this.drawnFocus = this.focus;
-        this.items = l.items;
-        this.regions = l.regions;
+        const l = layoutOf(this._model(), { focus: this.focus, nativeFocus: this.nativeFocus, scroll: this.scroll, layout: this.layout });
+        this.focus = this.drawnFocus = l.focus;
+        this._adoptLayout(l);
         this._proxies();
         this._pictures(l.icons);
         this.timing.trace('settle-end', this.timing.sent);
@@ -796,12 +946,26 @@ class Drawn extends EventEmitter {
         }
     }
 
+    _adoptLayout(layout) {
+        this.items = layout.items;
+        this.regions = layout.regions;
+        const page = this.top();
+        if (!this.proxyBindings || this.proxyBindings.page !== page) {
+            this.proxyBindings = { page, key: Symbol() };
+        }
+        this.proxyBindings.order = layout.proxies;
+    }
+
     _proxies() {
-        const depth = this.stack.length;
-        const n = this.host.proxies[depth - 1] || 0;
+        const key = this._hostKey(this.stack.length);
+        const bindings = this.proxyBindings;
+        if (!bindings || bindings.page !== this.top()) {
+            return;
+        }
+        const n = proxyCount(key);
         for (let i = 0; i < n; i++) {
-            const name = this.host.proxyName(this.mode, depth, i);
-            const it = this.items[i];
+            const name = proxyName(this.mode, key, i);
+            const it = this.items[bindings.order[i]];
             if (it) {
                 this.host.set(name, it.label);
             }
@@ -847,7 +1011,7 @@ class Drawn extends EventEmitter {
                 if (this.focus >= 0) {
                     this.dragHeld = this._held();
                 }
-                this.focus = -1;
+                this._focus(-1);
                 if (this.on_ && this.gpu.waiting) {
                     this.dirty = true;          // drawn on the renderer's TICK
                 } else {
@@ -1064,7 +1228,7 @@ class Drawn extends EventEmitter {
         }
         const to = this.focus < 0 ? (this.items.length ? 0 : null) : toward(this.items, this.focus, dir);
         if (to !== null) {
-            this.focus = to;
+            this._focus(to);
             this.render();
         } else if (dir === 'W') {
             this.pop();
@@ -1079,10 +1243,10 @@ class Drawn extends EventEmitter {
         }
         const steps = ((to - from + 0x18000) % 0x10000) - 0x8000;
         if (to !== 0xffff && from !== 0xffff && steps !== 0 && Math.abs(steps) <= DIAL_MAX_STEP) {
-            this.focus = Math.max(0, Math.min(this.items.length - 1, (this.focus < 0 ? 0 : this.focus + steps)));
+            this._focus(Math.max(0, Math.min(this.items.length - 1, (this.focus < 0 ? 0 : this.focus + steps))));
             this.render();
         }
-        if (pushed && this.items[this.focus]) {
+        if (pushed && this.items[this.focus] && this.items[this.focus].act) {
             this.host.act(this.items[this.focus].act);
         }
     }

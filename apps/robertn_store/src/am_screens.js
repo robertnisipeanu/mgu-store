@@ -134,17 +134,61 @@ module.exports = {
      }
     },
     {
+     "name": "repository",
+     "rtype": "gpu",
+     "gpu": "vbutton",
+     "x": 480,
+     "y": 282,
+     "w": 640,
+     "h": 64,
+     "opts": {
+      "hidden": true,
+      "style": "outline",
+      "size": 28
+     },
+     "onTap": "event:repository"
+    },
+    {
+     "name": "repositoryNote",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 1140,
+     "y": 282,
+     "w": 1680,
+     "h": 64,
+     "opts": {
+      "text": "",
+      "size": 28,
+      "font": "label",
+      "align": "left",
+      "color": "dim"
+     }
+    },
+    {
+     "name": "repositories",
+     "rtype": "gpu",
+     "gpu": "appList",
+     "x": 480,
+     "y": 360,
+     "w": 640,
+     "h": 480,
+     "opts": {
+      "hidden": true,
+      "rowH": 82
+     }
+    },
+    {
      "name": "grid",
      "rtype": "gpu",
      "gpu": "appGrid",
      "x": 460,
-     "y": 292,
+     "y": 360,
      "w": 2380,
-     "h": 548,
+     "h": 480,
      "opts": {
       "items": "",
       "cols": 5,
-      "tileH": 274,
+      "tileH": 240,
       "empty": ""
      }
     }

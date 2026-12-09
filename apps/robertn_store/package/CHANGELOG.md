@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Apps has a repository selector: **All repositories** or one configured source filters All, Apps and Head-unit tools. The drawn chooser keeps 46 repository choices and says how many more are not shown.
+
 ## 0.9.53
 
 - Cancel on the page of an app or tool whose install, update, removal, Undo update or Set up waits; while any wait, Installed offers Cancel all in Update all's place. The one that runs goes on.

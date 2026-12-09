@@ -15,7 +15,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { ID7, ID8, hostName, proxyName, PROXIES } = require('./gen_rhmi.js');
+const { ID7, ID8, hostName, proxyName, PROXIES, REPOSITORY_HOST, REPOSITORY_PROXIES } = require('./gen_rhmi.js');
 
 let checks = 0;
 const ok = (cond, msg) => { checks += 1; assert(cond, msg); };
@@ -94,7 +94,8 @@ function checkHmi(hmi, dir) {
             ok(comp.type === xc.type, `${comp.name} type matches the XML`);
             ok(!names.has(comp.name), `component name ${comp.name} unique`);
             names.add(comp.name);
-            ok(comp.properties.Visible.value === (comp.name === 'storeHmiID8' ? 0 : 1), `${comp.name} Visible`);
+            const hidden = /^(storeHmiID8|store(All|App|Tool)Repositories)$/.test(comp.name);
+            ok(comp.properties.Visible.value === (hidden ? 0 : 1), `${comp.name} Visible`);
             if (comp.type !== 'title') {
                 ok(xc.visible === comp.properties.Visible.value, `${comp.name} Visible matches the XML`);
                 ok(comp.properties.Focusable.value === xc.focusable, `${comp.name} Focusable matches the XML`);
@@ -117,6 +118,16 @@ function checkHmi(hmi, dir) {
         }
         ok(!names.has(proxyName(mode, d + 1, n)), `${hmi} ${hostName(mode, d + 1)} has ${n} proxies`);
     }));
+    MODES[hmi].forEach((mode) => {
+        const name = hostName(mode, REPOSITORY_HOST);
+        const chooser = ui.containers[byName[name]];
+        ok(chooser, `${hmi} has a dedicated ${name}`);
+        const controls = new Set(Object.values(chooser.components).map((c) => c.name));
+        for (let i = 0; i < REPOSITORY_PROXIES; i++) {
+            ok(controls.has(proxyName(mode, REPOSITORY_HOST, i)), `${name} owns chooser proxy ${i}`);
+        }
+        ok(!controls.has(proxyName(mode, 2, 0)), `${name} does not share app page buttons`);
+    });
     ok(names.has('storeHmiID8') === (hmi === 'ID8'), `${hmi}: storeHmiID8 only on iDrive 8`);
     ok(names.has(hostName('embed', 1)) === (hmi === 'ID7'), `${hmi}: the embed host states only on iDrive 7`);
     bound.filter((n) => n !== 'storeHmiID8').forEach((name) => ok(names.has(name), `${name} (src/store.js) is in ${hmi}'s uiDescription.json`));

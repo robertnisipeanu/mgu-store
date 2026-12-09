@@ -78,10 +78,12 @@
  * renderer's own layer) and, on iDrive 7, ST_OnlineApps_StoreEmbed1..3
  * (LT_State_A4A_WelcomeApp, the page template the renderer draws into).
  * Each holds focusable buttons, the proxies of what the drawn page has to
- * press in focus order (48, 24, 12 by depth): the HMI moves its focus over
+ * press in focus order (49, 24, 12 by depth): the HMI moves its focus over
  * them with the controller and reports focus and presses; BACK closes the
  * state. Each depth's state has the one below as its parent (on iDrive 8
  * none, statesFor); depth 1 is the entry state while its mode is in use.
+ * The repository chooser has its own depth-2 host and buttons. A chooser
+ * event's component id does not address an app page's buttons.
  *
  * The widget screens' own words are string ids (SID_STORE_<WORDS>), so the
  * HMI shows them in its display language: the RHMI text files
@@ -100,13 +102,13 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { PROXIES, REPOSITORY_HOST, REPOSITORY_PROXIES, hostName, proxyName } = require('../src/store_rhmi.js');
 
 const PKG = path.join(__dirname, '..', require('../mgu-app.json').tree);
 const DIR = (hmi) => path.join(PKG, 'rhmiData', 'uiDescriptions', hmi);
 const TEXTS = path.join(PKG, 'rhmiData', 'variantGroups', 'Common', 'texts');
 const ID7 = DIR('ID7');
 const ID8 = DIR('ID8');
-const PROXIES = [48, 24, 12];
 
 /* Abstract components: kind button, row (two columns, a name and its
  * state; a list too; on iDrive 8 one, the state after the name), label,
@@ -159,6 +161,7 @@ const MAIN = {
         button(150, 'storeSafeModeOff', 'Leave safe mode'),
         button(21, 'storeCheck', 'Check for updates'),
         { id: 22, kind: 'progress', name: 'storeProgress', focusable: 0 },
+        row(195, 'storeNavAll', 'All'),
         row(23, 'storeNavApps', 'Apps'),
         row(24, 'storeNavTools', 'Head-unit tools'),
         row(184, 'storeNavWifi', 'Wi-Fi'),
@@ -209,8 +212,21 @@ const ACCOUNTS = state(32, 'ST_OnlineApps_StoreAccounts', 41, 'Accounts', SOURCE
 
 const WIDGET_STATES = [
     MAIN,
-    state(2, 'ST_OnlineApps_StoreApps', 11, 'Apps', MAIN.id, [list(40, 'storeAppList')]),
-    state(3, 'ST_OnlineApps_StoreTools', 12, 'Head-unit tools', MAIN.id, [list(60, 'storeToolList')]),
+    state(57, 'ST_OnlineApps_StoreAll', 48, 'All', MAIN.id, [
+        button(196, 'storeAllRepository', 'All repositories'),
+        Object.assign(list(197, 'storeAllRepositories'), { visible: 0 }),
+        list(198, 'storeAllList')
+    ]),
+    state(2, 'ST_OnlineApps_StoreApps', 11, 'Apps', MAIN.id, [
+        button(199, 'storeAppRepository', 'All repositories'),
+        Object.assign(list(200, 'storeAppRepositories'), { visible: 0 }),
+        list(40, 'storeAppList')
+    ]),
+    state(3, 'ST_OnlineApps_StoreTools', 12, 'Head-unit tools', MAIN.id, [
+        button(201, 'storeToolRepository', 'All repositories'),
+        Object.assign(list(220, 'storeToolRepositories'), { visible: 0 }),
+        list(60, 'storeToolList')
+    ]),
     state(4, 'ST_OnlineApps_StoreRestart', 13, 'Restart head unit?', MAIN.id, [
         button(80, 'storeRestartCancel', 'Cancel'),
         button(81, 'storeRestartConfirm', 'Restart')
@@ -278,16 +294,8 @@ const WIDGET_STATES = [
 ];
 
 /* The host states of the drawn screens, by mode and depth. */
-const HOST_MODES = [{ mode: 'layer', name: 'Layer', first: 51, widget: null },
-    { mode: 'embed', name: 'Embed', first: 54, widget: 'LT_State_A4A_WelcomeApp' }];
-
-function hostName(mode, depth) {
-    return `ST_OnlineApps_Store${HOST_MODES.find((h) => h.mode === mode).name}${depth}`;
-}
-
-function proxyName(mode, depth, i) {
-    return `store${HOST_MODES.find((h) => h.mode === mode).name}${depth}P${i}`;
-}
+const HOST_MODES = [{ mode: 'layer', first: 51, widget: null },
+    { mode: 'embed', first: 54, widget: 'LT_State_A4A_WelcomeApp' }];
 
 function hostStates(modes) {
     const out = [];
@@ -306,6 +314,12 @@ function hostStates(modes) {
             s.widget = h.widget;
             out.push(s);
         });
+        const comps = Array.from({ length: REPOSITORY_PROXIES }, (_, i) =>
+            button(2000 + mi * 100 + i, proxyName(h.mode, REPOSITORY_HOST, i), ''));
+        const chooser = state(58 + mi, hostName(h.mode, REPOSITORY_HOST), 71 + mi, 'Store', h.first, comps);
+        chooser.title = { value: 'SID_STORE_TITLE', type: 'StringId' };
+        chooser.widget = h.widget;
+        out.push(chooser);
     });
     return out;
 }
@@ -435,4 +449,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { write, texts, sid, statesFor, widgetOf, hostName, proxyName, PROXIES, ID7, ID8 };
+module.exports = { write, texts, sid, statesFor, widgetOf, hostName, proxyName, PROXIES, REPOSITORY_HOST, REPOSITORY_PROXIES, ID7, ID8 };
