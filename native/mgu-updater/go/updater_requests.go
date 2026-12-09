@@ -703,7 +703,7 @@ func (u *updater) statsInfo() O {
 		"versions": O{"store": version(u.conf["store_app"], "app"), "updater": entry(self, u.version),
 			"deploy": version(confOr(u.conf, "deploy_tool", "mgu-deploy"), "tool"), "render": version("mgu-render", "tool"),
 			"uplink": version(confOr(u.conf, "uplink_tool", "mgu-uplink"), "tool")},
-		"apps": apps, "sources": sources}
+		"apps": apps, "sources": sources, "mainapp": u.privacyCheck, "uids": u.appUIDs}
 }
 
 // ping: the day's ping, once a check has read a network source. Locked.

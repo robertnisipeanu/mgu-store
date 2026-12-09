@@ -50,6 +50,7 @@
  * $FAKE_DEPLOY_LOG.tiles ({ <app id>: false | "withheld" }) names the apps
  * whose tile does not show (tile_visible), "withheld" by provisioning's own
  * section (tile_withheld).
+ * $FAKE_DEPLOY_LOG.appuids holds status --json's app_uids (left out without it).
  * $FAKE_DEPLOY_LOG.setup holds { <id>: why }: status --json's needs_setup
  * of that tool; relay <id> --yes moves a kept stale tool there, and setup
  * <id> --yes and an install of it clear it; while $FAKE_DEPLOY_LOG.setupfail
@@ -268,7 +269,7 @@ if (cmd === 'status') {
         idrive7: { apps: fs.existsSync(`${process.env.FAKE_DEPLOY_LOG}.idrive7`) ? JSON.parse(fs.readFileSync(`${process.env.FAKE_DEPLOY_LOG}.idrive7`, 'utf8')) : [] },
         lost_apps: readOr('lost', []).filter((a) => !apps().some((x) => x.id === a.id)),
         mainapp_guard: fs.existsSync(`${process.env.FAKE_DEPLOY_LOG}.guard`) ? fs.readFileSync(`${process.env.FAKE_DEPLOY_LOG}.guard`, 'utf8').trim() : null,
-        last_bounce_at: readOr('bounce-at', null) }));
+        last_bounce_at: readOr('bounce-at', null), app_uids: readOr('appuids', undefined) }));
     process.exit(0);
 }
 if (fs.existsSync(`${process.env.FAKE_DEPLOY_LOG}.fail`)) {

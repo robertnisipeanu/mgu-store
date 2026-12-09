@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The usage ping says which MainApp release and bundles app-privacy found, its version and state and a fixed result per edit (`mainapp`), and how many of MainApp's app uids are free and how many are held by no app (`uids`). README.md, "Usage statistics", lists the values.
+
 ## 0.8.70
 
 - A version above what its source lists is offered the source's version as an update, even a lower one, when the source's repository never published it (above its `highest` and every version its listings hold): a renderer, tool or app another repository published under the same id, a local build, or one the builtin installed while it named another repository. A version the source published, a source without `highest`, and a component another source installed stay as they are. Needs the deploy tool that installs an older app with its data.
