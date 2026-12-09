@@ -360,7 +360,10 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   "sources": [ "robertnisipeanu/mgu-store", "cauliflowermossgrape/idrive7-apps" ],
   "events": { "installed": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps" } ],
     "failed": [ { "id": "gauges", "code": "download" } ], "sources_added": [], "sources_removed": [] },
-  "first_this_month": true, "first_ever": false, "new_install": false }
+  "first_this_month": true, "first_ever": false, "new_install": false,
+  "mainapp": { "release": "8.3.2", "fingerprint": "2e27c95456f542e6", "app_privacy": "1.7.7", "state": "patched",
+    "edits": { "crash-gate": "applied", "package-source": "applied", "update-availability-sweep": "skipped" } },
+  "uids": { "size": 100, "free": 12, "held": 3, "held_ours": 2 } }
 ```
 
 - `first_ever`: no ping has got through before. `new_install`: also, the
@@ -383,6 +386,23 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   `checksum`, `check`, `refused`, `deploy`, `build`, `download`,
   `other`), never the error itself. `sources_added` and
   `sources_removed` compare the sources with the last ping's.
+- `mainapp`: app-privacy's check of MainApp's bundles: `release`, the
+  MainApp release whose edits they take (null on a mismatch),
+  `fingerprint`, its stock bundles' fingerprint (the same on every head
+  unit with that MainApp), `app_privacy`, the tool's version, `state`
+  (`patched`, `unpatched` or `mismatch`) and `edits`, a fixed code per
+  edit id: `applied`, `unapplied` (it fits, the bundles do not carry
+  it), `skipped` (an optional edit whose anchor MainApp lacks),
+  `refused` or `other`, never the edit's anchor or a path. Left out
+  without app-privacy; each part left out when the tool's version does
+  not give it, and `edits` when the check names none.
+- `uids`: MainApp's app uid pool, from the deploy tool's `status`: its
+  `size`, the `free` uids, those `held` by no app, and of those the ones
+  `held_ours` by homes of the Store's apps. Left out when the deploy
+  tool does not give them (a deploy tool before 0.8.24, or one that
+  cannot read MainApp's uid range or the quota report).
+- At most 8 KB: a longer body leaves out `mainapp.edits`, then
+  `mainapp`, then `uids`; one still longer is not sent.
 - No id of the car or the install is sent. The ping goes through the
   proxy when one is set.
 

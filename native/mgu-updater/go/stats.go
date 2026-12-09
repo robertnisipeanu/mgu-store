@@ -26,6 +26,8 @@ const (
 	statsMaxApps    = 100
 	statsMaxSources = 50
 	statsMaxBytes   = 8192
+	statsMaxEdits   = 40
+	statsMaxUIDs    = 100000
 )
 
 var (
@@ -43,6 +45,19 @@ var (
 	failDeploy     = regexp.MustCompile(`^install failed|deploy tool missing`)
 	failBuild      = regexp.MustCompile(`(?i)build|SDK donor`)
 	failDownload   = regexp.MustCompile(`(?i)HTTP [0-9]{3}|download|connection|no data for|no internet|GitHub limit|proxy`)
+)
+
+// The ping's MainApp and app uid parts (mainappOf, uidsOf).
+var (
+	releaseRe     = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3}){1,3}$`)
+	fingerprintRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	privacyVerRe  = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`)
+	editIDRe      = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
+	privacyStates = []string{"patched", "unpatched", "mismatch"}
+	// app-privacy's edit results as the ping's codes, the worst last
+	editCodes = []string{"applied", "unapplied", "skipped", "other", "refused"}
+	editCode  = map[string]string{"applied": "applied", "not-applied": "unapplied", "skipped-not-found": "skipped",
+		"refused-not-found": "refused", "refused-ambiguous": "refused"}
 )
 
 // failCode: why an install failed, as a fixed code: never the message itself.
@@ -299,7 +314,111 @@ func (s *stats) body(info O, now float64) O {
 		"events":           O{"installed": inst, "failed": fail, "sources_added": added, "sources_removed": removed},
 		"first_this_month": s.d.Month != utcMonth(now), "first_ever": s.d.Day == nil,
 		"new_install": s.d.Day == nil && setUp != 0 && now-setUp < 86400000})
+	if m := mainappOf(obj(info["mainapp"])); m != nil {
+		out["mainapp"] = m
+	}
+	if u := uidsOf(info["uids"]); u != nil {
+		out["uids"] = u
+	}
+	fit(out)
 	return out
+}
+
+// mainappOf: app-privacy's check of MainApp (its release, stock
+// fingerprint, own version, state, and a fixed code per edit id); nil
+// without a valid state. Each other part is left out when missing.
+func mainappOf(c O) O {
+	if c == nil || !contains(privacyStates, str(c, "state")) {
+		return nil
+	}
+	out := O{"state": c["state"]}
+	if r, ok := c["mainapp"]; ok && r == nil || releaseRe.MatchString(str(c, "mainapp")) {
+		out["release"] = r
+	}
+	if fingerprintRe.MatchString(str(c, "fingerprint")) {
+		out["fingerprint"] = c["fingerprint"]
+	}
+	if privacyVerRe.MatchString(str(c, "version")) {
+		out["app_privacy"] = c["version"]
+	}
+	if list, ok := c["edits"].([]any); ok {
+		edits := O{}
+		rank := func(code any) int {
+			for i, x := range editCodes {
+				if x == code {
+					return i
+				}
+			}
+			return -1
+		}
+		for _, x := range list {
+			e := obj(x)
+			id := str(e, "id")
+			if e == nil || !editIDRe.MatchString(id) {
+				continue
+			}
+			code, known := editCode[str(e, "result")]
+			if !known {
+				code = "other"
+			}
+			if _, seen := edits[id]; !seen && len(edits) >= statsMaxEdits {
+				continue
+			}
+			if rank(code) > rank(edits[id]) {
+				edits[id] = code
+			}
+		}
+		if len(edits) > 0 {
+			out["edits"] = edits
+		}
+	}
+	return out
+}
+
+// uidsOf: the app uid pool of the deploy tool's app_uids: its size, the
+// free uids, those held by no app and of those the homes of ours; nil
+// without a valid range and free count.
+func uidsOf(v any) O {
+	u := obj(v)
+	lo, ok1 := num(u, "min")
+	hi, ok2 := num(u, "max")
+	free, ok3 := num(u, "free")
+	if !ok1 || !ok2 || !ok3 || !isIDNum(lo) || !isIDNum(hi) || hi < lo || hi-lo >= statsMaxUIDs {
+		return nil
+	}
+	size := hi - lo + 1
+	if free != float64(int64(free)) || free < 0 || free > size {
+		return nil
+	}
+	out := O{"size": size, "free": free}
+	if held, ok := u["held"].([]any); ok && float64(len(held)) <= size-free {
+		ours := 0
+		for _, h := range held {
+			if obj(h)["ours"] == true {
+				ours++
+			}
+		}
+		out["held"], out["held_ours"] = len(held), ours
+	}
+	return out
+}
+
+// fit: the body within statsMaxBytes, leaving out the edits, then MainApp,
+// then the uid pool while it is over.
+func fit(out O) {
+	if len(toJSON(out)) <= statsMaxBytes {
+		return
+	}
+	if m := obj(out["mainapp"]); m != nil {
+		delete(m, "edits")
+		if len(toJSON(out)) <= statsMaxBytes {
+			return
+		}
+	}
+	delete(out, "mainapp")
+	if len(toJSON(out)) > statsMaxBytes {
+		delete(out, "uids")
+	}
 }
 
 func (s *stats) sent(body O, now float64) {

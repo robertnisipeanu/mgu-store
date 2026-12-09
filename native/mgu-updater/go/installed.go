@@ -366,6 +366,7 @@ func providersOf(st O) map[string][]O {
 type privacyAnswer struct {
 	state string
 	files []string
+	check O // the answer's release, fingerprint, version, state and edits, as given
 }
 
 // privacyState: app-privacy's check, or nil without the tool. Blocks.
@@ -387,7 +388,12 @@ func privacyState(conf map[string]string) *privacyAnswer {
 	if state == "" {
 		state = "unknown"
 	}
-	a := &privacyAnswer{state: state}
+	a := &privacyAnswer{state: state, check: O{}}
+	for _, k := range []string{"mainapp", "fingerprint", "version", "state", "edits"} {
+		if v, ok := r[k]; ok {
+			a.check[k] = v
+		}
+	}
 	if fl, ok := r["files"].([]any); ok {
 		ok2 := true
 		var files []string

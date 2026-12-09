@@ -187,6 +187,8 @@ type updater struct {
 	adoptTried        bool
 	adopted           O
 	privacy           any
+	privacyCheck      O
+	appUIDs           any
 	clients           map[*client]bool
 	checking          *future
 	checkAsked        bool

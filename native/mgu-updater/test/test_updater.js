@@ -6962,8 +6962,12 @@ function testStats(certs) {
         build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
         mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
         socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: '', default_sources: '', stats_url: `https://updates.test:${HTTPS_PORT}/v1/ping`
+        bootstrap_check_s: '6', privacy_tool: path.join(M, 'patch_mainapp.js'), reboot: '', default_sources: '',
+        stats_url: `https://updates.test:${HTTPS_PORT}/v1/ping`
     };
+    // app-privacy prints its check from privacy.json, nothing without it
+    const privacyJson = path.join(M, 'privacy.json');
+    fs.writeFileSync(conf.privacy_tool, `try { console.log(require('fs').readFileSync(${JSON.stringify(privacyJson)}, 'utf8')); } catch (e) {}\n`);
     fs.writeFileSync(conf.mounts, '');
     stats.pings = [];
     stats.answer = 204;
@@ -6985,6 +6989,7 @@ function testStats(certs) {
             const p = pings[0] || {};
             ok('stats: the first check sends one ping, a JSON POST', pings.length === 1 && stats.pings[0].method === 'POST' &&
                 stats.pings[0].url === '/v1/ping' && stats.pings[0].type === 'application/json', JSON.stringify(stats.pings));
+            ok('stats: without app-privacy\'s check or the deploy tool\'s app uids, no mainapp or uids', !('mainapp' in p) && !('uids' in p), JSON.stringify(p));
             ok('stats: it names the public source and no other; first ever, first this month', p.v === 1 &&
                 JSON.stringify(p.sources) === '["owner/pub-stats"]' && p.first_ever === true && p.first_this_month === true &&
                 p.versions && canon(p.versions.updater) === canon({ v: u.version, src: 'installer' }), JSON.stringify(p));
@@ -7000,6 +7005,12 @@ function testStats(certs) {
         })
         .then((pings) => {
             ok('stats: a second check the same day sends nothing', pings.length === 1, pings.length);
+            fs.writeFileSync(privacyJson, JSON.stringify({ version: '1.7.7', command: 'check', state: 'patched', changed: false,
+                files: [], mainapp: '8.3.2', mainappVersion: '8.3.2-test', fingerprint: '2e27c95456f542e6', restartNeeded: false,
+                edits: [{ id: 'crash-gate', file: 'main', result: 'applied', anchor: 'buildAnalyticsService()' },
+                    { id: 'diag-entries', file: 'main', result: 'skipped-not-found', anchor: 'x' }] }));
+            fs.writeFileSync(`${deployLog}.appuids`, JSON.stringify({ min: 13000, max: 13099, free: 4,
+                held: [{ uid: 13005, id: 'pub-tool', ours: true, reclaimable: true }, { uid: 13006, id: null, ours: false, reclaimable: false }] }));
             yesterday();
             return checked();
         })
@@ -7011,6 +7022,11 @@ function testStats(certs) {
                 canon(p.events.failed) === canon([{ id: 'bad-tool', code: 'checksum' }]) && p.first_ever === false &&
                 canon(p.apps) === canon([{ id: 'pub-tool', v: '1.0.0', src: 'owner/pub-stats' }]), text);
             ok('stats: nothing of the private source is in it', !/hidden|secret/.test(text), text);
+            ok('stats: app-privacy\'s check and the app uid pool, as fixed values', canon(p.mainapp) === canon({ release: '8.3.2',
+                fingerprint: '2e27c95456f542e6', app_privacy: '1.7.7', state: 'patched', edits: { 'crash-gate': 'applied', 'diag-entries': 'skipped' } }) &&
+                canon(p.uids) === canon({ size: 100, free: 4, held: 2, held_ours: 1 }) && !/anchor|buildAnalytics|8\.3\.2-test/.test(text), text);
+            fs.unlinkSync(privacyJson);
+            fs.unlinkSync(`${deployLog}.appuids`);
             const pub = u.src.get('pub');
             const listing = pub.components;
             pub.components = listing.filter((c) => c.id !== 'pub-tool');
