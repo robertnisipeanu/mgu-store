@@ -360,6 +360,9 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   "sources": [ "robertnisipeanu/mgu-store", "cauliflowermossgrape/idrive7-apps" ],
   "events": { "installed": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps" } ],
     "failed": [ { "id": "gauges", "code": "download" } ], "sources_added": [], "sources_removed": [] },
+  "storage": { "life_a": 1, "life_b": 2, "pre_eol": 1, "written_mb": 1030, "hours": 3.5,
+    "writes": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps", "mb": 12 },
+      { "id": "mgu-updater", "src": "robertnisipeanu/mgu-store", "mb": 9 } ], "other_mb": 1188 },
   "first_this_month": true, "first_ever": false, "new_install": false,
   "mainapp": { "release": "8.3.2", "fingerprint": "2e27c95456f542e6", "app_privacy": "1.7.7", "state": "patched",
     "edits": { "crash-gate": "applied", "package-source": "applied", "update-availability-sweep": "skipped" } },
@@ -401,8 +404,41 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   `held_ours` by homes of the Store's apps. Left out when the deploy
   tool does not give them (a deploy tool before 0.8.24, or one that
   cannot read MainApp's uid range or the quota report).
-- At most 8 KB: a longer body leaves out `mainapp.edits`, then
-  `mainapp`, then `uids`; one still longer is not sent.
+- `storage`: the eMMC's wear, left out when it has none of its fields.
+  - `life_a`, `life_b`, `pre_eol`: the life-time estimates the eMMC
+    reports (`/sys/block/mmcblk0/device/life_time` and `pre_eol_info`:
+    EXT_CSD's `DEVICE_LIFE_TIME_EST_TYP_A` and `_B`, 1 for 0–10 % of its
+    rated life used up to 10 for 90–100 % and 11 past it, 0 when not
+    given; `PRE_EOL_INFO`, 1 normal, 2 warning, 3 urgent), each an
+    integer 0–255 as the device gives it, left out when its file is
+    missing.
+  - `written_mb`, `hours`, `writes` and `other_mb` come together, once the
+    unit has been sampled since the last ping that got through (or since
+    the statistics were on). `written_mb`: the MB (10⁶ bytes, rounded)
+    written to the eMMC (`/proc/diskstats`, all of mmcblk0) since then,
+    left out when the unit gives no count for it. `hours`: the time
+    awake that covers, to a tenth (not the time the unit slept).
+  - `writes`: the MB each component's processes wrote to storage since
+    then (`/proc/<pid>/io`'s `write_bytes`: what they caused to be
+    written to the eMMC or a USB stick), the largest first, at most 50,
+    each at least 1 MB. A process that ends counts once, what it wrote
+    after the last sample for the process that waited for it.
+    Named, by `{id, src}`, only what `versions` and `apps` may name: the
+    Store's own components and what public sources installed. An app is
+    its uid's processes, a tool those of its systemd units (the deploy
+    tool's runs and builds are the updater's). `other_mb`: the rest,
+    rounded: the other processes (BMW's and those of any other source),
+    components past the 50 or under 1 MB, those no longer named, and the
+    smallest of a ping over 8 KB (below).
+  - Sampled once a minute while the statistics are on: each process's
+    `io` and `stat`, and its `status` and `cgroup` when it is new, about
+    20 ms of CPU for 250 processes. After a restart of the updater
+    within the same boot the processes count from its first sample. The
+    counts are kept in `state/stats.json` every 5 minutes; off drops
+    them.
+- At most 8 KB: a longer body counts the smallest of `storage.writes`
+  in `other_mb`, then leaves out `mainapp.edits`, then `mainapp`, then
+  `uids`; one still longer is not sent.
 - No id of the car or the install is sent. The ping goes through the
   proxy when one is set.
 
@@ -612,7 +648,7 @@ go/                      mgu-updaterd (make target), a static linux/amd64 progra
                          updater*.go), sources and their layouts (sources*.go,
                          catalog.go, tar.go), tokens, codes and sign-in (tokens.go,
                          codes.go, login.go), its uids (uids.go), builds (build.go),
-                         usage statistics (stats.go), and, as the fetch uid,
+                         usage statistics (stats.go, storage.go), and, as the fetch uid,
                          downloads (fetch.go, certs.go: certificates checked without
                          their dates; tunnel.go, dns.go) and a network build's proxy
                          (proxy.go)
