@@ -824,9 +824,9 @@ function levelOf(commits) {
 }
 
 /* What a release of the selected components (none: all) does. A
- * component changed since its tag <id>@<version> gets the next version, one
- * named with no change none; one whose version has no tag yet (stamped, not published; or
- * new) keeps it. Every next version is above the highest of the component
+ * component changed since its tag <id>@<version> gets the next version; a
+ * named one with no change is left out; one whose version has no tag yet
+ * (stamped, not published; or new) keeps it. Every next version is above the highest of the component
  * ever published (highWater of the published catalog, the repository's
  * tags and the target's releases, drafts too): one at or below it without
  * its tag here, unless its release is there to complete (not one the
@@ -850,7 +850,7 @@ function plan(all, ids, repo = REPO, published = null, releases = []) {
         if (!tagExists(tag, repo)) {
             // a version published without its tag here, and not there to complete, gets the patch after the highest
             out.set(c.id, cmp > 0 || (cmp === 0 && completable.includes(tag)) ? { c, version: c.version, level: 'new', from: c.version }
-                : { c, version: bumpVersion(h, 'patch'), level: 'patch', same: true, untagged: true, from: h });
+                : { c, version: bumpVersion(h, 'patch'), level: 'patch', same: true, from: h });
             return;
         }
         const paths = c.shipped.concat(c.listed || []);
@@ -925,7 +925,7 @@ function cmdStamp(ids) {
     steps.forEach((p) => {
         const req = Object.keys(p.resolved).map((id) => `, requires ${id} ${p.resolved[id]}`).join('');
         const how = p.level === 'new' ? 'not released yet' : `${p.level} from ${p.from}` +
-            (p.untagged ? ', published without its tag here' : '');
+            (p.same ? ', published without its tag here' : '');
         console.log(`releasing ${p.c.id}@${p.version} (${how}${req})`);
     });
     ids.filter((id) => !steps.some((p) => p.c.id === id)).forEach((id) => console.log(`skipped ${id}: no change since its last release`));
