@@ -9,9 +9,10 @@ package main
 //
 //	{ on, day: "YYYY-MM-DD" | null (the last ping that got through),
 //	  month: "YYYY-MM" | null, known: [repo, ...] | null (the sources that
-//	  ping named), events: { installed: [{ id, src }], failed: [{ id, code }] } }
+//	  ping named), events: { installed: [{ id, src }], failed: [{ id, code }] },
+//	  storage (storage.go; left out until the first sample) }
 //
-// Off drops the events and known; nothing is sent while off.
+// Off drops the events, known and storage; nothing is sent or sampled while off.
 
 import (
 	"os"
@@ -127,6 +128,7 @@ type statsData struct {
 		Installed []O `json:"installed"`
 		Failed    []O `json:"failed"`
 	} `json:"events"`
+	Storage *statsStorage `json:"storage,omitempty"`
 }
 
 type stats struct {
@@ -135,6 +137,10 @@ type stats struct {
 	d       statsData
 	written string
 	log     func(string)
+
+	pids     map[int]wearProc // the processes the last sample saw (storage.go)
+	samples  int
+	wearSent *statsStorage // the storage counters the ping in flight counted
 }
 
 func newStats(file string, write func(file, text string) error, log func(string)) *stats {
@@ -181,6 +187,9 @@ func newStats(file string, write func(file, text string) error, log func(string)
 	}
 	s.d.Events.Installed = list(ev["installed"], func(e O) bool { return statsIDRe.MatchString(str(e, "id")) && repoRe.MatchString(str(e, "src")) })
 	s.d.Events.Failed = list(ev["failed"], func(e O) bool { return statsIDRe.MatchString(str(e, "id")) && contains(failCodes, str(e, "code")) })
+	if s.d.On {
+		s.d.Storage = readStorage(r["storage"])
+	}
 	return s
 }
 
@@ -205,10 +214,14 @@ func (s *stats) set(on bool) error {
 	if !on {
 		s.d.Events.Installed, s.d.Events.Failed = []O{}, []O{}
 		s.d.Known = nil
+		s.d.Storage = nil
 	}
 	if !s.save() {
 		s.d = was
 		return errString("the setting could not be saved")
+	}
+	if !on {
+		s.pids, s.wearSent = nil, nil
 	}
 	return nil
 }
@@ -320,6 +333,9 @@ func (s *stats) body(info O, now float64) O {
 	if u := uidsOf(info["uids"]); u != nil {
 		out["uids"] = u
 	}
+	if st := s.storageBody(obj(info["emmc"]), arr(info["named"])); st != nil {
+		out["storage"] = st
+	}
 	fit(out)
 	return out
 }
@@ -403,9 +419,15 @@ func uidsOf(v any) O {
 	return out
 }
 
-// fit: the body within statsMaxBytes, leaving out the edits, then MainApp,
-// then the uid pool while it is over.
+// fit: the body within statsMaxBytes, counting the smallest writes as
+// other, then leaving out the edits, then MainApp, then the uid pool while
+// it is over.
 func fit(out O) {
+	st := obj(out["storage"])
+	for w := arr(st["writes"]); len(w) > 0 && len(toJSON(out)) > statsMaxBytes; w = arr(st["writes"]) {
+		st["writes"] = w[:len(w)-1]
+		st["other_mb"] = numOf(st["other_mb"]) + numOf(obj(w[len(w)-1])["mb"])
+	}
 	if len(toJSON(out)) <= statsMaxBytes {
 		return
 	}
@@ -446,5 +468,6 @@ func (s *stats) sent(body O, now float64) {
 	if s.d.Known == nil {
 		s.d.Known = []string{}
 	}
+	s.wearSentOff()
 	s.save()
 }

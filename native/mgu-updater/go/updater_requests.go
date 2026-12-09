@@ -661,33 +661,18 @@ func (u *updater) lists(id, unit string) bool {
 
 func (u *updater) statsInfo() O {
 	own := append(append([]string(nil), storeTools...), u.conf["store_app"])
-	apps := []any{}
-	for _, id := range sortedKeys(u.origins) {
-		if contains(own, id) {
-			continue
+	src := map[string]string{}
+	apps, named := []any{}, []any{}
+	for _, r := range u.statsNamed() {
+		src[r.id] = r.src
+		named = append(named, O{"id": r.id, "src": r.src})
+		if v := u.installedVersion(r.id, ""); v != "" && !contains(own, r.id) {
+			apps = append(apps, O{"id": r.id, "v": v, "src": r.src})
 		}
-		o := str(obj(u.origins[id]), "source")
-		src := ""
-		if u.lists(o, id) {
-			src = u.publicRepo(o)
-		}
-		if src == "" {
-			continue
-		}
-		if v := u.installedVersion(id, ""); v != "" {
-			apps = append(apps, O{"id": id, "v": v, "src": src})
-		}
-	}
-	from := func(id string) string {
-		if u.origins[id] == nil {
-			return "installer"
-		}
-		return u.publicRepo(str(obj(u.origins[id]), "source"))
 	}
 	entry := func(id, v string) any {
-		src := from(id)
-		if src != "" && v != "" {
-			return O{"v": v, "src": src}
+		if src[id] != "" && v != "" {
+			return O{"v": v, "src": src[id]}
 		}
 		return nil
 	}
@@ -699,7 +684,7 @@ func (u *updater) statsInfo() O {
 		}
 	}
 	u_ := obj(u.unit)
-	return O{"hmi": u_["hmi"], "firmware": u_["firmware"],
+	return O{"hmi": u_["hmi"], "firmware": u_["firmware"], "emmc": emmcLife(u.conf), "named": named,
 		"versions": O{"store": version(u.conf["store_app"], "app"), "updater": entry(self, u.version),
 			"deploy": version(confOr(u.conf, "deploy_tool", "mgu-deploy"), "tool"), "render": version("mgu-render", "tool"),
 			"uplink": version(confOr(u.conf, "uplink_tool", "mgu-uplink"), "tool")},

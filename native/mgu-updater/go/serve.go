@@ -779,6 +779,7 @@ func (u *updater) handover() {
 	if len(u.queue) > 0 {
 		u.saveQueue()
 	}
+	u.stats.save()
 	for c := range u.clients {
 		c.wmu.Lock()
 		c.closed = true
@@ -1000,5 +1001,6 @@ func (u *updater) run() error {
 			u.uplinkChanged()
 		}
 	})
+	every(storageSampleS*time.Second, u.sampleWear)
 	return nil
 }
