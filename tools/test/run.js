@@ -821,7 +821,7 @@ function testReleaseGate() {
  * (tagged). */
 function versionRepo() {
     const root = tmp('versions');
-    const g = (args) => cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false']
+    const g = (args) => cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false']
         .concat(args), { cwd: root, encoding: 'utf8' }).trim();
     const tool = (id, version, extra) => write(path.join(root, 'native', id, 'component.json'),
         JSON.stringify(Object.assign({ id, kind: 'tool', version, title: id, files: [] }, extra), null, 2) + '\n');
