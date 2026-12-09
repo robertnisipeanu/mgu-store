@@ -24,8 +24,8 @@
  * always gives the same bytes, so one version has exactly one artifact.
  *
  * Every component's version is set by the release: `stamp` gives each one
- * changed since its last release (its <id>@<version> tag), or named, the
- * next version, writes it into the tree with the CHANGELOG's Unreleased
+ * changed since its last release (its <id>@<version> tag), of those named
+ * or all, the next version, writes it into the tree with the CHANGELOG's Unreleased
  * section under it and each "requires" of "next" resolved, and commits
  * that. A pull request's labels release:minor and release:major raise the
  * step from a patch.
@@ -38,8 +38,9 @@ const crypto = require('crypto');
 
 const REPO = path.resolve(__dirname, '..');
 const OUT = path.join(__dirname, 'out');
-// what draws an app's picture: published only with a passing release-check/<id> status on its source
-const GATED = ['mgu-render', 'robertn_store'];
+// what draws an app's picture and what installs every update: published only with a passing
+// release-check/<id> status on its source
+const GATED = ['mgu-render', 'robertn_store', 'mgu-updater', 'mgu-deploy'];
 // an app's staged tree (mgu-app.json "tree"); the build names it <id>@<version> (stageTree)
 const APP_TREE = 'package';
 const DEPLOY = path.join('deploy', 'hu');
@@ -718,8 +719,8 @@ function releaseChangelog(text, version) {
     return `${text.slice(0, u.start)}## Unreleased\n\n${heading}\n\n${u.body}\n\n${rest}`;
 }
 
-/* The CHANGELOG of a release of the same content (a component named with no
- * change): "No changes." under the version. */
+/* The CHANGELOG of a release of the same content (a version published
+ * without its tag here): "No changes." under the version. */
 const NO_CHANGES = 'No changes.';
 function sameContentChangelog(text, version) {
     const u = unreleasedOf(text);
@@ -823,8 +824,8 @@ function levelOf(commits) {
 }
 
 /* What a release of the selected components (none: all) does. A
- * component changed since its tag <id>@<version>, or named, gets the next
- * version; one whose version has no tag yet (stamped, not published; or
+ * component changed since its tag <id>@<version> gets the next version, one
+ * named with no change none; one whose version has no tag yet (stamped, not published; or
  * new) keeps it. Every next version is above the highest of the component
  * ever published (highWater of the published catalog, the repository's
  * tags and the target's releases, drafts too): one at or below it without
@@ -832,8 +833,8 @@ function levelOf(commits) {
  * published catalog lists), gets the patch
  * after that highest, with the CHANGELOG of a release of the same content. A component that requires another one
  * "next" brings that one along. Returns [{ c, version, level, resolved,
- * same, from }]; same: named with no change; from: the version stepped
- * from. */
+ * same, from }]; same: published without its tag here ("No changes." where
+ * its CHANGELOG has nothing new); from: the version stepped from. */
 function plan(all, ids, repo = REPO, published = null, releases = []) {
     const byId = new Map(all.map((c) => [c.id, c]));
     const chosen = new Set(select(all, ids).map((c) => c.id));
@@ -856,13 +857,12 @@ function plan(all, ids, repo = REPO, published = null, releases = []) {
         const commits = git(['log', '--format=%H', `${tag}..HEAD`, '--'].concat(paths), { cwd: repo }).split('\n').filter(Boolean);
         const changed = commits.length &&
             cp.spawnSync('git', ['diff', '--quiet', tag, 'HEAD', '--'].concat(paths), { cwd: repo }).status !== 0;
-        // named: a patch release of the same content
-        if (!changed && !ids.includes(c.id)) {
+        if (!changed) {
             return;
         }
-        const level = changed ? levelOf(commits) : 'patch';
+        const level = levelOf(commits);
         const from = cmp < 0 ? h : c.version;
-        out.set(c.id, { c, version: bumpVersion(from, level), level, same: !changed, from });
+        out.set(c.id, { c, version: bumpVersion(from, level), level, from });
     };
     all.filter((c) => chosen.has(c.id)).forEach(consider);
     // what a chosen component requires "next" is released with it
@@ -925,9 +925,10 @@ function cmdStamp(ids) {
     steps.forEach((p) => {
         const req = Object.keys(p.resolved).map((id) => `, requires ${id} ${p.resolved[id]}`).join('');
         const how = p.level === 'new' ? 'not released yet' : `${p.level} from ${p.from}` +
-            (p.untagged ? ', published without its tag here' : p.same ? ', no change' : '');
+            (p.untagged ? ', published without its tag here' : '');
         console.log(`releasing ${p.c.id}@${p.version} (${how}${req})`);
     });
+    ids.filter((id) => !steps.some((p) => p.c.id === id)).forEach((id) => console.log(`skipped ${id}: no change since its last release`));
     if (!steps.length) {
         console.log('no component changed since its last release');
     }

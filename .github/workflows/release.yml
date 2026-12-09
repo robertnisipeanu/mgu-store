@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       components:
-        description: Component ids to release, space-separated (empty releases every changed component)
+        description: Component ids to release, space-separated, each only when changed since its last release (empty releases every changed component)
         required: false
         default: ''
       dry_run:
