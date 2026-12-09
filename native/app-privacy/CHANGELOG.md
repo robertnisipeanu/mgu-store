@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Fixes three faults of MainApp that leave apps' uids taken for good, on MainApp 8.3.2, 8.2.10, 8.2.0, 8.1.1 and MainApp-21 9.3.4, for every app: a power cut or a full disk while MainApp writes an app's registry entry no longer makes it install the app again under a new uid; an uninstall whose app made a folder only the app may enter removes the app's home and frees its uid; and a failed install of a new app frees its uid once its home is removed. Each runs MainApp's own code instead on any error.
+- Fixes three faults of MainApp that leave apps' uids taken for good, for every app: a power cut while MainApp writes an app's registry entry leaves the old entry or the new one, so MainApp no longer installs the app again under a new uid (MainApp 8.3.2, 8.2.10, 8.2.0, 8.1.1, 6.5.5 and MainApp-21 9.3.4; on a full disk it writes the entry as it always did); an uninstall whose app made a folder only the app may enter removes the app's home and frees its uid; and a failed install of a new app frees its uid once its home is removed (both also on 6.4.8). Each runs MainApp's own code instead on any error.
 
 ## 1.7.7
 

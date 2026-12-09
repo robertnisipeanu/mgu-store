@@ -312,7 +312,7 @@ const PATCH_SETS_8_2_10_1_7_5_SHA256 = '2b4e63cebdc4dbb4c86f1f1330177f51f58de6bf
 const PATCHED_8_2_10_SHA256 = null;
 
 // sha256 of JSON.stringify(PATCH_SETS_6_4_8).
-const PATCH_SETS_6_4_8_SHA256 = 'e6157fe335623d738a391f22ccefd8feab8c020bdeb388cdf3041ad627ac5fe1';
+const PATCH_SETS_6_4_8_SHA256 = '84677210f41c107fae6286ec7b8ce09b03bf4c28366e3d13f6df876bb8b22828';
 const PATCH_SETS_6_4_8_1_7_6_SHA256 = '402fc35632e2d652c4b1e62045a25ee8b590002ae5a0e017886bfb2869cd5d7d';
 const PATCH_SETS_6_4_8_1_7_5_SHA256 = '7e62e1e555f44d89f4da24c1828ee23e7ea0477af130015aa5368d47f701964a';
 const PATCHED_6_4_8_SHA256 = null;
@@ -453,9 +453,7 @@ test('each iDrive 7 release\'s edits fit only its own bundles', () => {
                     sets[other][kind]));
             });
             assert.ok(refused.indexOf('main') >= 0, mine + (patched ? ' patched' : '') + ' main.js fits ' + other);
-            // a release whose AppManagement.js edits are another's and more
-            // (8.1.1's are 6.4.8's and MainApp's own fixes) holds its anchors
-            if (sets[other].appmanagement.some((p) => sets[mine].appmanagement.every((q) => q[0] !== p[0]))) {
+            if (JSON.stringify(sets[mine].appmanagement) !== JSON.stringify(sets[other].appmanagement)) {
                 assert.ok(refused.indexOf('appmanagement') >= 0,
                     mine + (patched ? ' patched' : '') + ' AppManagement.js fits ' + other);
             }
@@ -1598,7 +1596,7 @@ test('MainApp-21 reference bundles patch, parse and revert exactly', () => {
 /* A decoded iDrive 7 MainApp release's bundles patch to the recorded
  * output, take that release's edits, parse and revert exactly. */
 function releaseFirmware(root, version, sets, patchedSha) {
-    if (!root || !fs.existsSync(path.join(root, 'src', 'main.js'))) {
+    if (!root || !fs.existsSync(path.join(root, 'src'))) {
         return 'skipped: decoded oap-mainapp ' + version + ' not available';
     }
     const dir = tmpdir();
@@ -1649,7 +1647,7 @@ test('MainApp 8.2.0 bundles patch, parse and revert exactly', () =>
     releaseFirmware(process.env.FIRMWARE_MAINAPP_8_2_0_DIR, '8.2.0', patcher.PATCH_SETS_8_2_0, PATCHED_8_2_0_SHA256));
 
 test('MainApp 6.5.5 bundles patch, parse and revert exactly', () =>
-    releaseFirmware(process.env.FIRMWARE_MAINAPP_6_5_5_DIR, '6.5.5', patcher.PATCH_SETS_6_5_5, PATCHED_6_5_5_SHA256));
+    releaseFirmware(process.env.FIRMWARE_MAINAPP_6_5_5_DIR, '6.5.5', patcher.PATCH_SETS_8_1_1, PATCHED_6_5_5_SHA256));
 
 test('MainApp 6.4.8 bundles patch, parse and revert exactly', () =>
     releaseFirmware(process.env.FIRMWARE_MAINAPP_6_4_8_DIR, '6.4.8', patcher.PATCH_SETS_6_4_8, PATCHED_6_4_8_SHA256));
@@ -1776,16 +1774,6 @@ test('an optional anchor with no occurrence is skipped and the rest applied, on 
             assert.strictEqual(r.code, 0, release[1] + ' ' + id + ': ' + r.stdout);
             let json = lastJson(r.stdout);
             assert.strictEqual(json.state, 'patched');
-            if (release[1] === '8.1.1' && FIX_IDS.indexOf(id) >= 0) {
-                // without one of MainApp's own fixes an 8.1.1 bundle fits
-                // 6.5.5's edits whole: named 6.5.5, none of the fixes in
-                assert.strictEqual(json.mainapp, '6.5.5');
-                assert.deepStrictEqual(json.skipped, []);
-                assert.ok(json.edits.every((e) => FIX_IDS.indexOf(e.id) < 0));
-                assert.strictEqual(runTool(b.args('revert')).code, 0);
-                assert.strictEqual(b.read(site.kind), firmware);
-                return;
-            }
             // without its sweep anchor an 8.2.10 bundle fits 8.3.2's edits as
             // well, the same ones; the newer release is named
             assert.strictEqual(json.mainapp, release[1] === '8.2.10' && id === 'update-availability-sweep' ? '8.3.2' : release[1]);
@@ -2512,11 +2500,12 @@ test('boot reuses bundle reads between asRecorded and boot-stamp sync', () =>
 
 /* ---- MainApp's own fixes ---------------------------------------------- */
 
-test('MainApp\'s own fixes go in for 8.3.2, 8.2.10, 8.2.0, 8.1.1 and 9.3.4 only', () => {
+test('MainApp\'s own fixes are in the edits of every release whose bundles have their anchors', () => {
     const fixIds = (sets) => [].concat.apply([], ['main', 'appmanagement'].map((kind) =>
         sets[kind].map(infoOf).filter((i) => i && FIX_IDS.indexOf(i.id) >= 0).map((i) => kind + ':' + i.id))).sort();
     const id7 = ['appmanagement:fresh-install-cleanup', 'main:atomic-registry-write', 'main:pkg-folder-retry'];
-    const want = { '8.3.2': id7, '8.2.10': id7, '8.2.0': id7, '8.1.1': id7, '6.5.5': [], '6.4.8': [],
+    const want = { '8.3.2': id7, '8.2.10': id7, '8.2.0': id7, '8.1.1': id7, '6.5.5': id7,
+        '6.4.8': ['appmanagement:fresh-install-cleanup', 'main:pkg-folder-retry'],
         '9.3.4': ['appmanagement:fresh-install-cleanup', 'appmanagement:pkg-folder-retry', 'main:atomic-registry-write',
             'main:pkg-folder-retry'], '9.2.15': [] };
     Object.keys(patcher.UNITS).forEach((unit) => patcher.UNITS[unit].mainapps.forEach((m) => {
@@ -2530,8 +2519,15 @@ test('MainApp\'s own fixes go in for 8.3.2, 8.2.10, 8.2.0, 8.1.1 and 9.3.4 only'
 const FIX_FIRMWARE = [
     ['ID7', '8.3.2', 'FIRMWARE_MAINAPP_DIR'], ['ID7', '8.2.10', 'FIRMWARE_MAINAPP_8_2_10_DIR'],
     ['ID7', '8.2.0', 'FIRMWARE_MAINAPP_8_2_0_DIR'], ['ID7', '8.1.1', 'FIRMWARE_MAINAPP_8_1_1_DIR'],
+    ['ID7', '6.5.5', 'FIRMWARE_MAINAPP_6_5_5_DIR'], ['ID7', '6.4.8', 'FIRMWARE_MAINAPP_6_4_8_DIR'],
     ['ID8', '9.3.4', 'FIRMWARE_MAINAPP21_DIR']
 ];
+
+/* A release's stock bundles (6.5.5 and 6.4.8: the .bundle.js the stubs run). */
+function stockBundles(root) {
+    return patcher.resolveBundlePaths({ main: path.join(root, 'src', 'main.js'),
+        appmanagement: path.join(root, 'src', 'AppManagement', 'AppManagement.js') });
+}
 
 function compiles(file) {
     new vm.Script(require('module').wrap(fs.readFileSync(file, 'utf8')), { filename: file });
@@ -2543,13 +2539,14 @@ test('MainApp\'s own fixes: each anchor occurs once in the bundles, applies, com
     const notes = [];
     FIX_FIRMWARE.forEach((c) => {
         const root = process.env[c[2]];
-        if (!root || !fs.existsSync(path.join(root, 'src', 'main.js'))) {
+        if (!root || !fs.existsSync(path.join(root, 'src'))) {
             notes.push(c[1]);
             return;
         }
+        const stockPaths = stockBundles(root);
         const stock = {
-            main: fs.readFileSync(path.join(root, 'src', 'main.js'), 'utf8'),
-            appmanagement: fs.readFileSync(path.join(root, 'src', 'AppManagement', 'AppManagement.js'), 'utf8')
+            main: fs.readFileSync(stockPaths.main, 'utf8'),
+            appmanagement: fs.readFileSync(stockPaths.appmanagement, 'utf8')
         };
         if (c[1] === '9.3.4' && sha256(stock.main) !== patcher.KNOWN_SHA256_21.main) {
             notes.push(c[1]);
@@ -2568,7 +2565,8 @@ test('MainApp\'s own fixes: each anchor occurs once in the bundles, applies, com
             const json = lastJson(r.stdout);
             assert.strictEqual(json.mainapp, c[1]);
             const fixes = json.edits.filter((e) => FIX_IDS.indexOf(e.id) >= 0);
-            assert.strictEqual(fixes.length, c[0] === 'ID8' ? 4 : 3);
+            assert.strictEqual(fixes.length, ['main', 'appmanagement'].reduce((n, kind) =>
+                n + release.sets.current[kind].filter((p) => FIX_IDS.indexOf(infoOf(p).id) >= 0).length, 0));
             fixes.forEach((e) => assert.deepStrictEqual([e.result, e.found, e.expected, e.required],
                 ['applied', 1, 1, false], c[1] + ' ' + e.file + ' ' + e.id));
             Object.keys(paths).forEach((kind) => compiles(paths[kind]));
@@ -2588,18 +2586,19 @@ test('MainApp\'s own fixes go into iDrive 7\'s boot-built fallback copy of main.
     const notes = [];
     FIX_FIRMWARE.filter((c) => c[0] === 'ID7').forEach((c) => {
         const root = process.env[c[2]];
-        if (!root || !fs.existsSync(path.join(root, 'src', 'main.js')) || !fs.existsSync(builder)) {
+        if (!root || !fs.existsSync(path.join(root, 'src')) || !fs.existsSync(builder)) {
             notes.push(c[1]);
             return;
         }
+        const stockPaths = stockBundles(root);
         const dir = tmpdir();
         try {
             const copy = path.join(dir, 'main.fallback-boot.js');
-            const built = childProcess.spawnSync(process.execPath, [builder, path.join(root, 'src', 'main.js'), copy,
+            const built = childProcess.spawnSync(process.execPath, [builder, stockPaths.main, copy,
                 path.join(dir, 'custom_apps.json'), path.join(dir, 'request.json')], { encoding: 'utf8' });
             assert.strictEqual(built.status, 0, built.stderr);
             const am = path.join(dir, 'AppManagement.js');
-            fs.writeFileSync(am, fs.readFileSync(path.join(root, 'src', 'AppManagement', 'AppManagement.js')));
+            fs.writeFileSync(am, fs.readFileSync(stockPaths.appmanagement));
             const r = runTool(['apply', '--json', '--unit', 'ID7', '--main', copy, '--appmanagement', am]);
             assert.strictEqual(r.code, 0, r.stdout);
             const json = lastJson(r.stdout);

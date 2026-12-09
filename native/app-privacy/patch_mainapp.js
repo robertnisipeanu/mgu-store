@@ -418,13 +418,13 @@ APPMANAGEMENT_PATCHES.push(certEdit(2));
 /* ---- MainApp's own fixes ----------------------------------------------
  * Optional edits that fix how MainApp keeps its registry and frees an
  * app's uid, for every app. Each falls back to MainApp's stock code on any
- * exception. They go in for the releases whose bundles they were fitted
- * to (8.3.2, 8.2.10, 8.2.0, 8.1.1, 9.3.4) and not for the others. */
+ * exception. Like every optional edit, each goes in wherever its anchor
+ * fits exactly. */
 
 /* FileStorage._writeDataToFile writes a registry entry (data/apps/<appId>.json)
- * or a metadata file (data/metadata/, data/) in place: a power cut, ENOSPC
- * or EDQUOT mid-write leaves it empty or partial, and MainApp then drops
- * the app and installs it again under a new uid. Below MAINAPP_DATA_DIR
+ * or a metadata file (data/metadata/, data/) in place: a power cut or a
+ * kill mid-write leaves it empty or partial, and MainApp then drops the app
+ * and installs it again under a new uid. Below MAINAPP_DATA_DIR
  * the write goes to a new <file>.mgu-tmp in the same folder, is fsynced,
  * renamed over the file, and the folder fsynced. The temporary file takes the
  * file's owner and mode; created in the same folder, it takes the folder's
@@ -565,20 +565,19 @@ const MAIN_PATCHES_8_1_1 = [
     edit('user-update-all', 'helper:MainApp',
         ins('getAllAppIds()', KEEP_APP_ID, ';return logger.info(`${logPrefix} Trying', 1))
 ];
-// 6.5.5 takes these, without MainApp's own fixes.
-const PATCH_SETS_6_5_5 = { main: MAIN_PATCHES_8_1_1, appmanagement: APPMANAGEMENT_PATCHES_BASE.concat([certEdit(1)]) };
-const PATCH_SETS_8_1_1 = withFixes(PATCH_SETS_6_5_5, FIX_EDITS);
+const APPMANAGEMENT_PATCHES_8_1_1 = APPMANAGEMENT_PATCHES_BASE.concat([certEdit(1)]);
+const PATCH_SETS_8_1_1 = withFixes({ main: MAIN_PATCHES_8_1_1, appmanagement: APPMANAGEMENT_PATCHES_8_1_1 }, FIX_EDITS);
 const HELPERS_8_1_1 = ['class AppManagementFfProviderImpl{', 'class CorruptAppsHandler{', 'class AppsAutoupdater{', 'class MainApp{'];
 const EARLIER_PATCH_SETS_8_1_1 = [
     {
         version: '1.7.6',
         main: v176Set(MAIN_PATCHES_8_1_1, 'class CorruptAppsHandler{', HELPER_JS_1_7_6),
-        appmanagement: v176Set(PATCH_SETS_6_5_5.appmanagement, 'class AppManager{', HELPER_JS_1_7_6)
+        appmanagement: v176Set(APPMANAGEMENT_PATCHES_8_1_1, 'class AppManager{', HELPER_JS_1_7_6)
     },
     {
         version: '1.7.5',
         main: legacySet(MAIN_PATCHES_8_1_1, HELPERS_8_1_1, HELPER_JS_1_7_5),
-        appmanagement: legacySet(PATCH_SETS_6_5_5.appmanagement, HELPERS_APPMGMT, HELPER_JS_1_7_5)
+        appmanagement: legacySet(APPMANAGEMENT_PATCHES_8_1_1, HELPERS_APPMGMT, HELPER_JS_1_7_5)
     }
 ];
 
@@ -630,7 +629,9 @@ const MAIN_PATCHES_6_4_8 = [
     edit('user-update-all', 'helper:MainApp',
         ins('getAllAppIds()', KEEP_APP_ID, ';return logger.info(`${logPrefix} Trying', 1))
 ];
-const PATCH_SETS_6_4_8 = { main: MAIN_PATCHES_6_4_8, appmanagement: PATCH_SETS_6_5_5.appmanagement };
+// Of MainApp's own fixes its main bundle takes pkg-folder-retry (its
+// FileStorage writes through its own fs.writeFile call).
+const PATCH_SETS_6_4_8 = { main: MAIN_PATCHES_6_4_8.concat([PKG_FOLDER_RETRY_EDIT]), appmanagement: PATCH_SETS_8_1_1.appmanagement };
 const HELPERS_6_4_8 = ['class AppManagementFfProviderImpl{', 'class AppManagementProviderImpl{',
     'class CorruptAppsHandler{', 'class AppsAutoupdater{', 'class MainApp{'];
 const EARLIER_PATCH_SETS_6_4_8 = [
@@ -907,7 +908,7 @@ const UNITS = {
         { version: '8.2.10', sets: { current: PATCH_SETS_8_2_10, earlier: EARLIER_PATCH_SETS_8_2_10 }, known: KNOWN_SHA256_8_2_10 },
         { version: '8.2.0', sets: { current: PATCH_SETS_8_2_0, earlier: EARLIER_PATCH_SETS_8_2_0 }, known: KNOWN_SHA256_8_2_0 },
         { version: '8.1.1', sets: { current: PATCH_SETS_8_1_1, earlier: EARLIER_PATCH_SETS_8_1_1 }, known: KNOWN_SHA256_8_1_1 },
-        { version: '6.5.5', sets: { current: PATCH_SETS_6_5_5, earlier: EARLIER_PATCH_SETS_8_1_1 }, known: KNOWN_SHA256_6_5_5 },
+        { version: '6.5.5', sets: { current: PATCH_SETS_8_1_1, earlier: EARLIER_PATCH_SETS_8_1_1 }, known: KNOWN_SHA256_6_5_5 },
         { version: '6.4.8', sets: { current: PATCH_SETS_6_4_8, earlier: EARLIER_PATCH_SETS_6_4_8 }, known: KNOWN_SHA256_6_4_8 }
     ] },
     ID8: { paths: bundlePaths('/usr/lib/oap-mainapp21'), mainapps: [
@@ -1524,19 +1525,15 @@ function runCommand(command, paths, log, mainapps) {
             best = key;
         }
         if (!key[0] && !key[1] && !key[2]) {
-            // A later release whose stock fingerprint the bundles carry,
-            // patched or not, takes them when its own edits fit as well
-            // (6.5.5 takes 8.1.1's edits without MainApp's own fixes).
-            const k = mainapps.findIndex((m, idx) => idx > i &&
-                tried.every((j) => j.stockSha256 === m.known[j.kind]));
-            const twinJobs = k < 0 ? null : mainapps[k].sets.current === chosen.sets.current ? tried :
-                triedByIndex[k] || prepare(command, files, mainapps[k].sets, mainapps[k].known);
-            const twinKey = twinJobs && fitKey(twinJobs);
-            if (twinKey && !twinKey[0] && !twinKey[1] && !twinKey[2]) {
-                chosen = mainapps[k];
-                jobs = twinJobs;
+            // A later release with the same edits (6.5.5 takes 8.1.1's)
+            // names the bundles when they carry its stock fingerprint,
+            // patched or not.
+            const twin = mainapps.slice(i + 1).filter((m) => m.sets.current === chosen.sets.current &&
+                tried.every((j) => j.stockSha256 === m.known[j.kind]))[0];
+            if (twin) {
+                chosen = twin;
                 jobs.forEach((j) => {
-                    j.reference = j.sha256 === chosen.known[j.kind];
+                    j.reference = j.sha256 === twin.known[j.kind];
                 });
             }
             break;
@@ -2061,7 +2058,7 @@ function main(argv) {
 
 module.exports = {
     VERSION, MARKER_KEY, OVERRIDE_FILE, PREINSTALLED_DIR, HELPER_JS, PATCH_SETS, EARLIER_PATCH_SETS, KNOWN_SHA256,
-    PATCH_SETS_8_1_1, KNOWN_SHA256_8_1_1, PATCH_SETS_6_5_5, KNOWN_SHA256_6_5_5, PATCH_SETS_6_4_8, KNOWN_SHA256_6_4_8, PATCH_SETS_8_2_10, KNOWN_SHA256_8_2_10,
+    PATCH_SETS_8_1_1, KNOWN_SHA256_8_1_1, KNOWN_SHA256_6_5_5, PATCH_SETS_6_4_8, KNOWN_SHA256_6_4_8, PATCH_SETS_8_2_10, KNOWN_SHA256_8_2_10,
     PATCH_SETS_8_2_0, KNOWN_SHA256_8_2_0,
     PREINSTALLED_DIR_21, HELPER_JS_21, PATCH_SETS_21, KNOWN_SHA256_21,
     PATCH_SETS_21_9_2_15, KNOWN_SHA256_21_9_2_15,
