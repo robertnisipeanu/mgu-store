@@ -502,7 +502,11 @@ func (s *connSettings) dial(ctx context.Context, addr string) (net.Conn, error) 
 			return nil, &netErr{msg: code, code: errCode(err), connect: true}
 		}
 	}
-	cfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10}
+	// Classic key shares only: a post-quantum one (X25519MLKEM768) splits the
+	// ClientHello across TCP segments, and some mobile networks drop or stall
+	// such a handshake until connectMs runs out.
+	cfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10,
+		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384}}
 	if net.ParseIP(host) == nil {
 		cfg.ServerName = host
 	}

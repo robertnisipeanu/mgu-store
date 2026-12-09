@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Secure connections offer only classic key exchanges (X25519, P-256, P-384), so the first handshake message fits in one packet: on mobile networks that drop a handshake split across packets, the updater reaches GitHub and its new versions are kept.
+
 ## 0.8.72
 
 - Usage statistics carry the eMMC's wear: the life-time estimates it reports, what was written to it since the last ping and over how many hours, and what each app and tool of a public source (and the Store's own) wrote, the rest summed; sampled once a minute while statistics are on.
