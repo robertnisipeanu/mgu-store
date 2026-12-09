@@ -53,7 +53,7 @@ func TestStatsMainapp(t *testing.T) {
 
 	// a mismatch names no release
 	if got := canonJSON(t, mainappOf(parsed(t, `{"state":"mismatch","mainapp":null,"fingerprint":"0123456789abcdef","version":"1.7.7","edits":[]}`))); got !=
-		`{"app_privacy":"1.7.7","edits":{},"fingerprint":"0123456789abcdef","release":null,"state":"mismatch"}` {
+		`{"app_privacy":"1.7.7","fingerprint":"0123456789abcdef","release":null,"state":"mismatch"}` {
 		t.Fatalf("mismatch: %s", got)
 	}
 	// an app-privacy before 1.7.0 gives no fingerprint or edits; before 1.6.0 no release: each is left out
@@ -62,7 +62,7 @@ func TestStatsMainapp(t *testing.T) {
 	}
 	// values outside the fixed forms are left out
 	bad := `{"state":"patched","mainapp":"8.3.2 /home","fingerprint":"2E27C95456F542E6","version":"1.7.7-beta","edits":[{"id":"Crash Gate","result":"applied"},"x"]}`
-	if got := canonJSON(t, mainappOf(parsed(t, bad))); got != `{"edits":{},"state":"patched"}` {
+	if got := canonJSON(t, mainappOf(parsed(t, bad))); got != `{"state":"patched"}` {
 		t.Fatalf("invalid values: %s", got)
 	}
 	// no valid state: no mainapp at all

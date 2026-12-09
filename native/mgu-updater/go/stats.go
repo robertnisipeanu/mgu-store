@@ -57,7 +57,7 @@ var (
 	// app-privacy's edit results as the ping's codes, the worst last
 	editCodes = []string{"applied", "unapplied", "skipped", "other", "refused"}
 	editCode  = map[string]string{"applied": "applied", "not-applied": "unapplied", "skipped-not-found": "skipped",
-		"not-applicable": "skipped", "refused-not-found": "refused", "refused-ambiguous": "refused"}
+		"refused-not-found": "refused", "refused-ambiguous": "refused"}
 )
 
 // failCode: why an install failed, as a fixed code: never the message itself.
@@ -368,7 +368,9 @@ func mainappOf(c O) O {
 				edits[id] = code
 			}
 		}
-		out["edits"] = edits
+		if len(edits) > 0 {
+			out["edits"] = edits
+		}
 	}
 	return out
 }

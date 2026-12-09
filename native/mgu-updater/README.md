@@ -395,11 +395,12 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   it), `skipped` (an optional edit whose anchor MainApp lacks),
   `refused` or `other`, never the edit's anchor or a path. Left out
   without app-privacy; each part left out when the tool's version does
-  not give it.
+  not give it, and `edits` when the check names none.
 - `uids`: MainApp's app uid pool, from the deploy tool's `status`: its
   `size`, the `free` uids, those `held` by no app, and of those the ones
   `held_ours` by homes of the Store's apps. Left out when the deploy
-  tool does not give them (iDrive 8, a deploy tool before 0.8.24).
+  tool does not give them (a deploy tool before 0.8.24, or one that
+  cannot read MainApp's uid range or the quota report).
 - At most 8 KB: a longer body leaves out `mainapp.edits`, then
   `mainapp`, then `uids`; one still longer is not sent.
 - No id of the car or the install is sent. The ping goes through the
