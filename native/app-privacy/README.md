@@ -183,8 +183,8 @@ their data safely without:
 Every other edit is optional: it keeps our apps out of a backend report or
 query (inventory, update-all, update-availability sweeps, repository version
 queries, release notes, analytics events, corrupt-app reports, diagnostic
-readout). With all of them left out, our apps install from the Store and
-start on both head units. A predicate copy (`helper:<module>`) goes in
+readout), or it is one of MainApp's own fixes below. With all of them left
+out, our apps install from the Store and start on both head units. A predicate copy (`helper:<module>`) goes in
 only with an edit that calls it, and is required when a required edit
 calls it.
 
@@ -201,6 +201,20 @@ calls it.
 - the bundles take the edits of the known MainApp release that fit them
   with the fewest left out, the newest on a tie. So does a MainApp release
   this tool does not know; its required edits must still fit exactly.
+
+## MainApp's own fixes
+
+Three optional edits fix how MainApp keeps its registry and frees an app's
+uid, for every app, ours or not. Each runs MainApp's own code instead on
+any error. MainApp 8.3.2, 8.2.10, 8.2.0 and 8.1.1 (`main.js` and
+`AppManagement.js`, the provisioning fallback's copy of `main.js`
+included) and MainApp-21 9.3.4 take them; 6.5.5, 6.4.8 and 9.2.15 do not.
+
+| id | Without it |
+|---|---|
+| `atomic-registry-write` | MainApp writes an app's registry entry (`data/apps/<appId>.json`) and its other files under `/var/opt/public/oap/oap_12201/data/` in place: a power cut or a full disk during the write leaves the file empty or cut short, and at the next start MainApp drops the app and installs it again under a new uid, keeping the old home and its uid for good. With it, MainApp writes `<file>.mgu-tmp` beside the file, syncs it to flash and renames it over the file, so the file is always either the old one or the new one, with the same owner, mode and ACL. The first write in a folder after MainApp starts removes the `.mgu-tmp` files a cut-short write left there. |
+| `pkg-folder-retry` | When MainApp cannot remove an app's home (`oap_<uid>`) because the app made a folder only it may enter, it deletes the app's own files as the app and then reports the uninstall failed, so the uid is never freed. With it, MainApp removes the home again after deleting the app's files: the uninstall goes on to free the uid, its disk space and its trigger_service permissions. On 9.3.4 it is in both bundles. |
+| `fresh-install-cleanup` | When an install of a new app fails, MainApp removes its home without deleting the app's own files first, and a home it cannot remove keeps its uid. With it, the cleanup removes the home as an uninstall does (with `pkg-folder-retry`) and frees the uid once the home is gone. |
 
 ## Record
 
