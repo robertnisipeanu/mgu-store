@@ -207,10 +207,11 @@ it, and is required when a required edit calls it.
 Three optional edits fix how MainApp keeps its registry and frees an app's
 uid, for every app, ours or not. Each runs MainApp's own code instead on
 any error. Like every optional edit, each goes in wherever its anchor
-fits: all three on MainApp 8.3.2, 8.2.10, 8.2.0, 8.1.1 and 6.5.5 (the
+fits: all three on MainApp 8.3.2, 8.2.10, 8.2.0 and 8.1.1 (the
 provisioning fallback's copy of `main.js` included) and on MainApp-21
 9.3.4; `pkg-folder-retry` and `fresh-install-cleanup` on 6.4.8, whose
-registry writes take another path; none on 9.2.15.
+registry writes take another path; on 6.5.5 each where its code matches
+8.1.1's; none on 9.2.15.
 
 | id | Without it |
 |---|---|

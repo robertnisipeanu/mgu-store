@@ -2602,7 +2602,8 @@ test('MainApp\'s own fixes go into iDrive 7\'s boot-built fallback copy of main.
             const r = runTool(['apply', '--json', '--unit', 'ID7', '--main', copy, '--appmanagement', am]);
             assert.strictEqual(r.code, 0, r.stdout);
             const json = lastJson(r.stdout);
-            assert.strictEqual(json.mainapp, c[1]);
+            // a copy carries no stock fingerprint: 6.5.5, which shares 8.1.1's edits, takes 8.1.1's name
+            assert.strictEqual(json.mainapp, c[1] === '6.5.5' ? '8.1.1' : c[1]);
             json.edits.filter((e) => FIX_IDS.indexOf(e.id) >= 0)
                 .forEach((e) => assert.strictEqual(e.result, 'applied', c[1] + ' ' + e.id));
             compiles(copy);
