@@ -10,7 +10,7 @@
 
 const comp = (o) => Object.assign({ kind: 'app', installed: null, size: null, status: 'available', source: 'mgu-store',
     build: null, optional: false, uninstallable: true, revision: null, mguHmi: ['ID7', 'ID8'], compat: 'yes', provides: null,
-    service: null, pendingReboot: false, queued: false, error: null }, o);
+    service: null, pendingReboot: false, queued: false, cancellable: false, error: null }, o);
 
 /* An updater error of about 200 characters. */
 const LONG_ERROR = 'the build failed (exit 1): no oap-sdk donor among the installed apps carries OnlineApp.js, ' +
@@ -59,7 +59,7 @@ function state() {
                 'laid out the way you pick.' }),
             comp({ id: 'car_vitals', title: 'M Vitals', version: '2.1.0', status: 'available', size: 412000, source: 'idrive7-apps' }),
             comp({ id: 'extended_dashboard', title: 'Extended dashboard', version: '1.3.0', installed: '1.2.0', status: 'update',
-                queued: true, source: 'idrive7-apps' }),
+                queued: true, cancellable: true, source: 'idrive7-apps' }),
             comp({ id: 'oap-cardash', title: 'Car Data', version: '1.1.4', status: 'available', mguHmi: ['ID8'], compat: 'no',
                 source: 'usb:STICK', size: 920000 }),
             comp({ id: 'drive_recorder', title: 'Drive Recorder', version: '1.0.6', status: 'available', source: 'usb:STICK', size: 210000 }),
@@ -91,6 +91,7 @@ function screens() {
         ['store-apps', { tab: 'store', filter: 'app', stack: main, focus: 9 }],
         ['app-update', { stack: main.concat([{ name: 'app', id: 'gauges' }]) }],
         ['app-downloading', { stack: main.concat([{ name: 'app', id: 'doom' }]) }],
+        ['app-queued', { stack: main.concat([{ name: 'app', id: 'extended_dashboard' }]) }],
         ['app-incompatible', { stack: main.concat([{ name: 'app', id: 'oap-cardash' }]) }],
         ['app-renderer', { stack: main.concat([{ name: 'app', id: 'mgu-render' }]) }],
         ['confirm-remove', { stack: main.concat([{ name: 'app', id: 'gauges' }, { name: 'confirm', kind: 'remove', id: 'gauges' }]),
@@ -203,7 +204,7 @@ function offersSt(st) {
 
 /* State overrides: nothing installing or waiting. */
 function idleSt(st) {
-    return { busy: null, components: st.components.map((c) => Object.assign({}, c, { queued: false })) };
+    return { busy: null, components: st.components.map((c) => Object.assign({}, c, { queued: false, cancellable: false })) };
 }
 
 /* State overrides: nothing installing, component id with o over it. */

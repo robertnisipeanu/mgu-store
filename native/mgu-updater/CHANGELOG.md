@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Waiting installs, updates, removals, rollbacks and Set up requests can be cancelled from the queue (`cancel`, and Cancel on the phone page), together with any queued request that depends on them.
+
 ## 0.8.72
 
 - Usage statistics carry the eMMC's wear: the life-time estimates it reports, what was written to it since the last ping and over how many hours, and what each app and tool of a public source (and the Store's own) wrote, the rest summed; sampled once a minute while statistics are on.

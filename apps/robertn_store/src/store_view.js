@@ -279,6 +279,12 @@ function undoable(row, busy) {
         !row.nextStart && !(busy && busy.id === row.id);
 }
 
+/* Whether the component's queued request can be taken off the queue now:
+ * it waits in the queue (not running) and an updater that cancels reports it. */
+function cancellable(row, busy) {
+    return !!row.queued && row.cancellable === true && !(busy && busy.id === row.id);
+}
+
 /* The second column of the start screen's Apps and Head-unit tools rows,
  * for the catalog rows of that kind: the running install, a failure, or
  * how many updates there are. */
@@ -578,6 +584,6 @@ function sourcesMessage(m) {
     }
 }
 
-module.exports = { offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, removeRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel, sourceState,
+module.exports = { offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, cancellable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, removeRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel, sourceState,
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode,
     phoneState, phoneAddress };

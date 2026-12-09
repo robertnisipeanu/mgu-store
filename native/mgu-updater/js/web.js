@@ -414,6 +414,7 @@ const OPS = {
         Object.assign({ id: b.id }, b.tools && b.tools.length ? { tools: b.tools } : {}) : null),
     'rollback': (b) => (str(b.id, 128) ? { id: b.id } : null),
     'setup': (b) => (str(b.id, 128) ? { id: b.id } : null),
+    'cancel': (b) => (str(b.id, 128) ? { id: b.id } : null),
     'safe-mode-off': () => ({}),
     'stats': (b) => (typeof b.on === 'boolean' ? { on: b.on } : null),
     'wifi-enable': (b) => (typeof b.on === 'boolean' ? { on: b.on } : null),
@@ -1004,6 +1005,7 @@ function removable(c, busy) {
 function undoable(c, busy) {
   return typeof c.previous === 'string' && !!c.previous && !!c.installed && !c.queued && !c.pendingReboot && !c.nextStart && !isBusy(c, busy);
 }
+function cancellable(c, busy) { return !!c.queued && c.cancellable === true && !isBusy(c, busy); }
 function rowAction(c, busy) {
   if (isBusy(c, busy) || c.queued) { return null; }
   if (c.error && c.applyFailed === 'remove') { return null; }
@@ -1165,6 +1167,11 @@ function compRow(c, busy) {
       runAction(c, act);
     }, 'pill' + (c.status === 'update' || c.error ? ' primary' : ''));
     row.appendChild(b);
+  } else if (cancellable(c, busy)) {
+    row.appendChild(button('Cancel', function (ev) {
+      ev.stopPropagation();
+      op({ op: 'cancel', id: c.id });
+    }, 'pill'));
   } else {
     row.appendChild(svg('next', 'chev'));
   }
@@ -1312,6 +1319,7 @@ pages.app = {
       acts.appendChild(el('div', 'busyline', 'Waiting'));
     }
     if (act) { acts.appendChild(button(actionLabel(c, act) + (act === 'install' && !c.error ? ' ' + target(c) : ''), function () { runAction(c, act); }, 'btn wide primary')); }
+    if (cancellable(c, busy)) { acts.appendChild(button('Cancel', function () { return op({ op: 'cancel', id: c.id }); }, 'btn wide quiet')); }
     if (undoable(c, busy)) { acts.appendChild(button('Undo update', function () { confirmUndo(c); }, 'btn wide quiet')); }
     if (removable(c, busy)) { acts.appendChild(button('Remove', function () { confirmRemove(c); }, 'btn wide quiet danger-text')); }
     if (acts.firstChild) { slot.appendChild(acts); }

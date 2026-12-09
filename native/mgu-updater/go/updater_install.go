@@ -722,6 +722,110 @@ func (u *updater) requestUninstall(id string, tools any) any {
 	return nil
 }
 
+// isCancellable: whether a queued request can be taken off the queue by the user.
+func (u *updater) isCancellable(q O) bool {
+	return !truthy(q["auto"]) && q["op"] != "relay"
+}
+
+func (u *updater) requestCancel(id string) any {
+	itemUnit := func(q O) string {
+		if s := str(q, "unit"); s != "" {
+			return s
+		}
+		return str(q, "id")
+	}
+	droppedIDs := map[string]bool{}
+	kept := make([]O, 0, len(u.queue))
+	removed := false
+	for _, q := range u.queue {
+		if str(q, "id") == id && u.isCancellable(q) {
+			droppedIDs[str(q, "id")] = true
+			droppedIDs[itemUnit(q)] = true
+			u.log(fmt.Sprintf("%s: queued %s cancelled", id, str(q, "op")))
+			removed = true
+			continue
+		}
+		kept = append(kept, q)
+	}
+	if !removed {
+		return nil
+	}
+	u.queue = kept
+
+	all := u.resolved()
+	busyInstalling := func(dep string) bool {
+		if u.busy == nil {
+			return false
+		}
+		bop := str(u.busy, "op")
+		if bop != "" && bop != "install" {
+			return false
+		}
+		bid := str(u.busy, "id")
+		if bid == dep {
+			return true
+		}
+		if r, ok := all.get(bid); ok && unitOr(r.entry) == dep {
+			return true
+		}
+		return false
+	}
+	queuedInstall := func(dep string) bool {
+		for _, q := range u.queue {
+			if q["op"] == "install" && (str(q, "id") == dep || itemUnit(q) == dep) {
+				return true
+			}
+		}
+		return false
+	}
+
+	for {
+		again := false
+		next := make([]O, 0, len(u.queue))
+		for _, q := range u.queue {
+			qid := str(q, "id")
+			drop := ""
+			switch str(q, "op") {
+			case "uninstall":
+				if along := str(q, "along"); along != "" && droppedIDs[along] {
+					drop = fmt.Sprintf("%s: queued uninstall cancelled (with %s)", qid, along)
+				}
+			case "install":
+				if r, ok := all.get(qid); ok {
+					for _, dep := range sortedKeys(obj(r.entry["requires"])) {
+						min := jsStr(obj(r.entry["requires"])[dep])
+						if droppedIDs[dep] && !u.requirementMet(dep, min) && !busyInstalling(dep) && !queuedInstall(dep) {
+							drop = fmt.Sprintf("%s: queued install cancelled (needed %s)", qid, dep)
+							break
+						}
+					}
+				}
+			}
+			if drop != "" {
+				droppedIDs[qid] = true
+				droppedIDs[itemUnit(q)] = true
+				u.log(drop)
+				again = true
+				continue
+			}
+			next = append(next, q)
+		}
+		u.queue = next
+		if !again {
+			break
+		}
+	}
+	if u.handingOver {
+		if len(u.queue) > 0 {
+			u.saveQueue()
+		} else {
+			os.Remove(filepath.Join(u.conf["state_dir"], "queue.json"))
+		}
+	}
+	u.changed()
+	return nil
+}
+
 /* ---- the queue ---- */
 
 // next: the next request: the deploy tool's own install first; then the

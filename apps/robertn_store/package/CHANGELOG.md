@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Cancel waiting installs, updates, removals, rollbacks and Set up requests from Installed or the app's page.
+
 ## 0.9.52
 
 - iDrive 8: on the screens the Store shows without the renderer, every row shows its whole state after its name (`Apps · 1 update`), in lists too.

@@ -6,7 +6,7 @@
  *   node tools/test_view.js
  */
 const assert = require('assert');
-const { listed, sourceAuthor, sourceNames, withSources, rowState, rowAction, removable, undoable, groupState, statusLine, sourceLabel, sourceState, sourcesState, sourceActions,
+const { listed, sourceAuthor, sourceNames, withSources, rowState, rowAction, removable, undoable, cancellable, groupState, statusLine, sourceLabel, sourceState, sourcesState, sourceActions,
     sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode, phoneState, phoneAddress,
     parseSource, pickOptions, probeStatus, neededBy, removeRefusal, sourcesMessage, proxyUrlError, setClusterTime, clock } = require('../src/store_view.js');
 
@@ -91,6 +91,11 @@ const cases = [
     [rowState(row({}), { id: 'doom', phase: 'install' }), 'Installing'],
     [rowState(row({ kind: 'tool' }), { id: 'doom', phase: 'check' }), 'Checking'],
     [rowState(row({ queued: true }), { id: 'other', phase: 'download' }), 'Waiting'],
+    [cancellable(row({ queued: true, cancellable: true }), null), true],
+    [cancellable(row({ queued: true, cancellable: true }), { id: 'other', phase: 'download' }), true],
+    [cancellable(row({ queued: true, cancellable: true }), { id: 'doom', phase: 'download' }), false],
+    [cancellable(row({ queued: true }), null), false],
+    [cancellable(row({ queued: false, cancellable: true }), null), false],
     [rowState(row({ error: 'x' }), null), 'Failed, retry'],
     [rowState(row({ status: 'available', installed: null, compat: 'no' }), null), 'Not for this head unit'],
     [rowState(row({ compat: 'no', error: 'x' }), null), 'Not for this head unit'],

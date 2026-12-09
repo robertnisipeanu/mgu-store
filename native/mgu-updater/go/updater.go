@@ -1825,8 +1825,12 @@ func (u *updater) makeState() O {
 			nextStart = "install"
 		}
 		queued := false
+		cancellable := false
 		for _, q := range u.queue {
-			queued = queued || q["id"] == row["id"]
+			if q["id"] == row["id"] {
+				queued = true
+				cancellable = cancellable || u.isCancellable(q)
+			}
 		}
 		var previous any
 		if truthy(row["installed"]) && ours {
@@ -1855,7 +1859,7 @@ func (u *updater) makeState() O {
 		assign(row, O{"icon": iconOut, "compat": compat(row["mguHmi"], u.unitHmi()), "revision": orNull(entry["revision"]),
 			"listedId": orNull(entry["listedId"]), "from": from, "installAs": unit, "blocked": orNull(entry["blocked"]),
 			"pendingReboot": placed || (ours && contains(u.pending, unit)), "problem": problem, "repair": repair, "needsSetup": needsSetup,
-			"nextStart": nextStart, "queued": queued, "previous": previous, "requiredAlone": requiredAlone,
+			"nextStart": nextStart, "queued": queued, "cancellable": cancellable, "previous": previous, "requiredAlone": requiredAlone,
 			"tileHidden": truthy(row["installed"]) && ours && entry["kind"] == "app" && contains(strList(u.boot["hidden"]), unit),
 			"error":      errv, "applyFailed": applyFailed})
 	}

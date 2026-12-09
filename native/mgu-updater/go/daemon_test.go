@@ -1286,3 +1286,119 @@ func TestRestoreFault(t *testing.T) {
 		t.Errorf("restore: copy and room taken %v, then put back (%v %d); failure %q, busy %v", taken, exists(verified), scratchUsed(u), u.errors["a"], u.busy)
 	}
 }
+
+func TestCancelQueued(t *testing.T) {
+	u := testUpdater(t, map[string]string{"deploy_tool": "mgu-deploy", "store_app": "robertn_store"})
+	u.stub.installedVersion = func(id string) string {
+		if id == "installed_app" || id == "app_uninst" || id == "tool_along" || id == "other_app" {
+			return "1.0.0"
+		}
+		return ""
+	}
+	u.stub.removable = func(string) bool { return true }
+
+	u.mu.Lock()
+	u.stored = []O{{"id": "s", "type": "github", "repo": "o/r"}}
+	u.src = map[string]*runtime{"s": {def: O{"id": "s"}, components: []O{
+		{"id": "busy_app", "kind": "app", "title": "Busy", "version": "1.0.0"},
+		{"id": "queued_app", "kind": "app", "title": "Queued", "version": "1.0.0"},
+		{"id": "auto_app", "kind": "app", "title": "Auto", "version": "1.0.0"},
+		{"id": "dep", "kind": "tool", "title": "Dep", "version": "1.0.0"},
+		{"id": "need_dep", "kind": "app", "title": "NeedDep", "version": "1.0.0", "requires": O{"dep": "1.0.0"}},
+		{"id": "other_app", "kind": "app", "title": "Other", "version": "1.0.0"},
+		{"id": "app_uninst", "kind": "app", "title": "Uninst", "version": "1.0.0"},
+		{"id": "tool_along", "kind": "tool", "title": "ToolAlong", "version": "1.0.0"},
+	}}}
+	u.busy = O{"id": "busy_app", "op": "install", "phase": "download"}
+	u.queue = []O{
+		{"op": "install", "id": "queued_app", "source": "s"},
+		{"op": "install", "id": "auto_app", "source": "s", "auto": true},
+		{"op": "relay", "id": "other_app"},
+		{"op": "install", "id": "dep", "source": "s"},
+		{"op": "install", "id": "need_dep", "source": "s"},
+		{"op": "uninstall", "id": "app_uninst"},
+		{"op": "uninstall", "id": "tool_along", "along": "app_uninst"},
+	}
+
+	// unprivileged cancel is refused
+	if err := u.handle(O{"op": "cancel", "id": "queued_app"}, nil, nil); err != "forbidden" {
+		u.mu.Unlock()
+		t.Fatalf("cancel without secret: got %v, want forbidden", err)
+	}
+	if err := u.handle(O{"op": "cancel", "secret": u.secret}, nil, nil); err != "cancel needs an id" {
+		u.mu.Unlock()
+		t.Fatalf("cancel without id: got %v", err)
+	}
+
+	// state() reports cancellable only for user-queued items (not auto, not relay)
+	compByID := func(id string) O {
+		for _, x := range arr(u.state()["components"]) {
+			if c := obj(x); str(c, "id") == id {
+				return c
+			}
+		}
+		return nil
+	}
+	if c := compByID("queued_app"); c["queued"] != true || c["cancellable"] != true {
+		u.mu.Unlock()
+		t.Fatalf("queued_app state: queued=%v cancellable=%v", c["queued"], c["cancellable"])
+	}
+	if c := compByID("auto_app"); c["queued"] != true || c["cancellable"] != false {
+		u.mu.Unlock()
+		t.Fatalf("auto_app state: queued=%v cancellable=%v", c["queued"], c["cancellable"])
+	}
+	if c := compByID("other_app"); c["queued"] != true || c["cancellable"] != false {
+		u.mu.Unlock()
+		t.Fatalf("other_app relay state: queued=%v cancellable=%v", c["queued"], c["cancellable"])
+	}
+
+	// cancelling a busy, unknown, auto, or relay item is a safe no-op
+	for _, id := range []string{"busy_app", "missing", "auto_app", "other_app"} {
+		if err := u.handle(O{"op": "cancel", "id": id, "secret": u.secret}, nil, nil); err != nil {
+			u.mu.Unlock()
+			t.Fatalf("no-op cancel %s: %v", id, err)
+		}
+	}
+	if len(u.queue) != 7 || u.busy["id"] != "busy_app" {
+		u.mu.Unlock()
+		t.Fatalf("no-op cancel changed queue/busy: queue=%d busy=%v", len(u.queue), u.busy)
+	}
+
+	// cancelling a single queued install removes only it
+	if err := u.handle(O{"op": "cancel", "id": "queued_app", "secret": u.secret}, nil, nil); err != nil {
+		u.mu.Unlock()
+		t.Fatalf("cancel queued_app: %v", err)
+	}
+	if c := compByID("queued_app"); c["queued"] != false || c["cancellable"] != false {
+		u.mu.Unlock()
+		t.Fatalf("after cancel queued_app: queued=%v cancellable=%v", c["queued"], c["cancellable"])
+	}
+
+	// cancelling a queued dependency cascades to the queued install that needs it, without touching unrelated queued items
+	if err := u.handle(O{"op": "cancel", "id": "dep", "secret": u.secret}, nil, nil); err != nil {
+		u.mu.Unlock()
+		t.Fatalf("cancel dep: %v", err)
+	}
+	if c := compByID("dep"); c["queued"] != false {
+		u.mu.Unlock()
+		t.Fatalf("dep still queued")
+	}
+	if c := compByID("need_dep"); c["queued"] != false {
+		u.mu.Unlock()
+		t.Fatalf("need_dep still queued after dep cancelled")
+	}
+
+	// cancelling a queued app uninstall cascades to tool removals queued along with it
+	if err := u.handle(O{"op": "cancel", "id": "app_uninst", "secret": u.secret}, nil, nil); err != nil {
+		u.mu.Unlock()
+		t.Fatalf("cancel app_uninst: %v", err)
+	}
+	var left []string
+	for _, q := range u.queue {
+		left = append(left, str(q, "id"))
+	}
+	u.mu.Unlock()
+	if asJSON(left) != `["auto_app","other_app"]` {
+		t.Errorf("remaining queue after cancels: %s, want [auto_app,other_app]", asJSON(left))
+	}
+}

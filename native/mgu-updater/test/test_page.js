@@ -265,6 +265,30 @@ const picks = () => els.pickList.children.map((r) => r.textContent);
     assert.deepStrictEqual(sent.filter((b) => b.op === 'install' || b.op === 'uninstall'), [{ op: 'install', id: 'doom' }, { op: 'uninstall', id: 'doom', tools: ['r'] }]);
     assert.strictEqual(iconFetches, 1, 'the icon is fetched once, however often it is drawn');
 
+    // queued items: Cancel pill and app-page Cancel button only when cancellable
+    sent.length = 0;
+    state = Object.assign({}, state, { components: [
+        { id: 'q1', kind: 'app', title: 'QueuedOne', installed: '1.0.0', version: '1.0.1', status: 'update', queued: true, cancellable: true, icon: null },
+        { id: 'q2', kind: 'app', title: 'QueuedOld', installed: '1.0.0', version: '1.0.1', status: 'update', queued: true, icon: null }] });
+    els['tab-installed'].onclick();
+    await pollNow();
+    assert(byText('Cancel'), 'Cancel pill shown on cancellable queued row');
+    tap('Cancel');
+    await settle();
+    assert.deepStrictEqual(sent.filter((b) => b.op === 'cancel'), [{ op: 'cancel', id: 'q1' }]);
+    sent.length = 0;
+    tap('QueuedOne');
+    await settle();
+    assert(byText('Cancel'), 'Cancel button shown on cancellable queued app page');
+    tap('Cancel');
+    await settle();
+    assert.deepStrictEqual(sent.filter((b) => b.op === 'cancel'), [{ op: 'cancel', id: 'q1' }]);
+    els['tab-installed'].onclick();
+    await settle();
+    tap('QueuedOld');
+    await settle();
+    assert(!byText('Cancel'), 'no Cancel button when cancellable is omitted');
+
     // a switch shows what was asked until the state says so
     sent.length = 0;
     state = Object.assign({}, state, { stats: { on: true } });

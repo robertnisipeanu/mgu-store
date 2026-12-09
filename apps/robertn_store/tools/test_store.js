@@ -1065,6 +1065,21 @@ function runWidgetsExtra() {
         reset();
         app._remove();
         eq(sent.map(secretless), [{ op: 'uninstall', id: 'doom' }]);
+        // a queued component: widget row press cancels only when cancellable
+        reset();
+        app._client.emit('state', Object.assign({}, st, { components: [comp({ queued: true, cancellable: true }),
+            id8only, id8installed, renderer, held] }));
+        return tick();
+    }).then(() => {
+        app._onRow('app', 0);
+        eq(sent.map(secretless), [{ op: 'cancel', id: 'doom' }], 'widget row press cancels a cancellable queued item');
+        reset();
+        app._client.emit('state', Object.assign({}, st, { components: [comp({ queued: true }),
+            id8only, id8installed, renderer, held] }));
+        return tick();
+    }).then(() => {
+        app._onRow('app', 0);
+        eq(sent, [], 'widget row press does nothing when cancellable is omitted');
         // an app with a tool only it requires: the step lists it, and Remove all takes it along
         reset();
         app._client.emit('state', Object.assign({}, st, { components: [comp({ installed: '1.0.0', status: 'installed', requiredAlone: ['mgu-renderd'] }),
@@ -1611,6 +1626,22 @@ function runDrawn() {
         reset();
         app._act(drawn.items.find((i) => i.label === 'Undo update').act);
         eq([sent.map(secretless), drawn.top().name], [[{ op: 'rollback', id: 'doom' }], 'app'], 'it asks for the rollback; the dialog closes');
+        drawn.pop();
+        // Cancel a queued update from the drawn app page (and ignore when cancellable is absent)
+        app._client.emit('state', Object.assign({}, st, { components: st.components.map((c) => (c.id === 'doom' ?
+            Object.assign({}, c, { queued: true, cancellable: true }) : c)) }));
+        drawn.push({ name: 'app', id: 'doom' });
+        const cancelBtn = drawn.items.find((i) => i.label === 'Cancel');
+        eq(cancelBtn && cancelBtn.act, { do: 'cancel', id: 'doom' }, 'Cancel button on a cancellable queued app page');
+        reset();
+        app._act(cancelBtn.act);
+        eq(sent.map(secretless), [{ op: 'cancel', id: 'doom' }], 'Cancel sends privileged cancel');
+        app._client.emit('state', Object.assign({}, st, { components: st.components.map((c) => (c.id === 'doom' ?
+            Object.assign({}, c, { queued: true, cancellable: false }) : c)) }));
+        eq(drawn.items.find((i) => i.label === 'Cancel'), undefined, 'no Cancel button when cancellable is false');
+        reset();
+        app._act({ do: 'cancel', id: 'doom' });
+        eq(sent, [], 'cancel does nothing when not cancellable');
         drawn.pop();
         app._client.emit('state', st);
         // a drag scrolls without pressing

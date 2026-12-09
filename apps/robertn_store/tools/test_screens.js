@@ -329,6 +329,29 @@ eq(text(f, 'text'), 'robertn · robertnisipeanu/mgu-store');
 f = screen('installed');
 eq(f.labels[4], 'Update all (1)', 'DOOM downloads and Extended dashboard waits: one update left');
 eq(f.items.find((i) => i.label === 'Update').act, { do: 'install', id: 'gauges' });
+const qRow = f.values.apps.items.find((i) => i.id === 'extended_dashboard');
+eq([qRow.sub, qRow.right, qRow.chipAct], ['Waiting · cauliflower', 'chip:Cancel', { do: 'cancel', id: 'extended_dashboard' }],
+    'a cancellable queued row shows Waiting and a Cancel chip');
+{
+    const oldSt = Object.assign({}, fixture.state(), {
+        components: fixture.state().components.map((c) => (c.id === 'extended_dashboard' ? Object.assign({}, c, { cancellable: false }) : c))
+    });
+    const oldRow = frame(fixture.model({ tab: 'installed' }, oldSt), { textScale: 1, focus: -1, scroll: {} })
+        .values.apps.items.find((i) => i.id === 'extended_dashboard');
+    eq([oldRow.sub, oldRow.right, oldRow.chipAct], ['1.2.0 · cauliflower', 'chip:Waiting', null],
+        'an older updater without cancellable keeps the passive Waiting chip');
+}
+f = screen('app-queued');
+eq(own(f), ['Cancel', 'Back'], 'a cancellable queued app page offers Cancel');
+eq(f.items[0].act, { do: 'cancel', id: 'extended_dashboard' });
+{
+    const oldSt = Object.assign({}, fixture.state(), {
+        components: fixture.state().components.map((c) => (c.id === 'extended_dashboard' ? Object.assign({}, c, { cancellable: false }) : c))
+    });
+    const g = screen('app-queued', {}, oldSt);
+    eq(own(g), ['Back'], 'without cancellable, the queued app page offers only Back');
+}
+f = screen('installed');
 ok(f.labels.indexOf('Display bridge') >= 0 && f.labels.indexOf('M Vitals') < 0, 'installed ones only');
 eq(f.values.apps.items.filter((i) => i.id === 'gauges' || i.id === 'robertn_store').map((i) => i.sub),
     ['1.2.0 → a1b2c3d · cauliflower', '0.7.0 · robertnisipeanu'], 'a row names its source\'s author');

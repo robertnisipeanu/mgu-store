@@ -86,7 +86,7 @@ const { typeKey, wifiOf, proxyOf, statsOf, restartShown, canRestart, offerTag, w
 const { PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel, sourceState,
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState,
     loginStatus, loginCode, phoneState, phoneAddress, parseSource, pickOptions, probeStatus, neededBy, sourcesMessage, tokenMessage,
-    removable, requiredAlone, undoable, withSources, listed, localized, proxyUrlError, setClusterTime,
+    removable, requiredAlone, undoable, cancellable, withSources, listed, localized, proxyUrlError, setClusterTime,
     offersOf, offerFor, codeLabel, codeState, codeMessage } = require('./store_view.js');
 
 const logger = logging.getSDKLogger();
@@ -1021,6 +1021,7 @@ class Store extends OnlineApp {
             this._drawn.push(act.page);
             break;
         case 'install': this._install(act.id); break;
+        case 'cancel': this._cancel(act.id); break;
         case 'update-all': {
             // the Store's own update last: it closes the Store
             const ids = (this._connected && this._st ? this._st.components : [])
@@ -1315,6 +1316,8 @@ class Store extends OnlineApp {
         } else if (action === 'remove') {
             this._removeId = row.id;
             this._openPage('remove', { name: 'confirm', kind: 'remove', id: row.id });
+        } else if (cancellable(row, this._st.busy)) {
+            this._cancel(row.id);
         }
     }
 
@@ -1323,6 +1326,14 @@ class Store extends OnlineApp {
         if (row && rowAction(row, this._st.busy) === 'install') {
             logger.info(`install ${row.id} ${row.version}`);
             this._send({ op: 'install', id: row.id });
+        }
+    }
+
+    _cancel(id) {
+        const row = this._component(id);
+        if (row && cancellable(row, this._st.busy)) {
+            logger.info(`cancel ${row.id}`);
+            this._privileged({ op: 'cancel', id: row.id });
         }
     }
 
