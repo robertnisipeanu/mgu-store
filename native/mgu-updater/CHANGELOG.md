@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.71
+
 - The usage ping says which MainApp release and bundles app-privacy found, its version and state and a fixed result per edit (`mainapp`), and how many of MainApp's app uids are free and how many are held by no app (`uids`). README.md, "Usage statistics", lists the values.
 
 ## 0.8.70
