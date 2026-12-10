@@ -5,6 +5,8 @@
 - The phone page's Logs offer `journal`, also in Download all logs: the end of this boot's journal, the car's own services included (its last 20000 lines, at most 4 MB).
 - The phone page's Logs offer `system`, also in Download all logs: a snapshot of the unit for finding what makes it slow, with load, memory, each process's and service's CPU and memory, free space, the network interfaces and the uplink's status, and the kernel's out-of-memory kills.
 - The phone page's server is part of the native updater instead of Node, so it takes less memory and CPU while the page is on.
+## 0.8.73
+
 - Installs, updates, removals, rollbacks and Set ups that wait in the queue can be cancelled, one or all (`cancel`; Cancel and Cancel all on the phone page). The one that runs goes on.
 
 ## 0.8.72
