@@ -669,16 +669,18 @@ func (f *fetcher) stop() {
 	}
 }
 
-// clean: download folders an earlier run left.
-func (f *fetcher) clean() {
+// leftovers: the download folders in state_dir and the scratch folder.
+func (f *fetcher) leftovers() []string {
 	_ = mkdirp(f.conf()["state_dir"], 0o755) // nothing left there to clean when it cannot be made
+	var dirs []string
 	for _, d := range []string{f.conf()["state_dir"], f.scratch.dir()} {
 		for _, n := range listDir(d) {
 			if strings.HasPrefix(n, "dl-") {
-				f.retire(filepath.Join(d, n), nil)
+				dirs = append(dirs, filepath.Join(d, n))
 			}
 		}
 	}
+	return dirs
 }
 
 // collect: the downloaded file's bytes: a regular file of at most maxBytes.

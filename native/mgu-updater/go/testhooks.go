@@ -1039,10 +1039,12 @@ func testBuildMain(args []string) int {
 	return 0
 }
 
-// testCleanBuildsMain: test-clean-builds <json conf>: cleanBuilds.
+// testCleanBuildsMain: test-clean-builds <json conf>: removes leftBuilds.
 func testCleanBuildsMain(args []string) int {
 	v, _ := parseJSON([]byte(args[0]))
-	cleanBuilds(confOf(v), nil)
+	for _, b := range leftBuilds(confOf(v), nil) {
+		removeBuild(b)
+	}
 	return 0
 }
 
