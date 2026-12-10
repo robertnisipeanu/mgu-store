@@ -11226,10 +11226,12 @@ function testId8Rollback() {
     check('id8 uninstall: the app\'s kept packages and data set aside go with it', un.status === 0 &&
         !fs.existsSync(ok.root.p('var/opt/mgu-deploy/kept/live8')) && stashes(ok.root).length === 0, un.out);
 
-    // the install step after a successful uninstall: refused, failed, not seen by the hook, or no manager any more
+    // the install step after a successful uninstall: refused, failed, not seen by the hook, or no manager any more;
+    // the uninstall before an install not seen is taken within 8 s: the hook takes a request as its folder changes,
+    // or, when it cannot watch the folder (no inotify instance left), at its poll every 5 s
     [['refused', 'refuse', { FAKE_INPLACE_FOR: 'install' }, {}],
         ['failed', 'fail', { FAKE_INPLACE_FOR: 'install', FAKE_INPLACE_REASON: 'APP_INSTALLATION_FAILED' }, {}],
-        ['not taken by the hook', '', { FAKE_INPLACE_DEAF_FOR: 'install' }, { MGU_DEPLOY_INPLACE_ACK_MS: '500' }],
+        ['not taken by the hook', '', { FAKE_INPLACE_DEAF_FOR: 'install' }, { MGU_DEPLOY_INPLACE_ACK_MS: '8000' }],
         ['not taken (no manager)', '', { FAKE_INPLACE_GONE_AFTER: 'uninstall' }, {}]].forEach(([what, mode, env, run]) => {
         const c = updated(mode, env);
         const r = c.root.run(['rollback', 'live8', '--yes'], run);
