@@ -915,10 +915,8 @@ func (u *updater) run() error {
 			}
 		})
 	}
-	if u.web.has() {
-		u.web.apply(u.webEnabled)
-		u.syncWebURL(false)
-	}
+	u.web.apply(u.webEnabled)
+	u.syncWebURL(false)
 	trial := filepath.Join(u.conf["tool_root"], self, "trial")
 	if exists(trial) {
 		u.commitTrial(trial)

@@ -4,8 +4,8 @@ The head unit's updater: a root daemon that reads its **sources** (GitHub
 repos, catalog URLs, USB sticks), compares what they list with what is
 installed, and downloads, builds and installs new versions of apps and
 root tools, itself included, and removes them on request. The Store app
-(`apps/robertn_store`) is its screen, the phone page (`js/web.js`) its
-second one. On the Store's request it also restarts the head unit.
+(`apps/robertn_store`) is its screen, the phone page (`go/webserve.go`,
+`go/web/`) its second one. On the Store's request it also restarts the head unit.
 
 Every install goes through the deploy tool
 (`/var/opt/mgu-deploy/mgu-deploy.sh install --artifact <file> --yes`,
@@ -304,7 +304,7 @@ asks for.
 
 ## Phone page
 
-A page the car serves to a phone (`js/web.js`), with most of what the
+A page the car serves to a phone, with most of what the
 Store does, for typing on a phone instead of the car. It has the Store's
 tabs, each component with its icon (`/api/icon`), and the phone's Back
 goes back a page:
@@ -319,9 +319,22 @@ goes back a page:
   URL; remove one), GitHub accounts (a pasted token, or Sign in with
   GitHub), the uplink's Wi-Fi (Use Wi-Fi, Allow 5 GHz, Scan, join a network
   with its password, Forget), the connection tried first and Phone over
-  USB, the proxy, usage statistics, and Logs: the updater's log and the
-  components' journals, each shown, copied or downloaded, and Download all
-  logs (with the updater's state) as one file.
+  USB, the proxy, usage statistics, and Logs: the updater's log, the
+  components' journals, `journal` and `system`, each shown, copied or
+  downloaded, and Download all logs (with the updater's state) as one file.
+
+`journal` is the end of this boot's journal, the car's services included:
+its last 20000 lines, at most the newest 4 MB of them.
+
+`system` is a snapshot of the unit, taken when asked: uptime, load and
+kernel; each CPU state's share over 3 s and the kernel's pressure figures
+when it has them; `/proc/meminfo`; every process (and each kernel thread
+that used CPU) with its CPU over those 3 s (100% is one CPU), memory, swap,
+threads, state, uid, systemd unit and command line, busiest first; the
+same summed per unit; free space on `/`, `/var`, `/var/opt`, `/tmp` and
+`/run`; each network interface with its state, radio and IPv4 addresses,
+`/proc/net/wireless`, `iw dev` where the unit has `iw`, and the uplink's
+`status.json`; and the kernel's out-of-memory lines of the last 2 days.
 
 Safe mode, the running install and GitHub sign-in show above them.
 Restart head unit and Phone access itself are only in the Store. Off by
@@ -336,6 +349,9 @@ It listens on port `web_port` (8470), only while it is on:
   (`pagePort`): on a phone's hotspot or USB tethering the router is the
   phone itself, which reaches the car there whatever CarPlay or Android
   Auto do with the car's Wi-Fi.
+
+The page's server is `mgu-updaterd web-serve`, which the updater starts
+as `web_uid`:`web_gid` with no other groups while the page is on.
 
 The QR code carries the uplink's address while the uplink is a phone or
 Wi-Fi, else the car's Wi-Fi's. It carries a new access token each time the
@@ -599,7 +615,7 @@ sends it the state again.
 | `{"op":"proxy-set","url"}` | the proxy downloads go through (`""`: none), kept in `updater.local.conf`; the sources are read again |
 | `{"op":"web","enable":true\|false}` | the phone page on or off, kept across restarts |
 | `{"op":"stats","on":true\|false}` | usage statistics on or off (off drops what waits to be sent). The state's `stats`: `{ "on" }`, `null` without a `stats_url` |
-| `{"op":"logs","unit","lines"}` | `{"type":"logs","unit","text"}`: a journal (the updater's, the uplink's, the renderer's and the deploy tool's units; 1–1000 lines) |
+| `{"op":"logs","unit","lines"}` | `{"type":"logs","unit","text"}`: a journal (the updater's, the uplink's, the renderer's and the deploy tool's units; 1–1000 lines), or the phone page's `journal` or `system` ("Phone page") |
 | `{"op":"uplink-prefer","kind"}` | the uplink's preferred connection: `wifi`, `usb`, `phone` (`""` for none) ("The uplink") |
 | `{"op":"wifi-enable","on":true\|false}`, `{"op":"wifi-5ghz","on":true\|false}`, `{"op":"wifi-scan"}`, `{"op":"wifi-connect","ssid","psk"?}`, `{"op":"wifi-forget","ssid"}` | the uplink's Wi-Fi ("The uplink") |
 | `{"op":"usb-phone","on":true\|false}` | phones over USB used by the uplink or left alone ("The uplink") |
@@ -660,7 +676,8 @@ js/catalog.js, js/sources.js, js/tar.js
                          the catalog and stick layouts for release/ and deploy/'s tools
 js/py/sitecustomize.py   a Python build's TLS: certificates checked without their dates
 js/client.js             socket client (Store app)
-js/web.js                the phone page
+go/webserve.go, go/web/  the phone page: its server (mgu-updaterd web-serve), page and script
+go/sysreport.go          the phone page's system snapshot
 updater.conf             defaults
 systemd/mgu-updater.service
 component.json           the tool component (deploy tool format); its unit runs in safe mode

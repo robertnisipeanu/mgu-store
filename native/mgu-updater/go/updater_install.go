@@ -1742,7 +1742,7 @@ func (u *updater) checkUids() {
 	}
 	if contains(roles, "web") {
 		u.writeSecrets()
-		if u.web.has() && u.webEnabled {
+		if u.webEnabled {
 			u.web.apply(u.webEnabled)
 		}
 	}
