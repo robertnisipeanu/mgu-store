@@ -892,15 +892,23 @@ func (u *updater) commitTrial(trial string) {
 
 // run: the daemon. Locked.
 func (u *updater) run() error {
+	// the download and build folders an earlier run left, listed before this
+	// run can make its own: the clean-up below runs alongside its first check
+	downloads := u.fetcher.leftovers()
+	builds := leftBuilds(u.conf, []string{u.scratch.dir()})
 	if err := u.serve(); err != nil {
 		return err
 	}
 	go u.locked(func() {
 		u.retireUids()
-		u.fetcher.clean()
-		dirs := []string{u.scratch.dir()}
-		conf := u.conf
-		u.unlocked(func() { cleanBuilds(conf, dirs) })
+		for _, d := range downloads {
+			u.fetcher.retire(d, nil)
+		}
+		u.unlocked(func() {
+			for _, b := range builds {
+				removeBuild(b)
+			}
+		})
 	})
 	if err := exec.Command("rm", "-rf", filepath.Join(u.conf["state_dir"], "verified"), filepath.Join(u.scratch.dir(), "verified")).Run(); err != nil {
 		u.log(fmt.Sprintf("state/verified not removed: %s; the next start retries", err.Error()))
