@@ -426,14 +426,10 @@ test('an address it cannot listen on: the error, tried again', () => {
 });
 
 test('10 wrong tokens in a minute: 429, the right one too; requests without one do not count', () => {
-    const tries = []; // the 2 wrong ones of 'api without, or with a wrong, token' were the first
-    for (let i = 0; i < 12; i++) {
-        tries.push(get('/api/state'));
-    }
-    for (let i = 0; i < 8; i++) {
-        tries.push(get('/api/state', { token: 'cd'.repeat(16) }));
-    }
-    return Promise.all(tries).then((rs) => {
+    // the 2 wrong ones of 'api without, or with a wrong, token' were the first; the
+    // server takes requests side by side, so those without a token go before the 10th
+    const all = (n, opts) => Promise.all(Array.from({ length: n }, () => get('/api/state', opts)));
+    return all(12, {}).then((none) => all(8, { token: 'cd'.repeat(16) }).then((wrong) => none.concat(wrong))).then((rs) => {
         rs.forEach((r) => assert.strictEqual(r.status, 401));
         return get('/api/state', { token });
     }).then((r) => {
