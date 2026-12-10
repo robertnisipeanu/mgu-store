@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Comments in the source only; no change on the unit.
+
 ## 0.8.42
 
 - `install --older` installs an app older than the installed one, its data carried over, as a rollback does; the updater uses it when the app's source wants that version.

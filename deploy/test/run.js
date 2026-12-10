@@ -13097,11 +13097,15 @@ if (MOUNTS) SUITES.push(testId8Mounts);
 const ONLY = MOUNTS ? ['testId8Mounts'] : (process.env.MGU_TEST_ONLY || '').split(',').filter(Boolean);
 let crashed = null;
 try {
-    SUITES.filter((f) => !ONLY.length || ONLY.indexOf(f.name) >= 0).forEach((f) => f());
+    // what a suite started ends with it: a fake manager holds one of the user's inotify instances (128 by default,
+    // shared by every process of the user on the host), and a hook without one takes requests only at its 5 s poll
+    SUITES.filter((f) => !ONLY.length || ONLY.indexOf(f.name) >= 0).forEach((f) => {
+        const from = inplaceChildren.length;
+        try { f(); } finally { inplaceChildren.splice(from).forEach((child) => child.kill('SIGKILL')); }
+    });
 } catch (e) {
     crashed = e;
 }
-inplaceChildren.forEach((child) => child.kill('SIGKILL'));
 if (crashed) {
     failed += 1;
     console.log(`not ok ${n + 1} - the suite ran to the end\n  # ${crashed.stack}`);
