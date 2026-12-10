@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.77
+
 - Usage statistics carry each failure with its error (`events.failed`: `{ id, reason }`): a failed install or update, an updater version not kept (its trial's reason), a Store version rolled back, and an install or check that failed at the head unit's start. The names of other sources and the proxy, e-mail addresses, GitHub tokens, MAC and IP addresses, VIN-shaped text, a stick's name and a URL's query are taken out; at most 160 bytes, at most 10 kept. A failure is saved with the next write of `state/stats.json`, and at once for an updater version not kept. Needs the statistics server that takes `reason`.
 
 ## 0.8.76
