@@ -1341,6 +1341,9 @@ func TestCancelQueued(t *testing.T) {
 	if got := cancel(O{}); got != "cancel needs an id" {
 		t.Fatalf("cancel without an id: %v", got)
 	}
+	if cancel(O{"id": ""}); len(u.queue) != len(queue) {
+		t.Fatalf("an empty id cancelled: %s", left())
+	}
 	// only what was asked for can be cancelled; the running install is not in the queue
 	var can []string
 	for _, x := range arr(u.state()["components"]) {

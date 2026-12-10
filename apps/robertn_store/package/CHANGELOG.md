@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Cancel on the page of an app or tool that waits to install, update or be removed; while Update all's updates wait, Installed offers Cancel all. The one that runs goes on.
+- Cancel on the page of an app or tool whose install, update, removal, Undo update or Set up waits; while any wait, Installed offers Cancel all in Update all's place. The one that runs goes on.
 
 ## 0.9.52
 

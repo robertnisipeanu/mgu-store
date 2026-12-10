@@ -729,20 +729,20 @@ func cancellable(q O) bool {
 	return !truthy(q["auto"]) && !truthy(q["why"]) && contains([]string{"install", "uninstall", "rollback", "setup"}, str(q, "op"))
 }
 
-// requestCancel: the cancellable requests for id (every one for "") taken
+// requestCancel: the cancellable requests for id (every one with all) taken
 // off the queue, with the queued installs that need one of them and the tool
 // removals queued with one. The running one goes on. Locked.
-func (u *updater) requestCancel(id string) any {
-	all := u.resolved()
+func (u *updater) requestCancel(id string, all bool) any {
+	rows := u.resolved()
 	gone := map[string]bool{}
 	drop := func(q O) bool {
 		if !cancellable(q) {
 			return false
 		}
-		if id == "" || q["id"] == id || gone[str(q, "along")] {
+		if all || q["id"] == id || gone[str(q, "along")] {
 			return true
 		}
-		if r, ok := all.get(str(q, "id")); ok && q["op"] == "install" {
+		if r, ok := rows.get(str(q, "id")); ok && q["op"] == "install" {
 			req := obj(r.entry["requires"])
 			for _, dep := range sortedKeys(req) {
 				if gone[dep] && !u.requirementMet(dep, jsStr(req[dep])) {
