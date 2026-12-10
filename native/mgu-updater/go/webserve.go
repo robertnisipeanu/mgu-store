@@ -18,7 +18,8 @@ package main
 //   GET  /api/icon?id=<id>     the component's icon (its state's "icon", a PNG
 //                              the web uid may read, 1 MiB at most)
 //   POST /api/op               {op,...}: one of webOps, sent to the updater
-//                              with the web secret; {ok:true}, the probe's
+//                              with the web secret (update-all: an install of
+//                              each of its ids); {ok:true}, the probe's
 //                              answer (source-probe), or {error}
 // A client with 10 wrong tokens in a minute gets 429 for the rest of it.
 //
@@ -144,6 +145,19 @@ var webOps = map[string]func(b O) O{
 	},
 	"check":   noFields,
 	"install": idField("id", 128),
+	// an install of each, asked together
+	"update-all": func(b O) O {
+		list, ok := b["ids"].([]any)
+		if !ok || len(list) == 0 || len(list) > 128 {
+			return nil
+		}
+		for _, x := range list {
+			if !webStr(x, 128) {
+				return nil
+			}
+		}
+		return O{"ids": list}
+	},
 	// tools: the ones only it requires, removed with it
 	"uninstall": func(b O) O {
 		if !webStr(b["id"], 128) {
@@ -421,6 +435,16 @@ func readLine(r *bufio.Reader, max int) ([]byte, error) {
 }
 
 func (s *webServer) ask(req O) (O, error) {
+	msgs, err := s.askAll([]O{req})
+	if err != nil {
+		return nil, err
+	}
+	return msgs[0], nil
+}
+
+// askAll: the updater's direct replies to reqs, written to it in one write,
+// so that a request asked after them reaches it after all of them.
+func (s *webServer) askAll(reqs []O) ([]O, error) {
 	secret, err := os.ReadFile(s.cfg.Secret)
 	s.mu.Lock()
 	c := s.upd
@@ -432,34 +456,45 @@ func (s *webServer) ask(req O) (O, error) {
 		s.mu.Unlock()
 		return nil, errors.New("no web secret from the updater")
 	}
-	s.rid++
-	id := "w" + strconv.Itoa(s.rid)
-	ch := make(chan O, 1)
-	s.pending[id] = ch
-	s.mu.Unlock()
-	msg := O{}
-	for k, v := range req {
-		msg[k] = v
+	ids := make([]string, len(reqs))
+	chs := make([]chan O, len(reqs))
+	var lines strings.Builder
+	for i, req := range reqs {
+		s.rid++
+		ids[i], chs[i] = "w"+strconv.Itoa(s.rid), make(chan O, 1)
+		s.pending[ids[i]] = chs[i]
+		msg := O{}
+		for k, v := range req {
+			msg[k] = v
+		}
+		msg["secret"], msg["rid"] = strings.TrimSpace(string(secret)), ids[i]
+		lines.WriteString(toJSON(msg) + "\n")
 	}
-	msg["secret"], msg["rid"] = strings.TrimSpace(string(secret)), id
+	s.mu.Unlock()
 	_ = c.SetWriteDeadline(time.Now().Add(webAskWait))
-	if _, err := io.WriteString(c, toJSON(msg)+"\n"); err != nil {
+	if _, err := io.WriteString(c, lines.String()); err != nil {
 		c.Close() // the reader sees it and lets every pending request go
 	}
 	t := time.NewTimer(webAskWait)
 	defer t.Stop()
-	select {
-	case m, ok := <-ch:
-		if !ok {
-			return nil, errors.New("the updater went away")
+	msgs := make([]O, len(reqs))
+	for i, ch := range chs {
+		select {
+		case m, ok := <-ch:
+			if !ok {
+				return nil, errors.New("the updater went away")
+			}
+			msgs[i] = m
+		case <-t.C:
+			s.mu.Lock()
+			for _, id := range ids {
+				delete(s.pending, id)
+			}
+			s.mu.Unlock()
+			return nil, errors.New("the updater did not answer")
 		}
-		return m, nil
-	case <-t.C:
-		s.mu.Lock()
-		delete(s.pending, id)
-		s.mu.Unlock()
-		return nil, errors.New("the updater did not answer")
 	}
+	return msgs, nil
 }
 
 /* -- files the web uid reads -- */
@@ -664,7 +699,20 @@ func (s *webServer) op(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fields["op"] = name
-	msg, err := s.ask(fields)
+	reqs := []O{fields}
+	if name == "update-all" {
+		reqs = nil
+		for _, id := range fields["ids"].([]any) {
+			reqs = append(reqs, O{"op": "install", "id": id})
+		}
+	}
+	msgs, err := s.askAll(reqs)
+	var msg O
+	for _, m := range msgs {
+		if msg == nil || (m["type"] == "error" && msg["type"] != "error") {
+			msg = m
+		}
+	}
 	switch {
 	case err != nil:
 		replyJSON(w, 502, O{"error": err.Error()})

@@ -48,6 +48,7 @@ const STATE = {
         { id: 'rel', title: 'Relative', version: '1.0.0', installed: null, status: 'available', icon: 'doom.png' }]
 };
 const received = [];
+let held = null;    // install answers held back until called
 let clients = [];
 const fake = net.createServer((s) => {
     clients.push(s);
@@ -73,6 +74,11 @@ const fake = net.createServer((s) => {
             } else if (req.op === 'source-probe') {
                 msg = { type: 'probe', repo: req.repo, name: req.repo, status: 'ok', releases: false, tags: true, defaultBranch: 'dev',
                     branches: ['main', 'dev'], more: false };
+            } else if (req.op === 'install' && req.id === 'nope') {
+                msg = { type: 'error', op: req.op, error: 'nope is not in any source' };
+            } else if (req.op === 'install' && held) {
+                held.push(() => s.write(JSON.stringify(Object.assign({}, STATE, { rid: req.rid })) + '\n'));
+                continue;
             } else if (req.op === 'source-remove' && req.id === 'mgu-store') {
                 msg = { type: 'error', op: req.op, error: 'built in' };
             } else {
@@ -331,6 +337,30 @@ test('the Store\'s other requests: only their own fields', () => {
     }), Promise.resolve());
 });
 
+test('Update all: an install of each written at once, none answered yet; a Cancel all then is written after them', () => {
+    received.length = 0;
+    held = [];
+    const release = () => { (held || []).forEach((f) => f()); held = null; };
+    const all = post('/api/op', { token, body: { op: 'update-all', ids: ['a', 'b', 'c'] } });
+    return until('the three installs', () => received.length === 3)
+        .then(() => post('/api/op', { token, body: { op: 'cancel', all: true } }))
+        .then((r) => {
+            assert.deepStrictEqual(r.json, { ok: true });
+            assert.deepStrictEqual(received.map((q) => [q.op, q.id || q.all]), [['install', 'a'], ['install', 'b'], ['install', 'c'], ['cancel', true]]);
+            release();
+            return all;
+        })
+        .then((r) => assert.deepStrictEqual(r.json, { ok: true }), (e) => { release(); throw e; });
+});
+
+test('Update all with one refused: the others still go, the refusal comes back', () => {
+    received.length = 0;
+    return post('/api/op', { token, body: { op: 'update-all', ids: ['a', 'nope'] } }).then((r) => {
+        assert.deepStrictEqual([r.status, r.json.error], [422, 'nope is not in any source']);
+        assert.deepStrictEqual(received.map((q) => q.id), ['a', 'nope']);
+    });
+});
+
 test('requests the page cannot make are refused before the updater', () => {
     received.length = 0;
     const bad = [
@@ -341,6 +371,7 @@ test('requests the page cannot make are refused before the updater', () => {
         { op: 'source-add', type: 'github', repo: 'a/b', channel: 3 },
         { op: 'source-add', type: 'https' },
         { op: 'source-add', type: 'file', path: '/' }, { op: 'token-set', source: 'x', token: 'y' }, { op: 'token-clear', source: 'x' },
+        { op: 'update-all' }, { op: 'update-all', ids: [] }, { op: 'update-all', ids: [5] }, { op: 'update-all', ids: 'a' },
         { op: 'token-add' }, { op: 'token-add', token: 'y', label: 5 }, { op: 'token-remove' }, { op: 'proxy-set' }, { op: 'proxy-set', url: 5 }, { op: 'toString' }, ['x']];
     return Promise.all(bad.map((body) => post('/api/op', { token, body }))).then((rs) => {
         rs.forEach((r) => assert.strictEqual(r.status, 400, r.text));
