@@ -129,7 +129,6 @@ static void surf_free(struct wl_resource *r)
     struct surf *s = wl_resource_get_user_data(r);
     struct wl_resource *cb, *tmp;
     wl_resource_for_each_safe(cb, tmp, &s->frames) wl_resource_destroy(cb);
-    if (s->current) { set_held(s->current, 0); wl_buffer_send_release(s->current); }
     free(s);
 }
 

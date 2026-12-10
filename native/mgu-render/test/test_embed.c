@@ -8,6 +8,7 @@
  */
 #define _GNU_SOURCE
 #include <EGL/egl.h>
+#include <errno.h>
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 #include <poll.h>
@@ -215,7 +216,22 @@ static int run(const struct scenario *sc, const char *mock)
     CHECK(frames_done == drawn, "%s: %d frame callbacks for %d commits", sc->name, frames_done, drawn);
     embed_disconnect();
     kill(pid, SIGTERM);
-    waitpid(pid, NULL, 0);
+    int status;
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+
+    if (waited < 0) {
+        perror("waitpid mock_hmi");
+        fails++;
+    } else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        if (WIFSIGNALED(status))
+            printf("FAIL %s: mock_hmi killed by signal %d\n", sc->name, WTERMSIG(status));
+        else
+            printf("FAIL %s: mock_hmi exited with status %d\n", sc->name, WEXITSTATUS(status));
+        fails++;
+    }
 
     int k = 0, bad = 0, viol = 0;
     const char *kind = !strcmp(sc->path, "zero-copy") ? "drm" : "shm";
