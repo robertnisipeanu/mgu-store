@@ -263,6 +263,7 @@ type webServer struct {
 	onlyMu sync.Mutex
 	only   map[string]string
 
+	updMu     sync.Mutex // one write to upd at a time, its deadline with it
 	mu        sync.Mutex // guards what follows
 	upd       net.Conn
 	lastState []byte
@@ -471,10 +472,12 @@ func (s *webServer) askAll(reqs []O) ([]O, error) {
 		lines.WriteString(toJSON(msg) + "\n")
 	}
 	s.mu.Unlock()
+	s.updMu.Lock()
 	_ = c.SetWriteDeadline(time.Now().Add(webAskWait))
 	if _, err := io.WriteString(c, lines.String()); err != nil {
 		c.Close() // the reader sees it and lets every pending request go
 	}
+	s.updMu.Unlock()
 	t := time.NewTimer(webAskWait)
 	defer t.Stop()
 	msgs := make([]O, len(reqs))
