@@ -722,6 +722,59 @@ func (u *updater) requestUninstall(id string, tools any) any {
 	return nil
 }
 
+// cancellable: whether the owner can take queued request q off the queue:
+// the installs, removals, rollbacks and Set ups asked for, not the
+// updater's own repairs, restores and the Store's return from a failed update.
+func cancellable(q O) bool {
+	return !truthy(q["auto"]) && !truthy(q["why"]) && contains([]string{"install", "uninstall", "rollback", "setup"}, str(q, "op"))
+}
+
+// requestCancel: the cancellable requests for id (every one with all) taken
+// off the queue, with the queued installs that need one of them and the tool
+// removals queued with one. The running one goes on. Locked.
+func (u *updater) requestCancel(id string, all bool) any {
+	rows := u.resolved()
+	gone := map[string]bool{}
+	drop := func(q O) bool {
+		if !cancellable(q) {
+			return false
+		}
+		if all || q["id"] == id || gone[str(q, "along")] {
+			return true
+		}
+		if r, ok := rows.get(str(q, "id")); ok && q["op"] == "install" {
+			req := obj(r.entry["requires"])
+			for _, dep := range sortedKeys(req) {
+				if gone[dep] && !u.requirementMet(dep, jsStr(req[dep])) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for again := true; again; {
+		again = false
+		var kept []O
+		for _, q := range u.queue {
+			if !drop(q) {
+				kept = append(kept, q)
+				continue
+			}
+			unit := str(q, "unit")
+			if unit == "" {
+				unit = str(q, "id")
+			}
+			gone[str(q, "id")], gone[unit], again = true, true, true
+			u.log(fmt.Sprintf("%s: the queued %s cancelled", unit, str(q, "op")))
+		}
+		u.queue = kept
+	}
+	if len(gone) > 0 {
+		u.changed()
+	}
+	return nil
+}
+
 /* ---- the queue ---- */
 
 // next: the next request: the deploy tool's own install first; then the
