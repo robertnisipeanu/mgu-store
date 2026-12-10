@@ -701,13 +701,13 @@ function testShipped() {
     const component = JSON.parse(fs.readFileSync(path.join(ROOT, 'component.json'), 'utf8'));
     const shipped = component.files.map((f) => f.path);
     const file = (p) => component.files.find((f) => f.path === p) || {};
-    ok('shipped: the native updater it builds, the updater.js that runs it under Node, the phone page and the Python builds\' sitecustomize',
+    ok('shipped: the native updater it builds (the phone page in it), the updater.js that runs it under Node and the Python builds\' sitecustomize',
         file('mgu-updaterd').from === 'build/target/mgu-updaterd' && file('mgu-updaterd').mode === '0755' &&
         JSON.stringify(component.build) === '["make","target"]' && file('updater.js').from === 'js/shim.js' &&
         /'mgu-updaterd'/.test(fs.readFileSync(path.join(ROOT, 'js', 'shim.js'), 'utf8')) && shipped.indexOf('py/sitecustomize.py') >= 0 &&
         file('mgu-updater').from === 'bin/mgu-updater' && shipped.indexOf('updater.conf') >= 0, JSON.stringify(shipped));
-    ok('shipped: component.json installs each file it names (web.js once the phone page is in this tree)',
-        component.files.every((f) => f.path === 'web.js' || fs.existsSync(path.join(ROOT, f.from))) && shipped.indexOf('web.js') >= 0);
+    ok('shipped: component.json installs each file it names',
+        component.files.every((f) => f.from === 'build/target/mgu-updaterd' || fs.existsSync(path.join(ROOT, f.from))) && shipped.indexOf('web.js') < 0);
     ok('shipped: the mgu-store GitHub App\'s client id and page', conf.github_client_id === 'Iv23li9nab1iob4a6eyC' &&
         conf.github_app_url === 'https://github.com/apps/mgu-store');
     const { Updater } = require('./native');
@@ -1210,7 +1210,7 @@ function testUidsDaemon() {
                 .catch(() => null)
                 .then(() => ok('uids: a download waits until then', Date.now() - t0 >= 380 && u.fetcher.active === 0));
         })
-        .then(() => updaterJs._setWeb(fs.existsSync(path.join(ROOT, 'js', 'web.js')) ? require('../js/web') : null))
+        .then(() => updaterJs._setWeb(null))
         .catch((e) => ok('uids in the daemon', false, e.stack));
 }
 
@@ -3101,13 +3101,9 @@ function testSources(certs) {
                         JSON.stringify([comp('b_stick').error, comp('b_huge').error]));
                     fs.writeFileSync(mounts, 'proc /proc proc rw 0 0\n');
                     u.scanUsb();
-                    return fs.existsSync(path.join(ROOT, 'js', 'web.js')) ? null : priv({ op: 'web', enable: true });
                 });
         })
-        .then((err) => {
-            if (!fs.existsSync(path.join(ROOT, 'js', 'web.js'))) {
-                ok('web: without web.js the op says so and the state has no web', /no phone page/.test(err || '') && !('web' in st()), err);
-            }
+        .then(() => {
             return askRaw(sock, { op: 'status', rid: 'r-1' }).then((msg) => {
                 ok('rid: the direct answer to a request carries its rid', msg.type === 'state' && msg.rid === 'r-1');
                 return askRaw(sock, { op: 'logs', unit: 'mgu-updater', rid: 7 });
@@ -3131,7 +3127,6 @@ function testSources(certs) {
         })
         .then(() => {
             // the phone page's address with its token, in the Store's data folder while it is on
-            const real = fs.existsSync(path.join(ROOT, 'js', 'web.js')) ? require('../js/web') : null;
             const stub = { urls: [], onChange: null, enabled: false, UNITS: ['mgu-updater'],
                 setEnabled(c, on, log, onChange) { this.enabled = on; this.onChange = onChange; return Promise.resolve(); },
                 state() { return { enabled: this.enabled, urls: this.urls.map((x) => x.replace(/#.*/, '')), error: null }; },
@@ -3167,7 +3162,7 @@ function testSources(certs) {
                 .then(() => until(st, () => !fs.existsSync(file), 5000, 'web-url removed'))
                 .then(() => {
                     ok('web-url: removed when the page is turned off', !st().web.enabled);
-                    require('./native')._setWeb(real);
+                    require('./native')._setWeb(null);
                 });
         })
         .then(() => settled())

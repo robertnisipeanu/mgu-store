@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The phone page's Logs offer `system`, also in Download all logs: a snapshot of the unit for finding what makes it slow, with load, memory, each process's and service's CPU and memory, free space, the network interfaces and the uplink's status, and the kernel's out-of-memory kills.
+- The phone page's server is part of the native updater instead of Node, so it takes less memory and CPU while the page is on.
+
 ## 0.8.72
 
 - Usage statistics carry the eMMC's wear: the life-time estimates it reports, what was written to it since the last ping and over how many hours, and what each app and tool of a public source (and the Store's own) wrote, the rest summed; sampled once a minute while statistics are on.

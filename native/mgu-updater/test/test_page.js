@@ -1,6 +1,6 @@
 'use strict';
 /**
- * The phone page's script (js/web.js PAGE_SCRIPT) against a fake DOM and
+ * The phone page's script (go/web/page.js) against a fake DOM and
  * API: the tabs and the pages pushed on them; Add source asks about a
  * repository on leaving the box or on the first Add, never per keystroke,
  * waits for the answer and adds the repository on the one thing it has,
@@ -15,9 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
-const src = fs.readFileSync(path.join(__dirname, '..', 'js', 'web.js'), 'utf8');
-const m = /const PAGE_SCRIPT = `([\s\S]*?)`;\n/.exec(src);
-const js = eval('`' + m[1] + '`');
+const js = fs.readFileSync(path.join(__dirname, '..', 'go', 'web', 'page.js'), 'utf8');
 
 const els = {};
 class Node {

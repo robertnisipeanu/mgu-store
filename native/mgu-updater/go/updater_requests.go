@@ -737,9 +737,6 @@ func (u *updater) ping() {
 }
 
 func (u *updater) setWeb(enabled bool) any {
-	if !u.web.has() {
-		return "this updater has no phone page"
-	}
 	u.webEnabled = enabled
 	u.save(filepath.Join(u.conf["state_dir"], "web.json"), fmt.Sprintf(`{"enabled":%v}`, enabled), true)
 	u.web.apply(enabled)
@@ -782,26 +779,33 @@ func (u *updater) setProxy(v any) any {
 }
 
 func (u *updater) logs(req O, reply replyFn) any {
-	if !u.web.has() {
-		return "this updater has no phone page"
-	}
 	unit, _ := req["unit"].(string)
 	units := webUnits
 	if u.web.stub != nil {
 		units = u.web.stub.units
 	}
-	if !contains(units, unit) {
+	system := unit == sysReportUnit
+	if !system && !contains(units, unit) {
 		return "no journal for " + jsStr(req["unit"])
 	}
 	lines := numOf(req["lines"])
 	if u.web.stub != nil {
-		reply(O{"type": "logs", "unit": unit, "text": fmt.Sprintf("journal of %s, %s lines", unit, jsNum(lines))})
+		text := fmt.Sprintf("journal of %s, %s lines", unit, jsNum(lines))
+		if system {
+			text = "system report"
+		}
+		reply(O{"type": "logs", "unit": unit, "text": text})
 		return answeredLater
 	}
+	uplinkStatus := u.conf["uplink_status"]
 	go func() {
 		defer logPanic("logs")
 		var text string
 		err := safeCall("logs", func() (err error) {
+			if system {
+				text = systemReport(uplinkStatus)
+				return nil
+			}
 			text, err = journal(unit, lines)
 			return err
 		})
