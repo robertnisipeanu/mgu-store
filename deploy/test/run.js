@@ -11175,12 +11175,17 @@ function testId8Rollback() {
         const aside10 = c10.root.p('var/opt/public/oap/.mgu-deploy-aside');
         fs.mkdirSync(aside10, { recursive: true });
         fs.chmodSync(aside10, 0o700);
-        // each state (the folder, the link) held a moment, so the runs below meet both on a busy machine
+        // swapping by the clock, so each run below comes at a moment of its own: some meet the swapping, the others
+        // a folder left alone for 6 ms (longer than the clear takes), however fast the file system
         const r10 = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), p = 'data/sub',
-                hold = (us) => { const t = process.hrtime.bigint() + BigInt(us) * 1000n; while (process.hrtime.bigint() < t) {} };
+                z = new Int32Array(new SharedArrayBuffer(4)), wait = (ms) => Atomics.wait(z, 0, 0, ms);
             fs.writeFileSync(${JSON.stringify(ready('c10'))}, '');
-            for (;;) { try { fs.renameSync(p, p + '.r'); fs.symlinkSync(${JSON.stringify(out10)}, p); hold(100);
-                fs.unlinkSync(p); fs.renameSync(p + '.r', p); hold(400); } catch (e) {} }`],
+            for (;;) { try {
+                if (process.hrtime.bigint() % 11000000n < 5000000n) {
+                    fs.renameSync(p, p + '.r'); fs.symlinkSync(${JSON.stringify(out10)}, p);
+                    fs.unlinkSync(p); fs.renameSync(p + '.r', p);
+                } else wait(1);
+            } catch (e) {} }`],
         { uid: u10, gid: u10, stdio: 'ignore', cwd: h10 });
         r10.unref();
         waitFor(ready('c10'));
