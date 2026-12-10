@@ -14,7 +14,7 @@ package main
 // "Authorization: Bearer <token>":
 //   GET  /api/state            the updater's last state
 //   GET  /api/logs?src=<s>     {text}; s: "updater" (log_file), one of
-//                              webUnits, or "system" (sysreport.go)
+//                              webUnits, or one of webLogs (sysreport.go)
 //   GET  /api/icon?id=<id>     the component's icon (its state's "icon", a PNG
 //                              the web uid may read, 1 MiB at most)
 //   POST /api/op               {op,...}: one of webOps, sent to the updater
@@ -79,7 +79,7 @@ var (
 // webPage: the page with its log choices and script; webPageCSP lets in that script alone.
 var webPage, webPageCSP = func() (string, string) {
 	opts := `<option value="updater">mgu-updater.log</option>`
-	for _, u := range append(append([]string{}, webUnits...), sysReportUnit) {
+	for _, u := range append(append([]string{}, webUnits...), webLogs...) {
 		opts += fmt.Sprintf(`<option value="%s">%s</option>`, html.EscapeString(u), html.EscapeString(u))
 	}
 	page := strings.Replace(strings.Replace(pageHTML, "{{logs}}", opts, 1), "{{script}}", pageScript, 1)
@@ -608,7 +608,7 @@ func (s *webServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case src == "updater":
 			replyJSON(w, 200, O{"text": s.updaterLog()})
-		case contains(webUnits, src) || src == sysReportUnit:
+		case contains(webUnits, src) || contains(webLogs, src):
 			msg, err := s.ask(O{"op": "logs", "unit": src, "lines": 300})
 			switch {
 			case err != nil:

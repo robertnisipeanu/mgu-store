@@ -135,3 +135,61 @@ func TestSystemReport(t *testing.T) {
 		t.Errorf("kernel threads summed as a service:\n%s", out)
 	}
 }
+
+// journalctl as a script on PATH: this boot's journal larger than
+// bootJournalMax, numbered lines; the newest kept, from a line's start.
+func TestBootJournal(t *testing.T) {
+	dir := t.TempDir()
+	const pad = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+	writeFiles(t, dir, map[string]string{"journalctl": "#!/bin/sh\necho \"args: $*\"\n" +
+		"awk 'BEGIN { for (i = 1; i <= 200000; i++) printf \"line %d " + pad + "\\n\", i }'\n"})
+	if err := os.Chmod(filepath.Join(dir, "journalctl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	out, err := bootJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) > bootJournalMax || len(out) < bootJournalMax-100 {
+		t.Errorf("%d bytes kept", len(out))
+	}
+	if !strings.HasPrefix(out, "line ") || !strings.HasSuffix(out, "line 200000 "+pad+"\n") {
+		t.Errorf("not whole lines up to the newest: %d bytes", len(out))
+	}
+	writeFiles(t, dir, map[string]string{"journalctl": "#!/bin/sh\necho \"args: $*\"\n"})
+	if out, err = bootJournal(); err != nil || out != "args: -b -n 20000 --no-pager -o short-iso\n" {
+		t.Errorf("%q, %v", out, err)
+	}
+	// a failure after some lines: the lines, then why
+	writeFiles(t, dir, map[string]string{"journalctl": "#!/bin/sh\necho first\necho 'journal corrupted' >&2\nexit 1\n"})
+	if out, err = bootJournal(); err != nil || out != "first\n(journalctl: exit status 1 journal corrupted)\n" {
+		t.Errorf("%q, %v", out, err)
+	}
+	// cut off inside a line: why goes on a line of its own
+	writeFiles(t, dir, map[string]string{"journalctl": "#!/bin/sh\nprintf 'whole\\npart'\nexit 2\n"})
+	if out, err = bootJournal(); err != nil || out != "whole\npart\n(journalctl: exit status 2)\n" {
+		t.Errorf("%q, %v", out, err)
+	}
+	writeFiles(t, dir, map[string]string{"journalctl": "#!/bin/sh\necho 'no journal' >&2\nexit 1\n"})
+	if out, err = bootJournal(); err == nil || err.Error() != "journalctl: exit status 1 no journal" {
+		t.Errorf("%q, %v", out, err)
+	}
+}
+
+func TestLastLines(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		max  int
+		want string
+	}{
+		{"ab\ncd\n", 10, "ab\ncd\n"},
+		{"ab\ncd\n", 3, "cd\n"},        // the cut on a line's start keeps it
+		{"ab\ncde\n", 3, ""},           // only part of the last line fits
+		{"abc\nde\nf\n", 6, "de\nf\n"}, // a cut inside a line drops its rest
+	} {
+		if got := string(lastLines([]byte(c.in), c.max)); got != c.want {
+			t.Errorf("lastLines(%q, %d) = %q, want %q", c.in, c.max, got, c.want)
+		}
+	}
+}

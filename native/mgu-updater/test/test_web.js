@@ -199,7 +199,7 @@ test('the inline script matches its CSP hash and parses', () => get('/').then((r
 test('the page: its tabs, the logs it offers, pictures only from blob: URLs', () => get('/').then((r) => {
     ['tab-store', 'tab-installed', 'tab-settings', 'sheet', 'locked'].forEach((id) => assert(r.text.indexOf(`id="${id}"`) >= 0, id));
     assert(/<select id="logSrc"[^>]*><option value="updater">mgu-updater\.log<\/option><option value="mgu-updater">/.test(r.text));
-    assert(/<option value="mgu-deploy-verify">mgu-deploy-verify<\/option><option value="system">system<\/option><\/select>/.test(r.text));
+    assert(/<option value="mgu-deploy-verify">mgu-deploy-verify<\/option><option value="journal">journal<\/option><option value="system">system<\/option><\/select>/.test(r.text));
     assert(/img-src blob:;/.test(r.headers['content-security-policy']));
     assert(r.text.indexOf('tokenSource') < 0);
 }));
@@ -365,6 +365,10 @@ test('logs: the log file tail and the journals through the updater', () => get('
     .then((r) => {
         assert.strictEqual(r.json.text, 'log of system');
         assert.strictEqual(received[received.length - 1].unit, 'system');
+        return get('/api/logs?src=journal', { token });
+    })
+    .then((r) => {
+        assert.strictEqual(r.json.text, 'log of journal');
         return get('/api/logs?src=../../etc/shadow', { token });
     })
     .then((r) => assert.strictEqual(r.status, 400)));

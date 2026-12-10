@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -18,11 +19,21 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
 
-const sysReportUnit = "system"
+// The phone page's logs besides the units' journals (webUnits).
+const (
+	bootJournalUnit = "journal"
+	sysReportUnit   = "system"
+)
+
+var (
+	webLogs  = []string{bootJournalUnit, sysReportUnit}
+	webLogMu sync.Mutex
+)
 
 var (
 	procRoot  = "/proc"
@@ -37,9 +48,11 @@ var (
 const userHz = 100
 
 const (
-	oomMax = 100
-	cmdMax = 160
-	mib    = 1 << 20
+	bootJournalLines = 20000
+	bootJournalMax   = 4 << 20
+	oomMax           = 100
+	cmdMax           = 160
+	mib              = 1 << 20
 	// the whole report, within the phone page's wait for the updater (webAskWait)
 	sysTime = 25 * time.Second
 )
@@ -458,4 +471,61 @@ func journalMatches(ctx context.Context, args ...string) ([]string, error) {
 		return hits, serr
 	}
 	return hits, werr
+}
+
+// bootJournal: this boot's journal, its last bootJournalLines lines and at
+// most bootJournalMax bytes of them (the newest whole lines), read as it
+// comes; journalctl's failure is its last line.
+func bootJournal() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), sysTime)
+	defer cancel()
+	c := exec.CommandContext(ctx, "journalctl", "-b", "-n", strconv.Itoa(bootJournalLines), "--no-pager", "-o", "short-iso")
+	var errb strings.Builder
+	c.Stderr = &errb
+	out, err := c.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := c.Start(); err != nil {
+		return "", err
+	}
+	var kept []byte
+	buf := make([]byte, 64<<10)
+	for {
+		n, rerr := out.Read(buf)
+		if kept = append(kept, buf[:n]...); len(kept) > 2*bootJournalMax {
+			kept = append([]byte{}, lastLines(kept, bootJournalMax)...)
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	werr := c.Wait()
+	kept = lastLines(kept, bootJournalMax)
+	if werr != nil {
+		why := strings.TrimSpace(werr.Error() + " " + strings.TrimSpace(errb.String()))
+		if len(why) > 512 {
+			why = why[:512]
+		}
+		if len(kept) == 0 {
+			return "", fmt.Errorf("journalctl: %s", why)
+		}
+		if kept[len(kept)-1] != '\n' {
+			kept = append(kept, '\n')
+		}
+		kept = append(kept, "(journalctl: "+why+")\n"...)
+	}
+	return string(kept), nil
+}
+
+// lastLines: b's last max bytes or fewer, from a line's start.
+func lastLines(b []byte, max int) []byte {
+	if len(b) <= max {
+		return b
+	}
+	if b[len(b)-max-1] == '\n' {
+		return b[len(b)-max:]
+	}
+	t := b[len(b)-max:]
+	return t[bytes.IndexByte(t, '\n')+1:]
 }

@@ -784,15 +784,14 @@ func (u *updater) logs(req O, reply replyFn) any {
 	if u.web.stub != nil {
 		units = u.web.stub.units
 	}
-	system := unit == sysReportUnit
-	if !system && !contains(units, unit) {
+	if !contains(webLogs, unit) && !contains(units, unit) {
 		return "no journal for " + jsStr(req["unit"])
 	}
 	lines := numOf(req["lines"])
 	if u.web.stub != nil {
 		text := fmt.Sprintf("journal of %s, %s lines", unit, jsNum(lines))
-		if system {
-			text = "system report"
+		if contains(webLogs, unit) {
+			text = unit + " log"
 		}
 		reply(O{"type": "logs", "unit": unit, "text": text})
 		return answeredLater
@@ -802,11 +801,19 @@ func (u *updater) logs(req O, reply replyFn) any {
 		defer logPanic("logs")
 		var text string
 		err := safeCall("logs", func() (err error) {
-			if system {
-				text = systemReport(uplinkStatus)
-				return nil
+			if contains(webLogs, unit) {
+				// one at a time: each holds megabytes while it is made
+				webLogMu.Lock()
+				defer webLogMu.Unlock()
 			}
-			text, err = journal(unit, lines)
+			switch unit {
+			case sysReportUnit:
+				text = systemReport(uplinkStatus)
+			case bootJournalUnit:
+				text, err = bootJournal()
+			default:
+				text, err = journal(unit, lines)
+			}
 			return err
 		})
 		u.locked(func() {
