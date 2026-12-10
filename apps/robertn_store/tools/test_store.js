@@ -1612,6 +1612,14 @@ function runDrawn() {
         app._act(drawn.items.find((i) => i.label === 'Undo update').act);
         eq([sent.map(secretless), drawn.top().name], [[{ op: 'rollback', id: 'doom' }], 'app'], 'it asks for the rollback; the dialog closes');
         drawn.pop();
+        // a waiting update: Cancel takes it off the queue
+        app._client.emit('state', Object.assign({}, st, { components: st.components.map((c) => (c.id === 'doom' ?
+            Object.assign({}, c, { queued: true, cancellable: true }) : c)) }));
+        drawn.push({ name: 'app', id: 'doom' });
+        reset();
+        app._act(drawn.items.find((i) => i.label === 'Cancel').act);
+        eq(sent.map(secretless), [{ op: 'cancel', id: 'doom' }], 'Cancel asks for the waiting update to be cancelled');
+        drawn.pop();
         app._client.emit('state', st);
         // a drag scrolls without pressing
         reset();

@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-var privileged = []string{"reboot", "safe-mode-off", "uninstall", "rollback", "setup", "source-add", "source-probe", "source-remove", "login-start",
+var privileged = []string{"reboot", "safe-mode-off", "uninstall", "rollback", "setup", "cancel", "source-add", "source-probe", "source-remove", "login-start",
 	"login-cancel", "token-add", "token-remove", "web", "logs", "code-add", "code-remove", "uplink-prefer", "usb-phone", "wifi-enable", "wifi-5ghz",
 	"wifi-scan", "wifi-connect", "wifi-forget", "proxy-set", "stats"}
 
@@ -118,6 +118,11 @@ func (u *updater) handle(req O, reply replyFn, c *client) any {
 		return idOr("rollback needs an id", func(id string) any { return u.requestRollback(id) })
 	case "setup":
 		return idOr("setup needs an id", func(id string) any { return u.requestSetup(id) })
+	case "cancel":
+		if req["all"] == true {
+			return u.requestCancel("", true)
+		}
+		return idOr("cancel needs an id", func(id string) any { return u.requestCancel(id, false) })
 	case "hello":
 		u.hello(req, c)
 		return answeredLater

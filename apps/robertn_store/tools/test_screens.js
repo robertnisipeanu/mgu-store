@@ -325,10 +325,19 @@ f = screen('confirm-account');
 eq(f.items[1].act, { do: 'account-remove', id: '3f9a01c2' });
 eq(text(f, 'text'), 'robertn · robertnisipeanu/mgu-store');
 
-// Installed: Update all for what can update now; a row's chip updates it
+// Installed: Cancel all while something waits, else Update all for what can update now; a row's chip updates it
 f = screen('installed');
-eq(f.labels[4], 'Update all (1)', 'DOOM downloads and Extended dashboard waits: one update left');
+eq([f.labels[4], f.values.updateAll.act], ['Cancel all', { do: 'cancel-all' }], 'DOOM downloads and Extended dashboard waits');
 eq(f.items.find((i) => i.label === 'Update').act, { do: 'install', id: 'gauges' });
+f = screen('app-queued');
+eq([own(f), f.items[0].act], [['Cancel', 'Back'], { do: 'cancel', id: 'extended_dashboard' }], 'a waiting update can be cancelled');
+{
+    // an updater that cannot cancel
+    const old = { components: fixture.state().components.map((c) => Object.assign({}, c, { cancellable: undefined })) };
+    eq(screen('installed', {}, old).labels[4], 'Update all (1)', 'one update left');
+    eq(own(screen('app-queued', {}, old)), ['Back']);
+}
+f = screen('installed');
 ok(f.labels.indexOf('Display bridge') >= 0 && f.labels.indexOf('M Vitals') < 0, 'installed ones only');
 eq(f.values.apps.items.filter((i) => i.id === 'gauges' || i.id === 'robertn_store').map((i) => i.sub),
     ['1.2.0 → a1b2c3d · cauliflower', '0.7.0 · robertnisipeanu'], 'a row names its source\'s author');
@@ -456,7 +465,7 @@ Object.keys(UNITS).forEach((u) => {
 eq(text(f, 'versions'), 'Updater 0.4.0 · Store 0.7.0 · Renderer mgu-renderd 1.1.0');
 eq(text(screen('settings', {}, { allProviders: { renderer: [{ id: 'mgu-render', version: '0.2.0' }, { id: 'mgu-renderd', version: '1.1.2' }] } }),
     'versions'), 'Updater 0.4.0 · Store 0.7.0 · Renderer mgu-render 0.2.0, mgu-renderd 1.1.2', 'every installed renderer');
-const idle = { busy: null, components: fixture.state().components.map((c) => Object.assign({}, c, { queued: false })) };
+const idle = { busy: null, components: fixture.state().components.map((c) => Object.assign({}, c, { queued: false, cancellable: false })) };
 ok(screen('settings', {}, idle).labels.indexOf('Restart head unit') >= 0, 'Restart head unit with nothing installing');
 // every Restart greyed out while an install runs or waits, in its place, and pressable again after
 const restartOff = (g, el) => [g.values[el].hidden, g.values[el].disabled];

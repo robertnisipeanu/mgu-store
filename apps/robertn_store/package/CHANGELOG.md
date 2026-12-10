@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Cancel on the page of an app or tool whose install, update, removal, Undo update or Set up waits; while any wait, Installed offers Cancel all in Update all's place. The one that runs goes on.
+
 ## 0.9.52
 
 - iDrive 8: on the screens the Store shows without the renderer, every row shows its whole state after its name (`Apps · 1 update`), in lists too.

@@ -166,8 +166,14 @@ var webOps = map[string]func(b O) O{
 		}
 		return o
 	},
-	"rollback":      idField("id", 128),
-	"setup":         idField("id", 128),
+	"rollback": idField("id", 128),
+	"setup":    idField("id", 128),
+	"cancel": func(b O) O {
+		if b["all"] == true {
+			return O{"all": true}
+		}
+		return idField("id", 128)(b)
+	},
 	"safe-mode-off": noFields,
 	"stats":         boolField("on"),
 	"wifi-enable":   boolField("on"),

@@ -306,6 +306,8 @@ test('the Store\'s other requests: only their own fields', () => {
         [{ op: 'uninstall', id: 'doom', tools: [] }, { op: 'uninstall', id: 'doom' }],
         [{ op: 'rollback', id: 'doom' }, { op: 'rollback', id: 'doom' }],
         [{ op: 'setup', id: 'mgu-render' }, { op: 'setup', id: 'mgu-render' }],
+        [{ op: 'cancel', id: 'doom', extra: 1 }, { op: 'cancel', id: 'doom' }],
+        [{ op: 'cancel', all: true, id: 'doom' }, { op: 'cancel', all: true }],
         [{ op: 'safe-mode-off' }, { op: 'safe-mode-off' }],
         [{ op: 'stats', on: false }, { op: 'stats', on: false }],
         [{ op: 'wifi-enable', on: true }, { op: 'wifi-enable', on: true }],

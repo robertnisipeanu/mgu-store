@@ -1021,6 +1021,8 @@ class Store extends OnlineApp {
             this._drawn.push(act.page);
             break;
         case 'install': this._install(act.id); break;
+        case 'cancel': this._privileged({ op: 'cancel', id: act.id }); break;
+        case 'cancel-all': this._privileged({ op: 'cancel', all: true }); break;
         case 'update-all': {
             // the Store's own update last: it closes the Store
             const ids = (this._connected && this._st ? this._st.components : [])

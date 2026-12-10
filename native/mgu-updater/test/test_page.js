@@ -263,6 +263,27 @@ const picks = () => els.pickList.children.map((r) => r.textContent);
     assert.deepStrictEqual(sent.filter((b) => b.op === 'install' || b.op === 'uninstall'), [{ op: 'install', id: 'doom' }, { op: 'uninstall', id: 'doom', tools: ['r'] }]);
     assert.strictEqual(iconFetches, 1, 'the icon is fetched once, however often it is drawn');
 
+    // a waiting update: Cancel on its page, Cancel all on Installed; neither from an updater that cannot cancel
+    sent.length = 0;
+    state = Object.assign({}, state, { components: [
+        { id: 'q1', kind: 'app', title: 'Waiting one', installed: '1.0.0', version: '1.0.1', status: 'update', queued: true, cancellable: true, icon: null },
+        { id: 'q2', kind: 'app', title: 'Old one', installed: '1.0.0', version: '1.0.1', status: 'update', queued: true, icon: null }] });
+    els['tab-installed'].onclick();
+    await pollNow();
+    tap('Cancel all');
+    tap('Waiting one');
+    await settle();
+    tap('Cancel');
+    await settle();
+    assert.deepStrictEqual(sent.filter((b) => b.op === 'cancel'), [{ op: 'cancel', all: true }, { op: 'cancel', id: 'q1' }]);
+    state = Object.assign({}, state, { components: state.components.slice(1) });
+    els['tab-installed'].onclick();
+    await pollNow();
+    assert(!byText('Cancel all'));
+    tap('Old one');
+    await settle();
+    assert(!byText('Cancel'));
+
     // a switch shows what was asked until the state says so
     sent.length = 0;
     state = Object.assign({}, state, { stats: { on: true } });

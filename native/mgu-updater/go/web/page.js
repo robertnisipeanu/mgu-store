@@ -453,7 +453,9 @@ pages.installed = {
     var slot = root.children[1];
     slot.textContent = '';
     var ups = updates();
-    if (ups.length) {
+    if (comps().some(function (c) { return c.cancellable; })) {
+      slot.appendChild(button('Cancel all', function () { return op({ op: 'cancel', all: true }); }, 'btn wide quiet'));
+    } else if (ups.length) {
       slot.appendChild(button('Update all (' + ups.length + ')', function () {
         // the Store's own update last: it closes the Store
         ups.filter(function (c) { return c.id !== 'robertn_store'; }).concat(ups.filter(function (c) { return c.id === 'robertn_store'; }))
@@ -495,6 +497,7 @@ pages.app = {
       acts.appendChild(el('div', 'busyline', 'Waiting'));
     }
     if (act) { acts.appendChild(button(actionLabel(c, act) + (act === 'install' && !c.error ? ' ' + target(c) : ''), function () { runAction(c, act); }, 'btn wide primary')); }
+    if (c.cancellable) { acts.appendChild(button('Cancel', function () { return op({ op: 'cancel', id: c.id }); }, 'btn wide quiet')); }
     if (undoable(c, busy)) { acts.appendChild(button('Undo update', function () { confirmUndo(c); }, 'btn wide quiet')); }
     if (removable(c, busy)) { acts.appendChild(button('Remove', function () { confirmRemove(c); }, 'btn wide quiet danger-text')); }
     if (acts.firstChild) { slot.appendChild(acts); }
