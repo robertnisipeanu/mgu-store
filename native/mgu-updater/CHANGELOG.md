@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.73
+
 - Installs, updates, removals, rollbacks and Set ups that wait in the queue can be cancelled, one or all (`cancel`; Cancel and Cancel all on the phone page). The one that runs goes on.
 
 ## 0.8.72
