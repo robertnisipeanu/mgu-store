@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The phone page's Update all is one request: the page's server hands the updater an install of each at once, as the Store does, so a Cancel all right after it cancels every one still waiting.
+
 ## 0.8.74
 
 - The phone page's Logs offer `journal`, also in Download all logs: the end of this boot's journal, the car's own services included (its last 20000 lines, at most 4 MB).

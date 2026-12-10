@@ -458,8 +458,8 @@ pages.installed = {
     } else if (ups.length) {
       slot.appendChild(button('Update all (' + ups.length + ')', function () {
         // the Store's own update last: it closes the Store
-        ups.filter(function (c) { return c.id !== 'robertn_store'; }).concat(ups.filter(function (c) { return c.id === 'robertn_store'; }))
-          .reduce(function (p, c) { return p.then(function () { return op({ op: 'install', id: c.id }); }); }, Promise.resolve());
+        return op({ op: 'update-all', ids: ups.filter(function (c) { return c.id !== 'robertn_store'; })
+          .concat(ups.filter(function (c) { return c.id === 'robertn_store'; })).map(function (c) { return c.id; }) });
       }, 'btn wide primary'));
     }
     add(slot, el('h2', null, 'Apps'), list(have.filter(function (c) { return !isTool(c); }).map(function (c) { return compRow(c, busy); }), 'No apps installed'),

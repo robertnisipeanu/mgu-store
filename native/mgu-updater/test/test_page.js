@@ -284,6 +284,16 @@ const picks = () => els.pickList.children.map((r) => r.textContent);
     await settle();
     assert(!byText('Cancel'));
 
+    // Update all: one request, the Store's own update last
+    sent.length = 0;
+    const up = (id) => ({ id, kind: 'app', title: id, installed: '1.0.0', version: '1.0.1', status: 'update', icon: null });
+    state = Object.assign({}, state, { components: [up('robertn_store'), up('u1'), up('u2')] });
+    els['tab-installed'].onclick();
+    await pollNow();
+    tap('Update all (3)');
+    await settle();
+    assert.deepStrictEqual(sent, [{ op: 'update-all', ids: ['u1', 'u2', 'robertn_store'] }]);
+
     // a switch shows what was asked until the state says so
     sent.length = 0;
     state = Object.assign({}, state, { stats: { on: true } });
