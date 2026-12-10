@@ -164,9 +164,8 @@ func (p *buildProxy) connectTo(host string, port int) (net.Conn, error) {
 		return nil, err
 	}
 	if p.job.Proxy == "" {
-		var d net.Dialer
 		addr := net.JoinHostPort(ip, strconv.Itoa(port))
-		c, err := d.DialContext(ctx, "tcp", addr)
+		c, err := internetDialer().DialContext(ctx, "tcp", addr)
 		if err != nil {
 			if late() {
 				return nil, fmt.Errorf("%s: %s", host, why)

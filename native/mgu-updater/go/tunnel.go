@@ -156,8 +156,7 @@ func openTunnel(ctx context.Context, p *proxySpec, host string, port int, lookup
 	if err != nil {
 		return nil, proxyFailure(p, whyOf(err), false)
 	}
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(addr, strconv.Itoa(p.Port)))
+	conn, err := internetDialer().DialContext(ctx, "tcp", net.JoinHostPort(addr, strconv.Itoa(p.Port)))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

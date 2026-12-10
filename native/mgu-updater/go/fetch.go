@@ -489,8 +489,7 @@ func (s *connSettings) dial(ctx context.Context, addr string) (net.Conn, error) 
 			}
 			return nil, &netErr{msg: code, code: errCode(err), connect: true}
 		}
-		var d net.Dialer
-		raw, err = d.DialContext(cctx, "tcp", net.JoinHostPort(ip, portText))
+		raw, err = internetDialer().DialContext(cctx, "tcp", net.JoinHostPort(ip, portText))
 		if err != nil {
 			if late() {
 				return nil, &netErr{msg: timeout, connect: true}

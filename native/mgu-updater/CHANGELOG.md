@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The updater's internet connections (direct, to the proxy, and a build's) send TCP segments of at most 1200 bytes and ask servers for the same. On a network that reaches the internet over a smaller MTU than its interface says and drops what does not fit, the TLS handshake, about 1.5 KB with its post-quantum key share, gets through: GitHub is reached, the post-quantum key exchange stays, and a new version passes its trial there.
+
 ## 0.8.72
 
 - Usage statistics carry the eMMC's wear: the life-time estimates it reports, what was written to it since the last ping and over how many hours, and what each app and tool of a public source (and the Store's own) wrote, the rest summed; sampled once a minute while statistics are on.
