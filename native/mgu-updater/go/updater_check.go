@@ -1003,6 +1003,7 @@ func (u *updater) refresh(force bool) {
 		u.lastApply = lastApplyOf(st)
 		u.previous = previousOf(st)
 		u.lastVerify = lastVerifyOf(st)
+		u.reportStartFailures(st)
 		u.unit = unitOf(st)
 		u.providers = providersOf(st)
 		u.appmanager = obj(st["appmanager"])

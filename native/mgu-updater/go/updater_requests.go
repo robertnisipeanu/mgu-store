@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -632,6 +634,47 @@ func (u *updater) setStats(req O) any {
 	u.log("stats: " + w)
 	u.changed()
 	return nil
+}
+
+// statsRepo: the public repo installed component id came from, "" for any other source.
+func (u *updater) statsRepo(id string) string {
+	return u.publicRepo(str(obj(u.origins[id]), "source"))
+}
+
+// statsFailed: a failure of component id from public repo repo for the
+// statistics, the names of every other source (removed ones too) taken out.
+func (u *updater) statsFailed(id, repo, message string, save bool) {
+	if u.conf["stats_url"] == "" || repo == "" {
+		return
+	}
+	// longest first, so a shorter name (a host, a stick's root) leaves nothing of a
+	// longer one; names under 3 bytes stay, as they would take letters out of words
+	names := map[string]bool{}
+	add := func(label string) {
+		names[label] = true
+		if l, err := url.Parse(label); err == nil {
+			names[l.Hostname()] = true
+		}
+	}
+	for _, d := range u.defs() {
+		if u.publicRepo(str(d, "id")) == "" {
+			add(sourceLabel(d))
+		}
+	}
+	for _, o := range u.origins {
+		add(str(obj(o), "removed"))
+	}
+	var sorted []string
+	for n := range names {
+		if len(n) >= 3 {
+			sorted = append(sorted, n)
+		}
+	}
+	sort.Slice(sorted, func(i, j int) bool { return len(sorted[i]) > len(sorted[j]) })
+	for _, n := range sorted {
+		message = strings.ReplaceAll(message, n, "<source>")
+	}
+	u.stats.failed(id, repo, message, save)
 }
 
 func (u *updater) publicRepo(sourceID string) string {

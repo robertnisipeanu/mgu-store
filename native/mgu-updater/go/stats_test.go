@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -178,5 +179,118 @@ func TestStatsBodyCap(t *testing.T) {
 		if !sizes[k] {
 			t.Fatalf("never %s: %v", k, sizes)
 		}
+	}
+}
+
+// A failure's reason: the message without the proxy's name, addresses, a
+// URL's query or a VIN, cut to statsMaxReason bytes of printable ASCII.
+func TestStatsReason(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"0.8.72 not kept: it cannot fetch the catalog (robertnisipeanu/mgu-store: github.com: no connection in 15 s (5 tries)); 0.8.71 kept",
+			"0.8.72 not kept: it cannot fetch the catalog (robertnisipeanu/mgu-store: github.com: no connection in 15 s (5 tries)); 0.8.71 kept"},
+		{"proxy home.example.net:7890: connection refused", "proxy <proxy>: connection refused"},
+		{"proxy [fd00::1]:1080: timed out", "proxy <proxy>: timed out"},
+		{"connect ECONNREFUSED 192.168.8.1:443", "connect ECONNREFUSED <ip>"},
+		{"connect [2001:db8::1]:443 timed out", "connect <ip> timed out"},
+		{"from fe80:: and [::1]:443 and 2001:db8:: refused", "from <ip> and <ip> and <ip> refused"},
+		{"dial tcp [fe80::1%eth0]:443: connect: network is unreachable", "dial tcp <ip>: connect: network is unreachable"},
+		{"dial tcp fe80::1%eth0: i/o timeout", "dial tcp <ip>: i/o timeout"},
+		{"dial tcp 2001:db8:11:22:33:44:55:66: timeout", "dial tcp <ip>: timeout"},
+		{"1:2:3:4:5:6:7:8 at 2026-12-10 08:00:00 UTC", "<ip> at 2026-12-10 08:00:00 UTC"},
+		{"main.c:12:34: error (foo):443: failed, AppManager::update", "main.c:12:34: error (foo):443: failed, AppManager::update"},
+		{"x509: certificate signed by unknown authority", "x509: certificate signed by unknown authority"},
+		{"HTTP 403 https://objects.example/x.tgz?sig=abc&exp=1 refused", "HTTP 403 https://objects.example/x.tgz refused"},
+		{"phone 02:12:d1:01:02:01 gave no lease", "phone <mac> gave no lease"},
+		{"car WBA12345678901234 refused", "car <vin> refused"},
+		{"line one\n\tline two é", "line one line two __"},
+		{"copy of usb:MYSTICK/apps: no catalog", "copy of usb:<stick>/apps: no catalog"},
+	} {
+		if got := statsReason(c.in); got != c.want {
+			t.Errorf("statsReason(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	if got := statsReason(strings.Repeat("x", 500)); len(got) != statsMaxReason {
+		t.Errorf("a long reason is %d bytes, want %d", len(got), statsMaxReason)
+	}
+}
+
+// A failure is written with the file's next write, or at once when asked
+// (an updater version not kept); it is read back, goes out with the next
+// ping and is dropped once that got through.
+func TestStatsFailedWrites(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "stats.json")
+	writes := 0
+	write := func(f, text string) error { writes++; return os.WriteFile(f, []byte(text), 0o600) }
+	s := newStats(file, write, func(string) {})
+	s.save()
+	writes = 0
+	s.failed("app-a", "owner/repo", "HTTP 404 for app-a-1.0.0.tgz", false)
+	s.failed("app-a", "owner/repo", "HTTP 404 for app-a-1.0.0.tgz", false)
+	s.failed("private", "", "anything", true)
+	if writes != 0 {
+		t.Errorf("%d writes for an install failure, want none", writes)
+	}
+	s.failed("mgu-updater", "robertnisipeanu/mgu-store", "0.8.75 not kept: it cannot fetch the catalog; 0.8.74 kept", true)
+	if writes != 1 {
+		t.Errorf("%d writes for an updater version not kept, want 1", writes)
+	}
+	again := newStats(file, write, func(string) {})
+	body := again.body(O{}, 0)
+	want := `[{"id":"app-a","reason":"HTTP 404 for app-a-1.0.0.tgz"},{"id":"mgu-updater","reason":"0.8.75 not kept: it cannot fetch the catalog; 0.8.74 kept"}]`
+	if got := canonJSON(t, obj(body["events"])["failed"]); got != want {
+		t.Errorf("failed after a restart = %s, want %s", got, want)
+	}
+	again.sent(body, 0)
+	if len(again.d.Events.Failed) != 0 {
+		t.Errorf("after the ping: %v", again.d.Events.Failed)
+	}
+}
+
+// A failure names only public sources: another source's repo, catalog URL,
+// host or stick (one removed too) becomes <source>.
+func TestStatsFailedNamesNoOtherSource(t *testing.T) {
+	u := testUpdater(t, map[string]string{"stats_url": "https://stats.example/v1/ping"})
+	u.stored = []O{{"id": "pub", "type": "github", "repo": "o/pub"}, {"id": "priv", "type": "github", "repo": "me/secret"},
+		{"id": "shop", "type": "https", "url": "https://updates.example/catalog.json"}, {"id": "priv2", "type": "github", "repo": "me/secret-two"}}
+	u.usb = []O{{"id": "usb:MYSTICK", "type": "usb", "label": "MYSTICK"}, {"id": "usb:MYSTICK/apps", "type": "usb", "label": "MYSTICK/apps"},
+		{"id": "usb:\xffbad", "type": "usb", "label": "\xffbad"}}
+	u.origins["gone"] = O{"source": "old", "removed": "https://old.example/secret/catalog.json"}
+	u.src["pub"] = &runtime{public: true}
+	u.statsFailed("app", "o/pub", "needs lib 1.0.0 or newer, which did not install from me/secret: updates.example: no connection in 15 s", false)
+	u.statsFailed("app2", "o/pub", "me/secret-two: https://updates.example/other.json: HTTP 404", false)
+	u.statsFailed("app3", "o/pub", "app3 is already installed from MYSTICK/apps", false)
+	u.statsFailed("app4", "o/pub", "old.example: no connection in 15 s", false)
+	u.statsFailed("hidden", "", "anything", false)
+	want := "needs lib 1.0.0 or newer, which did not install from <source>: <source>: no connection in 15 s"
+	if f := u.stats.d.Events.Failed; len(f) != 4 || f[0]["id"] != "app" || f[0]["reason"] != want ||
+		f[1]["reason"] != "<source>: https://<source>/other.json: HTTP 404" || f[2]["reason"] != "app3 is already installed from <source>" ||
+		f[3]["reason"] != "<source>: no connection in 15 s" {
+		t.Errorf("failed = %v, want app: %s", f, want)
+	}
+}
+
+// The deploy tool's failures at the head unit's start are taken once for
+// each apply and each verify (apply_at, verify_at), and not with statistics
+// off.
+func TestReportStartFailures(t *testing.T) {
+	u := testUpdater(t, map[string]string{"stats_url": "https://stats.example/v1/ping"})
+	u.stored = []O{{"id": "pub", "type": "github", "repo": "o/pub"}}
+	u.src["pub"] = &runtime{public: true}
+	u.origins["app"] = O{"source": "pub"}
+	u.lastApply.failed["app"] = O{"op": "install", "why": "the install at the start of the head unit failed: ENOSPC"}
+	u.reportStartFailures(O{"last_apply": O{"at": "2026-12-10T08:00:00Z"}})
+	if f := u.stats.d.Events.Failed; len(f) != 1 || f[0]["reason"] != "the install at the start of the head unit failed: ENOSPC" {
+		t.Fatalf("the start's failure: %v", f)
+	}
+	u.stats.d.Events.Failed = nil
+	// the same apply again, and a verify written after it
+	u.reportStartFailures(O{"last_apply": O{"at": "2026-12-10T08:00:00Z"}, "last_verify": O{"at": "2026-12-10T08:02:30Z"}})
+	if len(u.stats.d.Events.Failed) != 0 || u.stats.d.ApplyAt != "2026-12-10T08:00:00Z" || u.stats.d.VerifyAt != "2026-12-10T08:02:30Z" {
+		t.Errorf("the same apply again: %v, %q %q", u.stats.d.Events.Failed, u.stats.d.ApplyAt, u.stats.d.VerifyAt)
+	}
+	u.stats.d.On = false
+	u.reportStartFailures(O{"last_apply": O{"at": "2026-12-11T08:00:00Z"}})
+	if u.stats.d.ApplyAt != "2026-12-10T08:00:00Z" || len(u.stats.d.Events.Failed) != 0 {
+		t.Errorf("statistics off: apply_at %q, %v", u.stats.d.ApplyAt, u.stats.d.Events.Failed)
 	}
 }

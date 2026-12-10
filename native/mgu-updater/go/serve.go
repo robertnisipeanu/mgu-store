@@ -943,6 +943,7 @@ func (u *updater) run() error {
 		} else {
 			u.errors[self] = fmt.Sprintf("%s did not start; %s kept", failed, u.version)
 		}
+		u.statsFailed(self, u.statsRepo(self), u.errors[self], true)
 		os.Remove(rolledBack)
 	}
 	os.Remove(why)
