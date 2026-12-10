@@ -73,6 +73,30 @@ While a step takes longer than 30 s it prints a line about every 30 s.
 Stopped with Ctrl+C, it prints `stopped; run the same command again to
 finish`.
 
+**The run's log.** Every run writes what it prints, and how each step on the
+head unit ended, to a log of its own on the computer, named on its first
+line (`Log: <file>`): `%LOCALAPPDATA%\mgu-store\logs` on Windows,
+`~/.cache/mgu-store/logs` on macOS and Linux, the newest 20 kept. A run
+that fails ends with `Send this log when you report the problem: <file>`.
+
+**A head unit that stops answering.** A connection that gets no answer for
+about a minute ends. When that happens during `first-install`'s install,
+it waits up to 3 minutes for the head unit to answer again and says which
+it was: the head unit restarted, the install continues on the head unit by
+itself (running the same command again waits for it first), the install
+may not have finished, or the head unit still does not answer. Exit status 1 each
+time; running the same command again finishes the setup. Once the install
+has started on the head unit, it finishes by itself when the connection
+goes away.
+
+**An install already running.** When an earlier install (another
+`first-install`, or the Store's updater) is still running on the head
+unit, `first-install` waits for it before sending anything, saying so, for
+up to an hour, as long as the deploy tool itself waits.
+
+**Downloads** that fail for the network's or GitHub's sake, or get no data
+for 30 s, are tried again, three times in all.
+
 **Without Node.** The `installer` release of `robertnisipeanu/mgu-store`
 holds `mgu-install.js` built into standalone executables
 (`mgu-install-<os>-<cpu>.gz` for `windows-x64.exe`, `windows-arm64.exe`,
