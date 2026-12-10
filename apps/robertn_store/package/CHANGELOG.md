@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Cancel waiting installs, updates, removals, rollbacks and Set up requests from Installed or the app's page.
+- Cancel on the page of an app or tool that waits to install, update or be removed; while Update all's updates wait, Installed offers Cancel all. The one that runs goes on.
 
 ## 0.9.52
 

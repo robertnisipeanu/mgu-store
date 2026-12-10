@@ -119,6 +119,9 @@ func (u *updater) handle(req O, reply replyFn, c *client) any {
 	case "setup":
 		return idOr("setup needs an id", func(id string) any { return u.requestSetup(id) })
 	case "cancel":
+		if req["all"] == true {
+			return u.requestCancel("")
+		}
 		return idOr("cancel needs an id", func(id string) any { return u.requestCancel(id) })
 	case "hello":
 		u.hello(req, c)

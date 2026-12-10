@@ -325,31 +325,17 @@ f = screen('confirm-account');
 eq(f.items[1].act, { do: 'account-remove', id: '3f9a01c2' });
 eq(text(f, 'text'), 'robertn · robertnisipeanu/mgu-store');
 
-// Installed: Update all for what can update now; a row's chip updates it
+// Installed: Cancel all while something waits, else Update all for what can update now; a row's chip updates it
 f = screen('installed');
-eq(f.labels[4], 'Update all (1)', 'DOOM downloads and Extended dashboard waits: one update left');
+eq([f.labels[4], f.values.updateAll.act], ['Cancel all', { do: 'cancel-all' }], 'DOOM downloads and Extended dashboard waits');
 eq(f.items.find((i) => i.label === 'Update').act, { do: 'install', id: 'gauges' });
-const qRow = f.values.apps.items.find((i) => i.id === 'extended_dashboard');
-eq([qRow.sub, qRow.right, qRow.chipAct], ['Waiting · cauliflower', 'chip:Cancel', { do: 'cancel', id: 'extended_dashboard' }],
-    'a cancellable queued row shows Waiting and a Cancel chip');
-{
-    const oldSt = Object.assign({}, fixture.state(), {
-        components: fixture.state().components.map((c) => (c.id === 'extended_dashboard' ? Object.assign({}, c, { cancellable: false }) : c))
-    });
-    const oldRow = frame(fixture.model({ tab: 'installed' }, oldSt), { textScale: 1, focus: -1, scroll: {} })
-        .values.apps.items.find((i) => i.id === 'extended_dashboard');
-    eq([oldRow.sub, oldRow.right, oldRow.chipAct], ['1.2.0 · cauliflower', 'chip:Waiting', null],
-        'an older updater without cancellable keeps the passive Waiting chip');
-}
 f = screen('app-queued');
-eq(own(f), ['Cancel', 'Back'], 'a cancellable queued app page offers Cancel');
-eq(f.items[0].act, { do: 'cancel', id: 'extended_dashboard' });
+eq([own(f), f.items[0].act], [['Cancel', 'Back'], { do: 'cancel', id: 'extended_dashboard' }], 'a waiting update can be cancelled');
 {
-    const oldSt = Object.assign({}, fixture.state(), {
-        components: fixture.state().components.map((c) => (c.id === 'extended_dashboard' ? Object.assign({}, c, { cancellable: false }) : c))
-    });
-    const g = screen('app-queued', {}, oldSt);
-    eq(own(g), ['Back'], 'without cancellable, the queued app page offers only Back');
+    // an updater that cannot cancel
+    const old = { components: fixture.state().components.map((c) => Object.assign({}, c, { cancellable: undefined })) };
+    eq(screen('installed', {}, old).labels[4], 'Update all (1)', 'one update left');
+    eq(own(screen('app-queued', {}, old)), ['Back']);
 }
 f = screen('installed');
 ok(f.labels.indexOf('Display bridge') >= 0 && f.labels.indexOf('M Vitals') < 0, 'installed ones only');
@@ -479,7 +465,7 @@ Object.keys(UNITS).forEach((u) => {
 eq(text(f, 'versions'), 'Updater 0.4.0 · Store 0.7.0 · Renderer mgu-renderd 1.1.0');
 eq(text(screen('settings', {}, { allProviders: { renderer: [{ id: 'mgu-render', version: '0.2.0' }, { id: 'mgu-renderd', version: '1.1.2' }] } }),
     'versions'), 'Updater 0.4.0 · Store 0.7.0 · Renderer mgu-render 0.2.0, mgu-renderd 1.1.2', 'every installed renderer');
-const idle = { busy: null, components: fixture.state().components.map((c) => Object.assign({}, c, { queued: false })) };
+const idle = { busy: null, components: fixture.state().components.map((c) => Object.assign({}, c, { queued: false, cancellable: false })) };
 ok(screen('settings', {}, idle).labels.indexOf('Restart head unit') >= 0, 'Restart head unit with nothing installing');
 // every Restart greyed out while an install runs or waits, in its place, and pressable again after
 const restartOff = (g, el) => [g.values[el].hidden, g.values[el].disabled];

@@ -10,7 +10,7 @@
 
 const comp = (o) => Object.assign({ kind: 'app', installed: null, size: null, status: 'available', source: 'mgu-store',
     build: null, optional: false, uninstallable: true, revision: null, mguHmi: ['ID7', 'ID8'], compat: 'yes', provides: null,
-    service: null, pendingReboot: false, queued: false, cancellable: false, error: null }, o);
+    service: null, pendingReboot: false, queued: false, error: null }, o);
 
 /* An updater error of about 200 characters. */
 const LONG_ERROR = 'the build failed (exit 1): no oap-sdk donor among the installed apps carries OnlineApp.js, ' +
