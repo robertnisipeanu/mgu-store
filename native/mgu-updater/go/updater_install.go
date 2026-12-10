@@ -353,6 +353,28 @@ func (u *updater) rollback(item O) bool {
 	return false
 }
 
+// reportStartFailures: what the deploy tool's installs and checks at the
+// head unit's start (its status st) failed, to the statistics, once.
+func (u *updater) reportStartFailures(st O) {
+	if u.conf["stats_url"] == "" || !u.stats.d.On {
+		return
+	}
+	if at := str(obj(st["last_apply"]), "at"); at != u.stats.d.ApplyAt {
+		u.stats.d.ApplyAt = at
+		for id, f := range u.lastApply.failed {
+			u.statsFailed(id, u.statsRepo(id), str(f, "why"), false)
+		}
+	}
+	if at := str(obj(st["last_verify"]), "at"); at != u.stats.d.VerifyAt {
+		u.stats.d.VerifyAt = at
+		for id := range u.lastVerify {
+			if why := u.verifyError(id); why != "" {
+				u.statsFailed(id, u.statsRepo(id), why, false)
+			}
+		}
+	}
+}
+
 // verifyError: what the last start's check found wrong with id, while that is still so.
 func (u *updater) verifyError(id string) string {
 	v := u.lastVerify[id]
@@ -450,6 +472,7 @@ func (u *updater) watchStoreTrial() {
 		return
 	}
 	u.log(fmt.Sprintf("%s@%s: %s", id, t.version, why))
+	u.statsFailed(id, u.statsRepo(id), why, false)
 	auto := t.auto
 	u.endStoreTrial()
 	if u.previous[id] == "" {
@@ -1413,9 +1436,7 @@ func (u *updater) install(item O) bool {
 	} else {
 		u.log(fmt.Sprintf("%s@%s: %s", id, str(entry, "version"), err.Error()))
 		u.errors[key] = err.Error()
-		if u.conf["stats_url"] != "" {
-			u.stats.failed(id, repo, err.Error())
-		}
+		u.statsFailed(id, repo, err.Error(), false)
 		if u.storeTrial != nil && id == u.conf["store_app"] && u.storeTrial.version == str(entry, "version") {
 			u.endStoreTrial()
 		}

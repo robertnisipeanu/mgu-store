@@ -375,7 +375,7 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   "apps": [ { "id": "doom", "v": "1.0.1", "src": "cauliflowermossgrape/idrive7-apps" } ],
   "sources": [ "robertnisipeanu/mgu-store", "cauliflowermossgrape/idrive7-apps" ],
   "events": { "installed": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps" } ],
-    "failed": [ { "id": "gauges", "code": "download" } ], "sources_added": [], "sources_removed": [] },
+    "failed": [ { "id": "gauges", "reason": "HTTP 404 for gauges-1.2.0.tgz" } ], "sources_added": [], "sources_removed": [] },
   "storage": { "life_a": 1, "life_b": 2, "pre_eol": 1, "written_mb": 1030, "hours": 3.5,
     "writes": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps", "mb": 12 },
       { "id": "mgu-updater", "src": "robertnisipeanu/mgu-store", "mb": 9 } ], "other_mb": 1188 },
@@ -399,12 +399,17 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   of one) while the source lists it. A source that needs a sign-in, an
   https catalog, a folder and any other stick are never named, nor
   anything installed from them.
-- `events`: first installs and failed installs since the last ping that
-  got through, each list at most 50, kept in `state/stats.json` (written
-  only when it changes); `failed` carries a fixed code (`requires`,
-  `checksum`, `check`, `refused`, `deploy`, `build`, `download`,
-  `other`), never the error itself. `sources_added` and
-  `sources_removed` compare the sources with the last ping's.
+- `events`: first installs and failures since the last ping that got
+  through, kept in `state/stats.json`. `installed`, at most 50, is written
+  when it changes. `failed`, at most 10, is each failed install or update,
+  updater version not kept, Store version rolled back and install or
+  check that failed at the head unit's start, with its error as `reason`:
+  the names of other sources and the proxy, e-mail addresses, GitHub
+  tokens, MAC and IP addresses, anything shaped like a VIN, a stick's name
+  and a URL's query taken out; printable ASCII, at most 160 bytes. It is
+  saved with the file's next write, and at once for an updater version not
+  kept. `sources_added` and `sources_removed` compare the sources with the
+  last ping's.
 - `mainapp`: app-privacy's check of MainApp's bundles: `release`, the
   MainApp release whose edits they take (null on a mismatch),
   `fingerprint`, its stock bundles' fingerprint (the same on every head

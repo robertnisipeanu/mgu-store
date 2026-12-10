@@ -6975,6 +6975,8 @@ function testStats(certs) {
     const install = (id) => ask(conf.socket, { op: 'install', id })
         .then(() => until(st, () => !st().busy && !st().components.some((c) => c.queued), 60000, `${id} done`));
     const file = () => JSON.parse(fs.readFileSync(path.join(conf.state_dir, 'stats.json'), 'utf8'));
+    // the failures the next ping carries
+    const failedNow = () => u.stats.body(u.statsInfo(), Date.now()).events.failed;
     const yesterday = () => {
         u.stats.d.day = '2000-01-01';
     };
@@ -7012,9 +7014,10 @@ function testStats(certs) {
         .then((pings) => {
             const p = pings[1] || {};
             const text = JSON.stringify(p);
-            ok('stats: the next day\'s ping has the public installs and failures since, with a fixed failure code',
+            ok('stats: the next day\'s ping has the public installs and failures since, each failure with its reason',
                 pings.length === 2 && canon(p.events.installed) === canon([{ id: 'pub-tool', src: 'owner/pub-stats' }]) &&
-                canon(p.events.failed) === canon([{ id: 'bad-tool', code: 'checksum' }]) && p.first_ever === false &&
+                p.events.failed.length === 1 && p.events.failed[0].id === 'bad-tool' && /does not match the catalog/.test(p.events.failed[0].reason) &&
+                p.first_ever === false &&
                 canon(p.apps) === canon([{ id: 'pub-tool', v: '1.0.0', src: 'owner/pub-stats' }]), text);
             ok('stats: nothing of the private source is in it', !/hidden|secret/.test(text), text);
             ok('stats: app-privacy\'s check and the app uid pool, as fixed values', canon(p.mainapp) === canon({ release: '8.3.2',
@@ -7042,8 +7045,8 @@ function testStats(certs) {
                 canon(shown) === canon({ v: u.version, src: 'owner/pub-stats' }) &&
                 canon(u.stats.body(u.statsInfo(), Date.now()).versions.updater) === canon({ v: u.version, src: 'installer' }),
                 JSON.stringify([hidden, shown]));
-            ok('stats: what it carried is cleared once it got through', file().events.installed.length === 0 && file().events.failed.length === 0,
-                JSON.stringify(file()));
+            ok('stats: what it carried is cleared once it got through', file().events.installed.length === 0 && failedNow().length === 0,
+                JSON.stringify([file(), failedNow()]));
             // the server fails: nothing else changes, and the day stays open
             stats.answer = 500;
             yesterday();
@@ -7062,15 +7065,15 @@ function testStats(certs) {
         })
         .then(() => {
             ok('stats: an install after failed pings runs as before', /does not match/.test(comp('bad-tool').error || '') &&
-                file().events.failed.length === 1, JSON.stringify([comp('bad-tool'), file()]));
+                failedNow().length === 1, JSON.stringify([comp('bad-tool'), file()]));
             ok('stats: the switch needs the secret', u.handle({ op: 'stats', on: false }) === 'forbidden' && u.stats.on);
             ok('stats: off through the Store\'s request', u.handle({ op: 'stats', on: false, secret: u.secret }) === null && st().stats.on === false &&
-                file().on === false && file().events.failed.length === 0, JSON.stringify(file()));
+                file().on === false && failedNow().length === 0, JSON.stringify(file()));
             stats.answer = 204;
             return install('bad-tool').then(checked);
         })
         .then((pings) => {
-            ok('stats: off sends nothing and keeps nothing', pings.length === 4 && file().events.failed.length === 0, JSON.stringify([pings.length, file()]));
+            ok('stats: off sends nothing and keeps nothing', pings.length === 4 && failedNow().length === 0, JSON.stringify([pings.length, file()]));
             // a stats.json that cannot be written (a full disk) fails no install and stops no queue
             u.handle({ op: 'stats', on: true, secret: u.secret });
             u.stats.write = () => {

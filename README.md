@@ -231,9 +231,12 @@ is deleted.
   and the uplink, when they came from a public source or the installer
 - the apps and tools installed from public GitHub sources (id and
   version), and the names of those sources
-- since the last report: first installs from public sources, failed
-  installs (the app's id and a fixed reason code such as `download` or
-  `build`, never the error text), and public sources added or removed
+- since the last report: first installs from public sources, failures of
+  components from public sources (installs, updates, updater or Store
+  versions not kept, installs and checks at the head unit's start), each
+  with its error, and public sources added or removed. The error leaves
+  out the names of other sources and the proxy, e-mail addresses, tokens,
+  MAC and IP addresses, anything shaped like a VIN and a stick's name
 - whether it is the car's first report ever and its first this month,
   and whether the Store was installed within the last day
 
