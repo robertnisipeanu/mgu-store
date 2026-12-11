@@ -126,7 +126,10 @@ func TestNodeState(t *testing.T) {
 	if d := u.stats.d; !d.On || d.Day != "2026-12-01" || d.Month != "2026-12" || toJSON(d.Known) != `["robertnisipeanu/mgu-store"]` {
 		t.Errorf("stats.json: %+v", d)
 	}
-	same("stats.json", u.stats.d, fixture("state/stats.json"))
+	// a failure carries its reason: the failed codes Node kept are not read
+	stats := fixture("state/stats.json")
+	obj(obj(stats)["events"])["failed"] = []any{}
+	same("stats.json", u.stats.d, stats)
 	u.takeQueue()
 	same("queue.json", u.queue, fixture("state/queue.json"))
 
@@ -151,9 +154,10 @@ func TestNodeState(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, rel := range []string{"state/queue.json", "state/apply-seen.json", "state/appmanager.json", "state/origins.json", "state/aliases.json", "state/boot.json", "state/icon-failures.json",
-		"state/store-trial.json", "credentials/tokens.json", "credentials/codes.json", "state/stats.json", "sources.json"} {
+		"state/store-trial.json", "credentials/tokens.json", "credentials/codes.json", "sources.json"} {
 		same(rel+" written", jsonOf(t, filepath.Join(dir, rel)), fixture(rel))
 	}
+	same("state/stats.json written", jsonOf(t, filepath.Join(dir, "state/stats.json")), stats)
 }
 
 // TestNodeUids: the service uids an updater on Node picked stay in use.

@@ -380,17 +380,17 @@ func (s *service) reconcile(force bool) {
 		}
 	}
 	var leaseIP net.IP
-	ifindex := 0
+	ifindex, linkMTU := 0, 0
 	if s.lease != nil && s.link != nil {
 		if link, err := netlink.LinkByName(s.link.Ifname()); err == nil {
-			ifindex = link.Attrs().Index
+			ifindex, linkMTU = link.Attrs().Index, link.Attrs().MTU
 			leaseIP = net.ParseIP(s.lease.IP)
 			if !hasAddress(link, s.lease.IP) {
 				fail(setAddress(link, s.lease))
 			}
 		}
 	}
-	_, err := syncRoutes(c, ifindex, s.lease)
+	_, err := syncRoutes(c, ifindex, linkMTU, s.lease)
 	fail(err)
 	_, err = syncRules(c, uids, leaseIP)
 	fail(err)

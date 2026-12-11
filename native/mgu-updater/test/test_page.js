@@ -1,6 +1,6 @@
 'use strict';
 /**
- * The phone page's script (js/web.js PAGE_SCRIPT) against a fake DOM and
+ * The phone page's script (go/web/page.js) against a fake DOM and
  * API: the tabs and the pages pushed on them; Add source asks about a
  * repository on leaving the box or on the first Add, never per keystroke,
  * waits for the answer and adds the repository on the one thing it has,
@@ -15,9 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
-const src = fs.readFileSync(path.join(__dirname, '..', 'js', 'web.js'), 'utf8');
-const m = /const PAGE_SCRIPT = `([\s\S]*?)`;\n/.exec(src);
-const js = eval('`' + m[1] + '`');
+const js = fs.readFileSync(path.join(__dirname, '..', 'go', 'web', 'page.js'), 'utf8');
 
 const els = {};
 class Node {
@@ -264,6 +262,37 @@ const picks = () => els.pickList.children.map((r) => r.textContent);
     assert.strictEqual(els.sheet.hidden, true, 'closed once sent');
     assert.deepStrictEqual(sent.filter((b) => b.op === 'install' || b.op === 'uninstall'), [{ op: 'install', id: 'doom' }, { op: 'uninstall', id: 'doom', tools: ['r'] }]);
     assert.strictEqual(iconFetches, 1, 'the icon is fetched once, however often it is drawn');
+
+    // a waiting update: Cancel on its page, Cancel all on Installed; neither from an updater that cannot cancel
+    sent.length = 0;
+    state = Object.assign({}, state, { components: [
+        { id: 'q1', kind: 'app', title: 'Waiting one', installed: '1.0.0', version: '1.0.1', status: 'update', queued: true, cancellable: true, icon: null },
+        { id: 'q2', kind: 'app', title: 'Old one', installed: '1.0.0', version: '1.0.1', status: 'update', queued: true, icon: null }] });
+    els['tab-installed'].onclick();
+    await pollNow();
+    tap('Cancel all');
+    tap('Waiting one');
+    await settle();
+    tap('Cancel');
+    await settle();
+    assert.deepStrictEqual(sent.filter((b) => b.op === 'cancel'), [{ op: 'cancel', all: true }, { op: 'cancel', id: 'q1' }]);
+    state = Object.assign({}, state, { components: state.components.slice(1) });
+    els['tab-installed'].onclick();
+    await pollNow();
+    assert(!byText('Cancel all'));
+    tap('Old one');
+    await settle();
+    assert(!byText('Cancel'));
+
+    // Update all: one request, the Store's own update last
+    sent.length = 0;
+    const up = (id) => ({ id, kind: 'app', title: id, installed: '1.0.0', version: '1.0.1', status: 'update', icon: null });
+    state = Object.assign({}, state, { components: [up('robertn_store'), up('u1'), up('u2')] });
+    els['tab-installed'].onclick();
+    await pollNow();
+    tap('Update all (3)');
+    await settle();
+    assert.deepStrictEqual(sent, [{ op: 'update-all', ids: ['u1', 'u2', 'robertn_store'] }]);
 
     // a switch shows what was asked until the state says so
     sent.length = 0;

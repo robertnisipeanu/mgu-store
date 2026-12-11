@@ -60,7 +60,8 @@ catalog fields `requires`, `optional`, `uninstallable`, `mguHmi`, `mguProvides`.
 
 ## Gated components
 
-`mgu-render` and `robertn_store` publish a new version to GitHub only when
+`mgu-render`, `robertn_store`, `mgu-updater` and `mgu-deploy` publish a new
+version to GitHub only when
 the component's source commit has a successful commit status
 `release-check/<id>`. `release.js publish` reads it through the GitHub API
 and refuses the version without it.
@@ -97,11 +98,11 @@ lines under `## Unreleased`, or whose app's staged tree has a version in its
 folder name. The Release workflow's `stamp`:
 
 - takes each one changed since its last release (its `<id>@<version>` tag;
-  a change is a file it ships), or named in the workflow's input;
+  a change is a file it ships), of those named in the workflow's input when
+  it names any; a named component with no change is skipped;
 - gives it the next version: a patch, or minor/major when a merged pull
   request that changed it carries the label `release:minor` or
-  `release:major`; a named component with no change gets a patch, with
-  "No changes." in its CHANGELOG; the step is taken from the highest
+  `release:major`; the step is taken from the highest
   version of the component ever published (above) when that is above the
   version in the tree, and a version in the tree at or below it without its
   tag here gets the patch after it ("No changes." where its CHANGELOG has

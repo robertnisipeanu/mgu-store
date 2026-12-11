@@ -988,8 +988,10 @@ func (u *updater) refresh(force bool) {
 	}
 	st, checked := u.answers(force)
 	var privacy any
+	u.privacyCheck = nil
 	if checked != nil {
 		privacy = checked.state
+		u.privacyCheck = checked.check
 	}
 	u.refreshedAt = 0
 	if st != nil {
@@ -1001,9 +1003,11 @@ func (u *updater) refresh(force bool) {
 		u.lastApply = lastApplyOf(st)
 		u.previous = previousOf(st)
 		u.lastVerify = lastVerifyOf(st)
+		u.reportStartFailures(st)
 		u.unit = unitOf(st)
 		u.providers = providersOf(st)
 		u.appmanager = obj(st["appmanager"])
+		u.appUIDs = st["app_uids"]
 		u.idrive7 = nil
 		if a, ok := obj(st["idrive7"])["apps"].([]any); ok {
 			u.idrive7 = a

@@ -55,7 +55,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const VERSION = '1.7.7';
+const VERSION = '1.8.0';
 const MARKER_KEY = 'mguLocalOnly';
 const OAP_ROOT = '/var/opt/public/oap/';
 const OVERRIDE_FILE = OAP_ROOT + 'oap_12201/data/local-only-apps.json';
@@ -265,7 +265,10 @@ const EDIT_TITLES = {
     'diag-app-list': 'diagnostic app list',
     'diag-crash-status': 'diagnostic crash status',
     'diag-entries': 'diagnostic entries',
-    'diag-entry-values': 'diagnostic entry values'
+    'diag-entry-values': 'diagnostic entry values',
+    'atomic-registry-write': 'atomic registry write',
+    'pkg-folder-retry': 'app folder removal after deleting as the app',
+    'fresh-install-cleanup': 'failed fresh install cleanup'
 };
 
 /* An edit that inserts `insert` between the stock text `before` and
@@ -412,7 +415,92 @@ function certEdit(n) {
 const APPMANAGEMENT_PATCHES_BASE = APPMANAGEMENT_PATCHES.slice();
 APPMANAGEMENT_PATCHES.push(certEdit(2));
 
-const PATCH_SETS = { main: MAIN_PATCHES, appmanagement: APPMANAGEMENT_PATCHES };
+/* ---- MainApp's own fixes ----------------------------------------------
+ * Optional edits that fix how MainApp keeps its registry and frees an
+ * app's uid, for every app. Each falls back to MainApp's stock code on any
+ * exception. Like every optional edit, each goes in wherever its anchor
+ * fits exactly. */
+
+/* FileStorage._writeDataToFile writes a registry entry (data/apps/<appId>.json)
+ * or a metadata file (data/metadata/, data/) in place: a power cut or a
+ * kill mid-write leaves it empty or partial, and MainApp then drops the app
+ * and installs it again under a new uid. Below MAINAPP_DATA_DIR
+ * the write goes to a new <file>.mgu-tmp in the same folder, is fsynced,
+ * renamed over the file, and the folder fsynced. The temporary file takes the
+ * file's owner and mode; created in the same folder, it takes the folder's
+ * default ACL as the file did when MainApp created it, so the renamed file
+ * ends as a stock write leaves it. A file that is not a regular file with
+ * one link, an owner MainApp cannot give, any other error before the
+ * rename: the stock write. The first write in a folder in each MainApp
+ * process removes the .mgu-tmp files a cut-short write left there. MainApp
+ * and our tools read only *.json from these folders. Writes elsewhere
+ * (the per-user storage) are stock. */
+const MAINAPP_DATA_DIR = OAP_ROOT + 'oap_12201/data/';
+const ATOMIC_WRITE_SUFFIX = '.mgu-tmp';
+const ATOMIC_WRITE_JS = '(global.__mguAtomicWrite||(global.__mguAtomicWrite=function(){' +
+    'var fs=require("fs"),path=require("path"),root=' + JSON.stringify(MAINAPP_DATA_DIR) +
+    ',sfx=' + JSON.stringify(ATOMIC_WRITE_SUFFIX) + ',swept=Object.create(null),busy=Object.create(null);' +
+    'function sweep(dir,cb){if(swept[dir])return cb();swept[dir]=!0;fs.readdir(dir,function(e,names){' +
+    'var old=e?[]:names.filter(function(n){return n.slice(-sfx.length)===sfx&&!busy[dir+"/"+n]}),left=old.length;' +
+    'if(!left)return cb();old.forEach(function(n){fs.unlink(dir+"/"+n,function(){--left||cb()})})})}' +
+    'return function(stock,file,data,opts){return new Promise(function(resolve,reject){' +
+    'var tmp=null,fd=null,over=!1,dir,buf,st=null;' +
+    'function fallback(){if(over)return;over=!0;var t=tmp,f=fd;fd=null;' +
+    'function go(){if(t!==null)delete busy[t];try{resolve(stock(file,data,opts))}catch(e){reject(e)}}' +
+    'function rm(){t===null?go():fs.unlink(t,go)}f===null?rm():fs.close(f,rm)}' +
+    'function step(fn){return function(e,v){if(over)return;if(e)return fallback();try{fn(v)}catch(x){fallback()}}}' +
+    'function write(at){if(at>=buf.length)return fs.fsync(fd,step(function(){var f=fd;fd=null;' +
+    'fs.close(f,step(function(){fs.rename(tmp,file,step(function(){over=!0;delete busy[tmp];' +
+    'fs.open(dir,"r",function(e,d){if(e)return resolve();fs.fsync(d,function(){fs.close(d,function(){resolve()})})})}))}))}));' +
+    'fs.write(fd,buf,at,buf.length-at,at,step(function(n){if(!(n>0))return fallback();write(at+n)}))}' +
+    'function owned(t){var own=t.uid!==st.uid||t.gid!==st.gid,mod=(t.mode&4095)!==(st.mode&4095);' +
+    '(own?function(cb){fs.fchown(fd,st.uid,st.gid,cb)}:function(cb){cb(null)})(step(function(){' +
+    '(mod?function(cb){fs.fchmod(fd,st.mode&4095,cb)}:function(cb){cb(null)})(step(function(){write(0)}))}))}' +
+    'try{if(typeof file!=="string"||file.indexOf(root)!==0||!/\\.json$/.test(file))return fallback();' +
+    'dir=path.dirname(file);buf=Buffer.from(String(data),opts&&opts.encoding||"utf8");' +
+    'fs.lstat(file,function(e,s){if(over)return;' +
+    'if(e&&e.code!=="ENOENT"||s&&(!s.isFile()||s.nlink!==1))return fallback();st=s||null;' +
+    'sweep(dir,function(){if(over)return;try{tmp=file+sfx;busy[tmp]=!0;fs.unlink(tmp,function(){if(over)return;' +
+    'fs.open(tmp,"wx",st?st.mode&4095:opts.mode,step(function(f){fd=f;' +
+    'st?fs.fstat(fd,step(owned)):write(0)}))})}catch(x){fallback()}})})}catch(x){fallback()}})}}()))';
+const ATOMIC_WRITE_ANCHOR = 'writeFileAsync(absolutePath,data,{';
+const ATOMIC_WRITE_EDIT = edit('atomic-registry-write', null,
+    [ATOMIC_WRITE_ANCHOR, ATOMIC_WRITE_JS + '(writeFileAsync,absolutePath,data,{', 1]);
+
+/* AppFolderControl.removeAppPackageFolder removes oap_<uid> as MainApp;
+ * when that fails (an app-owned folder MainApp cannot enter), it deletes
+ * as the app's user and rejects whatever happened, so the uninstall stops
+ * before it frees the uid. Deleting as the app's user leaves what it may
+ * not remove (entries of MainApp's 0750 folders), so MainApp removes the
+ * folder again: resolved when that succeeds, rejected with its error. */
+const PKG_FOLDER_RETRY_JS = '(()=>{try{return this.removeFolder(packageFolderPath).then(r=>(logger.info(' +
+    '`${logPrefix} removed once the app\'s own files were deleted as appUser.`),r))}catch(e){}})()||';
+function pkgFolderRetry(open, close) {
+    return edit('pkg-folder-retry', null, ins('.then(' + open + '()=>', PKG_FOLDER_RETRY_JS,
+        'Promise.reject(err))))' + close + '}createAppDataFolder(', 1));
+}
+const PKG_FOLDER_RETRY_EDIT = pkgFolderRetry('', '');
+
+/* AppManager.install's cleanup of a failed fresh install removes oap_<uid>
+ * with removeFolder only and releases the uid once it is gone; through
+ * removeAppPackageFolder it takes the same deletion as the app's user and
+ * removal again. */
+function freshInstallCleanup(control) {
+    return edit('fresh-install-cleanup', null, ins('appPackageFolder=_appPackageFolder,',
+        '(()=>{try{return ' + control + '.removeAppPackageFolder(userId)}catch(e){}})()||',
+        control + '.removeFolder(appPackageFolder)', 1));
+}
+const FRESH_INSTALL_CLEANUP_EDIT = freshInstallCleanup('this._appFolderControl');
+
+const FIX_EDITS = {
+    main: [ATOMIC_WRITE_EDIT, PKG_FOLDER_RETRY_EDIT],
+    appmanagement: [FRESH_INSTALL_CLEANUP_EDIT]
+};
+function withFixes(sets, fixes) {
+    return { main: sets.main.concat(fixes.main), appmanagement: sets.appmanagement.concat(fixes.appmanagement) };
+}
+
+const PATCH_SETS = withFixes({ main: MAIN_PATCHES, appmanagement: APPMANAGEMENT_PATCHES }, FIX_EDITS);
 
 // Patch sets of earlier releases whose edits differ from PATCH_SETS, as
 // { version, main, appmanagement }, newest first. A release that changes the
@@ -477,18 +565,19 @@ const MAIN_PATCHES_8_1_1 = [
     edit('user-update-all', 'helper:MainApp',
         ins('getAllAppIds()', KEEP_APP_ID, ';return logger.info(`${logPrefix} Trying', 1))
 ];
-const PATCH_SETS_8_1_1 = { main: MAIN_PATCHES_8_1_1, appmanagement: APPMANAGEMENT_PATCHES_BASE.concat([certEdit(1)]) };
+const APPMANAGEMENT_PATCHES_8_1_1 = APPMANAGEMENT_PATCHES_BASE.concat([certEdit(1)]);
+const PATCH_SETS_8_1_1 = withFixes({ main: MAIN_PATCHES_8_1_1, appmanagement: APPMANAGEMENT_PATCHES_8_1_1 }, FIX_EDITS);
 const HELPERS_8_1_1 = ['class AppManagementFfProviderImpl{', 'class CorruptAppsHandler{', 'class AppsAutoupdater{', 'class MainApp{'];
 const EARLIER_PATCH_SETS_8_1_1 = [
     {
         version: '1.7.6',
         main: v176Set(MAIN_PATCHES_8_1_1, 'class CorruptAppsHandler{', HELPER_JS_1_7_6),
-        appmanagement: v176Set(PATCH_SETS_8_1_1.appmanagement, 'class AppManager{', HELPER_JS_1_7_6)
+        appmanagement: v176Set(APPMANAGEMENT_PATCHES_8_1_1, 'class AppManager{', HELPER_JS_1_7_6)
     },
     {
         version: '1.7.5',
         main: legacySet(MAIN_PATCHES_8_1_1, HELPERS_8_1_1, HELPER_JS_1_7_5),
-        appmanagement: legacySet(PATCH_SETS_8_1_1.appmanagement, HELPERS_APPMGMT, HELPER_JS_1_7_5)
+        appmanagement: legacySet(APPMANAGEMENT_PATCHES_8_1_1, HELPERS_APPMGMT, HELPER_JS_1_7_5)
     }
 ];
 
@@ -540,7 +629,9 @@ const MAIN_PATCHES_6_4_8 = [
     edit('user-update-all', 'helper:MainApp',
         ins('getAllAppIds()', KEEP_APP_ID, ';return logger.info(`${logPrefix} Trying', 1))
 ];
-const PATCH_SETS_6_4_8 = { main: MAIN_PATCHES_6_4_8, appmanagement: PATCH_SETS_8_1_1.appmanagement };
+// Of MainApp's own fixes its main bundle takes pkg-folder-retry (its
+// FileStorage writes through its own fs.writeFile call).
+const PATCH_SETS_6_4_8 = { main: MAIN_PATCHES_6_4_8.concat([PKG_FOLDER_RETRY_EDIT]), appmanagement: PATCH_SETS_8_1_1.appmanagement };
 const HELPERS_6_4_8 = ['class AppManagementFfProviderImpl{', 'class AppManagementProviderImpl{',
     'class CorruptAppsHandler{', 'class AppsAutoupdater{', 'class MainApp{'];
 const EARLIER_PATCH_SETS_6_4_8 = [
@@ -563,21 +654,19 @@ const KNOWN_SHA256_8_2_10 = {
     main: 'b56f499d944ff1f9cab5a81f9af8bfb641d1e710fca007f0f7c3a63c2c5af12f',
     appmanagement: '21d8d9a9054860e5e3ec4b2233e73e84bba7b7526c1b654c1f86b8e98cd4884e'
 };
-const PATCH_SETS_8_2_10 = {
-    main: MAIN_PATCHES.map((p) => p[0] === 'this.appRegistry.getAll(),app=>{const appId' ?
-        edit('update-availability-sweep', 'helper:AppsAutoupdater',
-            ins('this._appRegistry.getAll()', KEEP_APP, ',app=>{const appId', 1)) : p),
-    appmanagement: APPMANAGEMENT_PATCHES
-};
+const MAIN_PATCHES_8_2_10 = MAIN_PATCHES.map((p) => p[0] === 'this.appRegistry.getAll(),app=>{const appId' ?
+    edit('update-availability-sweep', 'helper:AppsAutoupdater',
+        ins('this._appRegistry.getAll()', KEEP_APP, ',app=>{const appId', 1)) : p);
+const PATCH_SETS_8_2_10 = withFixes({ main: MAIN_PATCHES_8_2_10, appmanagement: APPMANAGEMENT_PATCHES }, FIX_EDITS);
 const EARLIER_PATCH_SETS_8_2_10 = [
     {
         version: '1.7.6',
-        main: v176Set(PATCH_SETS_8_2_10.main, 'class CorruptAppsHandler{', HELPER_JS_1_7_6),
+        main: v176Set(MAIN_PATCHES_8_2_10, 'class CorruptAppsHandler{', HELPER_JS_1_7_6),
         appmanagement: APPMANAGEMENT_PATCHES_1_7_6
     },
     {
         version: '1.7.5',
-        main: legacySet(PATCH_SETS_8_2_10.main, HELPERS_8_3_2, HELPER_JS_1_7_5),
+        main: legacySet(MAIN_PATCHES_8_2_10, HELPERS_8_3_2, HELPER_JS_1_7_5),
         appmanagement: APPMANAGEMENT_PATCHES_1_7_5
     }
 ];
@@ -601,21 +690,19 @@ const MAIN_EDITS_8_2_0 = {
         CRASH_GATE_BEFORE.slice(0, -1) + ',' + CRASH_GATE_AFTER_8_2_0,
         CRASH_GATE_BEFORE + crashGateJs('CorruptAppsHandler::_tryRecoverApp', '', '') + 'const ' + CRASH_GATE_AFTER_8_2_0, 1])
 };
-const PATCH_SETS_8_2_0 = {
-    main: MAIN_PATCHES.filter((p) => ['analytics-install', 'helper:AppManagementController'].indexOf(EDIT_INFO.get(p).id) < 0)
-        .map((p) => MAIN_EDITS_8_2_0[EDIT_INFO.get(p).id] || p),
-    appmanagement: APPMANAGEMENT_PATCHES
-};
+const MAIN_PATCHES_8_2_0 = MAIN_PATCHES.filter((p) => ['analytics-install', 'helper:AppManagementController'].indexOf(EDIT_INFO.get(p).id) < 0)
+    .map((p) => MAIN_EDITS_8_2_0[EDIT_INFO.get(p).id] || p);
+const PATCH_SETS_8_2_0 = withFixes({ main: MAIN_PATCHES_8_2_0, appmanagement: APPMANAGEMENT_PATCHES }, FIX_EDITS);
 const HELPERS_8_2_0 = HELPERS_8_3_2.filter((h) => h !== 'class AppManagementController{');
 const EARLIER_PATCH_SETS_8_2_0 = [
     {
         version: '1.7.6',
-        main: v176Set(PATCH_SETS_8_2_0.main, 'class CorruptAppsHandler{', HELPER_JS_1_7_6),
+        main: v176Set(MAIN_PATCHES_8_2_0, 'class CorruptAppsHandler{', HELPER_JS_1_7_6),
         appmanagement: APPMANAGEMENT_PATCHES_1_7_6
     },
     {
         version: '1.7.5',
-        main: legacySet(PATCH_SETS_8_2_0.main, HELPERS_8_2_0, HELPER_JS_1_7_5),
+        main: legacySet(MAIN_PATCHES_8_2_0, HELPERS_8_2_0, HELPER_JS_1_7_5),
         appmanagement: APPMANAGEMENT_PATCHES_1_7_5
     }
 ];
@@ -723,7 +810,12 @@ const APPMANAGEMENT_PATCHES_21 = [
         ins('vin=>{', CALL_EXPR + '(appId)||', 'this.backendTransport.reportCorruptApp(', 1))
 ];
 
-const PATCH_SETS_21 = { main: MAIN_PATCHES_21, appmanagement: APPMANAGEMENT_PATCHES_21 };
+// MainApp-21 9.3.4 carries AppFolderControl in both bundles.
+const FIX_EDITS_21 = {
+    main: [ATOMIC_WRITE_EDIT, pkgFolderRetry('(', '))')],
+    appmanagement: [pkgFolderRetry('(', '))'), freshInstallCleanup('this.appFolderControl')]
+};
+const PATCH_SETS_21 = withFixes({ main: MAIN_PATCHES_21, appmanagement: APPMANAGEMENT_PATCHES_21 }, FIX_EDITS_21);
 const HELPERS_21 = [
     'class AppManagementFfProviderImpl{', 'let AppManagementController=AppManagementController_1=class',
     'let CorruptAppsHandler=class', 'let AppsAutoupdater=class', 'let MainApp=class',
@@ -1971,6 +2063,7 @@ module.exports = {
     PREINSTALLED_DIR_21, HELPER_JS_21, PATCH_SETS_21, KNOWN_SHA256_21,
     PATCH_SETS_21_9_2_15, KNOWN_SHA256_21_9_2_15,
     UNITS, unitOf, bundlePathFor, resolveBundlePaths,
+    ATOMIC_WRITE_JS, ATOMIC_WRITE_SUFFIX, MAINAPP_DATA_DIR, PKG_FOLDER_RETRY_JS, FIX_EDITS, FIX_EDITS_21,
     EDIT_INFO, REQUIRED_EDITS, EDIT_TITLES, RECORD_FILE, RECORD_FINGERPRINTS, RECORD_HISTORY, BOOT_STAMP,
     classify, applyPatches, removePatches, writeText, writeInPlace, run, stampPackage, checkApps, main
 };

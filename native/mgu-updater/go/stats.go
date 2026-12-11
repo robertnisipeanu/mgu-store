@@ -9,9 +9,12 @@ package main
 //
 //	{ on, day: "YYYY-MM-DD" | null (the last ping that got through),
 //	  month: "YYYY-MM" | null, known: [repo, ...] | null (the sources that
-//	  ping named), events: { installed: [{ id, src }], failed: [{ id, code }] } }
+//	  ping named), events: { installed: [{ id, src }], failed: [{ id, reason }] },
+//	  storage (storage.go; left out until the first sample) }
 //
-// Off drops the events and known; nothing is sent while off.
+// A failure is written only with what else changes the file, or at once
+// for an updater version not kept (the version that runs reports it).
+// Off drops the events, known and storage; nothing is sent or sampled while off.
 
 import (
 	"os"
@@ -23,9 +26,13 @@ import (
 
 const (
 	statsMaxEvents  = 50
+	statsMaxFailed  = 10
+	statsMaxReason  = 160
 	statsMaxApps    = 100
 	statsMaxSources = 50
 	statsMaxBytes   = 8192
+	statsMaxEdits   = 40
+	statsMaxUIDs    = 100000
 )
 
 var (
@@ -35,35 +42,56 @@ var (
 	trainRe        = regexp.MustCompile(`^([A-Z][0-9]{2}[A-Z]?_)?[0-9]{2}w[0-9]{2}(\.[0-9]{1,2})?$`)
 	variantRe      = regexp.MustCompile(`^mgu-[a-z0-9]{1,16}$`)
 	trainTailRe    = regexp.MustCompile(`-[0-9]+-[0-9]+$`)
-	failCodes      = []string{"requires", "checksum", "check", "refused", "deploy", "build", "download", "other"}
-	failReq        = regexp.MustCompile(`^needs `)
-	failSum        = regexp.MustCompile(`does not match the catalog`)
-	failCheck      = regexp.MustCompile(` does not run| gives no internet`)
-	failRefused    = regexp.MustCompile(`nothing changed$|already installed from`)
-	failDeploy     = regexp.MustCompile(`^install failed|deploy tool missing`)
-	failBuild      = regexp.MustCompile(`(?i)build|SDK donor`)
-	failDownload   = regexp.MustCompile(`(?i)HTTP [0-9]{3}|download|connection|no data for|no internet|GitHub limit|proxy`)
+	// what a failure's reason leaves out (statsReason)
+	reasonProxy = regexp.MustCompile(`proxy \S+:[0-9]+`)
+	reasonEmail = regexp.MustCompile(`\S+@\S+`)
+	reasonToken = regexp.MustCompile(`\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]+`)
+	reasonMAC   = regexp.MustCompile(`\b[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}\b`)
+	reasonIP    = regexp.MustCompile(`\b[0-9]{1,3}(\.[0-9]{1,3}){3}(:[0-9]+)?\b`)
+	reasonIP6   = regexp.MustCompile(`(^|[^0-9A-Za-z_:])\[?(([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4})*)?::([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4})*)?)(%[0-9A-Za-z_.-]+)?\]?(:[0-9]+)?`)
+	reasonSaved = regexp.MustCompile(`^[\x20-\x7e]{1,160}$`)
+	reasonVIN   = regexp.MustCompile(`\b[A-HJ-NPR-Z0-9]{17}\b`)
+	reasonStick = regexp.MustCompile(`(/media/|\busb:)[^/\s]+`)
+	reasonQuery = regexp.MustCompile(`\?[^\s)"']*`)
 )
 
-// failCode: why an install failed, as a fixed code: never the message itself.
-func failCode(m string) string {
-	switch {
-	case failReq.MatchString(m):
-		return "requires"
-	case failSum.MatchString(m):
-		return "checksum"
-	case failCheck.MatchString(m):
-		return "check"
-	case failRefused.MatchString(m):
-		return "refused"
-	case failDeploy.MatchString(m):
-		return "deploy"
-	case failBuild.MatchString(m):
-		return "build"
-	case failDownload.MatchString(m):
-		return "download"
+// The ping's MainApp and app uid parts (mainappOf, uidsOf).
+var (
+	releaseRe     = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3}){1,3}$`)
+	fingerprintRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	privacyVerRe  = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`)
+	editIDRe      = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
+	privacyStates = []string{"patched", "unpatched", "mismatch"}
+	// app-privacy's edit results as the ping's codes, the worst last
+	editCodes = []string{"applied", "unapplied", "skipped", "other", "refused"}
+	editCode  = map[string]string{"applied": "applied", "not-applied": "unapplied", "skipped-not-found": "skipped",
+		"refused-not-found": "refused", "refused-ambiguous": "refused"}
+)
+
+// statsReason: a failure's message for the ping, without the proxy's
+// name, e-mail addresses and URL credentials, GitHub tokens, MAC and IP
+// addresses, anything shaped like a VIN, a stick's name or a URL's query;
+// printable ASCII, at most statsMaxReason bytes.
+func statsReason(m string) string {
+	m = reasonProxy.ReplaceAllString(m, "proxy <proxy>")
+	m = reasonEmail.ReplaceAllString(m, "<email>")
+	m = reasonToken.ReplaceAllString(m, "<token>")
+	m = reasonIP.ReplaceAllString(m, "<ip>")
+	m = reasonIP6.ReplaceAllString(m, "${1}<ip>")
+	m = reasonMAC.ReplaceAllString(m, "<mac>")
+	m = reasonVIN.ReplaceAllString(m, "<vin>")
+	m = reasonStick.ReplaceAllString(m, "${1}<stick>")
+	m = reasonQuery.ReplaceAllString(m, "")
+	b := []byte(strings.Join(strings.Fields(m), " "))
+	for i, c := range b {
+		if c < 0x20 || c > 0x7e {
+			b[i] = '_'
+		}
 	}
-	return "other"
+	if len(b) > statsMaxReason {
+		b = b[:statsMaxReason]
+	}
+	return strings.TrimSpace(string(b))
 }
 
 func utcDay(now float64) string   { return time.UnixMilli(int64(now)).UTC().Format("2006-01-02") }
@@ -104,14 +132,19 @@ func setUpAt(dir string) float64 {
 }
 
 type statsData struct {
-	On     bool     `json:"on"`
-	Day    any      `json:"day"`
-	Month  any      `json:"month"`
-	Known  []string `json:"known"`
-	Events struct {
+	On    bool     `json:"on"`
+	Day   any      `json:"day"`
+	Month any      `json:"month"`
+	Known []string `json:"known"`
+	// the times of the deploy tool's last apply and verify at the head
+	// unit's start whose failures were taken (updater.reportStartFailures)
+	ApplyAt  string `json:"apply_at,omitempty"`
+	VerifyAt string `json:"verify_at,omitempty"`
+	Events   struct {
 		Installed []O `json:"installed"`
 		Failed    []O `json:"failed"`
 	} `json:"events"`
+	Storage *statsStorage `json:"storage,omitempty"`
 }
 
 type stats struct {
@@ -120,6 +153,10 @@ type stats struct {
 	d       statsData
 	written string
 	log     func(string)
+
+	pids     map[int]wearProc // the processes the last sample saw (storage.go)
+	samples  int
+	wearSent *statsStorage // the storage counters the ping in flight counted
 }
 
 func newStats(file string, write func(file, text string) error, log func(string)) *stats {
@@ -143,6 +180,7 @@ func newStats(file string, write func(file, text string) error, log func(string)
 	if m, ok := r["month"].(string); ok && regexp.MustCompile(`^[0-9]{4}-[0-9]{2}$`).MatchString(m) {
 		s.d.Month = m
 	}
+	s.d.ApplyAt, s.d.VerifyAt = str(r, "apply_at"), str(r, "verify_at")
 	if k, ok := r["known"].([]any); ok {
 		s.d.Known = []string{}
 		for _, x := range k {
@@ -152,20 +190,25 @@ func newStats(file string, write func(file, text string) error, log func(string)
 		}
 	}
 	ev := obj(r["events"])
-	list := func(a any, ok func(O) bool) []O {
+	list := func(a any, limit int, ok func(O) bool) []O {
 		out := []O{}
 		for _, x := range arr(a) {
 			if e := obj(x); e != nil && ok(e) {
 				out = append(out, e)
 			}
 		}
-		if len(out) > statsMaxEvents {
-			out = out[len(out)-statsMaxEvents:]
+		if len(out) > limit {
+			out = out[len(out)-limit:]
 		}
 		return out
 	}
-	s.d.Events.Installed = list(ev["installed"], func(e O) bool { return statsIDRe.MatchString(str(e, "id")) && repoRe.MatchString(str(e, "src")) })
-	s.d.Events.Failed = list(ev["failed"], func(e O) bool { return statsIDRe.MatchString(str(e, "id")) && contains(failCodes, str(e, "code")) })
+	s.d.Events.Installed = list(ev["installed"], statsMaxEvents, func(e O) bool { return statsIDRe.MatchString(str(e, "id")) && repoRe.MatchString(str(e, "src")) })
+	s.d.Events.Failed = list(ev["failed"], statsMaxFailed, func(e O) bool {
+		return statsIDRe.MatchString(str(e, "id")) && reasonSaved.MatchString(str(e, "reason"))
+	})
+	if s.d.On {
+		s.d.Storage = readStorage(r["storage"])
+	}
 	return s
 }
 
@@ -190,10 +233,15 @@ func (s *stats) set(on bool) error {
 	if !on {
 		s.d.Events.Installed, s.d.Events.Failed = []O{}, []O{}
 		s.d.Known = nil
+		s.d.Storage = nil
+		s.d.ApplyAt, s.d.VerifyAt = "", ""
 	}
 	if !s.save() {
 		s.d = was
 		return errString("the setting could not be saved")
+	}
+	if !on {
+		s.pids, s.wearSent = nil, nil
 	}
 	return nil
 }
@@ -202,32 +250,37 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
-func (s *stats) add(list *[]O, entry O, same func(O) bool) {
+// add: whether entry joined list (statistics on, no same entry there).
+func (s *stats) add(list *[]O, limit int, entry O, same func(O) bool) bool {
 	if !s.d.On {
-		return
+		return false
 	}
 	for _, e := range *list {
 		if same(e) {
-			return
+			return false
 		}
 	}
 	*list = append(*list, entry)
-	if len(*list) > statsMaxEvents {
+	if len(*list) > limit {
 		*list = (*list)[1:]
 	}
-	s.save()
+	return true
 }
 
 func (s *stats) installed(id, src string) {
-	if statsIDRe.MatchString(id) && repoRe.MatchString(src) {
-		s.add(&s.d.Events.Installed, O{"id": id, "src": src}, func(e O) bool { return e["id"] == id && e["src"] == src })
+	if statsIDRe.MatchString(id) && repoRe.MatchString(src) &&
+		s.add(&s.d.Events.Installed, statsMaxEvents, O{"id": id, "src": src}, func(e O) bool { return e["id"] == id && e["src"] == src }) {
+		s.save()
 	}
 }
 
-func (s *stats) failed(id, src, message string) {
-	if statsIDRe.MatchString(id) && repoRe.MatchString(src) {
-		code := failCode(message)
-		s.add(&s.d.Events.Failed, O{"id": id, "code": code}, func(e O) bool { return e["id"] == id && e["code"] == code })
+// failed: why an update or install of a public source's component failed;
+// saved at once with save, else with the file's next write.
+func (s *stats) failed(id, src, message string, save bool) {
+	reason := statsReason(message)
+	if statsIDRe.MatchString(id) && repoRe.MatchString(src) && reason != "" &&
+		s.add(&s.d.Events.Failed, statsMaxFailed, O{"id": id, "reason": reason}, func(e O) bool { return e["id"] == id && e["reason"] == reason }) && save {
+		s.save()
 	}
 }
 
@@ -299,7 +352,126 @@ func (s *stats) body(info O, now float64) O {
 		"events":           O{"installed": inst, "failed": fail, "sources_added": added, "sources_removed": removed},
 		"first_this_month": s.d.Month != utcMonth(now), "first_ever": s.d.Day == nil,
 		"new_install": s.d.Day == nil && setUp != 0 && now-setUp < 86400000})
+	if m := mainappOf(obj(info["mainapp"])); m != nil {
+		out["mainapp"] = m
+	}
+	if u := uidsOf(info["uids"]); u != nil {
+		out["uids"] = u
+	}
+	if st := s.storageBody(obj(info["emmc"]), arr(info["named"])); st != nil {
+		out["storage"] = st
+	}
+	fit(out)
 	return out
+}
+
+// mainappOf: app-privacy's check of MainApp (its release, stock
+// fingerprint, own version, state, and a fixed code per edit id); nil
+// without a valid state. Each other part is left out when missing.
+func mainappOf(c O) O {
+	if c == nil || !contains(privacyStates, str(c, "state")) {
+		return nil
+	}
+	out := O{"state": c["state"]}
+	if r, ok := c["mainapp"]; ok && r == nil || releaseRe.MatchString(str(c, "mainapp")) {
+		out["release"] = r
+	}
+	if fingerprintRe.MatchString(str(c, "fingerprint")) {
+		out["fingerprint"] = c["fingerprint"]
+	}
+	if privacyVerRe.MatchString(str(c, "version")) {
+		out["app_privacy"] = c["version"]
+	}
+	if list, ok := c["edits"].([]any); ok {
+		edits := O{}
+		rank := func(code any) int {
+			for i, x := range editCodes {
+				if x == code {
+					return i
+				}
+			}
+			return -1
+		}
+		for _, x := range list {
+			e := obj(x)
+			id := str(e, "id")
+			if e == nil || !editIDRe.MatchString(id) {
+				continue
+			}
+			code, known := editCode[str(e, "result")]
+			if !known {
+				code = "other"
+			}
+			if _, seen := edits[id]; !seen && len(edits) >= statsMaxEdits {
+				continue
+			}
+			if rank(code) > rank(edits[id]) {
+				edits[id] = code
+			}
+		}
+		if len(edits) > 0 {
+			out["edits"] = edits
+		}
+	}
+	return out
+}
+
+// uidsOf: the app uid pool of the deploy tool's app_uids: its size, the
+// free uids, those held by no app and of those the homes of ours; nil
+// without a valid range and free count.
+func uidsOf(v any) O {
+	u := obj(v)
+	lo, ok1 := num(u, "min")
+	hi, ok2 := num(u, "max")
+	free, ok3 := num(u, "free")
+	if !ok1 || !ok2 || !ok3 || !isIDNum(lo) || !isIDNum(hi) || hi < lo || hi-lo >= statsMaxUIDs {
+		return nil
+	}
+	size := hi - lo + 1
+	if free != float64(int64(free)) || free < 0 || free > size {
+		return nil
+	}
+	out := O{"size": size, "free": free}
+	if held, ok := u["held"].([]any); ok && float64(len(held)) <= size-free {
+		ours := 0
+		for _, h := range held {
+			if obj(h)["ours"] == true {
+				ours++
+			}
+		}
+		out["held"], out["held_ours"] = len(held), ours
+	}
+	return out
+}
+
+// fit: the body within statsMaxBytes, counting the smallest writes as
+// other, then leaving out the edits, then MainApp, then the uid pool while
+// it is over.
+func fit(out O) {
+	st := obj(out["storage"])
+	for w := arr(st["writes"]); len(w) > 0 && len(toJSON(out)) > statsMaxBytes; w = arr(st["writes"]) {
+		st["writes"] = w[:len(w)-1]
+		st["other_mb"] = numOf(st["other_mb"]) + numOf(obj(w[len(w)-1])["mb"])
+	}
+	if len(toJSON(out)) <= statsMaxBytes {
+		return
+	}
+	if m := obj(out["mainapp"]); m != nil {
+		delete(m, "edits")
+		if len(toJSON(out)) <= statsMaxBytes {
+			return
+		}
+	}
+	delete(out, "mainapp")
+	if len(toJSON(out)) <= statsMaxBytes {
+		return
+	}
+	delete(out, "uids")
+	// the newest failures last: the oldest go first, the rest wait for the next ping
+	ev := obj(out["events"])
+	for f := arr(ev["failed"]); len(f) > 0 && len(toJSON(out)) > statsMaxBytes; f = arr(ev["failed"]) {
+		ev["failed"] = f[1:]
+	}
 }
 
 func (s *stats) sent(body O, now float64) {
@@ -320,12 +492,13 @@ func (s *stats) sent(body O, now float64) {
 		return out
 	}
 	s.d.Events.Installed = gone(s.d.Events.Installed, ev["installed"], "src")
-	s.d.Events.Failed = gone(s.d.Events.Failed, ev["failed"], "code")
+	s.d.Events.Failed = gone(s.d.Events.Failed, ev["failed"], "reason")
 	s.d.Day = utcDay(now)
 	s.d.Month = utcMonth(now)
 	s.d.Known = strList(body["sources"])
 	if s.d.Known == nil {
 		s.d.Known = []string{}
 	}
+	s.wearSentOff()
 	s.save()
 }

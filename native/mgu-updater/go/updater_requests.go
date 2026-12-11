@@ -9,17 +9,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
-var privileged = []string{"reboot", "safe-mode-off", "uninstall", "rollback", "setup", "source-add", "source-probe", "source-remove", "login-start",
+var privileged = []string{"reboot", "safe-mode-off", "uninstall", "rollback", "setup", "cancel", "source-add", "source-probe", "source-remove", "login-start",
 	"login-cancel", "token-add", "token-remove", "web", "logs", "code-add", "code-remove", "uplink-prefer", "usb-phone", "wifi-enable", "wifi-5ghz",
 	"wifi-scan", "wifi-connect", "wifi-forget", "proxy-set", "stats"}
 
@@ -118,6 +120,11 @@ func (u *updater) handle(req O, reply replyFn, c *client) any {
 		return idOr("rollback needs an id", func(id string) any { return u.requestRollback(id) })
 	case "setup":
 		return idOr("setup needs an id", func(id string) any { return u.requestSetup(id) })
+	case "cancel":
+		if req["all"] == true {
+			return u.requestCancel("", true)
+		}
+		return idOr("cancel needs an id", func(id string) any { return u.requestCancel(id, false) })
 	case "hello":
 		u.hello(req, c)
 		return answeredLater
@@ -629,6 +636,47 @@ func (u *updater) setStats(req O) any {
 	return nil
 }
 
+// statsRepo: the public repo installed component id came from, "" for any other source.
+func (u *updater) statsRepo(id string) string {
+	return u.publicRepo(str(obj(u.origins[id]), "source"))
+}
+
+// statsFailed: a failure of component id from public repo repo for the
+// statistics, the names of every other source (removed ones too) taken out.
+func (u *updater) statsFailed(id, repo, message string, save bool) {
+	if u.conf["stats_url"] == "" || repo == "" {
+		return
+	}
+	// longest first, so a shorter name (a host, a stick's root) leaves nothing of a
+	// longer one; names under 3 bytes stay, as they would take letters out of words
+	names := map[string]bool{}
+	add := func(label string) {
+		names[label] = true
+		if l, err := url.Parse(label); err == nil {
+			names[l.Hostname()] = true
+		}
+	}
+	for _, d := range u.defs() {
+		if u.publicRepo(str(d, "id")) == "" {
+			add(sourceLabel(d))
+		}
+	}
+	for _, o := range u.origins {
+		add(str(obj(o), "removed"))
+	}
+	var sorted []string
+	for n := range names {
+		if len(n) >= 3 {
+			sorted = append(sorted, n)
+		}
+	}
+	sort.Slice(sorted, func(i, j int) bool { return len(sorted[i]) > len(sorted[j]) })
+	for _, n := range sorted {
+		message = strings.ReplaceAll(message, n, "<source>")
+	}
+	u.stats.failed(id, repo, message, save)
+}
+
 func (u *updater) publicRepo(sourceID string) string {
 	for _, d := range u.stored {
 		if d["id"] == sourceID {
@@ -661,33 +709,18 @@ func (u *updater) lists(id, unit string) bool {
 
 func (u *updater) statsInfo() O {
 	own := append(append([]string(nil), storeTools...), u.conf["store_app"])
-	apps := []any{}
-	for _, id := range sortedKeys(u.origins) {
-		if contains(own, id) {
-			continue
+	src := map[string]string{}
+	apps, named := []any{}, []any{}
+	for _, r := range u.statsNamed() {
+		src[r.id] = r.src
+		named = append(named, O{"id": r.id, "src": r.src})
+		if v := u.installedVersion(r.id, ""); v != "" && !contains(own, r.id) {
+			apps = append(apps, O{"id": r.id, "v": v, "src": r.src})
 		}
-		o := str(obj(u.origins[id]), "source")
-		src := ""
-		if u.lists(o, id) {
-			src = u.publicRepo(o)
-		}
-		if src == "" {
-			continue
-		}
-		if v := u.installedVersion(id, ""); v != "" {
-			apps = append(apps, O{"id": id, "v": v, "src": src})
-		}
-	}
-	from := func(id string) string {
-		if u.origins[id] == nil {
-			return "installer"
-		}
-		return u.publicRepo(str(obj(u.origins[id]), "source"))
 	}
 	entry := func(id, v string) any {
-		src := from(id)
-		if src != "" && v != "" {
-			return O{"v": v, "src": src}
+		if src[id] != "" && v != "" {
+			return O{"v": v, "src": src[id]}
 		}
 		return nil
 	}
@@ -699,11 +732,11 @@ func (u *updater) statsInfo() O {
 		}
 	}
 	u_ := obj(u.unit)
-	return O{"hmi": u_["hmi"], "firmware": u_["firmware"],
+	return O{"hmi": u_["hmi"], "firmware": u_["firmware"], "emmc": emmcLife(u.conf), "named": named,
 		"versions": O{"store": version(u.conf["store_app"], "app"), "updater": entry(self, u.version),
 			"deploy": version(confOr(u.conf, "deploy_tool", "mgu-deploy"), "tool"), "render": version("mgu-render", "tool"),
 			"uplink": version(confOr(u.conf, "uplink_tool", "mgu-uplink"), "tool")},
-		"apps": apps, "sources": sources}
+		"apps": apps, "sources": sources, "mainapp": u.privacyCheck, "uids": u.appUIDs}
 }
 
 // ping: the day's ping, once a check has read a network source. Locked.
@@ -752,9 +785,6 @@ func (u *updater) ping() {
 }
 
 func (u *updater) setWeb(enabled bool) any {
-	if !u.web.has() {
-		return "this updater has no phone page"
-	}
 	u.webEnabled = enabled
 	u.save(filepath.Join(u.conf["state_dir"], "web.json"), fmt.Sprintf(`{"enabled":%v}`, enabled), true)
 	u.web.apply(enabled)
@@ -797,27 +827,41 @@ func (u *updater) setProxy(v any) any {
 }
 
 func (u *updater) logs(req O, reply replyFn) any {
-	if !u.web.has() {
-		return "this updater has no phone page"
-	}
 	unit, _ := req["unit"].(string)
 	units := webUnits
 	if u.web.stub != nil {
 		units = u.web.stub.units
 	}
-	if !contains(units, unit) {
+	if !contains(webLogs, unit) && !contains(units, unit) {
 		return "no journal for " + jsStr(req["unit"])
 	}
 	lines := numOf(req["lines"])
 	if u.web.stub != nil {
-		reply(O{"type": "logs", "unit": unit, "text": fmt.Sprintf("journal of %s, %s lines", unit, jsNum(lines))})
+		text := fmt.Sprintf("journal of %s, %s lines", unit, jsNum(lines))
+		if contains(webLogs, unit) {
+			text = unit + " log"
+		}
+		reply(O{"type": "logs", "unit": unit, "text": text})
 		return answeredLater
 	}
+	uplinkStatus := u.conf["uplink_status"]
 	go func() {
 		defer logPanic("logs")
 		var text string
 		err := safeCall("logs", func() (err error) {
-			text, err = journal(unit, lines)
+			if contains(webLogs, unit) {
+				// one at a time: each holds megabytes while it is made
+				webLogMu.Lock()
+				defer webLogMu.Unlock()
+			}
+			switch unit {
+			case sysReportUnit:
+				text = systemReport(uplinkStatus)
+			case bootJournalUnit:
+				text, err = bootJournal()
+			default:
+				text, err = journal(unit, lines)
+			}
 			return err
 		})
 		u.locked(func() {

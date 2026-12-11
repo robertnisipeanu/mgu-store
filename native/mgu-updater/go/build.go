@@ -206,15 +206,17 @@ func removeBuild(dir string) {
 	}
 }
 
-// cleanBuilds: build folders an earlier run left, in state_dir and dirs.
-func cleanBuilds(conf map[string]string, dirs []string) {
+// leftBuilds: the build folders in state_dir and dirs.
+func leftBuilds(conf map[string]string, dirs []string) []string {
+	var builds []string
 	for _, d := range append([]string{conf["state_dir"]}, dirs...) {
 		for _, n := range listDir(d) {
 			if strings.HasPrefix(n, "build-") {
-				removeBuild(filepath.Join(d, n))
+				builds = append(builds, filepath.Join(d, n))
 			}
 		}
 	}
+	return builds
 }
 
 func duBytes(dir string) int64 {

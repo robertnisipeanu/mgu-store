@@ -11175,12 +11175,17 @@ function testId8Rollback() {
         const aside10 = c10.root.p('var/opt/public/oap/.mgu-deploy-aside');
         fs.mkdirSync(aside10, { recursive: true });
         fs.chmodSync(aside10, 0o700);
-        // each state (the folder, the link) held a moment, so the runs below meet both on a busy machine
+        // swapping by the clock, so each run below comes at a moment of its own: some meet the swapping, the others
+        // a folder left alone for 6 ms (longer than the clear takes), however fast the file system
         const r10 = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), p = 'data/sub',
-                hold = (us) => { const t = process.hrtime.bigint() + BigInt(us) * 1000n; while (process.hrtime.bigint() < t) {} };
+                z = new Int32Array(new SharedArrayBuffer(4)), wait = (ms) => Atomics.wait(z, 0, 0, ms);
             fs.writeFileSync(${JSON.stringify(ready('c10'))}, '');
-            for (;;) { try { fs.renameSync(p, p + '.r'); fs.symlinkSync(${JSON.stringify(out10)}, p); hold(100);
-                fs.unlinkSync(p); fs.renameSync(p + '.r', p); hold(400); } catch (e) {} }`],
+            for (;;) { try {
+                if (process.hrtime.bigint() % 11000000n < 5000000n) {
+                    fs.renameSync(p, p + '.r'); fs.symlinkSync(${JSON.stringify(out10)}, p);
+                    fs.unlinkSync(p); fs.renameSync(p + '.r', p);
+                } else wait(1);
+            } catch (e) {} }`],
         { uid: u10, gid: u10, stdio: 'ignore', cwd: h10 });
         r10.unref();
         waitFor(ready('c10'));
@@ -11221,10 +11226,12 @@ function testId8Rollback() {
     check('id8 uninstall: the app\'s kept packages and data set aside go with it', un.status === 0 &&
         !fs.existsSync(ok.root.p('var/opt/mgu-deploy/kept/live8')) && stashes(ok.root).length === 0, un.out);
 
-    // the install step after a successful uninstall: refused, failed, not seen by the hook, or no manager any more
+    // the install step after a successful uninstall: refused, failed, not seen by the hook, or no manager any more;
+    // the uninstall before an install not seen is taken within 8 s: the hook takes a request as its folder changes,
+    // or, when it cannot watch the folder (no inotify instance left), at its poll every 5 s
     [['refused', 'refuse', { FAKE_INPLACE_FOR: 'install' }, {}],
         ['failed', 'fail', { FAKE_INPLACE_FOR: 'install', FAKE_INPLACE_REASON: 'APP_INSTALLATION_FAILED' }, {}],
-        ['not taken by the hook', '', { FAKE_INPLACE_DEAF_FOR: 'install' }, { MGU_DEPLOY_INPLACE_ACK_MS: '500' }],
+        ['not taken by the hook', '', { FAKE_INPLACE_DEAF_FOR: 'install' }, { MGU_DEPLOY_INPLACE_ACK_MS: '8000' }],
         ['not taken (no manager)', '', { FAKE_INPLACE_GONE_AFTER: 'uninstall' }, {}]].forEach(([what, mode, env, run]) => {
         const c = updated(mode, env);
         const r = c.root.run(['rollback', 'live8', '--yes'], run);
@@ -13090,11 +13097,15 @@ if (MOUNTS) SUITES.push(testId8Mounts);
 const ONLY = MOUNTS ? ['testId8Mounts'] : (process.env.MGU_TEST_ONLY || '').split(',').filter(Boolean);
 let crashed = null;
 try {
-    SUITES.filter((f) => !ONLY.length || ONLY.indexOf(f.name) >= 0).forEach((f) => f());
+    // what a suite started ends with it: a fake manager holds one of the user's inotify instances (128 by default,
+    // shared by every process of the user on the host), and a hook without one takes requests only at its 5 s poll
+    SUITES.filter((f) => !ONLY.length || ONLY.indexOf(f.name) >= 0).forEach((f) => {
+        const from = inplaceChildren.length;
+        try { f(); } finally { inplaceChildren.splice(from).forEach((child) => child.kill('SIGKILL')); }
+    });
 } catch (e) {
     crashed = e;
 }
-inplaceChildren.forEach((child) => child.kill('SIGKILL'));
 if (crashed) {
     failed += 1;
     console.log(`not ok ${n + 1} - the suite ran to the end\n  # ${crashed.stack}`);

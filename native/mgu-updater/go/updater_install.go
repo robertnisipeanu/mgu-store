@@ -353,6 +353,28 @@ func (u *updater) rollback(item O) bool {
 	return false
 }
 
+// reportStartFailures: what the deploy tool's installs and checks at the
+// head unit's start (its status st) failed, to the statistics, once.
+func (u *updater) reportStartFailures(st O) {
+	if u.conf["stats_url"] == "" || !u.stats.d.On {
+		return
+	}
+	if at := str(obj(st["last_apply"]), "at"); at != u.stats.d.ApplyAt {
+		u.stats.d.ApplyAt = at
+		for id, f := range u.lastApply.failed {
+			u.statsFailed(id, u.statsRepo(id), str(f, "why"), false)
+		}
+	}
+	if at := str(obj(st["last_verify"]), "at"); at != u.stats.d.VerifyAt {
+		u.stats.d.VerifyAt = at
+		for id := range u.lastVerify {
+			if why := u.verifyError(id); why != "" {
+				u.statsFailed(id, u.statsRepo(id), why, false)
+			}
+		}
+	}
+}
+
 // verifyError: what the last start's check found wrong with id, while that is still so.
 func (u *updater) verifyError(id string) string {
 	v := u.lastVerify[id]
@@ -450,6 +472,7 @@ func (u *updater) watchStoreTrial() {
 		return
 	}
 	u.log(fmt.Sprintf("%s@%s: %s", id, t.version, why))
+	u.statsFailed(id, u.statsRepo(id), why, false)
 	auto := t.auto
 	u.endStoreTrial()
 	if u.previous[id] == "" {
@@ -718,6 +741,59 @@ func (u *updater) requestUninstall(id string, tools any) any {
 	u.changed()
 	if u.busy == nil {
 		u.next()
+	}
+	return nil
+}
+
+// cancellable: whether the owner can take queued request q off the queue:
+// the installs, removals, rollbacks and Set ups asked for, not the
+// updater's own repairs, restores and the Store's return from a failed update.
+func cancellable(q O) bool {
+	return !truthy(q["auto"]) && !truthy(q["why"]) && contains([]string{"install", "uninstall", "rollback", "setup"}, str(q, "op"))
+}
+
+// requestCancel: the cancellable requests for id (every one with all) taken
+// off the queue, with the queued installs that need one of them and the tool
+// removals queued with one. The running one goes on. Locked.
+func (u *updater) requestCancel(id string, all bool) any {
+	rows := u.resolved()
+	gone := map[string]bool{}
+	drop := func(q O) bool {
+		if !cancellable(q) {
+			return false
+		}
+		if all || q["id"] == id || gone[str(q, "along")] {
+			return true
+		}
+		if r, ok := rows.get(str(q, "id")); ok && q["op"] == "install" {
+			req := obj(r.entry["requires"])
+			for _, dep := range sortedKeys(req) {
+				if gone[dep] && !u.requirementMet(dep, jsStr(req[dep])) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for again := true; again; {
+		again = false
+		var kept []O
+		for _, q := range u.queue {
+			if !drop(q) {
+				kept = append(kept, q)
+				continue
+			}
+			unit := str(q, "unit")
+			if unit == "" {
+				unit = str(q, "id")
+			}
+			gone[str(q, "id")], gone[unit], again = true, true, true
+			u.log(fmt.Sprintf("%s: the queued %s cancelled", unit, str(q, "op")))
+		}
+		u.queue = kept
+	}
+	if len(gone) > 0 {
+		u.changed()
 	}
 	return nil
 }
@@ -1360,9 +1436,7 @@ func (u *updater) install(item O) bool {
 	} else {
 		u.log(fmt.Sprintf("%s@%s: %s", id, str(entry, "version"), err.Error()))
 		u.errors[key] = err.Error()
-		if u.conf["stats_url"] != "" {
-			u.stats.failed(id, repo, err.Error())
-		}
+		u.statsFailed(id, repo, err.Error(), false)
 		if u.storeTrial != nil && id == u.conf["store_app"] && u.storeTrial.version == str(entry, "version") {
 			u.endStoreTrial()
 		}
@@ -1689,7 +1763,7 @@ func (u *updater) checkUids() {
 	}
 	if contains(roles, "web") {
 		u.writeSecrets()
-		if u.web.has() && u.webEnabled {
+		if u.webEnabled {
 			u.web.apply(u.webEnabled)
 		}
 	}

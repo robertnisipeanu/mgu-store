@@ -779,6 +779,7 @@ func (u *updater) handover() {
 	if len(u.queue) > 0 {
 		u.saveQueue()
 	}
+	u.stats.save()
 	for c := range u.clients {
 		c.wmu.Lock()
 		c.closed = true
@@ -891,15 +892,23 @@ func (u *updater) commitTrial(trial string) {
 
 // run: the daemon. Locked.
 func (u *updater) run() error {
+	// the download and build folders an earlier run left, listed before this
+	// run can make its own: the clean-up below runs alongside its first check
+	downloads := u.fetcher.leftovers()
+	builds := leftBuilds(u.conf, []string{u.scratch.dir()})
 	if err := u.serve(); err != nil {
 		return err
 	}
 	go u.locked(func() {
 		u.retireUids()
-		u.fetcher.clean()
-		dirs := []string{u.scratch.dir()}
-		conf := u.conf
-		u.unlocked(func() { cleanBuilds(conf, dirs) })
+		for _, d := range downloads {
+			u.fetcher.retire(d, nil)
+		}
+		u.unlocked(func() {
+			for _, b := range builds {
+				removeBuild(b)
+			}
+		})
 	})
 	if err := exec.Command("rm", "-rf", filepath.Join(u.conf["state_dir"], "verified"), filepath.Join(u.scratch.dir(), "verified")).Run(); err != nil {
 		u.log(fmt.Sprintf("state/verified not removed: %s; the next start retries", err.Error()))
@@ -914,10 +923,8 @@ func (u *updater) run() error {
 			}
 		})
 	}
-	if u.web.has() {
-		u.web.apply(u.webEnabled)
-		u.syncWebURL(false)
-	}
+	u.web.apply(u.webEnabled)
+	u.syncWebURL(false)
 	trial := filepath.Join(u.conf["tool_root"], self, "trial")
 	if exists(trial) {
 		u.commitTrial(trial)
@@ -936,6 +943,7 @@ func (u *updater) run() error {
 		} else {
 			u.errors[self] = fmt.Sprintf("%s did not start; %s kept", failed, u.version)
 		}
+		u.statsFailed(self, u.statsRepo(self), u.errors[self], true)
 		os.Remove(rolledBack)
 	}
 	os.Remove(why)
@@ -1000,5 +1008,6 @@ func (u *updater) run() error {
 			u.uplinkChanged()
 		}
 	})
+	every(storageSampleS*time.Second, u.sampleWear)
 	return nil
 }

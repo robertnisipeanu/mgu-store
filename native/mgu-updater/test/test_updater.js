@@ -701,13 +701,13 @@ function testShipped() {
     const component = JSON.parse(fs.readFileSync(path.join(ROOT, 'component.json'), 'utf8'));
     const shipped = component.files.map((f) => f.path);
     const file = (p) => component.files.find((f) => f.path === p) || {};
-    ok('shipped: the native updater it builds, the updater.js that runs it under Node, the phone page and the Python builds\' sitecustomize',
+    ok('shipped: the native updater it builds (the phone page in it), the updater.js that runs it under Node and the Python builds\' sitecustomize',
         file('mgu-updaterd').from === 'build/target/mgu-updaterd' && file('mgu-updaterd').mode === '0755' &&
         JSON.stringify(component.build) === '["make","target"]' && file('updater.js').from === 'js/shim.js' &&
         /'mgu-updaterd'/.test(fs.readFileSync(path.join(ROOT, 'js', 'shim.js'), 'utf8')) && shipped.indexOf('py/sitecustomize.py') >= 0 &&
         file('mgu-updater').from === 'bin/mgu-updater' && shipped.indexOf('updater.conf') >= 0, JSON.stringify(shipped));
-    ok('shipped: component.json installs each file it names (web.js once the phone page is in this tree)',
-        component.files.every((f) => f.path === 'web.js' || fs.existsSync(path.join(ROOT, f.from))) && shipped.indexOf('web.js') >= 0);
+    ok('shipped: component.json installs each file it names',
+        component.files.every((f) => f.from === 'build/target/mgu-updaterd' || fs.existsSync(path.join(ROOT, f.from))) && shipped.indexOf('web.js') < 0);
     ok('shipped: the mgu-store GitHub App\'s client id and page', conf.github_client_id === 'Iv23li9nab1iob4a6eyC' &&
         conf.github_app_url === 'https://github.com/apps/mgu-store');
     const { Updater } = require('./native');
@@ -1210,7 +1210,7 @@ function testUidsDaemon() {
                 .catch(() => null)
                 .then(() => ok('uids: a download waits until then', Date.now() - t0 >= 380 && u.fetcher.active === 0));
         })
-        .then(() => updaterJs._setWeb(fs.existsSync(path.join(ROOT, 'js', 'web.js')) ? require('../js/web') : null))
+        .then(() => updaterJs._setWeb(null))
         .catch((e) => ok('uids in the daemon', false, e.stack));
 }
 
@@ -3101,13 +3101,9 @@ function testSources(certs) {
                         JSON.stringify([comp('b_stick').error, comp('b_huge').error]));
                     fs.writeFileSync(mounts, 'proc /proc proc rw 0 0\n');
                     u.scanUsb();
-                    return fs.existsSync(path.join(ROOT, 'js', 'web.js')) ? null : priv({ op: 'web', enable: true });
                 });
         })
-        .then((err) => {
-            if (!fs.existsSync(path.join(ROOT, 'js', 'web.js'))) {
-                ok('web: without web.js the op says so and the state has no web', /no phone page/.test(err || '') && !('web' in st()), err);
-            }
+        .then(() => {
             return askRaw(sock, { op: 'status', rid: 'r-1' }).then((msg) => {
                 ok('rid: the direct answer to a request carries its rid', msg.type === 'state' && msg.rid === 'r-1');
                 return askRaw(sock, { op: 'logs', unit: 'mgu-updater', rid: 7 });
@@ -3131,7 +3127,6 @@ function testSources(certs) {
         })
         .then(() => {
             // the phone page's address with its token, in the Store's data folder while it is on
-            const real = fs.existsSync(path.join(ROOT, 'js', 'web.js')) ? require('../js/web') : null;
             const stub = { urls: [], onChange: null, enabled: false, UNITS: ['mgu-updater'],
                 setEnabled(c, on, log, onChange) { this.enabled = on; this.onChange = onChange; return Promise.resolve(); },
                 state() { return { enabled: this.enabled, urls: this.urls.map((x) => x.replace(/#.*/, '')), error: null }; },
@@ -3167,7 +3162,7 @@ function testSources(certs) {
                 .then(() => until(st, () => !fs.existsSync(file), 5000, 'web-url removed'))
                 .then(() => {
                     ok('web-url: removed when the page is turned off', !st().web.enabled);
-                    require('./native')._setWeb(real);
+                    require('./native')._setWeb(null);
                 });
         })
         .then(() => settled())
@@ -6962,8 +6957,12 @@ function testStats(certs) {
         build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
         mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
         socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: '', default_sources: '', stats_url: `https://updates.test:${HTTPS_PORT}/v1/ping`
+        bootstrap_check_s: '6', privacy_tool: path.join(M, 'patch_mainapp.js'), reboot: '', default_sources: '',
+        stats_url: `https://updates.test:${HTTPS_PORT}/v1/ping`
     };
+    // app-privacy prints its check from privacy.json, nothing without it
+    const privacyJson = path.join(M, 'privacy.json');
+    fs.writeFileSync(conf.privacy_tool, `try { console.log(require('fs').readFileSync(${JSON.stringify(privacyJson)}, 'utf8')); } catch (e) {}\n`);
     fs.writeFileSync(conf.mounts, '');
     stats.pings = [];
     stats.answer = 204;
@@ -6976,6 +6975,8 @@ function testStats(certs) {
     const install = (id) => ask(conf.socket, { op: 'install', id })
         .then(() => until(st, () => !st().busy && !st().components.some((c) => c.queued), 60000, `${id} done`));
     const file = () => JSON.parse(fs.readFileSync(path.join(conf.state_dir, 'stats.json'), 'utf8'));
+    // the failures the next ping carries
+    const failedNow = () => u.stats.body(u.statsInfo(), Date.now()).events.failed;
     const yesterday = () => {
         u.stats.d.day = '2000-01-01';
     };
@@ -6985,6 +6986,7 @@ function testStats(certs) {
             const p = pings[0] || {};
             ok('stats: the first check sends one ping, a JSON POST', pings.length === 1 && stats.pings[0].method === 'POST' &&
                 stats.pings[0].url === '/v1/ping' && stats.pings[0].type === 'application/json', JSON.stringify(stats.pings));
+            ok('stats: without app-privacy\'s check or the deploy tool\'s app uids, no mainapp or uids', !('mainapp' in p) && !('uids' in p), JSON.stringify(p));
             ok('stats: it names the public source and no other; first ever, first this month', p.v === 1 &&
                 JSON.stringify(p.sources) === '["owner/pub-stats"]' && p.first_ever === true && p.first_this_month === true &&
                 p.versions && canon(p.versions.updater) === canon({ v: u.version, src: 'installer' }), JSON.stringify(p));
@@ -7000,17 +7002,29 @@ function testStats(certs) {
         })
         .then((pings) => {
             ok('stats: a second check the same day sends nothing', pings.length === 1, pings.length);
+            fs.writeFileSync(privacyJson, JSON.stringify({ version: '1.7.7', command: 'check', state: 'patched', changed: false,
+                files: [], mainapp: '8.3.2', mainappVersion: '8.3.2-test', fingerprint: '2e27c95456f542e6', restartNeeded: false,
+                edits: [{ id: 'crash-gate', file: 'main', result: 'applied', anchor: 'buildAnalyticsService()' },
+                    { id: 'diag-entries', file: 'main', result: 'skipped-not-found', anchor: 'x' }] }));
+            fs.writeFileSync(`${deployLog}.appuids`, JSON.stringify({ min: 13000, max: 13099, free: 4,
+                held: [{ uid: 13005, id: 'pub-tool', ours: true, reclaimable: true }, { uid: 13006, id: null, ours: false, reclaimable: false }] }));
             yesterday();
             return checked();
         })
         .then((pings) => {
             const p = pings[1] || {};
             const text = JSON.stringify(p);
-            ok('stats: the next day\'s ping has the public installs and failures since, with a fixed failure code',
+            ok('stats: the next day\'s ping has the public installs and failures since, each failure with its reason',
                 pings.length === 2 && canon(p.events.installed) === canon([{ id: 'pub-tool', src: 'owner/pub-stats' }]) &&
-                canon(p.events.failed) === canon([{ id: 'bad-tool', code: 'checksum' }]) && p.first_ever === false &&
+                p.events.failed.length === 1 && p.events.failed[0].id === 'bad-tool' && /does not match the catalog/.test(p.events.failed[0].reason) &&
+                p.first_ever === false &&
                 canon(p.apps) === canon([{ id: 'pub-tool', v: '1.0.0', src: 'owner/pub-stats' }]), text);
             ok('stats: nothing of the private source is in it', !/hidden|secret/.test(text), text);
+            ok('stats: app-privacy\'s check and the app uid pool, as fixed values', canon(p.mainapp) === canon({ release: '8.3.2',
+                fingerprint: '2e27c95456f542e6', app_privacy: '1.7.7', state: 'patched', edits: { 'crash-gate': 'applied', 'diag-entries': 'skipped' } }) &&
+                canon(p.uids) === canon({ size: 100, free: 4, held: 2, held_ours: 1 }) && !/anchor|buildAnalytics|8\.3\.2-test/.test(text), text);
+            fs.unlinkSync(privacyJson);
+            fs.unlinkSync(`${deployLog}.appuids`);
             const pub = u.src.get('pub');
             const listing = pub.components;
             pub.components = listing.filter((c) => c.id !== 'pub-tool');
@@ -7031,8 +7045,8 @@ function testStats(certs) {
                 canon(shown) === canon({ v: u.version, src: 'owner/pub-stats' }) &&
                 canon(u.stats.body(u.statsInfo(), Date.now()).versions.updater) === canon({ v: u.version, src: 'installer' }),
                 JSON.stringify([hidden, shown]));
-            ok('stats: what it carried is cleared once it got through', file().events.installed.length === 0 && file().events.failed.length === 0,
-                JSON.stringify(file()));
+            ok('stats: what it carried is cleared once it got through', file().events.installed.length === 0 && failedNow().length === 0,
+                JSON.stringify([file(), failedNow()]));
             // the server fails: nothing else changes, and the day stays open
             stats.answer = 500;
             yesterday();
@@ -7051,15 +7065,15 @@ function testStats(certs) {
         })
         .then(() => {
             ok('stats: an install after failed pings runs as before', /does not match/.test(comp('bad-tool').error || '') &&
-                file().events.failed.length === 1, JSON.stringify([comp('bad-tool'), file()]));
+                failedNow().length === 1, JSON.stringify([comp('bad-tool'), file()]));
             ok('stats: the switch needs the secret', u.handle({ op: 'stats', on: false }) === 'forbidden' && u.stats.on);
             ok('stats: off through the Store\'s request', u.handle({ op: 'stats', on: false, secret: u.secret }) === null && st().stats.on === false &&
-                file().on === false && file().events.failed.length === 0, JSON.stringify(file()));
+                file().on === false && failedNow().length === 0, JSON.stringify(file()));
             stats.answer = 204;
             return install('bad-tool').then(checked);
         })
         .then((pings) => {
-            ok('stats: off sends nothing and keeps nothing', pings.length === 4 && file().events.failed.length === 0, JSON.stringify([pings.length, file()]));
+            ok('stats: off sends nothing and keeps nothing', pings.length === 4 && failedNow().length === 0, JSON.stringify([pings.length, file()]));
             // a stats.json that cannot be written (a full disk) fails no install and stops no queue
             u.handle({ op: 'stats', on: true, secret: u.secret });
             u.stats.write = () => {
