@@ -39,7 +39,7 @@ func scanTimes(t *testing.T) {
 	switchRetry, switchRepeat = 40*time.Millisecond, 400*time.Millisecond
 }
 
-// stamps records when each call came, relative to the first.
+// stamps records when each call came.
 type stamps struct {
 	mu sync.Mutex
 	at []time.Time
@@ -142,7 +142,9 @@ func TestOpenRetry(t *testing.T) {
 		listened <- struct{}{}
 		return &ueventMonitor{C: make(chan struct{})}, nil
 	}
-	l, err := newScanUplink(defaults()).Open(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	l, err := newScanUplink(defaults()).Open(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

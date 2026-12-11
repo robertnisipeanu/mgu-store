@@ -47,12 +47,7 @@ func fakeUSBSysfs(t *testing.T) {
 		"1-4": {"18d1", "4ee3", rndisGadgetDesc([3]byte{0x02, 0x02, 0xff}, true)},
 		"1-5": {"12d1", "14dc", hilinkDesc()},
 	} {
-		dir := filepath.Join(sysBusUSB, sys)
-		for name, v := range map[string]string{"idVendor": d.vid, "idProduct": d.pid, "busnum": "1",
-			"devnum": "5", "bConfigurationValue": "1"} {
-			writeFile(t, filepath.Join(dir, name), v+"\n")
-		}
-		writeFile(t, filepath.Join(dir, "descriptors"), string(d.desc))
+		usbDev(t, sys, d.vid, d.pid, 5, d.desc)
 	}
 }
 
