@@ -232,8 +232,15 @@ scan request or a switch-on, `signal` dBm, `backend` what joins (`mgu-wpa` or
 wireless session, `freq` the frequency (MHz) of the access
 point joined when known, `allow5ghz` the Allow 5 GHz setting and `fiveOnly`
 true while joined on 5 GHz, with Allow 5 GHz off, to a network not seen on
-2.4 GHz. `error` keeps a failed join ("could not join … (wrong password, or
-out of range)") until the next request.
+2.4 GHz. `error` keeps a failed join until the next request, with why it
+failed: `could not join … (wrong password)` (the 4-way handshake failed),
+`(association rejected, status N)` or `(authentication rejected, status N)`
+with the status code the head unit's Wi-Fi reported, `(association timed
+out)`, `(not found)` (the latest scan did not see the network) or `(timed
+out)` (seen, but not joined in time, with none of those). Through the
+car's wpa_supplicant (`car-supplicant`), which reports no authentication
+status and no association timeout, an authentication refused or an
+association timed out shows as `(timed out)` or as the association's status.
 
 | `state` | |
 |---|---|
