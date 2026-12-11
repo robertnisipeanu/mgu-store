@@ -1451,7 +1451,9 @@ func savedFrom(kv map[string]string) (savedNet, error) {
 	if err != nil || len(ssid) == 0 || len(ssid) > 32 {
 		return savedNet{}, errors.New("a network without a valid ssid")
 	}
-	n := savedNet{ssid: string(ssid), band24: only24(kv["freq_list"])}
+	// either line: an mgu-wpa without wpa-mgu-save-freq-list.patch saved
+	// the scan_freq only
+	n := savedNet{ssid: string(ssid), band24: only24(kv["freq_list"]) || only24(kv["scan_freq"])}
 	n.priority, _ = strconv.Atoi(kv["priority"])
 	switch psk := kv["psk"]; {
 	case strings.HasPrefix(psk, `"`):

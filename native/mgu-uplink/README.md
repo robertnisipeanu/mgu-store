@@ -107,7 +107,9 @@ car's own Wi-Fi, hotspot and wireless CarPlay, stay as they are.
 The radio is `wlan1` on iDrive 7 and iDrive 8, joined by our own
 wpa_supplicant (`mgu-wpa`, beside `mgu-uplink`: upstream 2.10 with
 [`wpa/wpa-mgu-sme-connect.patch`](wpa/wpa-mgu-sme-connect.patch), which
-the unit's driver needs). The uplink takes `wlan1` only while the car does
+the unit's driver needs, and
+[`wpa/wpa-mgu-save-freq-list.patch`](wpa/wpa-mgu-save-freq-list.patch),
+which saves a network's 2.4 GHz-only `freq_list` in `wpa.conf`). The uplink takes `wlan1` only while the car does
 not use it (as an access point, for P2P, or through its own supplicant or
 connman), and gives it back when the car starts using it; Wi-Fi is then
 `unavailable`, with the reason. After 5 failures in a row to start, Wi-Fi
@@ -317,7 +319,7 @@ deploy/hu install mgu-uplink        # build and install over SSH (deploy/README.
 
 `build/target/mgu-wpa` is built with Docker (linux/amd64), in
 Ubuntu 18.04 ([`wpa/Dockerfile`](wpa/Dockerfile)), against the libraries the
-unit has: [`wpa/build.sh`](wpa/build.sh) applies the patch to upstream's
+unit has: [`wpa/build.sh`](wpa/build.sh) applies the patches to upstream's
 `wpa_supplicant-2.10.tar.gz` and builds with the options in
 [`wpa/config`](wpa/config) (nl80211, control socket, WPA2/WPA3 personal; no
 EAP, WPS, P2P or D-Bus), and [`wpa/check.sh`](wpa/check.sh) checks that it

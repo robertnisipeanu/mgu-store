@@ -611,6 +611,8 @@ func fakeWPA(scanFile string, args []string) int {
 			reply = "FAIL\n"
 			if nn := nets[id]; nn != nil && len(f) > 2 && f[2] == "freq_list" && nn.freqList != "" {
 				reply = nn.freqList
+			} else if nn != nil && len(f) > 2 && f[2] == "scan_freq" && nn.scanFreq != "" {
+				reply = nn.scanFreq
 			}
 		case "SELECT_NETWORK":
 			disconnected = false

@@ -1,0 +1,15 @@
+wpa_supplicant 2.10 for mgu-uplink: SAVE_CONFIG writes a network's freq_list, which upstream
+reads from the configuration but does not write, so a network kept to 2.4 GHz (../wpa.go,
+setLimit) stays there after the supplicant starts again or reconfigures. Under wpa_supplicant's
+BSD licence, like the code it changes.
+
+--- a/wpa_supplicant/config_file.c
++++ b/wpa_supplicant/config_file.c
+@@ -686,6 +686,7 @@
+ 	STR(bgscan);
+ 	STR(autoscan);
+ 	STR(scan_freq);
++	STR(freq_list);
+ #ifdef IEEE8021X_EAPOL
+ 	write_eap(f, ssid);
+ 	STR(identity);
