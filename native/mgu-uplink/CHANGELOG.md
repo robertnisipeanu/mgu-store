@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A USB stick or phone that is slow to start, as after the head unit wakes from sleep, comes back sooner: a stick that couldn't be switched out of CD-ROM mode, or a device that couldn't be set up, is tried again sooner and then less often each time; a stick back in CD-ROM mode is switched at once; and DHCP asks for an address more often.
+
 ## 0.7.24
 
 - With Allow 5 GHz off, a network kept to 2.4 GHz stays there after our wpa_supplicant starts again or reloads its networks (the head unit started, Wi-Fi switched on, a join that failed): `wpa.conf` keeps the network's 2.4 GHz-only `freq_list` with its `scan_freq`, so it is not set and saved again each time. A network an earlier version saved with only its `scan_freq` is put right once: kept to 2.4 GHz with both lines, or, with Allow 5 GHz on, on every band.
