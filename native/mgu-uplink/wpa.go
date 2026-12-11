@@ -1,10 +1,11 @@
 package main
 
 // The Wi-Fi provider's wpa_supplicant (wifi.go): upstream 2.10 with
-// wpa/wpa-mgu-sme-connect.patch, built by `make target` and installed next
-// to mgu-uplink as wpaBin, a name of our own that the crash handler's
-// restart whitelist can list (crashNames). It runs on the Wi-Fi interface
-// only, with the saved networks in wpa.conf (update_config: SAVE_CONFIG writes them), and all
+// wpa/wpa-mgu-sme-connect.patch and wpa/wpa-mgu-save-freq-list.patch,
+// built by `make target` and installed next to mgu-uplink as wpaBin, a
+// name of our own that the crash handler's restart whitelist can list
+// (crashNames). It runs on the Wi-Fi interface only, with the saved
+// networks in wpa.conf (update_config: SAVE_CONFIG writes them), and all
 // talk goes over its control socket. Any other wpa_supplicant on the unit
 // (the stock one CarPlay uses) is never touched.
 
@@ -482,8 +483,8 @@ func (s *supplicant) networks() ([]wifiNetwork, []string, map[string]int) {
 	return nets, names, bands
 }
 
-// limited is the saved networks on 2.4 GHz only (wpa.conf's freq_list, as
-// SAVE_CONFIG wrote it).
+// limited is the saved networks on 2.4 GHz only, as wpa.conf has them
+// (savedFrom: its freq_list or scan_freq line).
 func (s *supplicant) limited() map[string]bool {
 	out := map[string]bool{}
 	s.mu.Lock()
@@ -499,35 +500,37 @@ func (s *supplicant) limited() map[string]bool {
 }
 
 // setLimit puts network id on 2.4 GHz only (freq_list and scan_freq) or on
-// every band, when it is not so already: a SET_NETWORK flushes the
-// network's PMKSA, which would end a WPA3 (SAE) association on it. A
-// supplicant that refuses the freq_list keeps networks on every band.
-// Reports whether it is on 2.4 GHz only now and whether that changed.
+// every band, setting each only when it is not so already: a SET_NETWORK
+// flushes the network's PMKSA, which would end a WPA3 (SAE) association on
+// it. A supplicant that refuses the freq_list keeps networks on every band.
+// Reports whether it is on 2.4 GHz only now and whether it changed.
 func (s *supplicant) setLimit(id int, on bool) (bool, bool, error) {
 	on = on && !s.noLimit
 	list := `""`
 	if on {
 		list = freqList(freqs24)
 	}
-	r, err := s.request(fmt.Sprintf("GET_NETWORK %d freq_list", id))
-	if err != nil {
-		return false, false, err
-	}
-	if cur := strings.TrimSpace(r); only24(cur) == on && (on || cur == "FAIL" || cur == "") {
-		return on, false, nil
-	}
+	changed := false
 	for _, key := range []string{"freq_list", "scan_freq"} {
+		r, err := s.request(fmt.Sprintf("GET_NETWORK %d %s", id, key))
+		if err != nil {
+			return false, changed, err
+		}
+		if cur := strings.TrimSpace(r); only24(cur) == on && (on || cur == "FAIL" || cur == "") {
+			continue
+		}
 		if err := s.ok(fmt.Sprintf("SET_NETWORK %d %s %s", id, key, list)); err != nil {
 			if !on {
-				return true, true, err
+				return true, changed, err
 			}
 			logf("wifi: %v; networks on every band", err)
 			s.noLimit = true
-			now, _, err := s.setLimit(id, false)
-			return now, true, err
+			now, cleared, err := s.setLimit(id, false)
+			return now, changed || cleared, err
 		}
+		changed = true
 	}
-	return on, true, nil
+	return on, changed, nil
 }
 
 // limit puts a saved network on 2.4 GHz only, or on every band, and saves

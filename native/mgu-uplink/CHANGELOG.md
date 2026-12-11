@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- With Allow 5 GHz off, a network kept to 2.4 GHz stays there after our wpa_supplicant starts again or reloads its networks (the head unit started, Wi-Fi switched on, a join that failed): `wpa.conf` keeps the network's 2.4 GHz-only `freq_list` with its `scan_freq`, so it is not set and saved again each time. A network an earlier version saved with only its `scan_freq` is put right once: kept to 2.4 GHz with both lines, or, with Allow 5 GHz on, on every band.
+
 ## 0.7.23
 
 - A Wi-Fi network that can't be joined says why: a wrong password, the association or authentication rejected with the status code the head unit's Wi-Fi reported, the association timed out, the network not found, or not joined in time.
