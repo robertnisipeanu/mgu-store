@@ -45,7 +45,8 @@
 #     neither counts nor clears;
 #   - an orderly stop of the system (stop) is a shutdown without a record;
 #   - a restart one of our tools asked for clears the count: at its mark,
-#     and when the start has no mark, at the next start step;
+#     and when the start has no mark, at the next start's start step (or
+#     its mark, when no start step ran in it);
 #   - no mark, no stop (a power cut, a reset that skipped var-opt-ro.service,
 #     a head unit that hangs and is reset): the start counts. On a head
 #     unit with hddmgr, hddmgr remounts /var/opt read-only at each shutdown
@@ -155,6 +156,16 @@ count_set() {
   [ "$LINE" = "$want" ] || put "$COUNT" "$want"
 }
 
+# The failed starts in a row before this start, into base, from the count
+# line read_count read (the last start's): none when that start ended in a
+# restart one of our tools asked for (restart-requested names it), also when
+# its mark could not be written.
+last_base() {
+  base=${c:-0}
+  read_first "$REQUESTED"
+  if [ -n "$id" ] && [ "$LINE" = "$id" ]; then base=0; fi
+}
+
 # This start counted as failed until it shows otherwise, once per start:
 # the failed starts before it are what the last start's count says it ended
 # with; at the threshold the flag. On disk before it returns, so a start that
@@ -162,11 +173,7 @@ count_set() {
 start() {
   read_count
   [ "$id" = "$boot" ] && [ -n "$b" ] && return 0
-  base=${c:-0}
-  # the start before ended in a restart one of our tools asked for: also
-  # when its mark could not be written
-  read_first "$REQUESTED"
-  [ -n "$id" ] && [ "$LINE" = "$id" ] && base=0
+  last_base
   if [ "$base" -ge "$THRESHOLD" ]; then
     flag_on "$base"
     say "on: $base failed starts in a row; our tools' units do not start"
@@ -226,7 +233,7 @@ end() {
   if [ "$id" = "$boot" ] && [ -n "$b" ]; then
     base=$b
   else
-    base=${c:-0}
+    last_base
     if [ "$base" -ge "$THRESHOLD" ]; then flag_on "$base"; base=0; fi
   fi
   read_first "$REQUESTED"

@@ -7201,12 +7201,12 @@ function testSafeMode() {
     endAt(320);
     check('safe mode: and a switch-off after 5 minutes clears them', count() === '0');
     // a restart our tools asked for whose shutdown left no mark (hddmgr remounted /var/opt read-only before the mark)
-    startOnly();
-    startOnly();
+    for (let i = 0; i < 3; i += 1) startOnly();
     write(gp('var/opt/mgu-deploy/restart-requested'), `${bootNow()}\n`);
     r = startOnly();
-    check('safe mode: a restart our tools asked for, with no mark at its shutdown, does not count, and clears, at the next start step',
-        r.status === 0 && fs.readFileSync(countFile, 'utf8') === `0 ${bootNow()} 1\n`, fs.readFileSync(countFile, 'utf8'));
+    check('safe mode: a restart our tools asked for, with no mark at its shutdown, does not count, and clears, at the next start step, ' +
+        'also as the third start in a row', r.status === 0 && fs.readFileSync(countFile, 'utf8') === `0 ${bootNow()} 1\n` &&
+        !fs.existsSync(flag), fs.readFileSync(countFile, 'utf8'));
     for (let i = 0; i < 3; i += 1) {
         write(gp('var/opt/mgu-deploy/restart-requested'), `${bootNow()}\n`);
         startOnly();
@@ -7214,6 +7214,12 @@ function testSafeMode() {
     check('safe mode: three such restarts in a row leave safe mode off', count() === '1' && !fs.existsSync(flag));
     startOnly();
     check('safe mode: a start with no mark that restart-requested does not name still counts', count() === '2' && !fs.existsSync(flag));
+    startOnly();
+    write(gp('var/opt/mgu-deploy/restart-requested'), `${bootNow()}\n`);
+    start();
+    endAt(30);
+    check('safe mode: the mark of a start whose start step did not run clears the restart our tools asked for before it, with no mark of its own', fs.readFileSync(countFile, 'utf8') === `0 ${bootNow()} 0\n` &&
+        !fs.existsSync(flag), fs.readFileSync(countFile, 'utf8'));
     endAt(320);
     // a start up 5 minutes clears the count (the guard's up step)
     startOnly();
