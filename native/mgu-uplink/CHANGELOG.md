@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.23
+
 - A Wi-Fi network that can't be joined says why: a wrong password, the association or authentication rejected with the status code the head unit's Wi-Fi reported, the association timed out, the network not found, or not joined in time.
 
 ## 0.7.22
