@@ -19,8 +19,9 @@
 #                       shutdown without a restart record
 #   safe_mode.sh mark   at each shutdown through the NodeStateManager
 #                       (var-opt-ro.service, drop-in
-#                       40-mgu-deploy-safe-mode.conf), before /var/opt goes
-#                       read-only: how this start ends, the count, and at
+#                       40-mgu-deploy-safe-mode.conf), before that unit
+#                       remounts /var/opt read-only: how this start ends,
+#                       the count, and at
 #                       the THRESHOLD-th failed start in a row the flag
 #
 # A failed start ends within UP_S of the start, by a restart recmgr or
@@ -43,8 +44,13 @@
 #     without either record (a switch-off, the HMI's or the Store's restart)
 #     neither counts nor clears;
 #   - an orderly stop of the system (stop) is a shutdown without a record;
+#   - a restart one of our tools asked for clears the count: at its mark,
+#     and when the start has no mark, at the next start step;
 #   - no mark, no stop (a power cut, a reset that skipped var-opt-ro.service,
-#     a head unit that hangs and is reset): the start counts.
+#     a head unit that hangs and is reset): the start counts. On a head
+#     unit with hddmgr, hddmgr remounts /var/opt read-only at each shutdown
+#     alongside var-opt-ro.service, so the mark can find it read-only and is
+#     not written: such a start counts the same.
 # A state file that is missing or does not read as written counts nothing.
 #
 # Files in /var/opt/mgu-deploy, each written whole (renamed into place; the
@@ -157,6 +163,10 @@ start() {
   read_count
   [ "$id" = "$boot" ] && [ -n "$b" ] && return 0
   base=${c:-0}
+  # the start before ended in a restart one of our tools asked for: also
+  # when its mark could not be written
+  read_first "$REQUESTED"
+  [ -n "$id" ] && [ "$LINE" = "$id" ] && base=0
   if [ "$base" -ge "$THRESHOLD" ]; then
     flag_on "$base"
     say "on: $base failed starts in a row; our tools' units do not start"
