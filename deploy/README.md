@@ -658,7 +658,11 @@ minutes, our tools' units stay off from the next start: **safe mode**. The
 guard runs first at each start and our tools' units start after it, so the
 start that follows the third failed one already runs without them. A
 shutdown in order (switching the car off, the Store's or the HMI's
-restart) never counts. BMW's units are never touched. Units marked
+restart) does not count. On a head unit with `hddmgr`, which remounts
+`/var/opt` read-only at each shutdown alongside `var-opt-ro.service`, the
+guard can find `/var/opt` read-only before it notes the shutdown; such a
+start counts like one without an orderly shutdown, except a restart one of
+our tools asked for, which never counts. BMW's units are never touched. Units marked
 `"runsInSafeMode": true` in their tool's `component.json` still run; give
 it to units that recover the head unit or leave safe mode:
 
