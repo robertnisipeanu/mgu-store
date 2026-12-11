@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Default source: Paget96/Paget96-Garage (Paget96 Garage, iDrive 7 apps and their renderer) on its releases, where its `catalog` release lists every package with its size and sha256. Added once at the first start of this version (and seeded by the installers, `deploy/sources.json`), unless a source of that repo is there already; like any source it can be removed, and once removed it is not added again.
 ## 0.8.77
 
 - Usage statistics carry each failure with its error (`events.failed`: `{ id, reason }`): a failed install or update, an updater version not kept (its trial's reason), a Store version rolled back, and an install or check that failed at the head unit's start. The names of other sources and the proxy, e-mail addresses, GitHub tokens, MAC and IP addresses, VIN-shaped text, a stick's name and a URL's query are taken out; at most 160 bytes, at most 10 kept. A failure is saved with the next write of `state/stats.json`, and at once for an updater version not kept. Needs the statistics server that takes `reason`.

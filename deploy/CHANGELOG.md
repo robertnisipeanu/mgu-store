@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- First install seeds Paget96/Paget96-Garage (Paget96 Garage, iDrive 7) as a source on its releases, like the other default sources.
 - Comments in the source only; no change on the unit.
 
 ## 0.8.42
