@@ -130,6 +130,7 @@ type wifiBackend interface {
 	limited() map[string]bool                 // the saved networks on 2.4 GHz only
 	limit(ssid string, on bool) (bool, error) // a saved network on 2.4 GHz only or on every band; true: on 2.4 GHz only
 	joined() error
+	failure() string // why join's network has not joined, as the supplicant showed it; "" it showed nothing
 	reload() error
 	forget(ssid string) error
 	hold(h scanHold) bool // limits the supplicant's own scans; true: none
@@ -498,13 +499,20 @@ func (p *wifiProvider) up(st *wifiStatus) {
 			p.mu.Unlock()
 			st.Link, st.SSID = "connecting", joining
 		case now.Sub(joinedAt) > joinTimeout:
+			why := p.wpa.failure()
+			if why == "" {
+				why = "timed out"
+				if _, seen := p.bands[joining]; !seen { // the latest scan has no row of it
+					why = "not found"
+				}
+			}
 			p.wpa.reload()
 			if !joinAuto {
 				p.mu.Lock()
-				p.err = fmt.Sprintf("could not join %s (wrong password, or out of range)", joining)
+				p.err = fmt.Sprintf("could not join %s (%s)", joining, why)
 				p.mu.Unlock()
 			}
-			logf("wifi: could not join %q", joining)
+			logf("wifi: could not join %q: %s", joining, why)
 			joining = ""
 		default:
 			if st.Link != "connected" {

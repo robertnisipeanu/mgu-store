@@ -126,7 +126,7 @@ func TestWiFiProvider(t *testing.T) {
 		return st.Link == "connecting" && st.SSID == "Home" && len(st.Saved) == 0 && !st.Networks[0].Saved
 	})
 	waitWiFi(t, p, "join failed", func(st wifiStatus) bool {
-		return st.Error != nil && strings.Contains(*st.Error, "could not join Home") && len(st.Saved) == 0
+		return st.Error != nil && *st.Error == "could not join Home (wrong password)" && len(st.Saved) == 0
 	})
 	if b, _ := os.ReadFile(c.wpaConf()); strings.Contains(string(b), "Home") {
 		t.Fatalf("a failed join was saved:\n%s", b)
@@ -159,7 +159,7 @@ func TestWiFiProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitWiFi(t, p, "Home with a wrong password", func(st wifiStatus) bool {
-		return st.Error != nil && strings.Contains(*st.Error, "could not join Home")
+		return st.Error != nil && *st.Error == "could not join Home (wrong password)"
 	})
 	waitWiFi(t, p, "back on Home", func(st wifiStatus) bool { return st.Link == "connected" && st.SSID == "Home" })
 	if b, _ := os.ReadFile(c.wpaConf()); strings.Contains(string(b), "wrongpass9") || !strings.Contains(string(b), "rightpass1") {
@@ -259,6 +259,28 @@ func TestWiFiRadioBlockedUnder(t *testing.T) {
 	}
 	if err := p.scan(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A failed join names why: the association the head unit's driver refused
+// with the status it reported, and a network no scan saw.
+func TestWiFiJoinFailure(t *testing.T) {
+	fastWiFi(t)
+	scan := filepath.Join(t.TempDir(), "scan")
+	writeScan(t, scan, "da:e3:ec:6d:66:02\t2462\t-44\t[WPA2-PSK-CCMP][ESS]\tiPhone\treject:32768")
+	p, _, _ := testProvider(t, scan)
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "the network seen", func(st wifiStatus) bool { return len(st.Networks) == 1 })
+	for ssid, want := range map[string]string{
+		"iPhone": "could not join iPhone (association rejected, status 32768)",
+		"Gone":   "could not join Gone (not found)",
+	} {
+		if err := p.connect(ssid, "rightpass1"); err != nil {
+			t.Fatal(err)
+		}
+		waitWiFi(t, p, want, func(st wifiStatus) bool { return st.Error != nil && *st.Error == want })
 	}
 }
 

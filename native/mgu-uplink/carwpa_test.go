@@ -43,6 +43,9 @@ type fakeCar struct {
 	bssAge       map[int]uint32       // optional Age property per BSS index
 	owner        string               // the supplicant's unique bus name ("" :1.7)
 	starting     bool                 // systemd: the unit's start-up is not over
+	handshake    bool                 // a network in range with another password stays in its 4-way handshake
+	signals      []dbusProps          // property changes not sent yet, to connections subscribed to the interface's path
+	refuseMatch  bool                 // AddMatch answers with an error
 }
 
 // fakeGroup is a P2P group interface of the car's supplicant.
@@ -93,6 +96,12 @@ func prio(n map[string]string) int {
 }
 
 func (f *fakeCar) setState() {
+	was := f.state
+	defer func() {
+		if f.state != was {
+			f.signals = append(f.signals, dbusProps{{"State", dbusVariant{"s", f.state}}})
+		}
+	}()
 	enabled := false
 	for _, n := range f.nets {
 		enabled = enabled || n["disabled"] != "1"
@@ -102,11 +111,26 @@ func (f *fakeCar) setState() {
 		f.state = "interface_disabled"
 	case f.current != "":
 		f.state = "completed"
+	case f.handshake && f.passwordRefused():
+		f.state = "4way_handshake"
 	case enabled && !f.disconnected:
 		f.state = "scanning"
 	default:
 		f.state = "disconnected"
 	}
+}
+
+// passwordRefused: an enabled network is in range with another password.
+func (f *fakeCar) passwordRefused() bool {
+	for _, n := range f.nets {
+		ssid, _ := hex.DecodeString(n["ssid"])
+		for _, b := range f.bss {
+			if n["disabled"] != "1" && b.ssid == string(ssid) && b.psk != "" && n["psk"] != `"`+b.psk+`"` {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // inRange is the BSS the network can join (its name, and the right
@@ -354,18 +378,42 @@ func (f *fakeCar) conn(c net.Conn) {
 	c.Write([]byte("OK 0123456789abcdef0123456789abcdef\r\n"))
 	r.ReadString('\n')
 	var serial uint32 = 100
+	matched := false
 	for {
 		m, err := dbusRead(r)
 		if err != nil {
 			return
 		}
 		serial++
-		if m.member == "Hello" {
+		switch m.member {
+		case "Hello":
 			c.Write(fakeReply(serial, m.serial, "", "s", ":1.42"))
+			continue
+		case "AddMatch":
+			f.mu.Lock()
+			f.calls = append(f.calls, m.member)
+			refuse := f.refuseMatch
+			rule, _ := m.body[0].(string)
+			matched = matched || !refuse && strings.Contains(rule, "path='"+string(f.path)+"'")
+			f.mu.Unlock()
+			if refuse {
+				c.Write(fakeReply(serial, m.serial, "org.freedesktop.DBus.Error.AccessDenied", "s", "refused"))
+			} else {
+				c.Write(fakeReply(serial, m.serial, "", ""))
+			}
 			continue
 		}
 		errName, sig, vals := f.reply(m)
 		f.mu.Lock()
+		if matched {
+			for _, props := range f.signals {
+				serial++
+				b, _ := dbusMessage(serial, "", f.path, "org.freedesktop.DBus.Properties", "PropertiesChanged", "sa{sv}", []any{wpaDBusIface, props})
+				b[1] = dbusSignal
+				c.Write(b)
+			}
+			f.signals = nil
+		}
 		var slow time.Duration
 		if (m.member == "Get" && len(m.body) > 1 && m.body[1] == "Frequency") ||
 			(m.member == "GetAll" && len(m.body) > 0 && m.body[0] == wpaDBusBSS) {
@@ -527,13 +575,15 @@ func TestCarWiFi(t *testing.T) {
 		t.Fatalf("scan: %v, %d scans", err, f.called("Scan"))
 	}
 
+	f.do(func() { f.handshake = true })
 	if err := p.connect("Robert’s iPhone", "wrongpass9"); err != nil {
 		t.Fatal(err)
 	}
 	waitWiFi(t, p, "connecting", func(st wifiStatus) bool { return st.Link == "connecting" && len(st.Saved) == 0 })
 	waitWiFi(t, p, "join failed", func(st wifiStatus) bool {
-		return st.Error != nil && strings.Contains(*st.Error, "could not join Robert’s iPhone") && len(st.Saved) == 0
+		return st.Error != nil && *st.Error == "could not join Robert’s iPhone (wrong password)" && len(st.Saved) == 0
 	})
+	f.do(func() { f.handshake = false })
 	if ours, theirs := f.count(); ours != 0 || theirs != 0 || exists(c.wpaConf()) {
 		t.Fatalf("after a wrong password: %d ours, %d theirs, wpa.conf %v", ours, theirs, exists(c.wpaConf()))
 	}
@@ -590,6 +640,60 @@ func TestCarWiFi(t *testing.T) {
 			t.Errorf("calls that could start the car's supplicant: %v", f.autoStart)
 		}
 	})
+}
+
+// A join whose association is refused names the status code the car's
+// supplicant signals for it, the same code again included; a later join
+// that is refused nothing does not keep it.
+func TestCarWiFiRejected(t *testing.T) {
+	p, _, f := carProvider(t)
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "idle", func(st wifiStatus) bool { return st.Link == "idle" && len(st.Networks) == 3 })
+	f.do(func() { f.bss[0].psk = "otherpass1" })
+	for range 2 {
+		if err := p.connect("Robert’s iPhone", "rightpass1"); err != nil {
+			t.Fatal(err)
+		}
+		waitWiFi(t, p, "connecting", func(st wifiStatus) bool { return st.Link == "connecting" && st.Error == nil })
+		f.do(func() { f.signals = append(f.signals, dbusProps{{"AssocStatusCode", dbusVariant{"i", int32(17)}}}) })
+		waitWiFi(t, p, "rejected", func(st wifiStatus) bool {
+			return st.Error != nil && *st.Error == "could not join Robert’s iPhone (association rejected, status 17)"
+		})
+	}
+	f.do(func() { f.bss = f.bss[1:] }) // Robert’s iPhone gone
+	if err := p.connect("Robert’s iPhone", "rightpass1"); err != nil {
+		t.Fatal(err)
+	}
+	waitWiFi(t, p, "not found", func(st wifiStatus) bool {
+		return st.Error != nil && *st.Error == "could not join Robert’s iPhone (not found)"
+	})
+}
+
+// A network the latest scan has that does not join and names no reason has
+// timed out, also with a bus that refuses the subscription, which changes
+// nothing else.
+func TestCarWiFiTimedOut(t *testing.T) {
+	p, _, f := carProvider(t)
+	f.do(func() { f.refuseMatch = true })
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "idle", func(st wifiStatus) bool { return st.Link == "idle" && len(st.Networks) == 3 })
+	if err := p.connect("Robert’s iPhone", "otherpass1"); err != nil {
+		t.Fatal(err)
+	}
+	waitWiFi(t, p, "timed out", func(st wifiStatus) bool {
+		return st.Error != nil && *st.Error == "could not join Robert’s iPhone (timed out)"
+	})
+	if err := p.connect("Robert’s iPhone", "rightpass1"); err != nil {
+		t.Fatal(err)
+	}
+	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" && st.SSID == "Robert’s iPhone" })
+	if n := f.called("AddMatch"); n != 1 {
+		t.Fatalf("%d AddMatch, want the one refused", n)
+	}
 }
 
 // Saved networks come back after a restart; a network a killed run left
@@ -946,6 +1050,37 @@ func TestWPAConfCache(t *testing.T) {
 	got4, err := s.readSaved()
 	if err != nil || got4 != nil || s.confCache.have {
 		t.Fatalf("after remove: %+v %v have=%v", got4, err, s.confCache.have)
+	}
+}
+
+// A connection opened while the backend has no interface (the car's use
+// looked at) is subscribed to nothing; once ensure has the interface, every
+// connection the backend opens is subscribed to its property changes, the
+// one checkOwner opens first included.
+func TestCarSupplicantSubscribed(t *testing.T) {
+	p, _, f := carProvider(t)
+	if use, sure := p.car.carUse(); use != "" || !sure || f.called("AddMatch") != 0 {
+		t.Fatalf("car use %q %v, %d AddMatch", use, sure, f.called("AddMatch"))
+	}
+	if err := p.car.ensure(p.proc); err != nil {
+		t.Fatal(err)
+	}
+	defer p.car.stop()
+	s := p.car
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bus.close()
+	s.bus = nil
+	s.checkOwner()
+	f.do(func() { f.signals = append(f.signals, dbusProps{{"AssocStatusCode", dbusVariant{"i", int32(17)}}}) })
+	if _, err := s.ifaceProps(); err != nil || s.joinCode != 17 {
+		t.Fatalf("status code %d after a connection opened again: %v", s.joinCode, err)
+	}
+	// the supplicant started again: the interface and its subscription go
+	f.do(func() { f.owner = ":1.9" })
+	s.checkOwner()
+	if s.path != "" || s.bus != nil {
+		t.Fatalf("after a restart of the supplicant: path %q, connection kept %v", s.path, s.bus != nil)
 	}
 }
 

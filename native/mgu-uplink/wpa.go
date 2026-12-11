@@ -79,11 +79,74 @@ func (s *supplicant) takeSetAside() bool {
 }
 
 // supplicantRun is one started supplicant: err is set before exited closes,
-// out holds the end of what it printed.
+// out holds the end of what it printed, fail why the join under way failed.
 type supplicantRun struct {
 	exited chan struct{}
 	err    error
 	out    tail
+	fail   failWatch
+}
+
+// failWatch reads the supplicant's printed events for why a join failed:
+// the 4-way handshake failing (its reason WRONG_KEY) or the network
+// rejecting the authentication or the association, with the status code.
+// A wrong password stays the reason over a later rejection.
+type failWatch struct {
+	mu      sync.Mutex
+	line    []byte // the line not ended yet
+	why     string
+	wrongPW bool
+}
+
+const wrongPassword = "wrong password"
+
+func (w *failWatch) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.line = append(w.line, p...)
+	for {
+		i := bytes.IndexByte(w.line, '\n')
+		if i < 0 {
+			break
+		}
+		w.event(string(w.line[:i]))
+		w.line = w.line[i+1:]
+	}
+	if len(w.line) > 4096 {
+		w.line = w.line[:0]
+	}
+	return len(p), nil
+}
+
+// event takes one printed line, "<interface>: <event> ...", with w.mu held.
+func (w *failWatch) event(l string) {
+	_, ev, _ := strings.Cut(strings.TrimSpace(l), ": ")
+	_, v, _ := strings.Cut(ev, " status_code=")
+	code, _, _ := strings.Cut(v, " ")
+	switch {
+	case w.wrongPW:
+	case strings.HasPrefix(ev, "CTRL-EVENT-SSID-TEMP-DISABLED ") && strings.HasSuffix(ev, " reason=WRONG_KEY"):
+		w.why, w.wrongPW = wrongPassword, true
+	case strings.HasPrefix(ev, "CTRL-EVENT-ASSOC-REJECT ") && strings.Contains(ev, " timeout"):
+		w.why = "association timed out"
+	case code == "":
+	case strings.HasPrefix(ev, "CTRL-EVENT-ASSOC-REJECT "):
+		w.why = "association rejected, status " + code
+	case strings.HasPrefix(ev, "CTRL-EVENT-AUTH-REJECT "):
+		w.why = "authentication rejected, status " + code
+	}
+}
+
+func (w *failWatch) reset() {
+	w.mu.Lock()
+	w.why, w.wrongPW = "", false
+	w.mu.Unlock()
+}
+
+func (w *failWatch) get() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.why
 }
 
 // tail keeps the last 4 KiB written to it.
@@ -202,7 +265,7 @@ func (s *supplicant) ensure(proc string) error {
 	os.RemoveAll(s.ctrl) // a killed run's socket would block the start
 	cmd := exec.Command(s.bin, "-i", s.iface, "-D", "nl80211", "-c", s.conf)
 	run := &supplicantRun{exited: make(chan struct{})}
-	cmd.Stdout = io.MultiWriter(os.Stdout, &run.out)
+	cmd.Stdout = io.MultiWriter(os.Stdout, &run.out, &run.fail)
 	cmd.Stderr = cmd.Stdout
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 	if err := cmd.Start(); err != nil {
@@ -557,8 +620,21 @@ func (s *supplicant) join(ssid, psk string, open, limit24 bool) error {
 	}
 	s.mu.Lock()
 	s.joinID = id
+	if s.run != nil {
+		s.run.fail.reset()
+	}
 	s.mu.Unlock()
 	return s.selectNetwork(id)
+}
+
+// failure is why the join under way failed, from the supplicant's events.
+func (s *supplicant) failure() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run == nil {
+		return ""
+	}
+	return s.run.fail.get()
 }
 
 // joined keeps what join set up: every saved network on again, all saved.
