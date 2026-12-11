@@ -247,7 +247,8 @@ func TestScanPruneGoneDevices(t *testing.T) {
 	sysBusUSB = t.TempDir()
 	fakeUSBSysfs(t)
 	u := newScanUplink(defaults())
-	now := time.Now()
+	usbDev(t, "1-6", "12d1", "1f01", 7, nil) // a stick in CD-ROM mode
+	now := backoff{at: time.Now(), wait: time.Minute}
 	u.failed["rndis:1-4#5"] = now
 	u.failed["rndis:1-9#2"] = now
 	u.failed["iphone:1-3.1"] = now
@@ -255,6 +256,7 @@ func TestScanPruneGoneDevices(t *testing.T) {
 	u.logged["rndis:1-4#5"] = "busy"
 	u.logged["rndis:1-9#2"] = "gone"
 	u.switched["1-5"] = now
+	u.switched["1-6"] = now
 	u.switched["1-9"] = now
 
 	u.candidates()
@@ -276,8 +278,11 @@ func TestScanPruneGoneDevices(t *testing.T) {
 	if _, ok := u.logged["rndis:1-9#2"]; ok {
 		t.Error("kept gone device in logged")
 	}
-	if _, ok := u.switched["1-5"]; !ok {
-		t.Error("pruned present device from switched")
+	if _, ok := u.switched["1-6"]; !ok {
+		t.Error("pruned a stick in CD-ROM mode from switched")
+	}
+	if _, ok := u.switched["1-5"]; ok {
+		t.Error("kept a stick no longer in CD-ROM mode in switched")
 	}
 	if _, ok := u.switched["1-9"]; ok {
 		t.Error("kept gone device in switched")

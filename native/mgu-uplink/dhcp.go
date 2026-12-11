@@ -143,9 +143,10 @@ type dhcpClient struct {
 }
 
 func startDHCP(c config, self, ifname string) (*dhcpClient, error) {
-	// -f foreground, -R release the lease on exit, -t/-T discover 5 times 3 s
-	// apart, -A wait 5 s after a failed round before the next.
-	cmd := exec.Command(udhcpcPath, "-f", "-R", "-i", ifname, "-s", self, "-t", "5", "-T", "3", "-A", "5")
+	// -f foreground, -R release the lease on exit, -t/-T discover 5 times 2 s
+	// apart, -A wait 2 s after a failed round before the next: a device whose
+	// DHCP server is still starting gets a discover at least every 4 s.
+	cmd := exec.Command(udhcpcPath, "-f", "-R", "-i", ifname, "-s", self, "-t", "5", "-T", "2", "-A", "2")
 	cmd.Env = append(os.Environ(), hookEnv+"="+c.hookSocket())
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stdout

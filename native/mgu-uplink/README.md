@@ -251,7 +251,7 @@ association timed out shows as `(timed out)` or as the association's status.
 | `trust-needed` | an iPhone waits for its owner to tap Trust and enter the passcode, or to unlock it; `error` says what to do |
 | `busy` | another driver or process holds the device, or the owner declined Trust on the iPhone (until it is plugged in again); it is left alone |
 | `online` | there is a lease |
-| `error` | setting the device up failed (`error`); it is tried again after 15 s |
+| `error` | setting the device up failed (`error`); it is tried again after 2 s, then after twice as long each time up to 15 s (an iPhone after 15 s) |
 
 `kind` is one of `usb`, `usbecm`, `wifi`, `rndis`, `ncm`, `iphone`,
 `netdev`; `name` is the device's manufacturer and product strings, for
