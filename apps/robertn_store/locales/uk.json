@@ -213,6 +213,15 @@
     "Licence code added": "Ліцензійний код додано",
     "A licence code is 4 to 64 letters, digits or -": "Ліцензійний код складається з 4–64 літер, цифр або -",
     "Add licence code failed: {0}": "Не вдалося додати ліцензійний код: {0}",
-    "Pending": "Очікується"
+    "Pending": "Очікується",
+    "Storage": "Сховище",
+    "Low storage": "Мало місця",
+    "Few file slots": "Мало місць для файлів",
+    "No free app IDs": "Немає вільних ID програм",
+    "Used": "Використано",
+    "Reserved": "Зарезервовано",
+    "Free file slots": "Вільні місця для файлів",
+    "Free app IDs": "Вільні ID програм",
+    "Unregistered IDs": "Незареєстровані ID"
   }
 }

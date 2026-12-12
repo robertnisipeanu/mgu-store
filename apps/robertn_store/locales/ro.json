@@ -213,6 +213,15 @@
     "Licence code added": "Cod de licență adăugat",
     "A licence code is 4 to 64 letters, digits or -": "Un cod de licență are între 4 și 64 de litere, cifre sau -",
     "Add licence code failed: {0}": "Adăugarea codului de licență a eșuat: {0}",
-    "Pending": "În așteptare"
+    "Pending": "În așteptare",
+    "Storage": "Stocare",
+    "Low storage": "Spațiu insuficient",
+    "Few file slots": "Puține locuri pentru fișiere",
+    "No free app IDs": "Nu mai sunt ID-uri libere",
+    "Used": "Utilizat",
+    "Reserved": "Rezervat",
+    "Free file slots": "Locuri libere pentru fișiere",
+    "Free app IDs": "ID-uri de aplicații libere",
+    "Unregistered IDs": "ID-uri neînregistrate"
   }
 }

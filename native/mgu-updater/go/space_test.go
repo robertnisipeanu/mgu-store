@@ -82,3 +82,21 @@ func TestStorageCleanup(t *testing.T) {
 		t.Fatal("a failed cache replacement must clean up its own partial file")
 	}
 }
+
+func TestCapacity(t *testing.T) {
+	dir := t.TempDir()
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		t.Fatal(err)
+	}
+	got := capacity(dir, nil)
+	total := got["available"].(uint64) + got["used"].(uint64) + got["reserved"].(uint64)
+	if total != st.Blocks*uint64(st.Bsize) || got["uids"] != nil || (got["filesFree"] != nil) != (st.Files > 0) {
+		t.Fatalf("capacity: %v", got)
+	}
+	uids := O{"min": 13000., "max": 13001., "free": 0., "held": []any{O{"id": "private", "uid": 13001.}}}
+	got = capacity(filepath.Join(dir, "missing"), uids)
+	if len(got) != 1 || toJSON(got["uids"]) != `{"free":0,"held":1,"held_ours":0,"size":2}` {
+		t.Fatalf("failed measurement should leave just the app ID counts: %v", got)
+	}
+}

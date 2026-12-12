@@ -613,6 +613,12 @@ whenever it changes (at most every
   while the uplink does not run.
 - `catalog`: the sources as one line: `checking` while any is read, `error`
   the first source that failed.
+- `capacity` reports storage on the updater state volume. `available`, `used`
+  and `reserved` are bytes. `filesFree` counts free inodes where supported.
+  `lowSpace` and `lowFiles` warn below twice the respective install reserves.
+  `uids` gives the last known app ID counts (same fields as in the usage
+  statistics). Unavailable readings are omitted. These local readings work
+  with statistics sharing off.
 - `mainappGuard`: why app changes wait for the next start of the head unit,
   else null.
 - `privacy`: app-privacy's state (`patched`, `restart-needed`, `unpatched`,

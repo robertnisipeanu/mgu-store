@@ -213,6 +213,15 @@
     "Licence code added": "Licenskode tilføjet",
     "A licence code is 4 to 64 letters, digits or -": "En licenskode er 4 til 64 bogstaver, tal eller -",
     "Add licence code failed: {0}": "Kunne ikke tilføje licenskode: {0}",
-    "Pending": "Afventer"
+    "Pending": "Afventer",
+    "Storage": "Lagerplads",
+    "Low storage": "Lav lagerplads",
+    "Few file slots": "Få filpladser",
+    "No free app IDs": "Ingen ledige app-id'er",
+    "Used": "Brugt",
+    "Reserved": "Reserveret",
+    "Free file slots": "Ledige filpladser",
+    "Free app IDs": "Ledige app-id'er",
+    "Unregistered IDs": "Uregistrerede id'er"
   }
 }

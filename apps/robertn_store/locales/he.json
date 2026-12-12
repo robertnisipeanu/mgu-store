@@ -213,6 +213,15 @@
     "Licence code added": "קוד הרישיון נוסף",
     "A licence code is 4 to 64 letters, digits or -": "קוד רישיון הוא 4 עד 64 אותיות, ספרות או -",
     "Add licence code failed: {0}": "הוספת קוד הרישיון נכשלה: {0}",
-    "Pending": "בהמתנה"
+    "Pending": "בהמתנה",
+    "Storage": "אחסון",
+    "Low storage": "מעט שטח אחסון",
+    "Few file slots": "מעט מקומות לקבצים",
+    "No free app IDs": "אין מזהי יישומים פנויים",
+    "Used": "בשימוש",
+    "Reserved": "שמור",
+    "Free file slots": "מקומות פנויים לקבצים",
+    "Free app IDs": "מזהי יישומים פנויים",
+    "Unregistered IDs": "מזהים לא רשומים"
   }
 }

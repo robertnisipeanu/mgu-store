@@ -213,6 +213,15 @@
     "Licence code added": "Lisans kodu eklendi",
     "A licence code is 4 to 64 letters, digits or -": "Bir lisans kodu 4 ila 64 harf, rakam veya - içerir",
     "Add licence code failed: {0}": "Lisans kodu eklenemedi: {0}",
-    "Pending": "Beklemede"
+    "Pending": "Beklemede",
+    "Storage": "Depolama",
+    "Low storage": "Az yer kaldı",
+    "Few file slots": "Az dosya yuvası kaldı",
+    "No free app IDs": "Boş uygulama kimliği yok",
+    "Used": "Kullanılan",
+    "Reserved": "Ayrılmış",
+    "Free file slots": "Boş dosya yuvaları",
+    "Free app IDs": "Boş uygulama kimlikleri",
+    "Unregistered IDs": "Kayıtsız kimlikler"
   }
 }

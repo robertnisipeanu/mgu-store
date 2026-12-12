@@ -213,6 +213,15 @@
     "Licence code added": "Licenckód hozzáadva",
     "A licence code is 4 to 64 letters, digits or -": "A licenckód 4–64 betű, számjegy vagy -",
     "Add licence code failed: {0}": "Sikertelen licenckód-hozzáadás: {0}",
-    "Pending": "Függőben"
+    "Pending": "Függőben",
+    "Storage": "Tárhely",
+    "Low storage": "Kevés a tárhely",
+    "Few file slots": "Kevés fájlhely",
+    "No free app IDs": "Nincs szabad appazonosító",
+    "Used": "Foglalt",
+    "Reserved": "Fenntartott",
+    "Free file slots": "Szabad fájlhelyek",
+    "Free app IDs": "Szabad appazonosítók",
+    "Unregistered IDs": "Nem regisztrált azonosítók"
   }
 }

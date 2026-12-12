@@ -325,6 +325,19 @@ typed, sends nothing. A
 USB stick holding a catalog or a repo tree appears in the list by itself
 ([mgu-updater](../../native/mgu-updater/README.md)).
 
+## Storage
+
+On the drawn screens, **Settings → Storage** shows the updater's local
+readings for the head unit's data partition. Available space excludes
+blocks reserved by the filesystem. File slots count free inodes. The Store
+warns below 1 GiB available or 4,096 free file slots, and when all app IDs
+are taken. An install can need more space than these warning thresholds.
+
+App ID counts come from the deploy tool's last status report. Unregistered
+IDs own files but have no matching entry in the app registry. They can
+include installs in progress. The count alone cannot identify abandoned
+data or show how much space it uses. A dash means no reading is available.
+
 ## Phone access
 
 **Phone access** turns the updater's phone page on or off (`On` / `Off`)

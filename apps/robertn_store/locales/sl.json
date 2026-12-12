@@ -213,6 +213,15 @@
     "Licence code added": "Licenčna koda dodana",
     "A licence code is 4 to 64 letters, digits or -": "Licenčna koda ima od 4 do 64 črk, številk ali -",
     "Add licence code failed: {0}": "Dodajanje licenčne kode ni uspelo: {0}",
-    "Pending": "V teku"
+    "Pending": "V teku",
+    "Storage": "Shramba",
+    "Low storage": "Malo prostora",
+    "Few file slots": "Malo mest za datoteke",
+    "No free app IDs": "Ni prostih ID-jev aplikacij",
+    "Used": "Zasedeno",
+    "Reserved": "Rezervirano",
+    "Free file slots": "Prosta mesta za datoteke",
+    "Free app IDs": "Prosti ID-ji aplikacij",
+    "Unregistered IDs": "Neregistrirani ID-ji"
   }
 }

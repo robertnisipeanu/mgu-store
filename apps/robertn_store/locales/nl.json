@@ -215,6 +215,15 @@
     "Licence code added": "Licentiecode toegevoegd",
     "A licence code is 4 to 64 letters, digits or -": "Een licentiecode is 4 tot 64 letters, cijfers of -",
     "Add licence code failed: {0}": "Licentiecode toevoegen mislukt: {0}",
-    "Pending": "In behandeling"
+    "Pending": "In behandeling",
+    "Storage": "Opslag",
+    "Low storage": "Weinig opslagruimte",
+    "Few file slots": "Weinig bestandsplaatsen",
+    "No free app IDs": "Geen vrije app-ID’s",
+    "Used": "Gebruikt",
+    "Reserved": "Gereserveerd",
+    "Free file slots": "Vrije bestandsplaatsen",
+    "Free app IDs": "Vrije app-ID’s",
+    "Unregistered IDs": "Niet-geregistreerde ID’s"
   }
 }

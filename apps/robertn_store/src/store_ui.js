@@ -61,7 +61,7 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * Usage statistics (state.stats: { on }, an updater that sends them) are
  * a row in Settings and its page (stats): the switch and what is sent.
  */
-const { PHASE, percent, rowAction, statusLine, sourceLabel, sourceState, sourceActions, sourceChannel, sourceAccount,
+const { PHASE, percent, rowAction, capacityWarning, statusLine, sourceLabel, sourceState, sourceActions, sourceChannel, sourceAccount,
     tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode, phoneState, phoneAddress, hmiNames,
     notForUnit, removable, requiredAlone, undoable, setupable, pickOptions, probeStatus, removeRefusal, sourceNames, listed, startPending,
     offersOf, offerFor, componentFor, codeLabel, codeState } = require('./store_view.js');
@@ -274,10 +274,11 @@ function storeView(m) {
     const name = sourceNames(list, srcs);
     const checking = !!(m.connected && m.st && m.st.catalog && m.st.catalog.checking);
     const online = m.connected && m.st && m.st.online;
+    const status = busyRow ? '' : statusLine(st, m.connected, m.secret);
     return {
         title: { text: tr("Store") },
         subtitle: busyRow ? { text: `${busy.phase === 'download' ? tr("Downloading {0} %", percent(busy)) : tr(PHASE[busy.phase] || 'Installing')} · ${nameOf(busyRow)}`, color: BLUE }
-            : { text: m.connected ? statusLine(st, true) : statusLine(null, false, m.secret), color: DIM },
+            : { text: status, color: status && status === capacityWarning(st && st.capacity) ? AMBER : DIM },
         filter: { sel: Math.max(0, FILTERS.indexOf(m.filter)), acts: FILTERS.map((f) => ({ do: 'filter', filter: f })) },
         online: { items: !m.connected ? [] : checking ? [{ text: tr("Checking"), color: BLUE, dot: true }]
             : online ? [{ text: tr("Online"), color: GREEN, dot: true }] : [{ text: tr("Offline"), color: AMBER, dot: true }] },
@@ -352,12 +353,39 @@ function sourceRow(s) {
         right: 'chevron', act: { do: 'open', page: { name: 'source', id: s.id } } };
 }
 
+function storageSize(bytes) {
+    if (!Number.isFinite(bytes)) return '–';
+    if (bytes < 1048576) return bytes ? '< 1 MiB' : '0 MiB';
+    return bytes < 1073741824 ? `${Math.floor(bytes / 1048576)} MiB` : `${(bytes / 1073741824).toFixed(1)} GiB`;
+}
+
+function storageView(m) {
+    const c = (m.connected && m.st && m.st.capacity) || {};
+    const u = c.uids || {};
+    return {
+        available: { text: storageSize(c.available), color: c.lowSpace ? AMBER : Number.isFinite(c.available) ? GREEN : DIM },
+        used: { text: storageSize(c.used) },
+        reserved: { text: storageSize(c.reserved) },
+        files: { text: Number.isFinite(c.filesFree) ? String(c.filesFree) : '–', color: c.lowFiles ? AMBER : 'text' },
+        ids: { text: u.size ? `${u.free} / ${u.size}` : '–', color: u.free === 0 ? AMBER : 'text' },
+        held: { text: Number.isFinite(u.held) ? String(u.held) : '–' }
+    };
+}
+
 function settingsView(m) {
     const st = m.st;
     const srcs = sources(m);
     const toks = tokens(m);
     const web = m.connected && st && st.web && typeof st.web === 'object' ? st.web : null;
     const access = [];
+    const c = m.connected && st && st.capacity;
+    if (c) {
+        const warning = capacityWarning(c);
+        const sub = Number.isFinite(c.available) ? `${tr("Available")} · ${storageSize(c.available)}` : tr("Unavailable");
+        access.push({ id: 'storage', title: tr("Storage"), sub: warning || sub, subColor: warning ? AMBER : DIM, plain: true,
+            vicon: warning ? 'warning' : 'gauge', iconColor: warning ? AMBER : 'text',
+            right: 'chevron', act: { do: 'open', page: { name: 'storage' } } });
+    }
     const w = wifiOf(m);
     let prefer = null;
     if (w) {
@@ -925,6 +953,7 @@ function view(m) {
     case 'wifi': values = wifiView(m); break;
     case 'prefer': values = preferView(m); break;
     case 'proxy': values = proxyView(m); break;
+    case 'storage': values = storageView(m); break;
     case 'stats': values = statsView(m); break;
     default: screen = 'store'; values = storeView(m);
     }

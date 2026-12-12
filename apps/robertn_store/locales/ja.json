@@ -213,6 +213,15 @@
     "Licence code added": "ライセンスコードを追加しました",
     "A licence code is 4 to 64 letters, digits or -": "ライセンスコードは4〜64文字の英字、数字、-です",
     "Add licence code failed: {0}": "ライセンスコードを追加できません：{0}",
-    "Pending": "保留中"
+    "Pending": "保留中",
+    "Storage": "ストレージ",
+    "Low storage": "空き容量不足",
+    "Few file slots": "残りファイル数が少ない",
+    "No free app IDs": "空きアプリIDなし",
+    "Used": "使用中",
+    "Reserved": "予約済み",
+    "Free file slots": "作成可能なファイル数",
+    "Free app IDs": "空きアプリID",
+    "Unregistered IDs": "未登録のID"
   }
 }

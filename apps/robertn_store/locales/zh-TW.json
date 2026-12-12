@@ -215,6 +215,15 @@
     "Licence code added": "已新增授權碼",
     "A licence code is 4 to 64 letters, digits or -": "授權碼為 4 到 64 個字母、數字或 -",
     "Add licence code failed: {0}": "新增授權碼失敗：{0}",
-    "Pending": "待處理"
+    "Pending": "待處理",
+    "Storage": "儲存空間",
+    "Low storage": "儲存空間不足",
+    "Few file slots": "可用檔案數不足",
+    "No free app IDs": "無可用應用程式ID",
+    "Used": "已使用",
+    "Reserved": "已保留",
+    "Free file slots": "可用檔案數",
+    "Free app IDs": "可用應用程式ID",
+    "Unregistered IDs": "未註冊ID"
   }
 }
