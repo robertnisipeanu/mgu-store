@@ -1,6 +1,7 @@
 'use strict';
 const { t: tr } = require('./i18n.js');
 const { gridView, listView } = require('./am_store_widgets.js');
+const { REPOSITORY_HOST, repositorySources } = require('./store_rhmi.js');
 /**
  * What the renderer screens (src/am_screens.js) show, from mgu-updater's
  * state: view(model) -> { screen, values: { element: opts } } for the page on
@@ -12,7 +13,8 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * model: { st (the updater's state or null), connected, secret (whether the
  * updater secret is there), version (this Store's), stack (pages; the first
  * { name: 'main' }), tab (store, installed, usb, settings), filter (all,
- * app, tool), note (the Sources status line), login ({ waiting, refusal }),
+ * app, tool), repository (selected source id or null), repositoriesOpen,
+ * note (the Sources status line), login ({ waiting, refusal }),
  * webText (the web-url file), accountsNote ({ text, error }: the Accounts
  * status line), pick (the GitHub repo being added: { repo, probe (the
  * updater's answer, null while it looks), tokenNote (Add token's status
@@ -25,6 +27,7 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * What a press does rides on the values as `act`: on a button's opts, on
  * each nav, grid and list item, on each filter cell (acts). The acts:
  * { do: 'tab', tab }, { do: 'filter', filter }, { do: 'open', page },
+ * { do: 'repositories' }, { do: 'repository', id },
  * { do: 'back' }, { do: 'check' }, { do: 'install', id }, { do: 'update-all' }, { do: 'cancel', id }, { do: 'cancel-all' },
  * { do: 'remove', id, tools? }, { do: 'restart' }, { do: 'safe-mode-off' },
  * { do: 'source-remove', id }, { do: 'account-remove', id }, { do: 'add-source' },
@@ -253,7 +256,7 @@ const button = (text, act, extra) => Object.assign({ hidden: false, disabled: fa
 
 /* ---- the tabs ---- */
 
-function storeView(m) {
+function storeView(m, slots) {
     const busy = busyOf(m);
     const allComps = comps(m);
     const srcs = sources(m);
@@ -270,7 +273,17 @@ function storeView(m) {
         return n && titleCount[c.title] > 1 ? `${c.title} (${n})` : c.title;
     };
     const st = m.st && Object.assign({}, m.st, { components: m.st.components.map((c) => (listed(c) ? Object.assign({}, c, { title: nameOf(c) }) : c)) });
-    const list = allComps.filter((c) => m.filter === 'all' || (m.filter === 'app' ? !isTool(c) : isTool(c)));
+    const repositories = repositorySources(srcs);
+    const inApps = m.filter === 'app';
+    const repository = find(repositories, m.repository);
+    const allRepositories = tr("All repositories");
+    const expanded = repositories.length > 0 && m.repositoriesOpen;
+    const ordered = expanded && slots ? slots.map((id) => find(repositories, id)).filter(Boolean) : repositories;
+    const overflow = expanded && slots ? Array.from(new Set(repositories.map((s) => s.id)))
+        .filter((id) => slots.indexOf(id) < 0).length : 0;
+    const inCategory = (c) => m.filter === 'all' || (inApps ? !isTool(c) : isTool(c));
+    const inRepository = (c) => !repository || c.source === repository.id;
+    const list = allComps.filter(inCategory);
     const name = sourceNames(list, srcs);
     const checking = !!(m.connected && m.st && m.st.catalog && m.st.catalog.checking);
     const online = m.connected && m.st && m.st.online;
@@ -283,8 +296,19 @@ function storeView(m) {
             : online ? [{ text: tr("Online"), color: GREEN, dot: true }] : [{ text: tr("Offline"), color: AMBER, dot: true }] },
         safeModeOff: safeModeOff(m),
         restartNow: safeModeOff(m).hidden ? restartNow(m) : hidden,
-        grid: { items: list.map((c) => tile(m, c, busy, name)).concat(offers(m).filter((o) => m.filter === 'all' || (m.filter === 'app' ? !isTool(o) : isTool(o)))
-            .map((o) => offerTile(m, o))), empty: m.connected ? tr("Nothing here") : '' }
+        repository: button(repository ? sourceLabel(repository) : allRepositories, { do: 'repositories' },
+            { vicon: 'chevronDown', disabled: !repositories.length, keepPlace: true }),
+        repositoryNote: overflow ? { text: tr("{0} more not shown", overflow), color: AMBER } : hidden,
+        repositories: expanded ? { hidden: false, items: [{ id: null, title: allRepositories }].concat(ordered.map((s) => ({ id: s.id, title: sourceLabel(s) })))
+            .map((r) => {
+                const index = slots ? slots.indexOf(r.id) : -1;
+                return Object.assign(r, { nativeIndex: r.id === null ? 0 : index < 0 ? undefined : index + 1,
+                    plain: true, vicon: r.id === (repository ? repository.id : null) ? 'check' : '',
+                    right: '', act: { do: 'repository', id: r.id } });
+            }), empty: '' } : hidden,
+        grid: expanded ? hidden : { items: list.filter(inRepository).map((c) => tile(m, c, busy, name))
+            .concat(offers(m).filter(inCategory).filter(inRepository).map((o) => offerTile(m, o))),
+            empty: m.connected ? tr("Nothing here") : '' }
     };
 }
 
@@ -896,10 +920,10 @@ function preferView(m) {
 function view(m) {
     const page = m.stack[m.stack.length - 1] || { name: 'main' };
     const tabSel = Math.max(0, TABS.indexOf(m.tab));
-    let screen = page.name === 'main' ? m.tab : page.name;
+    let screen = page.name === 'main' ? m.tab : page.name === REPOSITORY_HOST ? 'store' : page.name;
     let values;
     switch (screen) {
-    case 'store': values = storeView(m); break;
+    case 'store': values = storeView(m, page.slots); break;
     case 'installed': values = installedView(m); break;
     case 'usb': values = usbView(m); break;
     case 'settings': values = settingsView(m); break;

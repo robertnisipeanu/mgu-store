@@ -6,6 +6,7 @@
   "modules": [
     "src/store.js",
     "src/store_view.js",
+    "src/store_rhmi.js",
     "lib/client.js",
     "src/qr.js",
     "src/qrcodegen.js",

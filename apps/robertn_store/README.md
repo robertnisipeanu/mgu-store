@@ -215,6 +215,16 @@ are hidden with an updater that reports no `sources` or `web`. The status
 line, like a source's error on its page, wraps over up to four rows on
 iDrive 7 (`LT_Label_4Row_1TextDyn`).
 
+On the screens the renderer draws, **Apps** has a repository selector under
+the **All**, **Apps** and **Head-unit tools** filters, as wide as the content
+below it, so a repository's name shows whole: **All repositories** or one
+configured source. It filters
+**All**, **Apps** and **Head-unit tools** together with the selected
+repository. The drawn chooser keeps 46 repository choices for the Store
+session; a removed source's choice is reused by the next new source. When
+more sources are configured, their choices are left out and the selector
+shows `N more not shown`.
+
 **Remove?** names the component (`DOOM 1.0.1`) and has **Cancel** and
 **Remove**, which asks the updater to uninstall it.
 
@@ -407,6 +417,7 @@ when it is opened again.
 mgu-app.json               the source package's manifest: tree, modules (bundle ids from 10000 in this order), oap-sdk names
 src/store.js               the app: updater client, widget screens, which set of screens shows
 src/store_view.js          the texts from the updater's state (both sets of screens)
+src/store_rhmi.js          the drawn screens' host names, native proxy constants and repository ids
 lib/client.js              mgu-updater's socket client, copied by tools/build.js
 src/qr.js, src/qrcodegen.js  QR codes (Project Nayuki's generator 1.5.0, src/LICENSE-qrcodegen.txt)
 src/speller.js             the HMI's free-text speller

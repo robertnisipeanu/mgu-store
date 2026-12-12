@@ -13,6 +13,7 @@ const assert = require('assert');
 const path = require('path');
 const { frame, hit, placement } = require(path.join(__dirname, '..', 'src', 'store_frame.js'));
 const SCREENS = require(path.join(__dirname, '..', 'src', 'am_screens.js'));
+const { REPOSITORY_CHOICES } = require(path.join(__dirname, '..', 'src', 'store_rhmi.js'));
 const fixture = require('./fixture.js');
 
 let checks = 0;
@@ -65,9 +66,9 @@ Object.keys(UNITS).forEach((unit) => fixture.screens().forEach(([name, over, stO
 // the Store tab: side menu, filters, a tile per component with its state
 let f = screen('store');
 eq(f.labels.slice(0, 8), ['Store', 'Installed', 'USB', 'Settings', 'Restart now', 'All', 'Apps', 'Tools']);
-eq(f.labels.length, 8 + fixture.state().components.length - 1, 'a tile per component but the one for another head unit only');
+eq(f.labels.length, 9 + fixture.state().components.length - 1, 'a tile per component but the one for another head unit only');
 ok(f.labels.indexOf('Car Data') < 0, 'Car Data (iDrive 8 only, not installed) is not listed');
-eq(f.items[8].act, { do: 'open', page: { name: 'app', id: 'robertn_store', source: 'mgu-store', listed: 'robertn_store' } });
+eq(f.items[9].act, { do: 'open', page: { name: 'app', id: 'robertn_store', source: 'mgu-store', listed: 'robertn_store' } });
 const subs = f.values.grid.items.map((t) => t.sub);
 ['Downloading 42 %', 'Update a1b2c3d', 'Waiting', 'Restart pending', 'Failed', 'Installed', '2.1.0 · 402 KB']
     .forEach((s) => ok(subs.indexOf(s) >= 0, `a tile says ${s}`));
@@ -75,13 +76,96 @@ eq(f.values.nav.items.map((i) => i.badge), ['', '3', '1', ''], 'badges: updates,
 eq(f.values.online.items[0].text, 'Online');
 eq(text(f, 'subtitle'), 'Downloading 42 % · DOOM');
 ok(screen('store-apps').values.grid.items.every((t) => t.kind === 'app'), 'Apps leaves the tools out');
+const allApps = screen('store-apps');
+eq(text(allApps, 'repository'), 'All repositories');
+const repositoryMenu = screen('store-apps', { repositoriesOpen: true });
+eq(repositoryMenu.items.filter((it) => it.act && it.act.do === 'repository').map((it) => [it.label, it.act.id]),
+    [['All repositories', null], ['robertnisipeanu/mgu-store', 'mgu-store'], ['cauliflower/idrive7-apps', 'idrive7-apps'],
+        ['IterioDev/car-apps', 'car-apps']], 'the dropdown lists configured repositories by display name');
+ok(repositoryMenu.values.grid.hidden, 'app tiles cannot take input through the dropdown');
+Object.keys(UNITS).forEach((unit) => {
+    const { layout } = UNITS[unit];
+    const components = (layout || SCREENS).screens.find((s) => s.name === 'store').components;
+    const [tabs, selector, menu, grid] = ['filter', 'repository', 'repositories', 'grid']
+        .map((name) => components.find((c) => c.name === name));
+    eq([selector.x, menu.x, menu.w, menu.y], [tabs.x, tabs.x, selector.w, grid.y],
+        `${unit}: selector under the filter tabs, the dropdown starting where the grid starts`);
+    eq(selector.x + selector.w, grid.x + grid.w, `${unit}: selector as wide as the content, to the grid's right edge`);
+    ok(tabs.y + tabs.h < selector.y, `${unit}: selector below the filter tabs`);
+    ok(selector.y + selector.h < grid.y, `${unit}: selector sits above the app tiles`);
+});
+const selectedRepo = { repository: 'idrive7-apps' };
+const filteredApps = screen('store-apps', selectedRepo, { offers: [
+    { source: 'idrive7-apps', id: 'matching', title: 'Matching offer', kind: 'app' },
+    { source: 'mgu-store', id: 'other', title: 'Other offer', kind: 'app' }
+] });
+eq(text(filteredApps, 'repository'), 'cauliflower/idrive7-apps');
+eq(filteredApps.values.grid.items.map((it) => it.act.page), allApps.values.grid.items.filter((it) => it.act.page.source === 'idrive7-apps')
+    .map((it) => it.act.page).concat({ name: 'offer', source: 'idrive7-apps', id: 'matching' }), 'filter tiles and offers without changing their actions');
+eq(screen('store-apps', { repository: 'car-apps' }).values.grid.items, [], 'an empty repository shows no tiles');
+const removedRepo = screen('store-apps', selectedRepo, { sources: [] });
+eq(text(removedRepo, 'repository'), 'All repositories');
+ok(removedRepo.values.repository.disabled, 'no repositories leaves the default selector disabled');
+eq(removedRepo.values.grid.items.map((it) => it.id), allApps.values.grid.items.map((it) => it.id), 'a removed repository restores all apps');
+
+Object.keys(UNITS).forEach((unit) => {
+    const p = UNITS[unit];
+    const st = fixture.state();
+    const base = st.sources[0];
+    st.sources = Array.from({ length: REPOSITORY_CHOICES + 1 }, (_, i) =>
+        Object.assign({}, base, { id: `overflow-${i}`, label: `owner/overflow-${i}`, builtin: false }));
+    st.components = [];
+    const ids = st.sources.map((s) => s.id);
+    const m = fixture.model({ stack: [{ name: 'main' }, { name: 'repositories', ids, slots: ids.slice(0, REPOSITORY_CHOICES) }],
+        repositoriesOpen: true }, st);
+    const f = frame(m, { textScale: p.scale, focus: -1, scroll: {}, layout: p.layout });
+    eq(text(f, 'repositoryNote'), '1 more not shown', `${unit}: capacity note`);
+    eq(f.items.some((it) => it.label === '1 more not shown'), false, `${unit}: the capacity note is not pressable`);
+    const mappedDuplicate = st.sources.slice(0, REPOSITORY_CHOICES).concat([st.sources[0]]);
+    const mappedDup = frame(fixture.model({ stack: [{ name: 'main' },
+        { name: 'repositories', ids: mappedDuplicate.map((s) => s.id), slots: mappedDuplicate.slice(0, REPOSITORY_CHOICES).map((s) => s.id) }],
+    repositoriesOpen: true }, Object.assign({}, st, { sources: mappedDuplicate })),
+    { textScale: p.scale, focus: -1, scroll: {}, layout: p.layout });
+    eq(mappedDup.values.repositoryNote.hidden, true, `${unit}: a duplicate mapped id adds no capacity note`);
+    const missingDuplicate = st.sources.concat([st.sources[REPOSITORY_CHOICES]]);
+    const missingDup = frame(fixture.model({ stack: [{ name: 'main' },
+        { name: 'repositories', ids: missingDuplicate.map((s) => s.id), slots: missingDuplicate.slice(0, REPOSITORY_CHOICES).map((s) => s.id) }],
+    repositoriesOpen: true }, Object.assign({}, st, { sources: missingDuplicate })),
+    { textScale: p.scale, focus: -1, scroll: {}, layout: p.layout });
+    eq(text(missingDup, 'repositoryNote'), '1 more not shown', `${unit}: a duplicate missing id counts once`);
+});
+
+Object.keys(UNITS).forEach((unit) => {
+    const p = UNITS[unit];
+    const st = fixture.state();
+    st.components = [];
+    ['mgu-store', 'idrive7-apps'].forEach((source) => ['app', 'tool'].forEach((kind) => {
+        st.components.push({ id: `${source}-${kind}`, title: `${source}-${kind}`, source, kind, status: 'available', version: '1.0' });
+    }));
+    [null, ...st.sources.filter((s) => !s.usb)].forEach((source) => {
+        let selectorBox;
+        ['all', 'app', 'tool'].forEach((filter) => {
+            const m = fixture.model({ filter, repository: source && source.id }, st);
+            const f = frame(m, { textScale: p.scale, focus: -1, scroll: {}, layout: p.layout });
+            const selector = f.items.find((it) => it.act && it.act.do === 'repositories');
+            ok(selector, `${unit} ${filter}: repository selector is available`);
+            eq(selector.label, source ? source.label : 'All repositories');
+            const box = [selector.x, selector.y, selector.w, selector.h];
+            selectorBox = selectorBox || box;
+            eq(box, selectorBox, `${unit} ${filter}: same selector position`);
+            eq(f.values.grid.items.map((it) => it.id), st.components
+                .filter((c) => (filter === 'all' || c.kind === filter) && (!source || c.source === source.id))
+                .map((c) => c.id), `${unit} ${filter}: category and repository both apply`);
+        });
+    });
+});
 
 // focus on a tile out of view scrolls it in; hit() takes only what is in view
 const many = fixture.state();
 for (let i = 0; i < 30; i++) {
     many.components.push(Object.assign({}, many.components[3], { id: `x${i}`, title: `Extra ${i}` }));
 }
-const T = 8;                    // the first tile: after the side menu, Restart now and the filters
+const T = 9;                    // the first tile: after the side menu, Restart now and the filters
 const scroll = {};
 f = frame(fixture.model({}, many), { textScale: 1, focus: T + 40, scroll, layout: ID7.layout });
 ok(scroll['store.grid'] > 0 && !f.items[T + 40].reveal, 'the focused tile scrolled into view');

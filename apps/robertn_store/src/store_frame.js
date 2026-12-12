@@ -6,7 +6,7 @@
  * where it is: the controller's proxies (src/store_drawn.js), touch and the
  * focus ring use the same list. No I/O (tools/test_screens.js).
  *
- *   frame(model, { textScale, focus, scroll, layout }) -> { screen, rec, items, regions, icons }
+ *   frame(model, { textScale, focus, nativeFocus, scroll, layout }) -> { screen, rec, items, proxies, focus, regions, icons }
  *   layoutOf(model, frame()'s options) -> its items, regions and icons, without drawing (a focus out of view
  *   scrolls as in frame())
  *   dragOf(model, { textScale, scroll, layout }, key) -> what a drag of grid or list key draws (store_drawn.js)
@@ -15,11 +15,14 @@
  *
  * layout: placement()'s; the iDrive 8 design when null.
  *
- * items: { x, y, w, h, r, label, act (null: a greyed-out button that keeps its place), reveal?, box? }; an item of a grid or
+ * items: { control (the layout component's name), x, y, w, h, r, label, act (null: a greyed-out button that keeps its place), reveal?, box? }; an item of a grid or
  * list carries box: its grid's or list's box, which bounds where it takes a
  * touch, and while not wholly in view reveal { key, top }: the scroll that
  * shows it.
  * regions: the scrolling grids and lists, { key, x, y, w, h, step, max }.
+ * proxies: the item index of each native RHMI slot, or -1 for a hidden slot.
+ * nativeFocus: when RHMI owns the focus, resolve its slot through that
+ * same order for the highlight, including a disabled control in its slot.
  * scroll ({ key: rows scrolled, fractional }) is kept by the caller and
  * follows the focus.
  */
@@ -32,6 +35,7 @@ const { tabCells } = require('./am_widgets.js');
 const { gridView, listView, navItems, rightBoxes, keyBoxes, shown } = require('./am_store_widgets.js');
 const { compact } = require('./store_compact.js');
 const { t } = require('./i18n.js');
+const { REPOSITORY_SELECTOR, REPOSITORY_HOST, REPOSITORY_CHOICES, REPOSITORY_PROXIES } = require('./store_rhmi.js');
 
 let defaultScreens = null;
 function screensOf(layout) {
@@ -71,6 +75,11 @@ function placement(w, h) {
  * buttons, Cancel first. */
 function ordered(st, page) {
     const cs = st.components;
+    if (page && st.name === 'store') {
+        // In the repository chooser, the selector and its options take focus first.
+        const choice = (c) => c.name === 'repository' || c.name === 'repositories';
+        return cs.filter(choice).concat(cs.filter((c) => !choice(c)));
+    }
     if (st.name === 'confirm') {
         return ['later', 'now', 'also'].map((n) => cs.find((c) => c.name === n)).filter(Boolean);
     }
@@ -93,17 +102,19 @@ function itemsOf(st, page) {
         if (c.gpu === 'sideNav') {
             const list = navItems(o);
             const ih = b.h / Math.max(1, list.length);
-            list.forEach((it, i) => items.push({ x: b.x + 8, y: b.y + i * ih + 8, w: b.w - 24, h: ih - 16, r: 16, label: it.label, act: it.act }));
+            list.forEach((it, i) => items.push({ control: c.name, controlIndex: i, x: b.x + 8, y: b.y + i * ih + 8, w: b.w - 24, h: ih - 16,
+                r: 16, label: it.label, act: it.act }));
         } else if (c.gpu === 'vbutton') {
             // a greyed-out button is not pressed; one with keepPlace keeps its place in the focus order (act null)
-            if (o.act && (!o.disabled || o.keepPlace)) {
+            const act = o.disabled ? null : o.act;
+            if (act || o.keepPlace) {
                 const round = o.style === 'round';
-                items.push(Object.assign({ x: b.x, y: b.y, w: b.w, h: b.h, r: round ? b.w / 2 : Math.min(18, b.h / 2), label: o.text || 'Back',
-                    act: o.act }, o.disabled ? { act: null, keepPlace: true } : {}));
+                items.push({ control: c.name, x: b.x, y: b.y, w: b.w, h: b.h, r: round ? b.w / 2 : Math.min(18, b.h / 2),
+                    label: o.text || 'Back', act, keepPlace: o.keepPlace });
             }
         } else if (c.gpu === 'tabs') {
             const t = tabCells(b, o);
-            String(o.items).split(',').forEach((label, i) => items.push({ x: b.x + i * (t.cw + t.gap), y: b.y, w: t.cw, h: b.h, r: 14,
+            String(o.items).split(',').forEach((label, i) => items.push({ control: c.name, controlIndex: i, x: b.x + i * (t.cw + t.gap), y: b.y, w: t.cw, h: b.h, r: 14,
                 label: label.trim(), act: (o.acts || [])[i] }));
         } else if (c.gpu === 'appGrid') {
             const g = gridView(b, o);
@@ -111,7 +122,7 @@ function itemsOf(st, page) {
             regions.push({ key, x: b.x, y: b.y, w: b.w, h: b.h, step: g.th, max: g.max });
             g.all.forEach((it, k) => {
                 const row = Math.floor(k / g.cols);
-                const item = { x: b.x + (k % g.cols) * g.tw + 8, y: b.y + (row - g.top) * g.th, w: g.tw - 16, h: g.th - 8, r: 24,
+                const item = { control: c.name, x: b.x + (k % g.cols) * g.tw + 8, y: b.y + (row - g.top) * g.th, w: g.tw - 16, h: g.th - 8, r: 24,
                     label: it.title, act: it.act, box: b };
                 if (row < g.top || row + 1 > g.top + g.shown + EPS) {
                     item.reveal = { key, top: row < g.top ? row : row + 1 - g.shown };
@@ -127,12 +138,13 @@ function itemsOf(st, page) {
                 const y = b.y + (k - v.top) * v.rh;
                 const out = k < v.top || k + 1 > v.top + v.n + EPS;
                 const reveal = out ? { key, top: k < v.top ? k : k + 1 - v.n } : undefined;
-                items.push({ x: b.x, y, w: b.w, h: v.rh - gap, r: 22, label: it.title, act: it.act, reveal, box: b, list: key });
+                items.push({ control: c.name, controlIndex: it.nativeIndex, x: b.x, y, w: b.w, h: v.rh - gap, r: 22,
+                    label: it.title, act: it.act, reveal, box: b, list: key });
                 if (it.chipAct) {
                     const chip = rightBoxes({ x: b.x, y, w: b.w, h: v.rh - gap }, it, measure, o.ctlK).find((rb) => rb.kind === 'chip');
                     if (chip) {
                         const ch = 72 * (o.ctlK || 1);
-                        items.push({ x: chip.x, y: y + (v.rh - gap - ch) / 2, w: chip.w - 12, h: ch, r: ch / 2, label: chip.arg, act: it.chipAct, reveal, box: b,
+                        items.push({ control: c.name, x: chip.x, y: y + (v.rh - gap - ch) / 2, w: chip.w - 12, h: ch, r: ch / 2, label: chip.arg, act: it.chipAct, reveal, box: b,
                             list: key });
                     }
                 }
@@ -141,11 +153,41 @@ function itemsOf(st, page) {
             // each key presses what it types now (Shift: capitals, the symbols page: its symbols)
             keyBoxes(b, o).forEach((k) => {
                 const key = shown(k, o);
-                items.push({ x: k.x, y: k.y, w: k.w, h: k.h, r: 18, label: key, act: { do: 'key', key } });
+                items.push({ control: c.name, x: k.x, y: k.y, w: k.w, h: k.h, r: 18, label: key, act: { do: 'key', key } });
             });
         }
     });
     return { items: items.filter((it) => it.act || it.keepPlace), regions };
+}
+
+/* Native slots follow the layout's focus order. On Store, reserve the
+ * optional Restart/Leave safe mode slot so the category controls and the
+ * repository selector keep their slots while that button comes and goes. */
+function proxyOrder(items, screen, root) {
+    const order = items.map((it, i) => i);
+    if (root && screen !== 'store') {
+        // A delayed press of the Store selector has no action on other tabs.
+        order.splice(REPOSITORY_SELECTOR, 0, -1);
+    } else if (screen === 'store' && !items.some((it) => it.control === 'restartNow' || it.control === 'safeModeOff')) {
+        order.splice(items.findIndex((it) => it.control === 'filter'), 0, -1);
+    }
+    return order;
+}
+
+/* The chooser's native buttons keep their purpose even if the updater
+ * reorders its sources, removes a choice, or changes the header. */
+function repositoryProxies(items) {
+    const header = REPOSITORY_CHOICES + 2;
+    const first = { repository: 0, repositories: 1, nav: header, restartNow: header + 4, safeModeOff: header + 5, filter: header + 6 };
+    const order = new Array(REPOSITORY_PROXIES).fill(-1);
+    items.forEach((item, i) => {
+        const index = item.control === 'repositories' ? item.controlIndex : item.controlIndex || 0;
+        const slot = first[item.control] + index;
+        if (Number.isInteger(slot)) {
+            order[slot] = i;
+        }
+    });
+    return order;
 }
 
 /* A layout's options with its words in the display language. */
@@ -250,13 +292,16 @@ function layoutOf(m, opts) {
     const layout = o.layout || null;
     let st = screenOf(v, scroll, layout);
     let laid = itemsOf(st, page);
-    const it = laid.items[o.focus];
+    const picker = page && m.stack[m.stack.length - 1].name === REPOSITORY_HOST;
+    const proxies = picker ? repositoryProxies(laid.items) : proxyOrder(laid.items, v.screen, !page);
+    const focus = Number.isInteger(o.nativeFocus) ? (proxies[o.nativeFocus] === undefined ? -1 : proxies[o.nativeFocus]) : o.focus;
+    const it = laid.items[focus];
     if (it && it.reveal) {
         scroll[it.reveal.key] = it.reveal.top;
         st = screenOf(v, scroll, layout);
         laid = itemsOf(st, page);
     }
-    return { st, screen: v.screen, items: laid.items, regions: laid.regions, icons: icons(v, st), values: v.values };
+    return { st, screen: v.screen, items: laid.items, proxies, focus, regions: laid.regions, icons: icons(v, st), values: v.values };
 }
 
 function frame(m, opts) {
@@ -265,11 +310,11 @@ function frame(m, opts) {
     const ro = recordOpts(o.layout || null, o.textScale);
     ro.rec = frameRec;
     const rec = record(l.st, ro);
-    const f = l.items[o.focus];
+    const f = l.items[l.focus];
     if (f && !f.reveal) {
         rec.strokeRoundRect(f.x - 8, f.y - 8, f.w + 16, f.h + 16, f.r + 8, 5, FOCUS);
     }
-    return { screen: l.screen, rec, items: l.items, regions: l.regions, icons: l.icons, values: l.values };
+    return { screen: l.screen, rec, items: l.items, proxies: l.proxies, focus: l.focus, regions: l.regions, icons: l.icons, values: l.values };
 }
 
 const inside = (r, x, y) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;

@@ -81,6 +81,7 @@ const { UpdaterClient } = require('./client.js');
 const i18n = require('./i18n.js');
 const { qrPng } = require('./qr.js');
 const { Drawn, DEPTHS } = require('./store_drawn.js');
+const { PROXIES, REPOSITORY_HOST, HOST_NAMES, hostName, proxyName, proxyCount } = require('./store_rhmi.js');
 const { typeKey, wifiOf, proxyOf, statsOf, restartShown, canRestart, offerTag, wifiLine, wifiNets, netLine, bandNote, scanningOf,
     GROUPS, groupLabel, groupInUse, preferStatus } = require('./store_ui.js');
 const { PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel, sourceState,
@@ -125,11 +126,6 @@ const HMI_CONTEXTS = [['de.bmw.infotainment.hmi.hmicontext.HMIContext', 'HMI_CID
     ['de.bmw.infotainment.hmi.hmicontext2.HMIContext2', '1']];
 const UPLINK_OPS = ['uplink-prefer', 'usb-phone', 'wifi-enable', 'wifi-5ghz', 'wifi-scan', 'wifi-connect', 'wifi-forget'];
 
-/* The drawn screens' host states and their proxies (tools/gen_rhmi.js). */
-const PROXIES = [48, 24, 12];
-const HOST_NAMES = { layer: 'Layer', embed: 'Embed' };
-const hostName = (mode, depth) => `ST_OnlineApps_Store${HOST_NAMES[mode]}${depth}`;
-const proxyName = (mode, depth, i) => `store${HOST_NAMES[mode]}${depth}P${i}`;
 /* The entry state of each set of screens. */
 const ROOTS = { widgets: 'ST_OnlineApps_Store', layer: hostName('layer', 1), embed: hostName('embed', 1) };
 
@@ -160,8 +156,12 @@ const S = {
     prefer: 'ST_OnlineApps_StorePrefer'
 };
 const LISTS = {
-    app: { state: 'ST_OnlineApps_StoreApps', nav: 'storeNavApps', list: 'storeAppList', label: 'Apps' },
-    tool: { state: 'ST_OnlineApps_StoreTools', nav: 'storeNavTools', list: 'storeToolList', label: 'Head-unit tools' }
+    all: { state: 'ST_OnlineApps_StoreAll', nav: 'storeNavAll', list: 'storeAllList', selector: 'storeAllRepository',
+        repositories: 'storeAllRepositories', label: 'All' },
+    app: { state: 'ST_OnlineApps_StoreApps', nav: 'storeNavApps', list: 'storeAppList', selector: 'storeAppRepository',
+        repositories: 'storeAppRepositories', label: 'Apps' },
+    tool: { state: 'ST_OnlineApps_StoreTools', nav: 'storeNavTools', list: 'storeToolList', selector: 'storeToolRepository',
+        repositories: 'storeToolRepositories', label: 'Head-unit tools' }
 };
 const KINDS = Object.keys(LISTS);
 const C = { status: 'storeStatus', safeModeOff: 'storeSafeModeOff', check: 'storeCheck', progress: 'storeProgress', restart: 'storeRestart',
@@ -325,7 +325,8 @@ class Store extends OnlineApp {
         this._stateOf = null;
         this._showing = {};             // state name -> what waits for it to show (_shown)
         this._startValuesSent = false;  // the start has sent its first screen's starting values
-        this._rows = { app: [], tool: [], source: [], token: [], pick: [], code: [], wifi: [], prefer: [] };
+        this._rows = { all: [], app: [], tool: [], repository: [], source: [], token: [], pick: [], code: [], wifi: [], prefer: [] };
+        this._widgetRepositories = null;
         this._sizing = {};              // lists whose row count is being set
         this._sourceId = null;          // the source whose page is open
         this._removingSource = null;    // the source this Store asked the updater to remove
@@ -368,7 +369,7 @@ class Store extends OnlineApp {
         this._entryOpen = null;         // the last tap's open: { uuid, at, done }
         this._entryMapping = null;      // the tile's remap to other screens while it is under way
         this._hostModes = [];
-        this._hosts = [];                // the drawn screens' host states: { name, mode, depth }
+        this._hosts = [];                // the drawn screens' host states: { name, mode, key }
         this._drawn = new Drawn({
             log: logger,
             model: () => this._drawnModel(),
@@ -377,9 +378,6 @@ class Store extends OnlineApp {
             show: (name, on) => this._show(name, on),
             openState: (name) => this._openState(name),
             closeState: (name) => this._closeState(name),
-            hostName,
-            proxyName,
-            proxies: PROXIES,
             modes: this._hostModes
         });
         this._drawn.on('mode', (mode) => this._useUi(mode || 'widgets'));
@@ -693,11 +691,12 @@ class Store extends OnlineApp {
         this._hmi = byName('storeHmiID8') ? 'ID8' : 'ID7';
         // the drawn screens' host states this HMI's description has (iDrive 8: no embed)
         const hosts = [];
+        const keys = PROXIES.map((n, d) => d + 1).concat(REPOSITORY_HOST);
         Object.keys(HOST_NAMES).forEach((mode) => {
-            const names = PROXIES.map((n, d) => hostName(mode, d + 1));
+            const names = keys.map((key) => hostName(mode, key));
             if (names.every((n) => byName(n))) {
                 this._hostModes.push(mode);
-                names.forEach((n, d) => hosts.push({ name: n, mode, depth: d + 1 }));
+                names.forEach((n, i) => hosts.push({ name: n, mode, key: keys[i] }));
             }
         });
         hosts.forEach((h) => {
@@ -706,27 +705,24 @@ class Store extends OnlineApp {
             this._states[h.name].on('focus', (ev) => {
                 logger.info(`${h.name} focus ${isTrue(ev && ev.focus)}`);
                 if (h.mode === this._ui) {
-                    this._drawn.hostFocus(h.depth, isTrue(ev && ev.focus));
+                    this._drawn.hostFocus(h.key, isTrue(ev && ev.focus));
                 }
             });
-            for (let i = 0; i < PROXIES[h.depth - 1]; i++) {
-                const name = proxyName(h.mode, h.depth, i);
+            for (let i = 0; i < proxyCount(h.key); i++) {
+                const name = proxyName(h.mode, h.key, i);
                 this._components[name] = byName(name);
-                this._bind(name, () => {
-                    if (h.mode === this._ui) {
-                        this._drawn.proxyPress(h.depth, i);
-                    }
-                });
+                this._bind(name, () => this._drawn.proxyPress(h.key, i),
+                    () => h.mode === this._ui ? this._drawn.proxyPressScope(h.key, i) : null);
                 this._bindFocus(name, (value) => {
                     if (h.mode === this._ui) {
-                        this._drawn.proxyFocus(h.depth, i, value);
+                        this._drawn.proxyFocus(h.key, i, value);
                     }
                 });
             }
         });
         this._hosts = hosts;
         const names = Object.values(C);
-        KINDS.forEach((kind) => names.push(LISTS[kind].nav, LISTS[kind].list));
+        Object.values(LISTS).forEach((list) => names.push(list.nav, list.list, list.selector, list.repositories));
         names.forEach((name) => {
             this._components[name] = byName(name);
             if (!this._components[name]) {
@@ -740,8 +736,31 @@ class Store extends OnlineApp {
         this._bind(C.restartCancel, () => this._closeState(S.restart));
         this._bind(C.restartConfirm, () => this._restart());
         KINDS.forEach((kind) => {
-            this._bind(LISTS[kind].nav, () => this._openState(LISTS[kind].state));
-            this._bind(LISTS[kind].list, (row) => this._onRow(kind, row));
+            const list = LISTS[kind];
+            this._bind(list.nav, () => {
+                this._widgetRepositories = null;
+                this._render();
+                this._openState(list.state);
+            });
+            this._bind(list.list, (row) => {
+                if (this._widgetRepositories !== kind) {
+                    this._onRow(kind, row);
+                }
+            });
+            this._bind(list.selector, () => {
+                if (this._rows.repository.length > 1) {
+                    this._widgetRepositories = this._widgetRepositories === kind ? null : kind;
+                    this._render();
+                }
+            });
+            this._bind(list.repositories, (row) => {
+                const id = this._rows.repository[row];
+                if (this._widgetRepositories === kind && id !== undefined) {
+                    this._widgetRepositories = null;
+                    this._drawn.setRepository(id);
+                    this._render();
+                }
+            });
         });
         this._bind(C.removeCancel, () => this._closeState(S.remove));
         this._bind(C.removeConfirm, () => this._remove());
@@ -798,7 +817,7 @@ class Store extends OnlineApp {
         rhmi.on('userEvent', (ev) => {
             const entry = ev && ev.eventType === 'ACTION' && this._actionById[Number(ev.sourceId)];
             if (entry) {
-                this._press(entry.name, entry.handler, Number((ev.parameterMap || {})[ROW_KEY]) || 0);
+                this._press(entry, Number((ev.parameterMap || {})[ROW_KEY]) || 0);
             }
             const focus = ev && ev.eventType === 'FOCUS' && this._focusById[Number(ev.sourceId)];
             if (focus) {
@@ -839,7 +858,7 @@ class Store extends OnlineApp {
                 logger.info(`${name} visible ${isTrue(event && event.visible)}`);
             }
             if (host && host.mode === this._ui) {
-                this._drawn.hostVisible(host.depth, isTrue(event && event.visible));
+                this._drawn.hostVisible(host.key, isTrue(event && event.visible));
             }
             if (isTrue(event && event.visible)) {
                 this._visibleStates.add(name);
@@ -994,6 +1013,8 @@ class Store extends OnlineApp {
         switch (act.do) {
         case 'tab': this._drawn.setTab(act.tab); break;
         case 'filter': this._drawn.setFilter(act.filter); break;
+        case 'repositories': this._drawn.toggleRepositories(); break;
+        case 'repository': this._drawn.setRepository(act.id); break;
         case 'back': this._back(); break;
         case 'check': this._send({ op: 'check' }); break;
         case 'open':
@@ -1230,7 +1251,7 @@ class Store extends OnlineApp {
         return this._client.send(req);
     }
 
-    _bind(name, handler) {
+    _bind(name, handler, scope) {
         const comp = this._components[name];
         if (!comp) {
             return;
@@ -1241,10 +1262,11 @@ class Store extends OnlineApp {
         } catch (e) {
             id = null;
         }
+        const binding = { name, handler, scope };
         if (id !== null) {
-            this._actionById[Number(id)] = { name, handler };
+            this._actionById[Number(id)] = binding;
         }
-        comp.on('action', (ev) => this._press(name, handler, Number(ev && ev.row) || 0));
+        comp.on('action', (ev) => this._press(binding, Number(ev && ev.row) || 0));
     }
 
     /* Focus events of a proxy, from the component or the raw userEvent. */
@@ -1261,13 +1283,18 @@ class Store extends OnlineApp {
         comp.on('focus', (ev) => handler(isTrue(ev && ev.value)));
     }
 
-    _press(name, handler, row) {
-        const now = Date.now();
-        const key = `${name}.${row}`;
-        if (now - (this._lastPress[key] || 0) < PRESS_DEDUPE_MS) {
+    _press({ name, handler, scope }, row) {
+        const active = scope ? scope() : null;
+        if (scope && !active) {
             return;
         }
-        this._lastPress[key] = now;
+        const now = Date.now();
+        const key = `${name}.${row}`;
+        const last = this._lastPress[key];
+        if (last && last.scope === active && now - last.at < PRESS_DEDUPE_MS) {
+            return;
+        }
+        this._lastPress[key] = { at: now, scope: active };
         logger.info(`BUTTON ACTION ${name} row ${row}`);
         try {
             handler(row);
@@ -2037,15 +2064,8 @@ class Store extends OnlineApp {
         this._enable(C.restart, canRestart(restart));
         this._enable(C.restartConfirm, canRestart(restart));
 
-        KINDS.forEach((kind) => {
-            const rows = connected ? withSources(st.components.filter(listed), st.sources).filter((c) => c.kind === kind) : [];
-            const offered = connected ? withSources(offersOf(st), st.sources).filter((o) => o.kind === kind) : [];
-            this._stateRow(LISTS[kind].nav, tr(LISTS[kind].label), groupState(rows, busy));
-            this._show(LISTS[kind].nav, connected);
-            this._renderList(LISTS[kind].list, rows.map((r) => [r.title, rowState(r, busy)])
-                .concat(offered.map((o) => [o.title, offerTag(o)])));
-            this._rows[kind] = rows.map((r) => r.id).concat(offered.map((o) => `${OFFER_ROW}${o.source}\0${o.id}`));
-        });
+        const sources = connected && Array.isArray(st.sources) ? st.sources : null;
+        this._renderWidgetCategories(connected ? st : null, sources, busy);
         const removingComponent = this._component(this._removeId);
         // a queued install (iDrive 8) has no installed version
         this._text(C.removeName, removingComponent ? [removingComponent.title, removingComponent.installed].filter(Boolean).join(' ') : '');
@@ -2054,7 +2074,6 @@ class Store extends OnlineApp {
         this._show(C.removeAll, removeTools.length > 0);
 
         // an updater that reports no sources or web hides Sources and Phone access
-        const sources = connected && Array.isArray(st.sources) ? st.sources : null;
         if (sources) {
             this._stateRow(C.navSources, tr("Sources"), sourcesState(sources));
         }
@@ -2144,6 +2163,41 @@ class Store extends OnlineApp {
 
     /* A row of its own with its label and state (_cols); on iDrive 7 the
      * label is its own. */
+    _renderWidgetCategories(st, sources, busy) {
+        this._drawn.syncRepository(sources);
+        const repositories = (sources || []).filter((s) => !s.usb);
+        const selected = repositories.find((s) => s.id === this._drawn.repository);
+        const all = tr("All repositories");
+        this._rows.repository = [null].concat(repositories.map((s) => s.id));
+        if (!repositories.length) {
+            this._widgetRepositories = null;
+        }
+        const inCategory = (c, kind) => kind === 'all' || c.kind === kind;
+        const inRepository = (c) => !selected || c.source === selected.id;
+        const components = st ? withSources(st.components.filter(listed), sources) : [];
+        const offers = st ? withSources(offersOf(st), sources) : [];
+        KINDS.forEach((kind) => {
+            const list = LISTS[kind];
+            const expanded = this._widgetRepositories === kind;
+            const category = components.filter((c) => inCategory(c, kind));
+            const rows = category.filter(inRepository);
+            const offered = offers.filter((o) => inCategory(o, kind) && inRepository(o));
+            this._stateRow(list.nav, tr(list.label), groupState(category, busy));
+            this._show(list.nav, !!st);
+            this._text(list.selector, selected ? sourceLabel(selected) : all);
+            this._enable(list.selector, repositories.length > 0);
+            this._show(list.repositories, expanded);
+            if (expanded) {
+                this._renderList(list.repositories, [[all, '']].concat(repositories.map((s) => [sourceLabel(s), ''])));
+                this._show(list.list, false);
+            } else {
+                const cells = rows.map((r) => [r.title, rowState(r, busy)]).concat(offered.map((o) => [o.title, offerTag(o)]));
+                this._renderList(list.list, st && !cells.length ? [[tr("Nothing here"), '']] : cells);
+            }
+            this._rows[kind] = rows.map((r) => r.id).concat(offered.map((o) => `${OFFER_ROW}${o.source}\0${o.id}`));
+        });
+    }
+
     _stateRow(name, label, state) {
         const [first, second] = this._cols(label, state);
         if (this._hmi === 'ID8') {
