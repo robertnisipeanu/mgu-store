@@ -21,6 +21,8 @@ const env = JSON.parse(fs.readFileSync(process.env.FAKE_SSH_ENV, 'utf8'));
 const remote = args[args.length - 1].split('/dev/shm/rawcodingdata').join(env.MGU_DEPLOY_CODING)
     .split('`/proc').join(`\`${env.MGU_DEPLOY_PROC}`).split('/var/opt').join(env.MGU_DEPLOY_VAR_OPT)
     .split('/usr/bin/node').join(env.FAKE_NODE).split('/usr/bin/nsm_control').join(require('path').join(require('path').dirname(process.env.FAKE_SSH_ENV), 'nsm_control'))
+    .split('/proc/mounts').join(env.MGU_DEPLOY_PROC_MOUNTS)
+    .split('/run/mgu-first-install').join(env.MGU_DEPLOY_RUN + '/first-install')
     .split('/proc/sys/kernel/random/boot_id').join(env.MGU_DEPLOY_BOOT_ID);
 const r = cp.spawnSync('sh', ['-c', remote], { env, stdio: 'inherit' });
 process.exit(r.status === null ? 255 : r.status);

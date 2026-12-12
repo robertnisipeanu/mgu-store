@@ -94,11 +94,13 @@ func freeBytes(dir string) int64 {
 // at once, a quarter of the memory available, and free on its file system,
 // scratchReserve more when that is /run's), else state_dir.
 type scratch struct {
-	mu    sync.Mutex
-	confV atomic.Pointer[map[string]string]
-	used  int64
-	own   *bool
-	read  *struct {
+	mu                   sync.Mutex
+	confV                atomic.Pointer[map[string]string]
+	used                 int64
+	diskBytes, diskFiles int64
+	cache                *batchCache
+	own                  *bool
+	read                 *struct {
 		dir   string
 		at    time.Time
 		bytes int64
@@ -115,6 +117,18 @@ type room struct {
 	dir     string
 	ram     bool
 	release func()
+}
+
+// Once the writer has finished, statfs accounts for the source on disk.
+// RAM stays charged against the scratch limit until the source is removed.
+func (r room) handoff(to func(int64) (string, error)) func(int64) (string, error) {
+	if r.ram || to == nil {
+		return to
+	}
+	return func(size int64) (string, error) {
+		r.release()
+		return to(size)
+	}
 }
 
 func (s *scratch) dir() string { return confOr(s.conf(), "scratch_dir", "/run/mgu-updater/scratch") }
@@ -178,7 +192,7 @@ func (s *scratch) free(dir string) int64 {
 
 func (s *scratch) fits(bytes int64) bool {
 	total := s.used + bytes
-	if bytes <= 0 || total > s.max() {
+	if bytes <= 0 || total < bytes || total > s.max() {
 		return false
 	}
 	own, err := s.ready()
@@ -196,23 +210,67 @@ func (s *scratch) fits(bytes int64) bool {
 	return total <= memAvailable()/4 && bytes <= s.free(dir)-reserve
 }
 
-// take: bytes' room; bytes <= 0 stands for no known bound.
-func (s *scratch) take(bytes int64) room {
+// Keep the deploy tool's minimum free space available to non-root services.
+const diskReserve = 512 << 20
+const inodeReserve = 2048
+
+func checkSpace(dir string, bytes, files int64) error {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return fmt.Errorf("cannot measure storage: %w", err)
+	}
+	free := int64(st.Bavail) * int64(st.Bsize)
+	if bytes < 0 || bytes > free-diskReserve || files < 0 || (st.Files > 0 && files > int64(st.Ffree)-inodeReserve) {
+		return fmt.Errorf("%s: %d MiB and %d inodes available, need %d bytes and %d inodes plus 512 MiB and 2048 spare", dir, free>>20, st.Ffree, bytes, files)
+	}
+	return nil
+}
+
+// Only Git blobs can be discarded here. Kept packages may be needed for repair.
+func (s *scratch) diskRoom(dir string, bytes, files int64) error {
+	if err := mkdirp(dir, 0o755); err != nil {
+		return err
+	}
+	err := checkSpace(dir, bytes, files)
+	if err != nil && s.cache != nil {
+		s.cache.trim()
+		return checkSpace(dir, bytes, files)
+	}
+	return err
+}
+
+// Parallel downloads share a disk budget. Builds can outgrow their RAM estimate on disk.
+func (s *scratch) take(ramBytes, diskBytes, files int64) (room, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fits(bytes) {
-		s.used += bytes
-		var once sync.Once
+	var once sync.Once
+	if s.fits(ramBytes) {
+		s.used += ramBytes
 		return room{dir: s.dir(), ram: true, release: func() {
 			once.Do(func() {
 				s.mu.Lock()
-				s.used -= bytes
+				s.used -= ramBytes
 				s.mu.Unlock()
 			})
-		}}
+		}}, nil
 	}
-	_ = mkdirp(s.conf()["state_dir"], 0o755) // a download into it says why it fails
-	return room{dir: s.conf()["state_dir"], ram: false, release: func() {}}
+	if diskBytes < 0 || files < 0 {
+		return room{}, errors.New("invalid storage request")
+	}
+	dir := s.conf()["state_dir"]
+	if err := s.diskRoom(dir, s.diskBytes+diskBytes, s.diskFiles+files); err != nil {
+		return room{}, err
+	}
+	s.diskBytes += diskBytes
+	s.diskFiles += files
+	return room{dir: dir, release: func() {
+		once.Do(func() {
+			s.mu.Lock()
+			s.diskBytes -= diskBytes
+			s.diskFiles -= files
+			s.mu.Unlock()
+		})
+	}}, nil
 }
 
 /* ---- the fetch child ---- */
@@ -791,24 +849,24 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 	if !l.online {
 		return nil, errors.New("no internet (the uplink is down)")
 	}
-	var most int64
+	if r.maxBytes <= 0 {
+		r.maxBytes = 200 << 20
+	}
+	most := r.maxBytes
 	if r.files != nil {
+		most = 0
 		for _, x := range r.files {
-			if x.maxBytes <= 0 {
-				most = -1
-				break
+			if x.maxBytes <= 0 || most+x.maxBytes < most {
+				return nil, errors.New("invalid download size")
 			}
 			most += x.maxBytes
 		}
-	} else if r.maxBytes > 0 {
-		most = r.maxBytes
-	} else {
-		most = -1
 	}
-	if most < 0 {
-		most = 1 << 62
+	filesNeeded := int64(len(r.files)) + 2
+	rm, err := f.scratch.take(most, most+4096*filesNeeded, filesNeeded)
+	if err != nil {
+		return nil, err
 	}
-	rm := f.scratch.take(most)
 	dir := filepath.Join(rm.dir, "dl-"+randHex(6))
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		rm.release()
@@ -960,7 +1018,7 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 	case res != nil && truthy(res["done"]) && files != nil:
 		return &got{inMemory: true, files: gotFiles}, nil
 	case res != nil && truthy(res["done"]) && r.to != nil:
-		info, err := copyFileHashed(dest, r.to, r.maxBytes, false, "")
+		info, err := copyFileHashed(dest, rm.handoff(r.to), r.maxBytes, false, "")
 		if err != nil {
 			return nil, err
 		}
@@ -1079,7 +1137,7 @@ func copyFileHashed(src string, to func(int64) (string, error), maxBytes int64, 
 		n, rerr := in.Read(buf)
 		if n > 0 {
 			total += int64(n)
-			if maxBytes > 0 && total > maxBytes {
+			if total > st.Size() {
 				return fail(errors.New(sizeErr))
 			}
 			h.Write(buf[:n])

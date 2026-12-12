@@ -2173,8 +2173,24 @@ function storedLike(sha, size, p, idx) {
 /* Stored copies and manifests are root's alone. A file an earlier snapshot
  * or kept package holds already is linked to it, not written again. */
 function writeSnapshot(dir, command, paths) {
+    // An interrupted stock snapshot must not stand in for the first
+    // complete one. cleanStale also knows this temporary name.
+    var tmp = path.join(DEPLOY_DIR, 'snapshot.tmp-' + process.pid);
+    rmrf(tmp); // cleanStale skips our pid, even when reused after a reboot.
+    fs.mkdirSync(tmp, 0o700);
+    try {
+        fillSnapshot(tmp, command, paths);
+        fs.renameSync(tmp, dir);
+        return dir;
+    } catch (e) {
+        rmrf(tmp);
+        throw e;
+    }
+}
+function fillSnapshot(dir, command, paths) {
     var filesDir = path.join(dir, 'files'), manifest = [], n = 0, idx = storedIndex();
     var mainPath = mainJs(), mainEntry = null, touchesMain = paths.indexOf(mainPath) >= 0;
+    if (command === 'install') installSpace(paths);
     mkdirp(filesDir, 0o700);
     paths.forEach(function (p) {
         /* the copy bound over main.js is not main.js: a snapshot copies
@@ -2201,7 +2217,6 @@ function writeSnapshot(dir, command, paths) {
     }
     writeAtomic(path.join(dir, 'manifest.json'), JSON.stringify({ command: command, created: new Date().toISOString(),
         firmware: unitInfo().firmware, entries: manifest }, null, 2) + '\n');
-    return dir;
 }
 /* Every snapshot also records the files any command may leave changed:
  * this tool's state, the fallback's unit, link and app list, the
@@ -2473,10 +2488,30 @@ function pidAlive(pid) {
     if (pid === process.pid) return true;
     try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
+/* Only the upload names created by copyFileMode and keepToolCopy.
+ * Final packages may still be needed to repair or roll back an app. */
+function cleanStalePackages() {
+    function directory(p) {
+        var st = lstatOrNull(p);
+        return st && st.isDirectory();
+    }
+    function sweep(dir, id) {
+        if (!directory(dir)) return;
+        fs.readdirSync(dir).forEach(function (name) {
+            var m = /^([a-zA-Z0-9_.-]+)@\d+\.\d+\.\d+(\.recover)?\.tgz\.tmp-(\d+)$/.exec(name);
+            if (m && (!id || (m[1] === id && !m[2])) && !pidAlive(Number(m[3]))) rmrf(path.join(dir, name));
+            var partial = id && /^\d+\.\d+\.\d+\.partial-(\d+)$/.exec(name);
+            if (partial && !pidAlive(Number(partial[1]))) rmrf(path.join(dir, name));
+        });
+    }
+    if (directory(KEPT_DIR)) fs.readdirSync(KEPT_DIR).forEach(function (id) { sweep(keptDir(id), id); });
+    if (directory(ID8_DIR)) sweep(ID8_QUEUE, null);
+}
 function cleanStale() {
     var dirs = [CFG.varOpt, DEPLOY_DIR, INPLACE_DIR, updaterDir(), credentialsDir(), path.dirname(customAppsFile()), appsDir(), CFG.run];
     rmrf(INPLACE_REQUEST);
     settleSafeMode(false);
+    cleanStalePackages();
     fs.readdirSync(CFG.varOpt).forEach(function (n) {
         if (n !== 'public' && fs.existsSync(path.join(CFG.varOpt, n, 'versions'))) dirs.push(path.join(CFG.varOpt, n, 'versions'));
     });
@@ -2677,6 +2712,36 @@ function freeBytes(dir) {
     var f = (r.stdout || '').trim().split('\n').pop().split(/\s+/);
     return r.status === 0 && Number(f[3]) >= 0 ? Number(f[3]) * 1024 : 0;
 }
+/* Space available to the car's services. Root can still write when
+ * other users have no blocks left. The reserve is separate from the
+ * temporary and final copies charged to each install. */
+var MIB = 1048576, DISK_RESERVE = 512 * MIB;
+function storage(dir) {
+    var r = run('stat', ['-f', '-c', '%a %s %d', dir], { allowFail: true });
+    var m = /^(\d+) (\d+) (\d+)$/.exec(r.stdout.trim());
+    if (r.status !== 0 || !m || !Number(m[2])) return null;
+    return { available: Number(m[1]) * Number(m[2]), inodes: Number(m[3]) };
+}
+/* A capacity check that stops a repair before MainApp takes it
+ * leaves that repair eligible at the next boot. */
+function noCapacity(msg) { return Object.assign(fail(msg), { noCapacity: true }); }
+function requireStorage(dir, bytes, files) {
+    var s = storage(dir), system = dir === CFG.rootfs;
+    var need = bytes + (system ? 5 * MIB : DISK_RESERVE), nodes = files + (system ? 64 : 2048);
+    if (!s || !Number.isSafeInteger(need)) throw noCapacity('cannot measure storage for ' + dir);
+    if (s.available < need || s.inodes < nodes) {
+        throw noCapacity(dir + ': ' + Math.floor(s.available / MIB) + ' MiB and ' + s.inodes + ' inodes available, ' +
+            Math.ceil(need / MIB) + ' MiB and ' + nodes + ' inodes required including reserve');
+    }
+}
+function installSpace(files) {
+    var bytes = 0, count = 0;
+    files.forEach(function (file) {
+        var st = lstatOrNull(file);
+        if (st && st.isFile()) { bytes += st.size + 4096; count++; }
+    });
+    requireStorage(CFG.varOpt, bytes, count);
+}
 function memAvailable() {
     try { return Number(/^MemAvailable:\s+(\d+) kB/m.exec(fs.readFileSync(path.join(CFG.proc, 'meminfo'), 'utf8'))[1]) * 1024; }
     catch (e) { return 0; }
@@ -2692,27 +2757,19 @@ function safeRel(p) {
     return typeof p === 'string' && p && p[0] !== '/' && p !== '.' &&
         p.split('/').indexOf('..') < 0 && p.indexOf('\\') < 0;
 }
-/* Checks archive paths and member kinds in one tar -tvzf pass and returns
- * the unpacked tar stream byte count (null when a line format falls back to
- * tar -tzf). */
+/* Bound unpacked bytes and inodes before extracting, including the
+ * directories created for members with no directory entries. */
 function inspectTgz(file) {
     var list = run(CFG.tar, ['-tvzf', file], { allowFail: true });
     if (list.status !== 0) throw refuse('unreadable tgz: ' + file);
     var gnu = /^([\-dlhcbps])\S+\s+\S+\s+(\d+|\d+,\s*\d+)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})? (.+)$/;
     var bsd = /^([\-dlhcbps])\S+\s+\d+\s+\S+\s+\S+\s+(\d+|\d+,\s*\d+)\s+\S+\s+\d+\s+\S+ (.+)$/;
-    var lines = list.stdout.split('\n'), total = 0, i, line, m, kind, raw, name;
+    var lines = list.stdout.split('\n'), total = 0, nodes = new Set(), i, line, m, kind, raw, name;
     for (i = 0; i < lines.length; i++) {
         line = lines[i];
         if (!line) continue;
         m = gnu.exec(line) || bsd.exec(line);
-        if (!m) {
-            var plain = run(CFG.tar, ['-tzf', file], { allowFail: true });
-            if (plain.status !== 0) throw refuse('unreadable tgz: ' + file);
-            plain.stdout.split('\n').forEach(function (n) {
-                if (n && n !== './' && !safeRel(n.replace(/\/$/, ''))) throw refuse('unsafe path in ' + file + ': ' + n);
-            });
-            return null;
-        }
+        if (!m) throw refuse('cannot determine unpacked size: ' + file);
         kind = m[1];
         raw = m[3];
         name = kind === 'l' ? raw.replace(/ -> .*$/, '') : kind === 'h' ? raw.replace(/(?: link to | -> ).*$/, '') : raw;
@@ -2721,9 +2778,15 @@ function inspectTgz(file) {
         if (kind === 'l') throw refuse('symlink in artifact: ' + name);
         if (kind === 'h') throw refuse('hardlink in artifact: ' + name);
         if (kind !== '-' && kind !== 'd') throw refuse('special file in artifact: ' + name);
-        total += 512 + Math.ceil((Number(m[2]) || 0) / 512) * 512;
+        var member = path.normalize(name).replace(/\/$/, '');
+        while (member && member !== '.' && !nodes.has(member)) {
+            nodes.add(member);
+            member = path.dirname(member);
+        }
+        total += Number(m[2]);
     }
-    return total > 0 ? total + 1024 : null;
+    if (!Number.isSafeInteger(total)) throw refuse('cannot determine unpacked size: ' + file);
+    return { bytes: total + nodes.size * 4096, files: nodes.size };
 }
 /* Extracts and validates one artifact without changing anything outside
  * the staging directory. Returns a tool or app descriptor. */
@@ -2731,12 +2794,14 @@ function validateArtifact(file, stage) {
     if (!fs.existsSync(file)) throw refuse('artifact not found: ' + file);
     var inRam = path.dirname(stage) === CFG.run, size = inspectTgz(file);
     /* in RAM with room for it unpacked, prepared and unpacked again; else on disk */
-    var need = !inRam || size === null ? 0 : 2 * (size + fs.statSync(file).size), ram = inRam && size !== null && ramRoom(need);
+    var need = 2 * (size.bytes + fs.statSync(file).size), ram = inRam && ramRoom(need);
+    if (!ram) requireStorage(CFG.varOpt, need, 2 * size.files);
     var name = 'a' + Math.floor(Math.random() * 1e9), dir = path.join(inRam && !ram ? diskStage() : stage, name);
     mkdirp(dir);
     var x = run(CFG.tar, ['-xzf', file, '-C', dir], { allowFail: true });
     if (x.status !== 0 && ram) {
         rmrf(dir);
+        requireStorage(CFG.varOpt, need, 2 * size.files);
         dir = path.join(diskStage(), name);
         mkdirp(dir);
         x = run(CFG.tar, ['-xzf', file, '-C', dir], { allowFail: true });
@@ -4320,7 +4385,10 @@ function keepToolCopy(a) {
         fs.readdirSync(keptDir(c.id)).forEach(function (n) {
             if (semverParts(n) && !fs.existsSync(path.join(CFG.varOpt, c.id, 'versions', n))) rmrf(path.join(keptDir(c.id), n));
         });
-    } catch (e) { warn(c.id + ' ' + c.version + "'s units are not kept: " + e.message); }
+    } catch (e) {
+        warn(c.id + ' ' + c.version + "'s units are not kept: " + e.message);
+        try { rmrf(tmp); } catch (e2) { /* cleanStalePackages */ }
+    }
 }
 /* Lays again from tool t's kept copy the units, enablement links and
  * drop-ins its version lists that are missing (ones a change to another
@@ -4948,9 +5016,9 @@ function freeAppUids() {
     try { freeAppUidsNow(); } finally { psSnapshot = null; }
 }
 function freeAppUidsNow() {
-    if (workerRunning()) { warn('the app manager is installing: no app uid is freed now'); return; }
     var u = appUids();
     if (!u || u.free) return;
+    if (workerRunning()) throw noCapacity('no free app uid while the app manager is installing');
     var gone = [], stop = false;
     sweepHomeBackups();
     u.held.forEach(function (h) {
@@ -4964,11 +5032,8 @@ function freeAppUidsNow() {
     gone = gone.length;
     if (gone) say('removed ' + gone + ' old homes of Store apps in ' + CFG.oap + ' (no app runs from them), freeing their uids');
     var after = gone ? appUids() : u;
-    if (after && !after.free && after.held.length) {
-        warn('the app manager has no free app uid (' + u.min + '-' + u.max + '): ' + after.held.length + ' are held by no app (' +
-            after.held.slice(0, 5).map(function (h) { return h.uid + (h.id ? ' ' + h.id : ''); }).join(', ') +
-            (after.held.length > 5 ? ', ...' : '') + ')');
-    }
+    if (after && !after.free) throw noCapacity('the app manager has no free app uid (' + u.min + '-' + u.max + '): ' +
+        after.held.length + ' held by no app');
 }
 /* ---- homes of apps installed again under another uid (iDrive 7) ------------ */
 /* MainApp installs an app again under a new uid when it finds the app's
@@ -5171,6 +5236,23 @@ function removeHomeCopies(uid) {
     });
     if (!FAKE) run(CFG.setquota, ['-u', String(uid), '0', '0', '0', '0', CFG.varOpt], { allowFail: true });
 }
+function folderSpace(parts) {
+    var bytes = 0, files = 0;
+    function count(p, st) { files++; if (st.isFile()) bytes += st.size; }
+    parts.forEach(function (p) {
+        var st = lstatOrNull(p), fd, w;
+        if (!st) return;
+        count(p, st);
+        if (!st.isDirectory()) return;
+        fd = openDir(p);
+        try {
+            w = { dev: fs.fstatSync(fd).dev, deadline: Infinity, whole: true, visit: count };
+            atWalk(fd, w);
+        } finally { fs.closeSync(fd); }
+        if (!w.whole) throw fail(p + ' could not be read whole');
+    });
+    return { bytes: bytes, files: files };
+}
 /* beside the homes, in the same encrypted storage */
 var HOME_BACKUPS = path.join(path.dirname(CFG.oap), 'mgu-deploy-home-backups');
 /* The data of superseded home h (dataFolders), archived before it goes:
@@ -5179,24 +5261,19 @@ var HOME_BACKUPS = path.join(path.dirname(CFG.oap), 'mgu-deploy-home-backups');
  * keep or the archive holds it; a home whose data is larger than that,
  * cannot be read or cannot be archived stays. */
 function backUpHome(h) {
-    var parts = dataFolders(h.uid).filter(function (p) { return lstatOrNull(p); }), size = 0;
+    var parts = dataFolders(h.uid).filter(function (p) { return lstatOrNull(p); }), size, space;
     if (!parts.length) return true;
     try {
-        parts.forEach(function (p) {
-            var st = fs.lstatSync(p), fd, w;
-            if (!st.isDirectory()) { size += st.size; return; }
-            fd = openDir(p);
-            try {
-                w = { dev: fs.fstatSync(fd).dev, deadline: Infinity, whole: true, visit: function (q, e) { if (e.isFile()) size += e.size; } };
-                atWalk(fd, w);
-            } finally { fs.closeSync(fd); }
-            if (!w.whole) throw fail(p + ' could not be read whole');
-        });
+        space = folderSpace(parts);
+        size = space.bytes;
     } catch (e) { warn((h.home || appHome(h.uid)) + ' stays: its data could not be read: ' + e.message); return false; }
     if (size > CFG.homeBackupMax) {
         warn((h.home || appHome(h.uid)) + ' stays: its data (' + size + ' bytes) is more than its archive may hold (' + CFG.homeBackupMax + ')');
         return false;
     }
+    // The staging copy and its archive coexist with the original home.
+    try { requireStorage(CFG.varOpt, size * 2 + space.files * 8192 + MIB, space.files + 1); }
+    catch (e) { warn('home stays: ' + e.message); return false; }
     mkdirp(HOME_BACKUPS, 0o700);
     var file = path.join(HOME_BACKUPS, timestamp() + '-' + (h.id || 'unknown') + '-' + h.uid + '.tar.gz'), tmp = file + '.tmp-' + process.pid;
     /* tar reads root's own copy of the data (copyTree), under the data's own paths */
@@ -5391,6 +5468,7 @@ function customAppsRemove(id) {
     return true;
 }
 function placePreinstalled(a) {
+    requireStorage(CFG.rootfs, fs.statSync(a.file).size, 1);
     var dest = path.join(preinstalledDir(), a.id + '@' + a.version + '.tgz');
     var sha = sha256File(a.file), ops = [];
     preinstalledFor(a.id).forEach(function (p) {
@@ -6125,6 +6203,13 @@ function clearCodeCache(id, uid) {
     try {
         fd = openDir(appHome(uid));
         parts.forEach(function (n) { var sub = openDir(atPath(fd, Buffer.from(n))); fs.closeSync(fd); fd = sub; });
+        var prefix = name.toString() + '.mgu-deploy-';
+        fs.readdirSync(SELF_FD + fd).forEach(function (n) {
+            var m = n.indexOf(prefix) === 0 && /^(\d+)-[0-9a-f]{12}$/.exec(n.slice(prefix.length));
+            if (!m || pidAlive(Number(m[1]))) return;
+            var tmp = atPath(fd, Buffer.from(n)), t = lstatOrNull(tmp);
+            if (t && t.isFile() && (t.uid === process.geteuid() || t.uid === uid)) fs.unlinkSync(tmp);
+        });
         var p = atPath(fd, name), st = lstatOrNull(p);
         if (!st || !st.isFile()) return;
         fs.unlinkSync(p);
@@ -6190,6 +6275,7 @@ function buildCodeCache(id, uid) {
         });
         if (!r.error && r.status === 0 && r.stdout && r.stdout.length) {
             /* the app's folder: a new file only (O_EXCL takes no link), set up through its descriptor */
+            requireStorage(CFG.varOpt, r.stdout.length, 1);
             fd = fs.openSync(tmp, 'wx', 0o600);
             made = true;
             for (var off = 0; off < r.stdout.length;) off += fs.writeSync(fd, r.stdout, off, r.stdout.length - off);
@@ -6541,6 +6627,7 @@ function settleStashes(state) {
 function reinstallApp(app, file, again, version) {
     var id = app.id, id8 = isId8();
     preflightApp(file);
+    if (again && again !== file && fs.existsSync(again)) preflightApp(again);
     /* in root's own folder beside the homes: the same filesystem as the data folder */
     var data = path.join(appHome(app.uid), 'data'), aside = rootDirMade(asideDir()), stash = path.join(aside, id + '-' + process.pid), n = 1;
     /* a name of its own beside the folders kept from earlier runs */
@@ -6638,13 +6725,15 @@ function reinstallApp(app, file, again, version) {
  * anything changes when it would not install. */
 function preflightApp(file) {
     var dir = path.join(CFG.run, 'preflight-' + process.pid), twin = path.join(DEPLOY_DIR, 'stage-' + process.pid);
-    var twinThere = fs.existsSync(twin);
+    var twinThere = fs.existsSync(twin), staged = ramStaged;
     rmrf(dir);
     mkdirp(dir);
     try {
         var a = validateArtifact(file, dir);
-        if (a.kind === 'app' && !isId8()) checkSomeip(prepareApp(a));
+        if (a.kind === 'app' && !isId8()) a = checkSomeip(prepareApp(a));
+        checkInstallSpace([a]);
     } finally {
+        ramStaged = staged;
         rmrf(dir);
         if (!twinThere) rmrf(twin);
     }
@@ -7572,7 +7661,7 @@ function rollbackAppId8(backup, state, tx) {
  * entry after them; what they replace is in the install's snapshot. */
 function placeId8(a) {
     var dest = path.join(preinstalledDir(), a.id + '@' + a.version + '.tgz'), sha = sha256File(a.file);
-    if (rootFreeKB() < fs.statSync(a.file).size / 1024 + 5120) throw fail('not enough space on the system partition');
+    requireStorage(CFG.rootfs, fs.statSync(a.file).size, 1);
     var ops = preinstalledFor(a.id).filter(function (p) { return p !== dest; }).map(function (p) { return { type: 'delete', path: p }; });
     ops.push({ type: 'copy', src: a.file, path: dest, mode: 0o644, uid: 0, gid: 0 });
     rootfsWindow(ops.concat(dasOps(dasEdits(a.id, true))));
@@ -7945,12 +8034,6 @@ function dasOps(edits) {
         return { type: 'copy', data: e.text, path: e.path, mode: e.st.mode & 0o7777, uid: e.st.uid, gid: e.st.gid };
     });
 }
-function rootFreeKB() {
-    if (FAKE) return Infinity;
-    var r = run(CFG.df, ['-k', '/'], { allowFail: true });
-    var f = (r.stdout || '').trim().split('\n').pop().split(/\s+/);
-    return r.status === 0 && Number(f[3]) >= 0 ? Number(f[3]) : Infinity;
-}
 function uidsFile() { return path.join(mgrHome(), 'security', 'uids.txt'); }
 /* One queued change, at boot with MainApp not running. The das edits are
  * worked out before anything moves, so a das file without its anchors
@@ -7963,7 +8046,9 @@ function applyId8(c, bin, log) {
     if (!install && c.action !== 'remove') throw fail('unknown action ' + c.action);
     if (install) {
         if (!fs.existsSync(c.file) || sha256File(c.file) !== c.sha256) throw fail('the queued package is missing or changed');
-        if (rootFreeKB() < fs.statSync(c.file).size / 1024 + 5120) throw fail('not enough space on the system partition');
+        requireStorage(CFG.rootfs, fs.statSync(c.file).size, 1);
+        var size = inspectTgz(c.file);
+        requireStorage(CFG.varOpt, 2 * size.bytes, 2 * size.files);
         dest = path.join(preinstalledDir(), c.id + '@' + c.version + '.tgz');
     }
     edits = dasEdits(c.id, install);
@@ -9121,6 +9206,7 @@ function collectStatusNow(state) {
         lost_held: lost.held,
         hmi_parts: id7PartsReport(),
         app_uids: appUids(),
+        storage: storage(CFG.varOpt),
         stock_backup: fs.existsSync(path.join(BACKUPS_DIR, 'stock')) };
 }
 /* status --json's inputs (README.md, "status"): the files this run read,
@@ -9268,6 +9354,7 @@ function cmdStatus(args, crashList, live, limits, listing) {
     if (s.safe_mode) say('safe mode: on' + (s.safe_mode.at ? ' since ' + s.safe_mode.at : '') + "; our tools' units do not start");
     s.lost_apps.forEach(function (a) { say('not registered: ' + a.id + ' ' + a.version + ' (its package is at ' + a.package + ')'); });
     s.lost_held.forEach(function (a) { say('not registered, not installed again automatically: ' + a.id + ' ' + a.version + ' (' + a.why + ')'); });
+    if (s.storage) say('/var/opt: ' + Math.floor(s.storage.available / MIB) + ' MiB and ' + s.storage.inodes + ' inodes available');
     if (s.app_uids) {
         var ourHeld = s.app_uids.held.filter(function (h) { return h.ours; }).length;
         say('app uids ' + s.app_uids.min + '-' + s.app_uids.max + ': ' + s.app_uids.free + ' free' +
@@ -9589,12 +9676,12 @@ function cmdInstall(args) {
         if (outerInstall) return installAll(args);
         return asOuterInstall(function () { return installAll(args); }, function (code) { return code === 0; }, args.keepSafeMode);
     } catch (e) {
-        if (args.repair && !e.notLost) holdFailedRepair(args.artifacts, e);
+        if (args.repair && !e.notLost && !e.noCapacity) holdFailedRepair(args.artifacts, e);
         throw e;
     }
 }
-/* A repair that failed anywhere, its package unreadable included: each
- * lost app it was for (named <id>@<version>.tgz) is held. */
+/* A failed repair, an unreadable package included, holds each lost
+ * app it was for (named <id>@<version>.tgz). */
 function holdFailedRepair(files, e) {
     try {
         var s = loadState(), held = false;
@@ -9628,7 +9715,9 @@ function asOuterInstall(run, through, keep) {
 function installAll(args) {
     if (args.leave) leaveIds = args.leave;
     var afresh = [], failed = [];
-    var code = installRun(args, afresh);
+    var code;
+    try { code = installRun(args, afresh); }
+    catch (e) { afresh.forEach(function (r) { rmrf(r.file); }); throw e; }
     afresh.forEach(function (r) {
         try {
             var app = installedApp(r.id);
@@ -9642,12 +9731,34 @@ function installAll(args) {
     if (failed.length) throw fail('installing afresh failed: ' + failed.join('; '));
     return code;
 }
+/* Charge the final copy, the package kept for rollback and an app's
+ * working copy. A previous version still occupies its own space. */
+function checkInstallSpace(work) {
+    var bytes = 0, nodes = 0, root = 0, units = 0;
+    work.forEach(function (a) {
+        var entries = walk(a.dir, '', []), app = a.kind === 'app';
+        entries.forEach(function (e) {
+            bytes += (e.stat.size + 4096) * (app ? 2 : 1);
+            nodes += app ? 2 : 1;
+            if (!app && /^(units|dropins)\//.test(e.rel)) { root += e.stat.size + 4096; units++; }
+        });
+        if (app) {
+            var n = fs.statSync(a.file).size;
+            root += n;
+            bytes += n * 2;
+            units++;
+        }
+    });
+    requireStorage(CFG.varOpt, bytes, nodes);
+    if (units) requireStorage(CFG.rootfs, root, units);
+}
 /* Each artifact is its own transaction: its own snapshot, and on failure
  * only its own changes are undone. Artifacts installed before it in the
  * same call stay installed. */
 function installRun(args, afresh) {
     var files = args.artifacts.length ? args.artifacts.map(function (f) { return path.resolve(f); })
         : args.setup ? [] : kitArtifacts();
+    requireStorage(CFG.varOpt, 0, 0);
     var stage = stageDir(), state = loadState(), done = [], attempted = false, id8 = isId8(), elsewhere = {};
     /* an install after a remove-all keeps the deploy tool */
     rmrf(REMOVE_ALL_FILE);
@@ -9763,15 +9874,12 @@ function installRun(args, afresh) {
                 }
             });
         }
-        work.forEach(function (a) {
-            if (a.kind !== 'app') return;
-            if (args.repair) holdApp(state, a.id, a.version, 'installed again automatically once (' + new Date().toISOString() + '); ' +
-                'not again until it is installed from the Store');
-            else if (state.held) delete state.held[a.id];
+        if (!args.repair && state.held) work.forEach(function (a) {
+            if (a.kind === 'app') delete state.held[a.id];
         });
-        if (args.repair) saveState(state);
         var apps = work.some(function (a) { return a.kind === 'app'; }), migrated = id8;
         if (apps || Object.keys(elsewhere).length) guardRefuse('an app install');
+        checkInstallSpace(work);
         if (apps && !id8) preflightFallback();
         /* every app current, the fallback lost: listed again after the
          * tools, with the one bounce app-privacy's waits for */
@@ -9808,6 +9916,12 @@ function installRun(args, afresh) {
                 }
             }
             var tx = {}, backup = takeSnapshot('install', artifactTouched(a));
+            checkInstallSpace([a]);
+            if (args.repair && a.kind === 'app') {
+                holdApp(state, a.id, a.version, 'installed again automatically once (' + new Date().toISOString() + '); ' +
+                    'not again until it is installed from the Store');
+                saveState(state);
+            }
             var others = a.kind === 'app' && !id8 ? registeredApps(a.id) : null;
             attempted = true;
             if (a.kind === 'app' && !id8) {
@@ -9861,6 +9975,7 @@ function installRun(args, afresh) {
                 done.push(a.id + ' ' + a.version);
             } catch (e) {
                 process.stderr.write(a.id + ' ' + a.version + ' failed: ' + e.message + '\n');
+                if (args.repair && e.noCapacity && a.kind === 'app') delete state.held[a.id];
                 try {
                     if (a.kind === 'tool') rollbackTool(a, tx, backup, e, state);
                     else if (id8) rollbackAppId8(backup, state, tx);
@@ -9905,7 +10020,9 @@ function installRun(args, afresh) {
         /* out of the staging folder, which goes before they install */
         Object.keys(elsewhere).forEach(function (id) {
             var src = elsewhere[id].artifact.file, size = fs.statSync(src).size;
-            var file = path.join(ramRoom(size) ? CFG.run : DEPLOY_DIR, id + '.afresh.tmp-' + process.pid);
+            var ram = ramRoom(size);
+            if (!ram) requireStorage(CFG.varOpt, size, 1);
+            var file = path.join(ram ? CFG.run : DEPLOY_DIR, id + '.afresh.tmp-' + process.pid);
             ramStaged += size;
             copyFileMode(src, file, 0o600);
             afresh.push({ id: id, why: elsewhere[id].why, file: file });
@@ -9956,6 +10073,8 @@ function folderDigest(dir) {
  * cannot read the tile's icon) in getfacl's record. */
 function saveAppFolders(tx, a, existing) {
     var home = appHome(existing.uid), present = [];
+    var space = folderSpace(UPDATE_REMOVES.map(function (n) { return path.join(home, n); }));
+    requireStorage(CFG.varOpt, space.bytes + space.files * 8192, space.files);
     tx.saved = { id: a.id, uid: existing.uid, version: existing.version,
         dir: path.join(DEPLOY_DIR, 'app-home-' + process.pid), digests: {} };
     rmrf(tx.saved.dir);
@@ -10729,11 +10848,12 @@ function keepPackage(a) {
  * installs as without --older (a tool takes an older version as it is). */
 function installOlder(args) {
     if (args.artifacts.length !== 1) throw refuse('--older takes one --artifact');
-    var file = path.resolve(args.artifacts[0]), a;
+    var file = path.resolve(args.artifacts[0]), a, staged = ramStaged;
     var dir = path.join(CFG.run, 'older-' + process.pid), twin = path.join(DEPLOY_DIR, 'stage-' + process.pid), twinThere = fs.existsSync(twin);
     rmrf(dir);
     mkdirp(dir);
-    try { a = validateArtifact(file, dir); } finally {
+    try { a = validateArtifact(file, dir); checkInstallSpace([a]); } finally {
+        ramStaged = staged;
         rmrf(dir);
         if (!twinThere) rmrf(twin);
     }
