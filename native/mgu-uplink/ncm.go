@@ -68,8 +68,19 @@ func (p ntbParams) layout() (ndpOff, dgOff int) {
 
 // buildNTB16 puts one Ethernet frame in an OUT block.
 func buildNTB16(seq uint16, frame []byte, p ntbParams) []byte {
+	return buildNTB16Into(nil, seq, frame, p)
+}
+
+func buildNTB16Into(dst []byte, seq uint16, frame []byte, p ntbParams) []byte {
 	ndpOff, dgOff := p.layout()
-	b := make([]byte, dgOff+len(frame))
+	size := dgOff + len(frame)
+	if cap(dst) < size {
+		dst = make([]byte, size)
+	} else {
+		dst = dst[:size]
+		clear(dst[:dgOff])
+	}
+	b := dst
 	le := binary.LittleEndian
 	le.PutUint32(b[0:], nth16Sign)
 	le.PutUint16(b[4:], nth16Len)
@@ -135,10 +146,11 @@ func parseNTB16(b []byte, emit func([]byte)) error {
 
 // ncmFramer is one NCM function after its setup.
 type ncmFramer struct {
-	p   usbPipe
-	par ntbParams
-	seq uint16
-	in  int
+	p     usbPipe
+	par   ntbParams
+	seq   uint16
+	in    int
+	txBuf []byte
 }
 
 func (f *ncmFramer) pipe() usbPipe { return f.p }
@@ -150,9 +162,9 @@ func (f *ncmFramer) send(frame []byte) error {
 		return nil // larger than the device takes: dropped, as on a wire
 	}
 	f.seq++
-	b := buildNTB16(f.seq, frame, f.par)
+	f.txBuf = buildNTB16Into(f.txBuf, f.seq, frame, f.par)
 	// A block of exactly dwNtbOutMaxSize needs no terminator.
-	return f.p.write(b, len(b) != int(f.par.outMax))
+	return f.p.write(f.txBuf, len(f.txBuf) != int(f.par.outMax))
 }
 
 // recv reads with a buffer of exactly the IN block size: the device ends a

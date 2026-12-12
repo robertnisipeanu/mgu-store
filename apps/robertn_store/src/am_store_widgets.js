@@ -1,13 +1,10 @@
 'use strict';
 /*
- * The store's widgets (App Manager 2) for renderer screens: app icons, app grid, lists with pictures, chips, side
- * menu, buttons, on-screen keyboard, sheet. Every icon here is drawn by the renderer - kit/vicons.js vector icons or
- * pictures an app hands over (ScreenApp.setImage -> 'key:<name>') - never the HMI's glyph icons, which differ between
- * iDrive 7 and 8 (widgets.js icon()). Same signature as widgets.js: (cv, t, b, o).
- * Taps reach the app as ScreenApp 'change' events: o.tap = { id, part, n } / o.key = { text, n }, n counting up so a
- * second tap on the same thing is a change too.
+ * The store's widgets for renderer screens: app icons, app grid, lists with pictures, chips, side
+ * menu, buttons, on-screen keyboard, sheet. Every icon here is drawn by the renderer - kit_vicons.js vector
+ * icons or pictures handed over via 'key:<name>'. Same signature as am_widgets.js: (cv, t, b, o).
  */
-const { withAlpha, mix } = require('./kit_canvas.js');
+const { withAlpha } = require('./kit_canvas.js');
 const { vicon } = require('./kit_vicons.js');
 const W = require('./am_widgets.js');
 const { t: tr } = require('./i18n.js');
@@ -17,7 +14,6 @@ const C = (t, c, d) => (c ? t[c] || c : d);
 const mid = (cv, s, x, cy, size, c, opts) => cv.text(String(s), x, cy + size * 0.36, size, c, opts);
 const lines = (s) => String(s || '').split('\n').map((l) => l.split(',').map((x) => x.trim())).filter((l) => l[0]);
 const pair = (s, d) => { const p = String(s || '').split(',').map((x) => x.trim()).filter(Boolean); return p.length >= 2 ? p : d; };
-const tapped = (o, id, part) => { o.tapN = (o.tapN || 0) + 1; o.tap = { id, part, n: o.tapN }; };
 const BADGE = { installed: [GREEN, 'check'], update: [BLUE, 'arrowDown'], queued: [AMBER, 'clock'] };
 
 /**
@@ -94,11 +90,6 @@ function gridView(b, o) {
     const shown = b.h / th, max = Math.max(0, rows - shown), top = Math.max(0, Math.min(max, +o.top || 0));
     return { cols, th, tw: b.w / cols, all, rows, shown, max, top, first: Math.floor(top), end: Math.min(rows, Math.ceil(top + shown)) };
 }
-/** The ids of the tiles on screen (the app decodes only their icons). */
-function visibleIds(b, o) {
-    const g = gridView(b, o);
-    return g.all.slice(g.first * g.cols, g.end * g.cols).map((a) => a.id);
-}
 // a source line too long for its tile keeps its repo name whole and shortens the owner
 function fitSource(cv, s, w, size) {
     const i = s.lastIndexOf('/');
@@ -172,8 +163,8 @@ function appList(cv, t, b, o) {
         }
         const boxes = rightBoxes(b, it, cv, q), room = (boxes.length ? boxes[boxes.length - 1].x : b.x + b.w) - tx - 8;
         if (v.line) {
-            const title = W.fit(cv, String(it.title || ''), room, ts, 'bold'), sx = tx + cv.textWidth(title, ts, { font: 'bold' }) + 24 * q;
-            cv.text(title, tx, y + h / 2 + ts * 0.36, ts, t.text, { font: 'bold' });
+            const title = W.fit(cv, String(it.title || ''), room, ts, 'bold');
+            const sx = tx + cv.text(title, tx, y + h / 2 + ts * 0.36, ts, t.text, { font: 'bold' }) + 24 * q;
             const sw = tx + room - sx, sz = it.sub ? W.shrink(cv, it.sub, sw, ss, undefined, 0.85) : ss;
             if (it.sub && sw > 0) cv.text(W.fit(cv, String(it.sub), sw, sz), sx, y + h / 2 + ts * 0.36, sz, C(t, it.subColor, t.dim));
         } else {
@@ -198,7 +189,7 @@ function appList(cv, t, b, o) {
 
 // ---- side menu with vector icons and count badges ------------------------------------------------------------
 const navItems = (o) => (Array.isArray(o.items) ? o.items
-    : lines(o.items).map((l, i) => ({ id: l[0].toLowerCase(), label: l[0], vicon: l[1] || '', badge: l[2] || '' })));
+    : lines(o.items).map((l) => ({ id: l[0].toLowerCase(), label: l[0], vicon: l[1] || '', badge: l[2] || '' })));
 // (the Store: o.labelSize for a narrower menu; the default is the design's)
 function sideNav(cv, t, b, o) {
     const items = navItems(o), ih = b.h / Math.max(1, items.length), is = Math.min(68, ih * 0.38), ls = o.labelSize || 34;
@@ -298,57 +289,5 @@ function sheet(cv, t, b, o) {
 
 const DRAW = { appIcon: appIconEl, chips, appGrid, appList, sideNav, vbutton, keyboard, sheet };
 
-// ---- touch (gpu.js touchElement: Try mode and the app) -------------------------------------------------------
-// a drag scrolls with the finger; a release without a drag is a tap. ponytail: one gesture at a time.
-let drag = null;
-function scroller(view, rowSize) {
-    return Object.assign((cv, b, o, p) => {
-        const v = view(b, o);
-        if (!p.move) { drag = { y0: p.y, top: v.top, moved: false }; return false; }
-        const d = drag, dy = d ? p.y - d.y0 : 0, size = rowSize(v);
-        if (!d || (!d.moved && Math.abs(dy) < size * 0.25)) return false;
-        d.moved = true;
-        const nt = Math.max(0, Math.min(v.max, d.top - dy / size));
-        if (nt === v.top) return false;
-        o.top = nt;
-    }, { drag: true });
-}
-const gridTry = scroller(gridView, (v) => v.th);
-gridTry.up = (cv, b, o, p) => {
-    const d = drag, g = gridView(b, o);
-    drag = null;
-    if (!d || d.moved) return false;
-    const col = Math.floor((p.x - b.x) / g.tw), row = Math.floor((p.y - b.y) / g.th + g.top), it = g.all[row * g.cols + col];
-    if (!it || col < 0 || col >= g.cols) return false;
-    tapped(o, it.id, 'tile');
-};
-const listTry = scroller(listView, (v) => v.rh);
-listTry.up = (cv, b, o, p) => {
-    const d = drag, v = listView(b, o);
-    drag = null;
-    if (!d || d.moved) return false;
-    const it = v.all[Math.floor((p.y - b.y) / v.rh + v.top)];
-    if (!it) return false;
-    const rb = rightBoxes(b, it, cv, o.ctlK).find((x) => p.x >= x.x && p.x < x.x + x.w && ['toggle', 'trash', 'chip'].indexOf(x.kind) >= 0);
-    tapped(o, it.id, rb ? rb.kind : 'row');
-};
-const TRY = {
-    appGrid: gridTry,
-    appList: listTry,
-    sideNav: (cv, b, o, p) => {
-        const items = navItems(o), i = Math.max(0, Math.min(items.length - 1, Math.floor((p.y - b.y) / (b.h / Math.max(1, items.length)))));
-        if (!items.length) return false;
-        o.sel = i;
-        tapped(o, items[i].id, 'nav');
-    },
-    keyboard: Object.assign((cv, b, o, p) => {
-        const ks = keyBoxes(b), i = ks.findIndex((k) => p.x >= k.x && p.x < k.x + k.w && p.y >= k.y && p.y < k.y + k.h);
-        if (i < 0) return false;
-        const text = shown(ks[i], o);
-        if (text === 'Shift') o.shift = !o.shift;
-        o.pressed = i; o.keyN = (o.keyN || 0) + 1; o.key = { text, n: o.keyN };
-    }, { up: (cv, b, o) => { if (o.pressed == null) return false; o.pressed = null; } }),
-};
-
 // (the Store: shown is what a key types, store_frame.js's items)
-module.exports = { DRAW, TRY, appIcon, chip, visibleIds, keyBoxes, shown, gridView, listView, rightBoxes, navItems, GREEN, BLUE, AMBER };
+module.exports = { DRAW, keyBoxes, shown, gridView, listView, rightBoxes, navItems };

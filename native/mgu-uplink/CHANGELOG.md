@@ -2,6 +2,73 @@
 
 ## Unreleased
 
+## 0.7.27
+
+- When an iPhone disconnects, ending USB tethering leaves the next device plugged into that port alone.
+
+## 0.7.26
+
+- On NXP units the uplink releases its Wi-Fi station before sleep so the car can unload the driver. It waits for the sleep scripts to finish before taking the station again. Wi-Fi wake detection works even when the head unit's date is wrong.
+
+## 0.7.25
+
+- A USB stick or phone that is slow to start, as after the head unit wakes from sleep, comes back sooner: a stick that couldn't be switched out of CD-ROM mode, or a device that couldn't be set up, is tried again sooner and then less often each time; a stick back in CD-ROM mode is switched at once; and DHCP asks for an address more often.
+
+## 0.7.24
+
+- With Allow 5 GHz off, a network kept to 2.4 GHz stays there after our wpa_supplicant starts again or reloads its networks (the head unit started, Wi-Fi switched on, a join that failed): `wpa.conf` keeps the network's 2.4 GHz-only `freq_list` with its `scan_freq`, so it is not set and saved again each time. A network an earlier version saved with only its `scan_freq` is put right once: kept to 2.4 GHz with both lines, or, with Allow 5 GHz on, on every band.
+
+## 0.7.23
+
+- A Wi-Fi network that can't be joined says why: a wrong password, the association or authentication rejected with the status code the head unit's Wi-Fi reported, the association timed out, the network not found, or not joined in time.
+
+## 0.7.22
+
+- The uplink's default route has an MTU of 1280 bytes (the link's when smaller), and TCP sizes the segments it sends from it. On a phone, stick or hotspot that reaches the internet over a smaller MTU than its link and drops what does not fit, connections get through: a TLS handshake with a post-quantum key share (about 1.5 KB) among them, so the updater reaches GitHub there with post-quantum key exchange.
+
+## 0.7.21
+
+- While the car's Wi-Fi is in use on the same radio (wireless CarPlay or Android Auto, a phone joining it, a device on its hotspot, or within 30 s of that) and Wi-Fi is not joined, the uplink keeps the radio's scanning to a minimum: the supplicant makes no scans of its own (on `wlan0` our networks are off in the car's supplicant), and the search for the saved networks scans, away from the car's band, only the channels they were last joined on and, with the car on 5 GHz, 2.4 GHz channels 1, 6 and 11, never a whole band. With no such channel it makes no scans (`wifi.paused` during wireless CarPlay or Android Auto). A scan request and a join the owner asks for still cover every channel.
+
+## 0.7.20
+
+- While the head unit starts, Wi-Fi on a radio the car also uses waits until the car has set its own Wi-Fi up there (its hotspot, wireless CarPlay or Android Auto group, or the end of start-up), so joining does not get in the way of the car's Wi-Fi coming up.
+- On units without `wlan1`, the car's `wlan0` stays up or down as the car has it: the uplink only turns its IPv6 off and back on.
+- When the car's wpa_supplicant starts again, our saved networks are added to the new one, so Wi-Fi rejoins without a restart.
+- Wireless CarPlay or Android Auto on another radio than the Wi-Fi interface leaves the search for saved networks running.
+- After the unit wakes from sleep, earlier failures stop holding Wi-Fi back and a searching `wlan1` scans at once; `wlan1` lost under our wpa_supplicant never leaves Wi-Fi failed for good, and a wpa_supplicant that stops answering is started again.
+
+## 0.7.19
+
+- Builds `mgu-wpa` with the standard head-unit compiler/linker flags and reads fresh D-Bus BSS properties on each tick for the car's `wlan0` backend.
+
+## 0.7.18
+
+- The phone itself (the uplink's router, on a phone's hotspot or USB tethering) can open the Store's phone page on the uplink address; nothing else can connect in. `status.json` reports the page's port as `pagePort`.
+- Waits for an iPhone's Personal Hotspot carrier before starting USB frames, reads fresh scan ages when auto-joining saved Wi-Fi networks, retries P2P group frequency lookups on each tick during wireless CarPlay/Android Auto, and updates unit firewall accept rules resiliently.
+
+## 0.7.17
+
+- Uses less idle CPU on Wi-Fi and USB links, connects faster when plugging in an iPhone or switching to a preferred uplink, writes saved Wi-Fi networks and settings durably across sudden power loss, and installs smaller binaries.
+
+## 0.7.16
+
+- Uses less CPU while idle by reacting to USB, network and Wi-Fi changes instead of polling as often. Keeps an existing Wi-Fi interface record intact if bring-up fails and cleans up state for removed devices.
+
+## 0.7.15
+
+- The uplink runs in the head unit's slice for standard services, so it does not take CPU time ahead of the HMI.
+
+## 0.7.14
+
+- iDrive 7 with the car's `wlan0`: while Wi-Fi is not joined, the uplink has the car's supplicant scan for the saved networks and joins one it finds, also when the car's supplicant makes no scans of its own. The scans space out over time and start over when Wi-Fi is switched on, joined or left, when wireless CarPlay or Android Auto starts or ends, and after the unit wakes from sleep; each first covers the channels the saved networks were last joined on. During wireless CarPlay or Android Auto they cover only the band the phone is not on.
+- A `wifi-scan` request (opening the Store's Wi-Fi page) also joins a saved network it finds.
+- `wifi.paused` is set only while no scans for the saved networks can be made.
+
+## 0.7.13
+
+- An app's lease file is rewritten only when the lease changes, not at each renewal of the same lease.
+
 ## 0.7.12
 
 - iDrive 7 with the car's `wlan0`: once the car's Wi-Fi is back on after being switched off, Wi-Fi is used again within about 10 s, with no give-back wait. While it is off, the reason shown is "the car's Wi-Fi is off".

@@ -85,11 +85,44 @@ func serveCtl(conn net.Conn, handle func(ctlRequest) error) {
 	conn.Write(append(b, '\n'))
 }
 
+// Only the helper waits on the sleep path. A slow or stopped uplink must
+// never prevent systemd from suspending the unit.
+func prepareSleep(socket string) error {
+	deadline := time.Now().Add(500 * time.Millisecond)
+	conn, err := net.DialTimeout("unix", socket, time.Until(deadline))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // the provider also checks the directory on startup
+	}
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	conn.SetDeadline(deadline)
+	if err := json.NewEncoder(conn).Encode(ctlRequest{Op: "wifi-sleep"}); err != nil {
+		return err
+	}
+	var reply ctlReply
+	if err := json.NewDecoder(conn).Decode(&reply); err != nil {
+		return err
+	}
+	if !reply.OK {
+		return errors.New(reply.Error)
+	}
+	return nil
+}
+
 var errNoWiFi = errors.New("Wi-Fi needs uplink = auto")
 
 func (s *service) request(r ctlRequest) error {
 	w := s.wifi
 	switch r.Op {
+	case "wifi-sleep":
+		if w != nil {
+			w.reqMu.Lock()
+			defer w.reqMu.Unlock()
+			w.pauseForSleep(w.initialStatus())
+		}
+		return nil
 	case "prefer":
 		su, ok := s.up.(*scanUplink)
 		switch {

@@ -1,7 +1,7 @@
 'use strict';
 /**
- * The proxy setting (js/tunnel.js) on the head unit's Node 8.16.2
- * (test/run.sh): fetch.js through a local HTTP CONNECT proxy and a local
+ * The proxy setting (go/tunnel.go; its parsing in go/tunnel_test.go) on the head unit's Node 8.16.2
+ * (test/run.sh): the fetch child (go/fetch.go) through a local HTTP CONNECT proxy and a local
  * SOCKS5 proxy, each with and without a user name and password, against an
  * HTTPS origin with its own CA:
  *  - a download, a redirect to another host and a resume (Range) through
@@ -12,7 +12,7 @@
  *  - a wrong password (407, SOCKS5 refusal), a proxy that is down and one
  *    that never answers end with an error naming the proxy by host:port;
  *  - a setting that is not a proxy address is refused, never ignored;
- *  - the build proxy (proxy.js) reaches its upstreams through the proxy;
+ *  - the build proxy (go/proxy.go) reaches its upstreams through the proxy;
  *  - without a proxy, nothing changes.
  *
  *   node test/test_proxy.js
@@ -24,11 +24,13 @@ const path = require('path');
 const http = require('http');
 const dgram = require('dgram');
 const https = require('https');
+const zlib = require('zlib');
 const crypto = require('crypto');
 const cp = require('child_process');
-const tunnel = require('../js/tunnel');
 
 const ROOT = path.join(__dirname, '..');
+// the native part (go/), built by test/run.sh
+const NATIVE = path.join(ROOT, 'build', 'target', 'mgu-updaterd');
 const T = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-proxy-test-'));
 const TOKEN = 'tok-never-to-a-proxy';
 let failed = 0;
@@ -181,7 +183,7 @@ function socksProxy(user, pass) {
 function runFetch(job) {
     return new Promise((resolve) => {
         const t0 = Date.now();
-        const child = cp.spawn(process.execPath, [path.join(ROOT, 'js', 'fetch.js')], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
+        const child = cp.spawn(NATIVE, ['fetch'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
         let out = '';
         child.stdout.on('data', (d) => { out += d; });
         child.on('close', (code) => {
@@ -191,28 +193,6 @@ function runFetch(job) {
         });
         child.stdin.end(JSON.stringify(job));
     });
-}
-
-function testParse() {
-    const p = (t) => {
-        try {
-            return tunnel.parse(t);
-        } catch (e) {
-            return e.message;
-        }
-    };
-    const a = p('socks5://user:p%40ss@192.168.8.1:7891');
-    ok('parse: socks5 with a user name and password', a.kind === 'socks5' && a.host === '192.168.8.1' && a.port === 7891 &&
-        a.user === 'user' && a.pass === 'p@ss' && a.label === '192.168.8.1:7891', JSON.stringify(a));
-    const b = p('http://proxy.lan:7890');
-    ok('parse: http, a host name', b.kind === 'http' && b.host === 'proxy.lan' && b.port === 7890 && !b.user, JSON.stringify(b));
-    ok('parse: socks5h is socks5, default ports', p('socks5h://10.0.0.1').port === 1080 && p('socks5h://10.0.0.1').kind === 'socks5' &&
-        p('http://10.0.0.1').port === 80);
-    ok('parse: an IPv6 address', p('http://[fd00::1]:3128').label === '[fd00::1]:3128', JSON.stringify(p('http://[fd00::1]:3128')));
-    ok('parse: a bare % in a password is said as such', p('socks5://u:p%zz@h:1') === 'a % in a user name or password is written %25');
-    const bad = ['', 'ftp://h:1', 'https://h:1', 'socks4://h:1', 'http://h:1/path', 'http://h:1?x', 'http://h:99999', 'h:1', 'http://h :1', 'http://h:1\nx = y'];
-    const refused = bad.map((t) => [t, p(t)]).filter((x) => typeof x[1] !== 'string');
-    ok('parse: anything else is refused with a reason', refused.length === 0, JSON.stringify(refused));
 }
 
 function testFetch(pki) {
@@ -317,7 +297,7 @@ function testFetch(pki) {
     });
 }
 
-/* The build proxy (proxy.js) with an upstream proxy: a CONNECT and a plain GET go through it. */
+/* The build proxy (mgu-updaterd proxy) with an upstream proxy: a CONNECT and a plain GET go through it. */
 function testBuildProxy() {
     const web = http.createServer((req, res) => res.end(`got ${req.headers.host}${req.url}\n`));
     const echo = net.createServer((c) => c.end('through\n'));
@@ -328,7 +308,7 @@ function testBuildProxy() {
     const token = 'build-secret';
     const auth = { 'Proxy-Authorization': `Basic ${Buffer.from(`mgu:${token}`).toString('base64')}` };
     const start = (proxy, extra) => new Promise((resolve, reject) => {
-        const child = cp.spawn(process.execPath, [path.join(ROOT, 'js', 'proxy.js')], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
+        const child = cp.spawn(NATIVE, ['proxy'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
         let buf = '';
         child.stdout.on('data', (d) => {
             buf += d;
@@ -378,7 +358,7 @@ function testBuildProxy() {
             ok('build proxy: an http GET goes through a SOCKS5 upstream', g1.code === 200 && g1.body === `got web.test:${web.address().port}/x?y\n`,
                 JSON.stringify(g1));
             ok('build proxy: a CONNECT and an http GET go through an HTTP upstream', c2.code === 200 && c2.body === 'through\n' && g2.code === 200 &&
-                hp.log.map((e) => e.target).join(' ') === `up.test:${echo.address().port} web.test:${web.address().port}`,
+                hp.log.map((e) => e.target).sort().join(' ') === `up.test:${echo.address().port} web.test:${web.address().port}`,
             JSON.stringify([c2, g2, hp.log.map((e) => e.target)]));
             ok('build proxy: its own password never reaches the upstream', socks.log.concat(hp.log).every((e) => e.bytes.indexOf(token) < 0 &&
                 String(e.auth || '').indexOf(Buffer.from(`mgu:${token}`).toString('base64')) < 0));
@@ -422,14 +402,174 @@ function testBuildProxy() {
                 }));
         })
         .then(() => {
+            // CONNECT tunnel backpressure: fast upstream -> slow paused client
+            const big = crypto.randomBytes(2 << 20);
+            const sum = crypto.createHash('sha256').update(big).digest('hex');
+            const fast = net.createServer((c) => {
+                c.on('error', () => {});
+                for (let off = 0; off < big.length; off += 65536) {
+                    c.write(big.slice(off, off + 65536));
+                }
+                c.end();
+            });
+            return listen(fast).then((fp) => start(`socks5://u:pw@127.0.0.1:${socks.address().port}`, { maxBytes: 4 << 20, lease: undefined, dns: ['127.0.0.1:9'] })
+                .then((bp) => new Promise((resolve) => {
+                    const req = http.request({ host: '127.0.0.1', port: bp.port, method: 'CONNECT', path: `fast.test:${fp}`, headers: auth });
+                    req.on('connect', (res, socket, head) => {
+                        if (res.statusCode !== 200) {
+                            socket.destroy();
+                            resolve({ code: res.statusCode, text: res.statusMessage, buf: Buffer.alloc(0) });
+                            return;
+                        }
+                        const chunks = head && head.length ? [head] : [];
+                        socket.pause();
+                        socket.on('error', () => resolve({ code: 0, buf: Buffer.alloc(0) }));
+                        setTimeout(() => {
+                            socket.on('data', (d) => chunks.push(d));
+                            socket.on('end', () => resolve({ code: res.statusCode, buf: Buffer.concat(chunks) }));
+                            socket.resume();
+                        }, 150);
+                    });
+                    req.on('error', () => resolve({ code: 0, buf: Buffer.alloc(0) }));
+                    req.end();
+                }).then((r) => {
+                    const gotSum = crypto.createHash('sha256').update(r.buf).digest('hex');
+                    ok('build proxy: CONNECT tunnel backpressure delivers full payload intact to a slow client',
+                        r.code === 200 && r.buf.length === big.length && gotSum === sum, `${r.code} ${r.text || ''} ${r.buf.length}/${big.length}`);
+                    bp.kill('SIGKILL');
+                    fast.close();
+                })));
+        })
+        .then(() => {
             [a, b].forEach((k) => k.kill('SIGKILL'));
             [web, echo, socks].forEach((s) => s.close());
         });
 }
 
-testParse();
+/* The fetch child's serve reuses kept-open connections across sequential jobs
+ * with matching connection settings and exits cleanly when stdin closes. */
+function testServeAgentPool(pki) {
+    let connections = 0;
+    const srv = https.createServer({ key: pki.key, cert: pki.cert }, (req, res) => {
+        const body = Buffer.from(`ok:${req.url}`);
+        res.writeHead(200, { 'Content-Length': body.length });
+        res.end(body);
+    });
+    srv.on('secureConnection', () => { connections++; });
+    return listen(srv).then((port) => new Promise((resolve) => {
+        const child = cp.spawn(NATIVE, ['fetch', 'serve'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
+        let buf = '';
+        const done = new Map();
+        const waitJob = (id, job) => new Promise((res) => {
+            done.set(id, res);
+            child.stdin.write(`${JSON.stringify({ id, job })}\n`);
+        });
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (d) => {
+            buf += d;
+            let nl;
+            while ((nl = buf.indexOf('\n')) >= 0) {
+                const ev = JSON.parse(buf.slice(0, nl));
+                buf = buf.slice(nl + 1);
+                if (ev.done || ev.error) {
+                    const fn = done.get(ev.id);
+                    if (fn) {
+                        done.delete(ev.id);
+                        fn(ev);
+                    }
+                }
+            }
+        });
+        const base = (n) => ({ url: `https://localhost:${port}/f${n}`, headers: { 'User-Agent': 't' },
+            dest: path.join(T, `pool-${n}`), ca: pki.ca, dns: [], maxBytes: 1024, connectMs: 1000, idleMs: 1000 });
+        let r1;
+        let r2;
+        waitJob(1, base(1))
+            .then((ev) => {
+                r1 = ev;
+                return waitJob(2, base(2));
+            })
+            .then((ev) => {
+                r2 = ev;
+                child.stdin.end();
+                return new Promise((res) => child.on('close', (code) => res(code)));
+            })
+            .then((code) => {
+                ok('serve pool: sequential jobs reuse one keep-alive TLS connection and exit cleanly',
+                    r1.done && r2.done && connections === 1 && code === 0 &&
+                    fs.readFileSync(path.join(T, 'pool-1'), 'utf8') === 'ok:/f1' &&
+                    fs.readFileSync(path.join(T, 'pool-2'), 'utf8') === 'ok:/f2',
+                    `connections=${connections} code=${code}`);
+                srv.close();
+                resolve();
+            });
+    }));
+}
+
+/* gunzip: transparent bounded decompression of Content-Encoding: gzip, and
+ * downloadAll abort stopping sibling downloads without spurious retries. */
+function testGunzipAndHalt(pki) {
+    const plain = Buffer.from(JSON.stringify({ ok: true, pad: 'a'.repeat(4096) }));
+    const gz = zlib.gzipSync(plain);
+    const bomb = zlib.gzipSync(Buffer.alloc(128 << 10, 0x41));
+    const srv = https.createServer({ key: pki.key, cert: pki.cert }, (req, res) => {
+        if (req.url === '/gz') {
+            res.writeHead(200, { 'Content-Encoding': 'gzip', 'Content-Length': gz.length });
+            res.end(gz);
+        } else if (req.url === '/bomb') {
+            res.writeHead(200, { 'Content-Encoding': 'gzip', 'Content-Length': bomb.length });
+            res.end(bomb);
+        } else if (req.url === '/fail') {
+            res.writeHead(404);
+            res.end('nope');
+        } else if (req.url === '/slow') {
+            res.writeHead(200, { 'Content-Length': 10000 });
+            res.write('partial');
+            // intentionally stall until aborted by sibling failure
+        }
+    });
+    return listen(srv).then((port) => {
+        const destGz = path.join(T, 'gz.json');
+        const destBomb = path.join(T, 'bomb.json');
+        const base = { ca: pki.ca, dns: [], connectMs: 1000, idleMs: 2000, retryMs: 1000 };
+        return runFetch(Object.assign({}, base, {
+            url: `https://localhost:${port}/gz`,
+            headers: { 'User-Agent': 't', 'Accept-Encoding': 'gzip' },
+            dest: destGz, maxBytes: 8192, gunzip: true
+        })).then((r) => {
+            const last = r.events[r.events.length - 1] || {};
+            ok('fetch gunzip: transparently decompresses Content-Encoding: gzip',
+                r.code === 0 && last.done && last.bytes === plain.length && fs.readFileSync(destGz).equals(plain),
+                JSON.stringify(r.events));
+            return runFetch(Object.assign({}, base, {
+                url: `https://localhost:${port}/bomb`,
+                headers: { 'User-Agent': 't', 'Accept-Encoding': 'gzip' },
+                dest: destBomb, maxBytes: 4096, gunzip: true
+            }));
+        }).then((r) => {
+            const last = r.events[r.events.length - 1] || {};
+            ok('fetch gunzip: rejects response whose decompressed size exceeds maxBytes',
+                r.code !== 0 && last.tooBig === true, JSON.stringify(r.events));
+            const t0 = Date.now();
+            return runFetch(Object.assign({}, base, {
+                headers: { 'User-Agent': 't' },
+                parallel: 2,
+                files: [
+                    { url: `https://localhost:${port}/slow`, dest: path.join(T, 'halt-0'), maxBytes: 20000 },
+                    { url: `https://localhost:${port}/fail`, dest: path.join(T, 'halt-1'), maxBytes: 20000 }
+                ]
+            })).then((r) => {
+                const retries = r.events.filter((e) => e.retry);
+                ok('downloadAll halt: aborted sibling emits no retry and exits promptly',
+                    r.code !== 0 && retries.length === 0 && Date.now() - t0 < 800,
+                    `ms=${Date.now() - t0} events=${JSON.stringify(r.events)}`);
+            });
+        }).then(() => srv.close(), (e) => { srv.close(); throw e; });
+    });
+}
+
 Promise.resolve(certs())
-    .then((pki) => testFetch(pki))
+    .then((pki) => testFetch(pki).then(() => testServeAgentPool(pki)).then(() => testGunzipAndHalt(pki)))
     .then(testBuildProxy)
     .catch((e) => {
         failed++;

@@ -1,5 +1,5 @@
 /*
- * The foreground gate (js/foreground_gate.js): a child process that reads the HMI and reports the uids of
+ * The foreground gate (gate/foreground_gate.cpp): a child process that reads the HMI and reports the uids of
  * the apps whose screens are in front, as "foreground [uid ...]" lines on its fd 3, and those of them the HMI
  * covers with something that takes the input (a popup, its menu, a screen opened from there), as "covered [uid ...]".
  */

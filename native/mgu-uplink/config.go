@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -52,7 +51,18 @@ func defaults() config {
 	}
 }
 
-var appNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+func validAppName(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 // loadConfig reads path and then, if they exist, the local_conf and the
 // settings_conf it names. Requests write settings_conf only, a file older
@@ -228,7 +238,7 @@ func (c *config) validate() error {
 		return err
 	}
 	for _, a := range c.Apps {
-		if !appNameRe.MatchString(a) {
+		if !validAppName(a) {
 			return fmt.Errorf("apps: bad app name %q", a)
 		}
 	}
@@ -257,6 +267,9 @@ func (c config) ctlSocket() string  { return c.RunDir + "/ctl.sock" }
 func (c config) wifiFile() string   { return c.RunDir + "/wifi.json" }
 func (c config) wpaCtrl() string    { return c.RunDir + "/wpa" }     // wpa_supplicant's control socket folder
 func (c config) wpaLocal() string   { return c.RunDir + "/wpa-ctl" } // our end of it
+
+// wifiFreqsFile holds the frequencies the saved networks were last joined on.
+func (c config) wifiFreqsFile() string { return c.RunDir + "/wifi-freqs.json" }
 
 // pairDir holds the unit's host identity for iPhone pairing; updates keep it.
 func (c config) pairDir() string { return c.StateDir + "/pairing" }
@@ -299,11 +312,7 @@ func setSetting(path, key, val string) error {
 	if !done {
 		out = append(out, key+" = "+val+"\n")
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(strings.Join(out, "")), 0644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeFileDurable(path, []byte(strings.Join(out, "")), 0644)
 }
 
 // Drop-in folders the deploy tool fills per installed component that
@@ -332,7 +341,7 @@ func dropIns(c config) (uids []int, apps []string, bad []string) {
 			names = []string{filepath.Base(f.path)}
 		}
 		for _, s := range names {
-			if !appNameRe.MatchString(s) {
+			if !validAppName(s) {
 				bad = append(bad, fmt.Sprintf("%s: %q", f.path, s))
 				continue
 			}

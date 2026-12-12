@@ -56,7 +56,7 @@ Object.keys(UNITS).forEach((unit) => fixture.screens().forEach(([name, over, stO
     const m = fixture.model(over, st);
     const f = frame(m, { textScale: p.scale, focus: m.focus, scroll: {}, layout: p.layout });
     ok(!f.rec.errors, `${unit} ${name}: every element draws (${f.rec.errors})`);
-    ok(f.items.length && f.items.every((it) => it.label && it.act), `${unit} ${name}: every item has a label and a press`);
+    ok(f.items.length && f.items.every((it) => it.label && (it.act || it.keepPlace)), `${unit} ${name}: every item has a label, and a press or a greyed-out button's place`);
     const out = f.items.filter((it) => !it.reveal && !(it.x - ring >= vp.x - 1 && it.x + it.w + ring <= vp.x + vp.w + 1 &&
         (!p.layout || (it.y - ring >= vp.y && it.y + it.h + ring <= vp.y + vp.h))));
     eq(out.map((it) => it.label), [], `${unit} ${name}: items and their focus ring in view`);
@@ -226,6 +226,10 @@ f = laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'car_vitals' }] });
 eq([f.items.map((i) => i.label).slice(0, -4), text(f, 'note1')], [['Restart head unit', 'Back'], 'Restart pending'], 'first install');
 eq(laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'doom' }] }).items.map((i) => i.label).slice(0, -4),
     ['Restart head unit', 'Remove', 'Back'], 'update of an installed app');
+later.busy = { id: 'other', op: 'install', phase: 'install' };
+f = laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'car_vitals' }] });
+eq([f.values.primary.text, f.values.primary.disabled, f.items.map((i) => i.label).slice(0, -4)], ['Restart head unit', true, ['Back']], 'greyed out while another install runs');
+later.busy = null;
 f = laterOf({});
 eq([f.values.grid.items.map((t) => [t.id, t.sub, t.badge]), f.values.nav.items[1].badge],
     [[['car_vitals', 'Restart pending', ''], ['doom', 'Restart pending', 'installed']], ''], 'tiles; not counted as an update');
@@ -321,10 +325,19 @@ f = screen('confirm-account');
 eq(f.items[1].act, { do: 'account-remove', id: '3f9a01c2' });
 eq(text(f, 'text'), 'robertn · robertnisipeanu/mgu-store');
 
-// Installed: Update all for what can update now; a row's chip updates it
+// Installed: Cancel all while something waits, else Update all for what can update now; a row's chip updates it
 f = screen('installed');
-eq(f.labels[4], 'Update all (1)', 'DOOM downloads and Extended dashboard waits: one update left');
+eq([f.labels[4], f.values.updateAll.act], ['Cancel all', { do: 'cancel-all' }], 'DOOM downloads and Extended dashboard waits');
 eq(f.items.find((i) => i.label === 'Update').act, { do: 'install', id: 'gauges' });
+f = screen('app-queued');
+eq([own(f), f.items[0].act], [['Cancel', 'Back'], { do: 'cancel', id: 'extended_dashboard' }], 'a waiting update can be cancelled');
+{
+    // an updater that cannot cancel
+    const old = { components: fixture.state().components.map((c) => Object.assign({}, c, { cancellable: undefined })) };
+    eq(screen('installed', {}, old).labels[4], 'Update all (1)', 'one update left');
+    eq(own(screen('app-queued', {}, old)), ['Back']);
+}
+f = screen('installed');
 ok(f.labels.indexOf('Display bridge') >= 0 && f.labels.indexOf('M Vitals') < 0, 'installed ones only');
 eq(f.values.apps.items.filter((i) => i.id === 'gauges' || i.id === 'robertn_store').map((i) => i.sub),
     ['1.2.0 → a1b2c3d · cauliflower', '0.7.0 · robertnisipeanu'], 'a row names its source\'s author');
@@ -382,6 +395,22 @@ Object.keys(UNITS).forEach((unit) => {
 f = screen('usb');
 eq(f.labels.slice(4), ['Drive Recorder', 'GPU renderer'], 'not the one for another head unit only');
 eq(text(f, 'subtitle'), 'USB STICK · 2 packages');
+
+eq(text(screen('store-low'), 'subtitle'), 'Low storage', 'early warning on the Store home page');
+eq(text(screen('store-low', {}, { capacity: { lowFiles: true } }), 'subtitle'), 'Few file slots');
+eq(text(screen('store-low', {}, { capacity: { uids: { size: 248, free: 0 } } }), 'subtitle'), 'No free app IDs');
+eq(text(screen('store-low', {}, { safeMode: {} }), 'subtitle'), 'Safe mode');
+ok(text(screen('store-restart', {}, { capacity: { lowSpace: true } }), 'subtitle').includes('build failed'),
+    'the install error takes priority');
+eq(screen('settings-low').values.access.items[0].act, { do: 'open', page: { name: 'storage' } });
+const diagnostics = screen('storage');
+eq(['available', 'used', 'reserved', 'files', 'ids', 'held'].map((k) => text(diagnostics, k)),
+    ['700 MiB', '9.0 GiB', '256 MiB', '91302', '0 / 248', '220']);
+eq(text(screen('storage', { connected: false }), 'available'), '–', 'no stale counts on disconnect');
+eq(screen('storage', {}, { capacity: {} }).values.available.color, 'dim', 'a failed reading carries no health signal');
+eq(text(screen('storage', {}, { capacity: { available: 0 } }), 'available'), '0 MiB');
+eq(text(screen('storage', {}, { capacity: { available: 0 } }), 'ids'), '–', 'missing ID counts are unknown');
+ok(!screen('settings').labels.includes('Storage'), 'older updater without capacity information');
 
 // Settings: sources, Add source, Wi-Fi, Accounts, Preferred connection, Phone access, the unit; no restart while busy
 f = screen('settings');
@@ -452,8 +481,25 @@ Object.keys(UNITS).forEach((u) => {
 eq(text(f, 'versions'), 'Updater 0.4.0 · Store 0.7.0 · Renderer mgu-renderd 1.1.0');
 eq(text(screen('settings', {}, { allProviders: { renderer: [{ id: 'mgu-render', version: '0.2.0' }, { id: 'mgu-renderd', version: '1.1.2' }] } }),
     'versions'), 'Updater 0.4.0 · Store 0.7.0 · Renderer mgu-render 0.2.0, mgu-renderd 1.1.2', 'every installed renderer');
-const idle = { busy: null, components: fixture.state().components.map((c) => Object.assign({}, c, { queued: false })) };
+const idle = { busy: null, components: fixture.state().components.map((c) => Object.assign({}, c, { queued: false, cancellable: false })) };
 ok(screen('settings', {}, idle).labels.indexOf('Restart head unit') >= 0, 'Restart head unit with nothing installing');
+// every Restart greyed out while an install runs or waits, in its place, and pressable again after
+const restartOff = (g, el) => [g.values[el].hidden, g.values[el].disabled];
+const queuedOnly = Object.assign({}, idle, { components: idle.components.map((c, i) => Object.assign({}, c, { queued: i === 0 })) });
+const unlistedQueued = Object.assign({}, idle, { components: idle.components.concat([Object.assign({}, idle.components[0],
+    { id: 'gone', compat: 'no', installed: null, status: 'available', queued: true })]) });
+eq([restartOff(screen('settings', {}, idle), 'restart'), restartOff(screen('settings', {}, { components: idle.components }), 'restart'),
+    restartOff(screen('settings', {}, queuedOnly), 'restart'), restartOff(screen('settings', {}, unlistedQueued), 'restart')],
+[[false, false], [false, true], [false, true], [false, true]], 'Settings: Restart head unit greyed out while an install runs or waits');
+eq(screen('settings', {}, { components: idle.components }).labels.indexOf('Restart head unit'), -1, 'greyed out: not pressed');
+['iDrive 7 embed', 'iDrive 8'].forEach((u) => {
+    const box = (stOver) => {
+        const g = frame(fixture.model({ tab: 'settings' }, Object.assign(fixture.state(), stOver)),
+            { textScale: UNITS[u].scale, focus: 0, scroll: {}, layout: UNITS[u].layout });
+        return g.values.restart;
+    };
+    eq(Object.assign({}, box({ components: idle.components }), { disabled: false }), box(idle), `${u}: greyed out the same button`);
+});
 const refused = Object.assign({}, idle, { rebootError: 'too soon after start-up, possible in 3 min' });
 eq(text(screen('settings', {}, refused), 'note'), 'Restart failed: too soon after start-up, possible in 3 min', 'a refused restart beside Restart head unit');
 
@@ -471,6 +517,15 @@ eq(f.items[5].act, restartAct);
 eq(f.values.services.items.map((i) => i.right).filter((r) => /^chip:/.test(r)), ['chip:Restart pending', 'chip:Not working'],
     'Installed: a row restarting and one not working');
 eq([shown(screen('installed')), shown(screen('store'))], [true, true], 'kept while an install runs');
+// greyed out then, and still in the focus order: the rows after it keep their place
+f = screen('store');
+eq([f.values.restartNow.disabled, f.labels[4], f.items[4].act, f.items[4].keepPlace], [true, 'Restart now', null, true],
+    'Store: Restart now greyed out while an install runs, in its place');
+const storeRestartNow = (st) => { const g = screen('store-restart', {}, st); return [g.values.restartNow.disabled, g.items[4].label, g.items[4].act]; };
+eq([storeRestartNow(queuedOnly), storeRestartNow(idle)], [[true, 'Restart now', null], [false, 'Restart now', restartAct]],
+    'Store: greyed out and inert while one waits, pressable again once nothing is left');
+eq([screen('installed').values.restartNow.disabled, screen('installed-restart', {}, queuedOnly).values.restartNow.disabled,
+    screen('installed-restart', {}, idle).values.restartNow.disabled], [true, true, false], 'Installed: greyed out while an install runs or waits');
 const confirmRestart = (st) => frame(fixture.model({ stack: [{ name: 'main' }, { name: 'confirm', kind: 'restart' }] }, st),
     { textScale: 1, focus: 0, scroll: {} }).values.now.disabled;
 eq([confirmRestart(idle), confirmRestart({})], [false, true], 'its confirm step\'s Restart: off while an install runs');
@@ -768,8 +823,63 @@ eq(own(f), ['Phone access', 'Back']);
 ok(/#t=6f1c/.test(f.values.qr.text), 'the access URL as QR code');
 eq(text(screen('offline'), 'subtitle'), 'Restart the head unit to finish setup');
 
-// package pictures: components[].icon is drawn from that file
+// package pictures: components[].icon is drawn from that file, and only visible tiles' icons are requested
 f = screen('store', {}, { components: [Object.assign(fixture.state().components[1], { icon: '/run/mgu-updater/icons/doom.png' })] });
 eq([f.values.grid.items[0].icon, f.icons], ['key:/run/mgu-updater/icons/doom.png', ['/run/mgu-updater/icons/doom.png']]);
+{
+    const visSt = Object.assign(fixture.state(), {
+        components: Array.from({ length: 30 }, (_, i) => Object.assign({}, fixture.state().components[1],
+            { id: `p${i}`, title: `App ${i}`, icon: `/run/mgu-updater/icons/p${i}.png` }))
+    });
+    const f0 = frame(fixture.model({}, visSt), { textScale: ID7.scale, focus: -1, scroll: {}, layout: ID7.layout });
+    ok(f0.icons.length < 30 && f0.icons.indexOf('/run/mgu-updater/icons/p0.png') >= 0 &&
+        f0.icons.indexOf('/run/mgu-updater/icons/p29.png') < 0, 'grid icons: only visible tiles');
+}
+
+/* ---- offers: a status shows alone, wrapped inside the panel ---- */
+Object.keys(UNITS).forEach((u) => {
+    const p = UNITS[u];
+    const s = fixture.screens().find((x) => x[0] === 'offer-long-status');
+    const m = fixture.model(s[1], Object.assign(fixture.state(), s[2]));
+    // the texts drawn, as drawn
+    const drawnTexts = [];
+    const text = Recorder.prototype.text;
+    Recorder.prototype.text = function (str, ...rest) {
+        drawnTexts.push(String(str));
+        return text.call(this, str, ...rest);
+    };
+    let f;
+    try {
+        f = frame(m, { textScale: p.scale, focus: 0, scroll: {}, layout: p.layout });
+    } finally {
+        Recorder.prototype.text = text;
+    }
+    const v = f.values;
+    eq([!!v.status.hidden, v.qr.text, v.qrLabel.text, !!v.code.hidden], [false, '', '', true],
+        `${u}: an offer with a status and a buyUrl shows the status alone`);
+    eq(f.items.map((i) => i.label).filter((l) => /licence|Scan/.test(l)), [], `${u}: nothing to press but Back and the menu`);
+    const page = (p.layout || SCREENS).screens.find((x) => x.name === 'offer').components;
+    const box = page.find((c) => c.name === 'status');
+    const panel = page.find((c) => c.name === 'panel');
+    ok(box.x >= panel.x && box.x + box.w <= panel.x + panel.w && box.y + box.h <= panel.y + panel.h, `${u}: the status box inside the panel`);
+    const lines = drawnTexts.filter((w) => w.length > 8 && v.status.text.indexOf(w.replace(/…$/, '')) >= 0);
+    ok(lines.length >= 2 && lines.length <= 3 && /…$/.test(lines[lines.length - 1]) === (lines.join(' ').length < v.status.text.length),
+        `${u}: a long status wrapped over at most three lines, cut with … when longer: ${JSON.stringify(lines)}`);
+});
+
+/* ---- an open offer page when its offer moves to another source, or a source lists its app ---- */
+{
+    const base = fixture.screens().find((x) => x[0] === 'offer')[2];
+    const moved = Object.assign({}, base, { offers: base.offers.map((o) => (o.id === 'radar' ? Object.assign({}, o, { source: 'idrive7-apps' }) : o)) });
+    const f = screen('offer', {}, moved);
+    eq([f.screen, text(f, 'name')], ['offer', 'Radar'], 'an offer page shows the offer of its id from the source that now lists it');
+    const listedElsewhere = Object.assign({}, base, { offers: base.offers.filter((o) => o.id !== 'radar'),
+        components: fixture.state().components.concat([{ id: 'radar', kind: 'app', title: 'Radar', version: '1.0.0', installed: null, size: 1000,
+            status: 'available', source: 'idrive7-apps', build: null, optional: false, uninstallable: true, revision: null, mguHmi: ['ID7'],
+            compat: 'yes', provides: null, service: null, pendingReboot: false, queued: false, error: null }]) });
+    const g = screen('offer', {}, listedElsewhere);
+    eq([g.screen, text(g, 'name'), g.labels.indexOf('Install') >= 0], ['app', 'Radar', true],
+        'an offer page whose app another source lists turns into that app\'s page');
+}
 
 console.log(`screens: ${fixture.screens().length} screens in ${Object.keys(UNITS).length} boxes, ${checks} checks pass`);

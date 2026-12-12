@@ -25,12 +25,18 @@
  * Video (info.video; kept and sent again like pixmaps): video(id, '/dev/shm/mgu-video-<name>') names the frame file
  * a player writes (PROTOCOL.md, "Video"), a VIDEO op in each frame (videoOp()) shows its newest frame there; each new
  * frame draws the app's last frame again, but the app still sends at least one message a second while shown (an app
- * silent for 3 s is hidden). video(id, null) forgets it.
+ * silent for 3 s is hidden). video(id, null) forgets it. Frames are I420, or NV12 where info.videoNv12 says the renderer
+ * reads it (the file header's format word).
  *
  * Events: ready (screen, info), tick (n, ms), touch (phase, x, y), finger (phase, id, x, y), closed, state ({ mode, onScreen,
- * front }), ccu ({ seq, knob, press, tilt, raw }), stats, close. With `kit` (idrive7-apps / IterioDev
+ * front }), ccu ({ seq, knob, press, tilt, raw }), picture (id, w, h), stats, close. With `kit` (idrive7-apps / IterioDev
  * record.js), frame(recorder) uploads the fonts, ramps, layers and pictures a recording uses once per
  * connection; least-recently-used pictures are dropped to stay in the renderer's limits.
+ *
+ * Compressed uploads (info.packed): a kit picture with `png` (the file's bytes, let go once sent) or `file` (read
+ * when sent) and `max` instead of `data` goes as the PNG file, which the renderer decodes and scales down to fit max
+ * px; `picture` (id, w, h) answers it, w and h 0 when the file made no picture. An atlas with `packed()` (its alpha
+ * bytes as one zlib stream, or null) goes compressed. Without info.packed such a picture draws nothing.
  *
  * From IterioDev's kit renderd.js (idrive7-apps kit/runtime/renderd.js, MIT, Copyright (c) 2026
  * cauliflowermossgrape, with IterioDev's touch and pictures).
@@ -46,23 +52,28 @@ const SOCKETS = process.env.MGU_RENDERD_SOCKET ? [process.env.MGU_RENDERD_SOCKET
 const M = { HELLO: 1, PLACE: 2, SHOW: 3, ATLAS: 4, RAMP: 5, LAYER: 6, FRAME: 7, DROP_LAYER: 8, CLAIM: 9, IMAGE: 10, DROP_IMAGE: 11, FPS: 12,
     VIDEO: 13, DROP_VIDEO: 14 };
 const X = { MODE: 0x4d520001, GRAB: 0x4d520002, PIXMAP: 0x4d520003, PIXELS: 0x4d520004, PALETTE: 0x4d520005, FINGERS: 0x4d520006,
-    READY: 0x4d520101, STATE: 0x4d520102, CCU: 0x4d520103, FINGER: 0x4d520104 };
+    PNG: 0x4d520007, ATLAS_Z: 0x4d520008, READY: 0x4d520101, STATE: 0x4d520102, CCU: 0x4d520103, FINGER: 0x4d520104,
+    PICTURE: 0x4d520105 };
 const E = { READY: 101, TICK: 102, ERROR: 103, STATS: 104, TOUCH: 105, CLOSED: 106 };
 const MODES = { layer: 1, embed: 2 };
 const MODE_NAMES = [null, 'layer', 'embed'];
 const FORMATS = { rgba: 1, rgbx: 2, index8: 3 };
-const CAPS = { touch: 1, controller: 2, frontGate: 4, pixmap: 8, video: 16, zeroCopy: 32, fingers: 64, controllerHold: 128 };
+const CAPS = { touch: 1, controller: 2, frontGate: 4, pixmap: 8, video: 16, zeroCopy: 32, fingers: 64, controllerHold: 128,
+    videoNv12: 256, packed: 512 };
 // X_GRAB's hold: the parts of the controller the HMI doesn't get while the app grabs it (none named: all three)
 const HOLD = { knob: 1, press: 2, tilt: 4 };
 const PHASES = [null, 'down', 'move', 'up', 'cancel'];
 const IMG_MAX = 64, IMG_BYTES = 32 << 20;
 const OP_IMAGE = 18, OP_VIDEO = 19;
 
+const PAD = [null, Buffer.alloc(1), Buffer.alloc(2), Buffer.alloc(3)];
 function msg(type, payload) {
     const len = payload ? payload.length : 0;
-    const b = Buffer.alloc(8 + len + ((4 - (len & 3)) & 3));
-    b.writeUInt32LE(type, 0); b.writeUInt32LE(b.length - 8, 4);
+    const pad = (4 - (len & 3)) & 3;
+    const b = Buffer.allocUnsafe(8 + len + pad);
+    b.writeUInt32LE(type, 0); b.writeUInt32LE(len + pad, 4);
     if (len) payload.copy(b, 8);
+    for (let i = 0; i < pad; i++) b[8 + len + i] = 0;
     return b;
 }
 function words(u32) { return Buffer.from(u32.buffer, u32.byteOffset, u32.byteLength); }
@@ -71,7 +82,13 @@ function premultiply(d) {
     const b = Buffer.allocUnsafe(d.length);
     for (let i = 0; i < d.length; i += 4) {
         const a = d[i + 3];
-        b[i] = (d[i] * a + 127) / 255; b[i + 1] = (d[i + 1] * a + 127) / 255; b[i + 2] = (d[i + 2] * a + 127) / 255; b[i + 3] = a;
+        if (a === 255) {
+            b[i] = d[i]; b[i + 1] = d[i + 1]; b[i + 2] = d[i + 2]; b[i + 3] = 255;
+        } else if (a === 0) {
+            b[i] = 0; b[i + 1] = 0; b[i + 2] = 0; b[i + 3] = 0;
+        } else {
+            b[i] = (d[i] * a + 127) / 255; b[i + 1] = (d[i + 1] * a + 127) / 255; b[i + 2] = (d[i + 2] * a + 127) / 255; b[i + 3] = a;
+        }
     }
     return b;
 }
@@ -106,7 +123,7 @@ class RenderClient extends EventEmitter {
         this.screen = { w: 1920, h: 720 };
         this.placement = null;
         this.visible = false;
-        this.wantMode = this.opts.mode || 'layer';
+        this.wantMode = this.opts.mode === undefined ? 'layer' : this.opts.mode;
         this.claims = [];
         this.grabbing = false;
         this.wantFingers = false;     // every finger as `finger` events (X_FINGERS)
@@ -133,7 +150,7 @@ class RenderClient extends EventEmitter {
             this.fd = fs.openSync(this.opts.file, 'w');
             this.connected = this.ready = this.native = true;
             this._write(hello);
-            this._write(u32msg(X.MODE, [MODES[this.wantMode]]));
+            if (this.wantMode) this._write(u32msg(X.MODE, [MODES[this.wantMode]]));
             setImmediate(() => this.emit('ready', this.screen, null));
             return this;
         }
@@ -177,6 +194,26 @@ class RenderClient extends EventEmitter {
         if (this.fd !== null) { fs.writeSync(this.fd, b); return true; }
         return this.sock && this.connected ? this.sock.write(b) : false;
     }
+    _send(type, parts) {
+        let len = 0;
+        for (let i = 0; i < parts.length; i++) len += parts[i].length;
+        const pad = (4 - (len & 3)) & 3;
+        const head = Buffer.allocUnsafe(8);
+        head.writeUInt32LE(type, 0); head.writeUInt32LE(len + pad, 4);
+        if (this.fd !== null) {
+            fs.writeSync(this.fd, head);
+            for (let i = 0; i < parts.length; i++) if (parts[i].length) fs.writeSync(this.fd, parts[i]);
+            if (pad) fs.writeSync(this.fd, PAD[pad]);
+            return true;
+        }
+        if (!this.sock || !this.connected) return false;
+        this.sock.cork();
+        let ok = this.sock.write(head);
+        for (let i = 0; i < parts.length; i++) if (parts[i].length) ok = this.sock.write(parts[i]);
+        if (pad) ok = this.sock.write(PAD[pad]);
+        this.sock.uncork();
+        return ok;
+    }
 
     _data(d) {
         this.inbuf = this.inbuf.length ? Buffer.concat([this.inbuf, d]) : d;
@@ -200,6 +237,7 @@ class RenderClient extends EventEmitter {
                 touch: !!(caps & CAPS.touch), controller: !!(caps & CAPS.controller),
                 frontGate: !!(caps & CAPS.frontGate), pixmap: !!(caps & CAPS.pixmap), video: !!(caps & CAPS.video),
                 zeroCopy: !!(caps & CAPS.zeroCopy), fingers: !!(caps & CAPS.fingers), controllerHold: !!(caps & CAPS.controllerHold),
+                videoNv12: !!(caps & CAPS.videoNv12), packed: !!(caps & CAPS.packed),
             };
         } else if (type === E.READY) {
             this.ready = true; this.errLogged = false;
@@ -208,7 +246,7 @@ class RenderClient extends EventEmitter {
                 this.log.warn('mgu-render: the renderer does not speak mgu-render/1');
                 this.info = null;
             } else {
-                this._write(u32msg(X.MODE, [MODES[this.wantMode]]));
+                if (this.wantMode) this._write(u32msg(X.MODE, [MODES[this.wantMode]]));
                 if (this.placement) this._sendPlace();
                 this._sendPixmaps();
                 this._sendVideos();
@@ -228,6 +266,8 @@ class RenderClient extends EventEmitter {
             this.emit('closed');
         } else if (type === X.STATE) {
             this.emit('state', { mode: MODE_NAMES[p.readUInt32LE(0)], onScreen: !!p.readUInt32LE(4), front: !!p.readUInt32LE(8) });
+        } else if (type === X.PICTURE && p.length >= 12) {
+            this.emit('picture', p.readUInt32LE(0), p.readUInt32LE(4), p.readUInt32LE(8));
         } else if (type === X.CCU && p.length >= 5) {
             this.emit('ccu', { seq: p[0], knob: p.readUInt16BE(1), press: p[3], tilt: p[4], raw: Buffer.from(p) });
         } else if (type === E.TICK) {
@@ -317,6 +357,12 @@ class RenderClient extends EventEmitter {
         if (this.ready && this.native) this._write(this._grabMsg(on ? 1 : 0));
     }
     _grabMsg(on) { return u32msg(X.GRAB, on && this.holdMask ? [1, this.holdMask] : [on]); }
+    /** Says the app is running, without a frame: an app shown sends something at least once a second, since one
+     *  silent for 3 s is taken for hung and hidden. It is GRAB as it stands, which every mgu-render takes as no
+     *  change and no answer to input. */
+    alive() {
+        if (this.ready && this.native) this._write(this._grabMsg(this.grabbing ? 1 : 0));
+    }
 
     /* ---- pixel images ---- */
     pixmap(id, w, h, format, filter) {
@@ -328,7 +374,7 @@ class RenderClient extends EventEmitter {
     _sendPixmaps() { this.pixmaps.forEach((pm, id) => this._sendPixmap(id, pm)); }
     _sendPixmap(id, pm) {
         this._write(u32msg(X.PIXMAP, [id, pm.w, pm.h, pm.format, pm.filter]));
-        if (pm.palette) this._write(msg(X.PALETTE, Buffer.concat([words(new Uint32Array([id])), pm.palette])));
+        if (pm.palette) this._send(X.PALETTE, [words(new Uint32Array([id])), pm.palette]);
         if (pm.last) this.pixels(id, [{ x: 0, y: 0, w: pm.w, h: pm.h }], pm.last);
     }
     /**
@@ -344,6 +390,7 @@ class RenderClient extends EventEmitter {
         const rs = rects.slice(0, 64), parts = [];
         const head = new Uint32Array(2 + rs.length * 4);
         head[0] = id; head[1] = rs.length;
+        parts.push(words(head));
         rs.forEach((r, i) => {
             head.set([r.x, r.y, r.w, r.h], 2 + i * 4);
             for (let y = 0; y < r.h; y++) {
@@ -351,14 +398,14 @@ class RenderClient extends EventEmitter {
                 parts.push(Buffer.from(data.buffer, data.byteOffset + at, r.w * bpp));
             }
         });
-        return this._write(msg(X.PIXELS, Buffer.concat([words(head)].concat(parts))));
+        return this._send(X.PIXELS, parts);
     }
     /** INDEX8 colours: 768 bytes RGB. */
     palette(id, rgb) {
         const pm = this.pixmaps.get(id);
         if (!pm) throw new Error('palette: no pixmap ' + id);
         pm.palette = Buffer.from(rgb.buffer ? Buffer.from(rgb.buffer, rgb.byteOffset, 768) : rgb);
-        if (this.ready && this.native) this._write(msg(X.PALETTE, Buffer.concat([words(new Uint32Array([id])), pm.palette])));
+        if (this.ready && this.native) this._send(X.PALETTE, [words(new Uint32Array([id])), pm.palette]);
     }
 
     /* ---- videos ---- */
@@ -372,16 +419,18 @@ class RenderClient extends EventEmitter {
         if (this.ready && this.native) this._sendVideo(id, file);
     }
     _sendVideos() { this.videos.forEach((file, id) => this._sendVideo(id, file)); }
-    _sendVideo(id, file) { this._write(msg(M.VIDEO, Buffer.concat([words(new Uint32Array([id])), Buffer.from(file)]))); }
+    _sendVideo(id, file) { this._send(M.VIDEO, [words(new Uint32Array([id])), Buffer.from(file)]); }
 
     /* ---- kit resources (record.js) ---- */
     _ensureAtlas(id) {
         if (this.sent.atlas.has(id)) return;
         const f = this.kit.atlasById(id);
         if (!f) return;
-        const head = Buffer.alloc(12);
+        const head = Buffer.allocUnsafe(12);
         head.writeUInt32LE(id, 0); head.writeUInt32LE(f.atlasW, 4); head.writeUInt32LE(f.atlasH, 8);
-        this._write(msg(M.ATLAS, Buffer.concat([head, f.alpha])));
+        const z = this.native && this.info && this.info.packed && typeof f.packed === 'function' ? f.packed() : null;
+        if (z) this._send(X.ATLAS_Z, [head, z]);
+        else this._send(M.ATLAS, [head, f.alpha]);
         this.sent.atlas.add(id);
     }
     _ensureRamp(id) {
@@ -391,7 +440,7 @@ class RenderClient extends EventEmitter {
         const u = new Uint32Array(2 + stops.length);
         u[0] = id; u[1] = stops.length;
         stops.forEach((c, i) => { u[2 + i] = this.kit.pack(c); });
-        this._write(msg(M.RAMP, words(u)));
+        this._send(M.RAMP, [words(u)]);
         this.sent.ramp.add(id);
     }
     _ensureRes(r) {
@@ -406,9 +455,9 @@ class RenderClient extends EventEmitter {
         const L = this.kit.layerById.get(id);
         if (!L) return;
         this._ensureRes(L);
-        const head = Buffer.alloc(12);
+        const head = Buffer.allocUnsafe(12);
         head.writeUInt32LE(id, 0); head.writeFloatLE(L.w, 4); head.writeFloatLE(L.h, 8);
-        this._write(msg(M.LAYER, Buffer.concat([head, words(L.words)])));
+        this._send(M.LAYER, [head, words(L.words)]);
         this.sent.layer.add(id);
     }
     dropLayer(id) {
@@ -419,6 +468,17 @@ class RenderClient extends EventEmitter {
         if (have) { have.used = this.useSeq; return; }
         const img = this.kit.imageById && this.kit.imageById.get(id);
         if (!img) return;
+        let png = null;
+        if (!img.data) {
+            if (!(this.native && this.info && this.info.packed)) return;
+            try {
+                png = img.png || fs.readFileSync(img.file);
+            } catch (e) {
+                // as a picture the renderer refused: the app draws what it draws without it
+                setImmediate(() => this.emit('picture', id, 0, 0));
+                return;
+            }
+        }
         const bytes = img.w * img.h * 4;
         while (this.sent.image.size >= IMG_MAX || this.imageBytes + bytes > IMG_BYTES) {
             let old = null;
@@ -428,9 +488,15 @@ class RenderClient extends EventEmitter {
             if (!old) return;            // all held pictures are on this frame: this one draws nothing
             this._dropSent(old[0]);
         }
-        const head = Buffer.alloc(12);
+        const head = Buffer.allocUnsafe(12);
         head.writeUInt32LE(id, 0); head.writeUInt32LE(img.w, 4); head.writeUInt32LE(img.h, 8);
-        this._write(msg(M.IMAGE, Buffer.concat([head, premultiply(img.data)])));
+        if (png) {
+            head.writeUInt32LE(img.max, 4);
+            this._send(X.PNG, [head.slice(0, 8), png]);
+            if (img.file) img.png = null;      // read again from its file when sent again
+        } else {
+            this._send(M.IMAGE, [head, premultiply(img.data)]);
+        }
         this.sent.image.set(id, { bytes, used: this.useSeq });
         this.imageBytes += bytes;
     }
@@ -455,7 +521,7 @@ class RenderClient extends EventEmitter {
     frameWords(u32) {
         if (!this.ready || !this.native || !this.placement) return false;
         this.waiting = true;
-        return this._write(msg(M.FRAME, words(u32)));
+        return this.fd !== null ? this._send(M.FRAME, [words(u32)]) : this._write(msg(M.FRAME, words(u32)));
     }
 }
 

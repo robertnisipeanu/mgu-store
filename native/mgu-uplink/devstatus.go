@@ -8,7 +8,8 @@ package main
 //	 "error": null | "Tap Trust on the iPhone" | ...,
 //	 "preferred": "phone",      only while a group is preferred
 //	 "usbPhone": true,          phones over USB taken (false: left alone), only with uplink = auto
-//	 "wifi": {...}}             the Wi-Fi provider (wifi.go), only with uplink = auto
+//	 "wifi": {...},             the Wi-Fi provider (wifi.go), only with uplink = auto
+//	 "pagePort": 8470}          the lease's router may open this port on the lease address (firewall.go)
 //
 // searching: no usable device. connecting: a device is being set up or
 // waits for its DHCP lease. trust-needed: an iPhone is up but sends nothing,
@@ -43,6 +44,7 @@ type uplinkStatus struct {
 	Preferred string        `json:"preferred,omitempty"`
 	USBPhone  *bool         `json:"usbPhone,omitempty"`
 	WiFi      *wifiStatus   `json:"wifi,omitempty"`
+	PagePort  int           `json:"pagePort"`
 }
 
 // deviceLink is a Link that knows which device it runs on.
@@ -64,7 +66,7 @@ var ustat struct {
 func statusInit(path string) {
 	ustat.Lock()
 	ustat.path, ustat.last, ustat.note, ustat.trust, ustat.trustMsg = path, nil, "", false, ""
-	ustat.cur = uplinkStatus{}
+	ustat.cur = uplinkStatus{PagePort: pagePort}
 	ustat.Unlock()
 }
 
@@ -116,7 +118,7 @@ func writeStatus() {
 	if bytes.Equal(b, ustat.last) {
 		return
 	}
-	if err := writeJSON(ustat.path, ustat.cur, 0644); err != nil {
+	if err := writeFileAtomic(ustat.path, b, 0644); err != nil {
 		logf("%s: %v", ustat.path, err)
 		return
 	}

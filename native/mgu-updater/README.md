@@ -4,8 +4,8 @@ The head unit's updater: a root daemon that reads its **sources** (GitHub
 repos, catalog URLs, USB sticks), compares what they list with what is
 installed, and downloads, builds and installs new versions of apps and
 root tools, itself included, and removes them on request. The Store app
-(`apps/robertn_store`) is its screen, the phone page (`js/web.js`) its
-second one. On the Store's request it also restarts the head unit.
+(`apps/robertn_store`) is its screen, the phone page (`go/webserve.go`,
+`go/web/`) its second one. On the Store's request it also restarts the head unit.
 
 Every install goes through the deploy tool
 (`/var/opt/mgu-deploy/mgu-deploy.sh install --artifact <file> --yes`,
@@ -24,7 +24,7 @@ Store and the phone page add and remove them:
 ```json
 { "schema": 1, "sources": [
   { "id": "mgu-store", "type": "github", "repo": "robertnisipeanu/mgu-store", "builtin": true },
-  { "id": "idrive7-apps", "type": "github", "repo": "cauliflowermossgrape/idrive7-apps", "channel": "branch" },
+  { "id": "cauliflowermossgrape_idrive7-apps", "type": "github", "repo": "cauliflowermossgrape/idrive7-apps", "channel": "branch" },
   { "id": "s-3f9a",    "type": "https",  "url": "https://example.org/repo/catalog.json" }
 ] }
 ```
@@ -37,11 +37,11 @@ Store and the phone page add and remove them:
   Manager index. `file`: a local folder.
 - `builtin`: the Store's own source (`builtin_repo`, id `mgu-store`),
   always there.
-- **Default sources** (`default_sources`): idrive7-apps, idrive-apps and
-  car-apps, each added once, at the first start of an updater that names
-  it, unless a source of that repo is there already. The installers seed
-  the same list (`deploy/sources.json`) and never replace a `sources.json`
-  that is there.
+- **Default sources** (`default_sources`): idrive7-apps, idrive-apps,
+  car-apps and idrive7-system-monitor, each added once, at the first
+  start of an updater that names it, unless a source of that repo is there
+  already. The installers seed the same list (`deploy/sources.json`) and
+  never replace a `sources.json` that is there.
 - Nothing is signed: trust is HTTPS (and a token, "Tokens") to a source
   the owner added; every download is checked against the size and sha256
   its source lists, or, where the source names none (release assets, repo
@@ -129,6 +129,30 @@ too (`mgu-install.js token`, deploy/README.md).
   `api.github.com`, never to the host a download redirects to. An https
   source is read without a token.
 
+## Codes
+
+An https source can unlock downloads with codes the owner types in the
+Store (docs/PUBLISHING.md, "Offers and codes").
+
+- Kept in `credentials_dir/codes.json` (root, 0600), by source: at most 16
+  per source, each 4 to 64 characters `A–Z a–z 0–9 -`. Removing a source
+  removes its codes.
+- Sent with every request to the source's catalog host, in one header
+  (`MGU-Codes: <code>, <code>`), only over https; never on a redirect and
+  never to another host (downloads, icons). GitHub, folder and USB sources
+  have no codes.
+- Codes match whatever their case: one already kept in another case is
+  refused, and the source's answers count for a code in any case.
+- Adding a code reads the catalog with it first. A source that answers
+  `ok: false` for it, or answers `codes` without it, has it refused (the
+  error is the source's `status`, else `Not accepted`); a source that
+  answers no `codes` takes it. A kept code's listing is the source's
+  while its codes are still the ones it was read with. Removing one reads
+  the source again, after a read under way with it.
+- The Store and the phone page get only each code's last 4 characters and
+  the source's answer for it, never the code; the source's kept listing
+  (`state/sources/<id>.json`) holds the answers by code id.
+
 **Signing in to GitHub.** Sign in with GitHub runs GitHub's device flow for
 the GitHub App [mgu-store](https://github.com/apps/mgu-store)
 (`github_client_id`): the Store shows the address and the code, the owner
@@ -152,9 +176,17 @@ an id wins. Sticks are only read, and no link on them is followed.
 
 ## Installing
 
-- Sources are read at start (after `first_check_s`), every
-  `check_interval_s`, when the uplink comes up, when a stick is put in, and
-  on request (the Store, `updater.js check`).
+When a download, build or verified package needs disk space, the updater
+leaves 512 MiB and 2,048 inodes free. Concurrent downloads count against
+the same budget until cleanup finishes. An install short of space can
+discard downloaded Git blobs and check again. App data, rollback packages
+and credentials stay in place. The deploy tool checks the expanded files
+and destination filesystems independently.
+
+- Sources are read at start (after `first_check_s`, which also covers an
+  uplink that comes up before then), every `check_interval_s`, when the
+  uplink comes up, when a stick is put in, and on request (the Store,
+  `mgu-updaterd check`).
 - Installs run on request, one at a time; later requests queue. The deploy
   tool's own update goes first, the Store's last. The updater installs
   nothing unasked, except to set up again what a firmware update left not
@@ -169,6 +201,34 @@ an id wins. Sticks are only read, and no link on them is followed.
   clock may be days off; everything else about it is checked. A download
   that breaks is tried again, from where it stopped when the server
   allows.
+
+### Versions
+
+A row's status compares the installed version with its source's listing:
+`update` below it, `installed` at it, `newer` above it. Above it, the row
+is an `update` (the Store's Update, to the lower listing) when the
+source's repository never published the installed version: the source
+lists `highest`, the highest version it ever published (docs/PUBLISHING.md,
+"2. Catalog"), and the installed version is above it and above every
+version and `highest` any listing of the same repository holds or held
+(the source's own listing, read or kept, and copies of it on sticks;
+`state/published.json` keeps, for each installed component and by the
+repository of one of the unit's sources, the highest each listing showed,
+a stick's only as the copy of one of them its `mgu-copy.json` names). That is
+a build someone else published under the same id, a local build, or one
+the builtin installed while it named another repository.
+
+So an older copy of the source on a stick offers no way down from a
+version the unit has seen the source publish, and a source without `highest` keeps every version above its listing. A
+listing kept under a source's id from another repository (the builtin
+moved: the listing names another, or its artifacts are another GitHub
+repository's releases) is not that source's. A component another source installed keeps
+to that source ("Ids"). A row goes back only while nothing installed
+requires it above the listing (an installed tool's own requirements,
+else the installed component's recorded ones, else its listing's). Nothing
+of this installs unasked: an app goes back through the deploy tool's
+`install --older` (its data kept) only when asked from the Store or the
+phone page, for the listing being installed; a tool as any install.
 
 ### Through a proxy
 
@@ -251,18 +311,186 @@ asks for.
 
 ## Phone page
 
-A page the car serves to a phone on its hotspot (`js/web.js`): the
-sources with their channel and status, the components with installed and
-source versions, what is being installed, errors, and the logs. On it the
-owner adds a GitHub source or a catalog URL (picking Releases, Tags or a
-branch, from what the repo has) and removes one, adds tokens by pasting or
-Sign in with GitHub, and sets the proxy. Off by default; the Store turns it
-on and off and shows its QR code.
+A page the car serves to a phone, with most of what the
+Store does, for typing on a phone instead of the car. It has the Store's
+tabs, each component with its icon (`/api/icon`), and the phone's Back
+goes back a page:
 
-It listens on port `web_port` (8470) of the hotspot address
-(`172.16.222.97`) only while it is on. The QR code carries a new access
-token each time it is turned on; without it the page says *Scan the code
-in the Store*.
+- **Store** and **Installed**: the apps and head-unit tools with their
+  state and the running install's progress around their icons; a
+  component's page has Install, Update, Retry, Set up, Undo update and
+  Remove (with the tools only it uses, when asked), its description and
+  details. Check for updates, and Update all on Installed.
+- **Settings**: Sources (add a GitHub repo, `owner/repo` or its address,
+  picking Releases, Tags or a branch from what the repo has, or a catalog
+  URL; remove one), GitHub accounts (a pasted token, or Sign in with
+  GitHub), the uplink's Wi-Fi (Use Wi-Fi, Allow 5 GHz, Scan, join a network
+  with its password, Forget), the connection tried first and Phone over
+  USB, the proxy, usage statistics, and Logs: the updater's log, the
+  components' journals, `journal` and `system`, each shown, copied or
+  downloaded, and Download all logs (with the updater's state) as one file.
+
+`journal` is the end of this boot's journal, the car's services included:
+its last 20000 lines, at most the newest 4 MB of them.
+
+`system` is a snapshot of the unit, taken when asked: uptime, load and
+kernel; each CPU state's share over 3 s and the kernel's pressure figures
+when it has them; `/proc/meminfo`; every process (and each kernel thread
+that used CPU) with its CPU over those 3 s (100% is one CPU), memory, swap,
+threads, state, uid, systemd unit and command line, busiest first; the
+same summed per unit; free space on `/`, `/var`, `/var/opt`, `/tmp` and
+`/run`; each network interface with its state, radio and IPv4 addresses,
+`/proc/net/wireless`, `iw dev` where the unit has `iw`, and the uplink's
+`status.json`; and the kernel's out-of-memory lines of the last 2 days.
+
+Safe mode, the running install and GitHub sign-in show above them.
+Restart head unit and Phone access itself are only in the Store. Off by
+default; the Store turns it on and off and shows its QR code.
+
+It listens on port `web_port` (8470), only while it is on:
+
+- on the car's Wi-Fi (`web_iface`, `172.16.222.97`), which wireless CarPlay
+  and Android Auto join;
+- on the uplink's address, to the uplink's router alone, while
+  mgu-uplink's `status.json` says it lets the router in on that port
+  (`pagePort`): on a phone's hotspot or USB tethering the router is the
+  phone itself, which reaches the car there whatever CarPlay or Android
+  Auto do with the car's Wi-Fi.
+
+The page's server is `mgu-updaterd web-serve`, which the updater starts
+as `web_uid`:`web_gid` with no other groups while the page is on.
+
+The QR code carries the uplink's address while the uplink is a phone or
+Wi-Fi, else the car's Wi-Fi's. It carries a new access token each time the
+page is turned on and at each start of the updater; without it the page
+says *Scan the code in the Store*.
+
+## Usage statistics
+
+Once a UTC day, after a check that read a network source, the updater
+sends one anonymous ping to `stats_url`: one HTTPS POST through the fetch
+uid, 10 s at most, never tried again. Whatever happens to it changes
+nothing else, and a day whose ping did not get through is tried at the
+next check. The Store's switch (`stats`, below) turns it off; off, nothing
+is sent and what waited is dropped. An empty `stats_url` sends nothing.
+
+```json
+{ "v": 1, "hmi": "ID7", "hw": "mgu-high", "istep": "P18_23w44.2",
+  "versions": { "store": { "v": "0.9.41", "src": "robertnisipeanu/mgu-store" }, "updater": { "v": "0.8.52", "src": "installer" },
+    "deploy": { "v": "0.8.27", "src": "robertnisipeanu/mgu-store" }, "render": { "v": "0.6.16", "src": "robertnisipeanu/mgu-store" },
+    "uplink": { "v": "0.7.13", "src": "robertnisipeanu/mgu-store" } },
+  "apps": [ { "id": "doom", "v": "1.0.1", "src": "cauliflowermossgrape/idrive7-apps" } ],
+  "sources": [ "robertnisipeanu/mgu-store", "cauliflowermossgrape/idrive7-apps" ],
+  "events": { "installed": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps" } ],
+    "failed": [ { "id": "gauges", "reason": "HTTP 404 for gauges-1.2.0.tgz" } ], "sources_added": [], "sources_removed": [] },
+  "storage": { "life_a": 1, "life_b": 2, "pre_eol": 1, "written_mb": 1030, "hours": 3.5,
+    "writes": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps", "mb": 12 },
+      { "id": "mgu-updater", "src": "robertnisipeanu/mgu-store", "mb": 9 } ], "other_mb": 1188 },
+  "first_this_month": true, "first_ever": false, "new_install": false,
+  "mainapp": { "release": "8.3.2", "fingerprint": "2e27c95456f542e6", "app_privacy": "1.7.7", "state": "patched",
+    "edits": { "crash-gate": "applied", "package-source": "applied", "update-availability-sweep": "skipped" } },
+  "uids": { "size": 100, "free": 12, "held": 3, "held_ours": 2 },
+  "patches": [ { "tool": "waze-on-cluster", "v": "0.16.2", "src": "robertnisipeanu/idrive-apps", "target": "carplay",
+    "target_v": "22.28.3", "build": "5de62156575d7373", "patchable": true,
+    "edits": { "variant": "applied", "sink": "applied", "selfstart": "applied", "res": "applied", "mapurl": "applied", "showui": "skipped" },
+    "reasons": { "showui": "ShowUI URL: not applicable (the build adds carplay.conf's SHOW_UI_OPTIONS to it)" } } ] }
+```
+
+- `first_ever`: no ping has got through before. `new_install`: also, the
+  updater's state folder is under a day old (the oldest modification time
+  among its entries, read only), so the Store was installed within the
+  last day.
+- `hw` and `istep`: the hardware variant and build train of the
+  firmware string (`unit.firmware`), each left out when it has none.
+- `versions`: each with its source, `src`: the public repo it was
+  installed from, or `installer` when an installer put it there. A
+  component from any other source is left out.
+- `apps` and `sources`: only GitHub sources whose repo said it is public
+  when read, and what was installed from them (also from a stick's copy
+  of one) while the source lists it. A source that needs a sign-in, an
+  https catalog, a folder and any other stick are never named, nor
+  anything installed from them.
+- `events`: first installs and failures since the last ping that got
+  through, kept in `state/stats.json`. `installed`, at most 50, is written
+  when it changes. `failed`, at most 10, is each failed install or update,
+  updater version not kept, Store version rolled back and install or
+  check that failed at the head unit's start, with its error as `reason`:
+  the names of other sources and the proxy, e-mail addresses, GitHub
+  tokens, MAC and IP addresses, anything shaped like a VIN, a stick's name
+  and a URL's query taken out; printable ASCII, at most 160 bytes. It is
+  saved with the file's next write, and at once for an updater version not
+  kept. `sources_added` and `sources_removed` compare the sources with the
+  last ping's.
+- `mainapp`: app-privacy's check of MainApp's bundles: `release`, the
+  MainApp release whose edits they take (null on a mismatch),
+  `fingerprint`, its stock bundles' fingerprint (the same on every head
+  unit with that MainApp), `app_privacy`, the tool's version, `state`
+  (`patched`, `unpatched` or `mismatch`) and `edits`, a fixed code per
+  edit id: `applied`, `unapplied` (it fits, the bundles do not carry
+  it), `skipped` (an optional edit whose anchor MainApp lacks),
+  `refused` or `other`, never the edit's anchor or a path. Left out
+  without app-privacy; each part left out when the tool's version does
+  not give it, and `edits` when the check names none.
+- `uids`: MainApp's app uid pool, from the deploy tool's `status`: its
+  `size`, the `free` uids, those `held` by no app, and of those the ones
+  `held_ours` by homes of the Store's apps. Left out when the deploy
+  tool does not give them (a deploy tool before 0.8.24, or one that
+  cannot read MainApp's uid range or the quota report).
+- `patches`: what the tools that patch a head-unit program in memory say
+  of the builds they read, one entry per program, at most 8. A tool from
+  a public source (the same as `apps`) keeps a report of its own version
+  in `/run/mgu-patches/<id>.json` (`patch_reports`, tmpfs):
+  `{"tool": <id>, "v": <its version>, "targets": [...]}`, each target
+  `{target, target_v, build, patchable, edits, reasons}`. Each entry: the
+  tool, its version and source, `target`, the program, `target_v`, its
+  version (left out when the tool cannot tell it), `build`, a fingerprint
+  of its build (16 hex digits of its build-id or SHA-256, the same on
+  every head unit with that build), `patchable`, whether the patch applies
+  to it, and `edits`, a fixed code per edit: `applied`, `skipped` (an
+  optional edit the build lacks), `refused` or `other`, with `reasons`,
+  the reason for each edit not applied, printable ASCII, at most 160
+  bytes, cleaned like a failure's. A report of another version, or from
+  any other source, is not read; a target with any field off its schema is
+  left out, the rest of the report sent. Left out without a report: a
+  tool that keeps none sends nothing.
+- `storage`: the eMMC's wear, left out when it has none of its fields.
+  - `life_a`, `life_b`, `pre_eol`: the life-time estimates the eMMC
+    reports (`/sys/block/mmcblk0/device/life_time` and `pre_eol_info`:
+    EXT_CSD's `DEVICE_LIFE_TIME_EST_TYP_A` and `_B`, 1 for 0–10 % of its
+    rated life used up to 10 for 90–100 % and 11 past it, 0 when not
+    given; `PRE_EOL_INFO`, 1 normal, 2 warning, 3 urgent), each an
+    integer 0–255 as the device gives it, left out when its file is
+    missing.
+  - `written_mb`, `hours`, `writes` and `other_mb` come together, once the
+    unit has been sampled since the last ping that got through (or since
+    the statistics were on). `written_mb`: the MB (10⁶ bytes, rounded)
+    written to the eMMC (`/proc/diskstats`, all of mmcblk0) since then,
+    left out when the unit gives no count for it. `hours`: the time
+    awake that covers, to a tenth (not the time the unit slept).
+  - `writes`: the MB each component's processes wrote to storage since
+    then (`/proc/<pid>/io`'s `write_bytes`: what they caused to be
+    written to the eMMC or a USB stick), the largest first, at most 50,
+    each at least 1 MB. A process that ends counts once, what it wrote
+    after the last sample for the process that waited for it.
+    Named, by `{id, src}`, only what `versions` and `apps` may name: the
+    Store's own components and what public sources installed. An app is
+    its uid's processes, a tool those of its systemd units (the deploy
+    tool's runs and builds are the updater's). `other_mb`: the rest,
+    rounded: the other processes (BMW's and those of any other source),
+    components past the 50 or under 1 MB, those no longer named, and the
+    smallest of a ping over 8 KB (below).
+  - Sampled once a minute while the statistics are on: each process's
+    `io` and `stat`, and its `status` and `cgroup` when it is new, about
+    20 ms of CPU for 250 processes. After a restart of the updater
+    within the same boot the processes count from its first sample. The
+    counts are kept in `state/stats.json` every 5 minutes; off drops
+    them.
+- At most 8 KB: a longer body counts the smallest of `storage.writes`
+  in `other_mb`, then leaves out the entries of `patches` (the last
+  first), `mainapp.edits`, then `mainapp`, then `uids`; one still longer
+  is not sent.
+- No id of the car or the install is sent. The ping goes through the
+  proxy when one is set.
 
 ## Configuration
 
@@ -279,8 +507,13 @@ output as `build <id>: …` lines, and the deploy tool's output as `deploy:
 
 `/dev/shm/mgu-updater/updater.sock`, `0660 root:tm_oap_app` (every OAP app
 has that group). One JSON object per line. The daemon sends the full state
-on connect, after each request, and whenever it changes (at most every
-250 ms):
+on connect (with the client's first request, or after 1 s without one; a
+`hello` first gets it once, in its language), after each request, and
+whenever it changes (at most every
+250 ms). A client whose `hello` names a `language` gets each component's
+`texts` in that language and its base language only; one whose `hello` has
+`"progress": true` gets a download's progress as
+`{"type":"progress","busy":{…}}` between states (the state's `busy`):
 
 ```json
 { "type": "state", "updater": { "version": "0.4.0" }, "online": true, "privacy": "patched",
@@ -303,13 +536,16 @@ on connect, after each request, and whenever it changes (at most every
       "saved": [ "Phone" ], "scanning": false, "error": null } },
   "busy": { "id": "doom", "phase": "download", "progress": 524288, "total": 2080457 },
   "rebooting": false, "rebootError": null, "safeMode": null,
+  "offers": [ { "id": "acme_radar", "kind": "app", "title": "Radar", "description": "…", "texts": null, "author": "Acme",
+    "icon": null, "mguHmi": ["ID7"], "compat": "yes", "buyUrl": "https://example.com/buy/acme_radar", "status": null,
+    "source": "s-3f9a", "from": "https://example.org/repo/catalog.json" } ],
   "components": [ { "id": "doom", "kind": "app", "title": "DOOM", "version": "1.0.1",
     "installed": "1.0.0", "size": 2080457, "status": "update", "source": "idrive7-apps",
     "build": null, "optional": false, "uninstallable": true, "revision": null,
     "description": "…", "texts": { "de": { "title": "DOOM", "description": "…" } }, "author": "…",
     "icon": "/var/opt/mgu-updater/state/icons/…png",
     "mguHmi": ["ID7"], "compat": "yes", "provides": null, "service": null,
-    "listedId": null, "installAs": "doom", "blocked": null, "pendingReboot": false, "problem": null, "repair": null, "nextStart": null, "queued": false,
+    "listedId": null, "from": "cauliflowermossgrape/idrive7-apps", "installAs": "doom", "blocked": null, "pendingReboot": false, "problem": null, "repair": null, "nextStart": null, "queued": false, "cancellable": false,
     "previous": null, "requiredAlone": [], "error": null } ] }
 ```
 
@@ -323,10 +559,13 @@ on connect, after each request, and whenever it changes (at most every
   source states none; `icon` the kept icon's path, or null; `texts` the
   title and description in other languages, by the Store's language code
   (`de`, `pt-BR`, `zh-TW`), else null; `source` null for an installed
-  component without an origin.
+  component without an origin; `from` its source's repo or URL, also
+  once that source is removed.
 - `pendingReboot`: the change takes effect at the next start of the head
   unit; `nextStart` `install` or `remove` for an iDrive 8 app change queued
   for then (else null).
+- `queued`: a request for this component waits in the queue;
+  `cancellable`: one the owner asked for, which `cancel` takes off it.
 - `problem`: what an installed tool says is wrong (the `problem` of its
   `/var/opt/<id>/status.json`), else `Not working: <repair>` for an
   installed component that does not work, else null. `repair`: why it does
@@ -350,7 +589,18 @@ on connect, after each request, and whenever it changes (at most every
 - `sources`: stored ones in order, then USB media; `status` `ok`,
   `checking`, `error`, `auth-needed` or `offline`; `channel` a GitHub
   source's channel in use; `auth` the token that reads it (null: none);
-  `error` of an `ok` source names the components it left out.
+  `error` of an `ok` source names the components and offers it left out;
+  `codes` an https source's codes (`[{ "id", "last4", "ok", "status" }]`:
+  `ok` the source's last answer for it: true, or false when it refused it
+  or answered `codes` without it), null for other sources.
+- `offers`: what each source lists without a download (docs/PUBLISHING.md,
+  "Offers and codes"), with its `source`, `from` and kept `icon` as a
+  component's; none whose id is installed, or a component the Store lists
+  (for this head unit, or installed) has. Each id once: of several sources'
+  offers, one for this head unit, then one with a `status`, then one from a
+  source whose last finished read did not fail (no internet is no
+  failure), then an https source's, then the
+  first source's.
 - `tokens`: the stored tokens, never their text; `usedBy` the sources each
   one reads, `rejected` when GitHub refuses it.
 - `signin`: whether clients offer Sign in with GitHub; `signinApp` the App's
@@ -363,6 +613,12 @@ on connect, after each request, and whenever it changes (at most every
   while the uplink does not run.
 - `catalog`: the sources as one line: `checking` while any is read, `error`
   the first source that failed.
+- `capacity` reports storage on the updater state volume. `available`, `used`
+  and `reserved` are bytes. `filesFree` counts free inodes where supported.
+  `lowSpace` and `lowFiles` warn below twice the respective install reserves.
+  `uids` gives the last known app ID counts (same fields as in the usage
+  statistics). Unavailable readings are omitted. These local readings work
+  with statistics sharing off.
 - `mainappGuard`: why app changes wait for the next start of the head unit,
   else null.
 - `privacy`: app-privacy's state (`patched`, `restart-needed`, `unpatched`,
@@ -372,8 +628,12 @@ on connect, after each request, and whenever it changes (at most every
   (deploy/README.md, "Safe mode"), else null.
 
 Requests: `{"op":"status"}`, `{"op":"check"}`, `{"op":"install","id"}`
-(with its missing requirements first), from any app.
-`{"op":"hello","id","version"}` (no answer): a client says what it is.
+(with its missing requirements first), from any app. `{"op":"check","open":true}`
+(the Store opening) reads the sources and keeps the deploy tool's last
+answer.
+`{"op":"hello","id","version","language"?,"progress"?}` (no answer): a
+client says what it is; a `language` other than the one it named before
+sends it the state again.
 **Privileged** ones carry `"secret"`:
 
 | Request | Does |
@@ -382,16 +642,20 @@ Requests: `{"op":"status"}`, `{"op":"check"}`, `{"op":"install","id"}`
 | `{"op":"safe-mode-off"}` | Leave safe mode; refused while an install runs or waits. The tools start at the next start of the head unit |
 | `{"op":"uninstall","id","tools"?}` | removes an `uninstallable` component (every app but the Store); then each of `tools`, which must be among the app row's `requiredAlone` |
 | `{"op":"setup","id"}` | Set up: a tool whose row has `needsSetup` set up again with its install step |
+| `{"op":"cancel","id"}`, `{"op":"cancel","all":true}` | takes the `cancellable` requests waiting for that component (or every one) off the queue, with the queued installs that need one of them and the tool removals queued with one; the running one goes on |
 | `{"op":"rollback","id"}` | Undo update: a component whose row has `previous` back to that version |
-| `{"op":"source-add","type":"github","repo":"o/r","channel"?}`, `{"op":"source-add","type":"https","url"}` | adds a source (id: the repo's name, else `s-<hex>`) and reads it |
+| `{"op":"source-add","type":"github","repo":"o/r","channel"?}`, `{"op":"source-add","type":"https","url"}` | adds a source (id: a removed source's of the same repo or URL, else `<owner>_<repo>` lowercased, else `s-<hex>`) and reads it |
 | `{"op":"source-probe","repo":"o/r"}` | `{"type":"probe","repo",status}`: what a GitHub repo can be added on. `ok` with `name` (the repo as GitHub spells it), `releases` (it has a release), `tags` (an x.y.z tag), `defaultBranch`, `branches` (at most 300) and `more` (there are more); `auth-needed`, `offline`, `rate-limited`, or `error` with `error`. A repo that is already a source is refused |
 | `{"op":"source-remove","id"}` | removes a source (not the built-in one); what it installed keeps it as its origin |
 | `{"op":"token-add","token","label"?}` | stores a token GitHub accepts, labelled (else with its account), and reads the sources that need one |
 | `{"op":"token-remove","id"}` | removes a token; its sources are read with another one, else need one |
+| `{"op":"code-add","source","code"}` | adds a code to an https source ("Codes"); refused with the source's status when it does not take it |
+| `{"op":"code-remove","source","id"}` | removes an https source's code and reads the source again |
 | `{"op":"login-start"}`, `{"op":"login-cancel"}` | GitHub sign-in, which adds a token |
 | `{"op":"proxy-set","url"}` | the proxy downloads go through (`""`: none), kept in `updater.local.conf`; the sources are read again |
 | `{"op":"web","enable":true\|false}` | the phone page on or off, kept across restarts |
-| `{"op":"logs","unit","lines"}` | `{"type":"logs","unit","text"}`: a journal (the updater's, the uplink's, the renderer's and the deploy tool's units; 1–1000 lines) |
+| `{"op":"stats","on":true\|false}` | usage statistics on or off (off drops what waits to be sent). The state's `stats`: `{ "on" }`, `null` without a `stats_url` |
+| `{"op":"logs","unit","lines"}` | `{"type":"logs","unit","text"}`: a journal (the updater's, the uplink's, the renderer's and the deploy tool's units; 1–1000 lines), or the phone page's `journal` or `system` ("Phone page") |
 | `{"op":"uplink-prefer","kind"}` | the uplink's preferred connection: `wifi`, `usb`, `phone` (`""` for none) ("The uplink") |
 | `{"op":"wifi-enable","on":true\|false}`, `{"op":"wifi-5ghz","on":true\|false}`, `{"op":"wifi-scan"}`, `{"op":"wifi-connect","ssid","psk"?}`, `{"op":"wifi-forget","ssid"}` | the uplink's Wi-Fi ("The uplink") |
 | `{"op":"usb-phone","on":true\|false}` | phones over USB used by the uplink or left alone ("The uplink") |
@@ -425,27 +689,35 @@ answer`. The log never names the password.
 ## Command line
 
 ```sh
-node /var/opt/mgu-updater/current/updater.js status [--json]
-node /var/opt/mgu-updater/current/updater.js check
-node /var/opt/mgu-updater/current/updater.js install <id>
+/var/opt/mgu-updater/current/mgu-updaterd status [--json]
+/var/opt/mgu-updater/current/mgu-updaterd check
+/var/opt/mgu-updater/current/mgu-updaterd install <id>
 ```
+
+`node updater.js <command>` (`js/shim.js`) runs the same, for the installers
+and supervisors of earlier versions that start the updater that way.
 
 ## Files
 
 ```
-bin/mgu-updater          supervisor, the service's main process
-js/updater.js            daemon and command line
-js/sources.js            sources.json, USB media, reading each layout
-js/tokens.js             the tokens (credentials/)
-js/catalog.js            catalog parsing (schema 1 and 2), installed-vs-source plan
-js/tar.js                .tar.gz in memory: reading a repo tarball, packing a component
-js/build.js              a repo's build script, as the build uid
-js/login.js              GitHub device-flow sign-in
-js/fetch.js              one download, as the fetch uid
-js/certs.js              a server's certificate chain checked without its dates
+bin/mgu-updater          supervisor, the service's main process: runs mgu-updaterd
+                         (a version without one: its updater.js under Node)
+go/                      mgu-updaterd (make target), a static linux/amd64 program:
+                         the daemon and command line (main.go, cli.go, serve.go,
+                         updater*.go), sources and their layouts (sources*.go,
+                         catalog.go, tar.go), tokens, codes and sign-in (tokens.go,
+                         codes.go, login.go), its uids (uids.go), builds (build.go),
+                         usage statistics (stats.go, storage.go), and, as the fetch uid,
+                         downloads (fetch.go, certs.go: certificates checked without
+                         their dates; tunnel.go, dns.go) and a network build's proxy
+                         (proxy.go)
+js/shim.js               installed as updater.js: runs mgu-updaterd beside it
+js/catalog.js, js/sources.js, js/tar.js
+                         the catalog and stick layouts for release/ and deploy/'s tools
 js/py/sitecustomize.py   a Python build's TLS: certificates checked without their dates
-js/client.js             socket client (Store app, command line)
-js/web.js                the phone page
+js/client.js             socket client (Store app)
+go/webserve.go, go/web/  the phone page: its server (mgu-updaterd web-serve), page and script
+go/sysreport.go          the phone page's system snapshot
 updater.conf             defaults
 systemd/mgu-updater.service
 component.json           the tool component (deploy tool format); its unit runs in safe mode
@@ -454,8 +726,9 @@ component.json           the tool component (deploy tool format); its unit runs 
 ## Tests
 
 ```sh
-sh test/run.sh                          # Node 8.16.2 in Docker
+sh test/run.sh                          # Node 8.16.2 in Docker, against go/'s test build
 MGU_TEST_NODE_VERSION=8.9.4 sh test/run.sh
+make test                               # go/: go vet, staticcheck, errcheck, unit tests under -race
 ```
 
 They run offline, against a local HTTPS server standing in for GitHub and

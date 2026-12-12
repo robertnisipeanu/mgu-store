@@ -5,8 +5,8 @@
  * screens out for iDrive 7's). store,
  * app, confirm (the sheet), installed, usb and settings are IterioDev's App
  * Manager 2 screens (mgu-app-store apps/oap-appmanager/renderer/screens.json
- * @ 4d5f508, the HMI UI builder's export of projects/app-manager.json) with the Store's labels; source, pick, accounts, login, phone,
- * type (his Add repository page's text box and keyboard), wifi (his App Manager 2.0.6's Wi-Fi page), prefer and proxy are the Store's
+ * @ 4d5f508, the HMI UI builder's export of projects/app-manager.json) with the Store's labels; source, offer, pick, accounts, login, phone,
+ * type (his Add repository page's text box and keyboard), wifi (his App Manager 2.0.6's Wi-Fi page), prefer, proxy, stats and storage are the Store's
  * own in the same frame. Each element is drawn by am_gpu.js; src/store_ui.js gives their values.
  */
 module.exports = {
@@ -1200,6 +1200,53 @@ module.exports = {
      }
     },
     {
+     "name": "codes",
+     "rtype": "gpu",
+     "gpu": "appList",
+     "x": 2120,
+     "y": 160,
+     "w": 700,
+     "h": 480,
+     "opts": {
+      "items": [],
+      "rowH": 120,
+      "empty": ""
+     }
+    },
+    {
+     "name": "codeNote",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 2140,
+     "y": 652,
+     "w": 660,
+     "h": 60,
+     "opts": {
+      "text": "",
+      "size": 30,
+      "font": "label",
+      "align": "left",
+      "color": "#ffb020",
+      "wrap": true
+     }
+    },
+    {
+     "name": "addCode",
+     "rtype": "gpu",
+     "gpu": "vbutton",
+     "x": 2140,
+     "y": 724,
+     "w": 660,
+     "h": 96,
+     "opts": {
+      "text": "Add licence code",
+      "vicon": "plus",
+      "style": "outline",
+      "hidden": true
+     },
+     "onTap": "event:addCode"
+    },
+    {
      "name": "remove",
      "rtype": "gpu",
      "gpu": "vbutton",
@@ -1213,6 +1260,208 @@ module.exports = {
       "style": "outline"
      },
      "onTap": "event:remove"
+    }
+   ]
+  },
+  {
+   "kind": "gpu",
+   "name": "offer",
+   "theme": "m_tricolour",
+   "bg": "theme",
+   "components": [
+    {
+     "name": "nav",
+     "rtype": "gpu",
+     "gpu": "sideNav",
+     "x": 126,
+     "y": 114,
+     "w": 300,
+     "h": 726,
+     "opts": {
+      "items": "Store, grid\nInstalled, check\nUSB, usb\nSettings, gear",
+      "sel": 0
+     }
+    },
+    {
+     "name": "back",
+     "rtype": "gpu",
+     "gpu": "vbutton",
+     "x": 480,
+     "y": 138,
+     "w": 96,
+     "h": 96,
+     "opts": {
+      "text": "",
+      "vicon": "back",
+      "style": "round",
+      "color": "#f4f7fb"
+     },
+     "onTap": "event:back"
+    },
+    {
+     "name": "icon",
+     "rtype": "gpu",
+     "gpu": "appIcon",
+     "x": 630,
+     "y": 150,
+     "w": 300,
+     "h": 300,
+     "opts": {
+      "vicon": "",
+      "colors": "#3a4352,#232a35"
+     }
+    },
+    {
+     "name": "name",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 1000,
+     "y": 161,
+     "w": 1060,
+     "h": 120,
+     "opts": {
+      "text": "",
+      "size": 96,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "author",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 1004,
+     "y": 272,
+     "w": 1060,
+     "h": 50,
+     "opts": {
+      "text": "",
+      "size": 40,
+      "font": "label",
+      "align": "left",
+      "color": "dim"
+     }
+    },
+    {
+     "name": "facts",
+     "rtype": "gpu",
+     "gpu": "chips",
+     "x": 1000,
+     "y": 352,
+     "w": 1060,
+     "h": 68,
+     "opts": {
+      "items": []
+     }
+    },
+    {
+     "name": "desc",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 480,
+     "y": 470,
+     "w": 1560,
+     "h": 250,
+     "opts": {
+      "text": "",
+      "size": 40,
+      "font": "label",
+      "align": "left",
+      "color": "text",
+      "wrap": true
+     }
+    },
+    {
+     "name": "panel",
+     "rtype": "gpu",
+     "gpu": "rect",
+     "x": 2100,
+     "y": 136,
+     "w": 740,
+     "h": 700,
+     "opts": {
+      "color": "panelTop",
+      "radius": 28
+     }
+    },
+    {
+     "name": "qrLabel",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 2140,
+     "y": 152,
+     "w": 660,
+     "h": 48,
+     "opts": {
+      "text": "",
+      "size": 36,
+      "font": "bold",
+      "align": "center",
+      "color": "text"
+     }
+    },
+    {
+     "name": "qr",
+     "rtype": "gpu",
+     "gpu": "qr",
+     "x": 2260,
+     "y": 210,
+     "w": 420,
+     "h": 420,
+     "opts": {
+      "text": ""
+     }
+    },
+    {
+     "name": "note",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 2140,
+     "y": 646,
+     "w": 660,
+     "h": 60,
+     "opts": {
+      "text": "",
+      "size": 30,
+      "font": "label",
+      "align": "left",
+      "color": "#ffb020",
+      "wrap": true
+     }
+    },
+    {
+     "name": "code",
+     "rtype": "gpu",
+     "gpu": "vbutton",
+     "x": 2140,
+     "y": 714,
+     "w": 660,
+     "h": 106,
+     "opts": {
+      "text": "Enter licence code",
+      "vicon": "plus",
+      "style": "primary",
+      "color": "#3d9bff"
+     },
+     "onTap": "event:code"
+    },
+    {
+     "name": "status",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 2140,
+     "y": 560,
+     "w": 660,
+     "h": 128,
+     "opts": {
+      "text": "",
+      "size": 34,
+      "font": "label",
+      "align": "left",
+      "color": "text",
+      "wrap": true
+     }
     }
    ]
   },
@@ -2157,6 +2406,335 @@ module.exports = {
       "align": "left",
       "color": "#ffb020",
       "wrap": true
+     }
+    }
+   ]
+  },
+  {
+   "kind": "gpu",
+   "name": "stats",
+   "theme": "m_tricolour",
+   "bg": "theme",
+   "components": [
+    {
+     "name": "nav",
+     "rtype": "gpu",
+     "gpu": "sideNav",
+     "x": 126,
+     "y": 114,
+     "w": 300,
+     "h": 726,
+     "opts": {
+      "items": "Store, grid\nInstalled, check\nUSB, usb\nSettings, gear",
+      "sel": 0
+     }
+    },
+    {
+     "name": "back",
+     "rtype": "gpu",
+     "gpu": "vbutton",
+     "x": 480,
+     "y": 138,
+     "w": 96,
+     "h": 96,
+     "opts": {
+      "text": "",
+      "vicon": "back",
+      "style": "round",
+      "color": "#f4f7fb"
+     },
+     "onTap": "event:back"
+    },
+    {
+     "name": "title",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 610,
+     "y": 138,
+     "w": 1600,
+     "h": 90,
+     "opts": {
+      "text": "Usage statistics",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "rows",
+     "rtype": "gpu",
+     "gpu": "appList",
+     "x": 610,
+     "y": 292,
+     "w": 1500,
+     "h": 120,
+     "opts": {
+      "items": [],
+      "rowH": 120,
+      "empty": ""
+     }
+    },
+    {
+     "name": "about",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 610,
+     "y": 450,
+     "w": 2100,
+     "h": 390,
+     "opts": {
+      "text": "",
+      "size": 32,
+      "font": "label",
+      "align": "left",
+      "color": "text",
+      "wrap": true
+     }
+    }
+   ]
+  },
+  {
+   "kind": "gpu",
+   "name": "storage",
+   "theme": "m_tricolour",
+   "bg": "theme",
+   "components": [
+    {
+     "name": "nav",
+     "rtype": "gpu",
+     "gpu": "sideNav",
+     "x": 126,
+     "y": 114,
+     "w": 300,
+     "h": 726,
+     "opts": {
+      "items": "",
+      "sel": 0
+     }
+    },
+    {
+     "name": "back",
+     "rtype": "gpu",
+     "gpu": "vbutton",
+     "x": 480,
+     "y": 138,
+     "w": 96,
+     "h": 96,
+     "opts": {
+      "text": "",
+      "vicon": "back",
+      "style": "round",
+      "color": "#f4f7fb"
+     },
+     "onTap": "event:back"
+    },
+    {
+     "name": "title",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 610,
+     "y": 138,
+     "w": 1600,
+     "h": 90,
+     "opts": {
+      "text": "Storage",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "availableLabel",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 610,
+     "y": 302,
+     "w": 700,
+     "h": 60,
+     "opts": {
+      "text": "Available",
+      "size": 40,
+      "font": "label",
+      "align": "left",
+      "color": "dim"
+     }
+    },
+    {
+     "name": "available",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 610,
+     "y": 370,
+     "w": 700,
+     "h": 102,
+     "opts": {
+      "text": "",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "usedLabel",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 1330,
+     "y": 302,
+     "w": 700,
+     "h": 60,
+     "opts": {
+      "text": "Used",
+      "size": 40,
+      "font": "label",
+      "align": "left",
+      "color": "dim"
+     }
+    },
+    {
+     "name": "used",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 1330,
+     "y": 370,
+     "w": 700,
+     "h": 102,
+     "opts": {
+      "text": "",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "reservedLabel",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 2050,
+     "y": 302,
+     "w": 700,
+     "h": 60,
+     "opts": {
+      "text": "Reserved",
+      "size": 40,
+      "font": "label",
+      "align": "left",
+      "color": "dim"
+     }
+    },
+    {
+     "name": "reserved",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 2050,
+     "y": 370,
+     "w": 700,
+     "h": 102,
+     "opts": {
+      "text": "",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "filesLabel",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 610,
+     "y": 570,
+     "w": 700,
+     "h": 60,
+     "opts": {
+      "text": "Free file slots",
+      "size": 40,
+      "font": "label",
+      "align": "left",
+      "color": "dim"
+     }
+    },
+    {
+     "name": "files",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 610,
+     "y": 638,
+     "w": 700,
+     "h": 102,
+     "opts": {
+      "text": "",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "idsLabel",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 1330,
+     "y": 570,
+     "w": 700,
+     "h": 60,
+     "opts": {
+      "text": "Free app IDs",
+      "size": 40,
+      "font": "label",
+      "align": "left",
+      "color": "dim"
+     }
+    },
+    {
+     "name": "ids",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 1330,
+     "y": 638,
+     "w": 700,
+     "h": 102,
+     "opts": {
+      "text": "",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "heldLabel",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 2050,
+     "y": 570,
+     "w": 700,
+     "h": 60,
+     "opts": {
+      "text": "Unregistered IDs",
+      "size": 40,
+      "font": "label",
+      "align": "left",
+      "color": "dim"
+     }
+    },
+    {
+     "name": "held",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 2050,
+     "y": 638,
+     "w": 700,
+     "h": 102,
+     "opts": {
+      "text": "",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
      }
     }
    ]

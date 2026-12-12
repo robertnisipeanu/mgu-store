@@ -2,9 +2,70 @@
 
 ## Unreleased
 
-No change on screen: the renderer client it carries has multi-touch
-for apps that ask for it, and can hold only some parts of the
-controller.
+## 0.9.54
+
+- Settings shows storage use, remaining file slots and app ID counts with a compatible updater. The Store warns when storage or file slots run low or no app IDs are free.
+
+## 0.9.53
+
+- Cancel on the page of an app or tool whose install, update, removal, Undo update or Set up waits; while any wait, Installed offers Cancel all in Update all's place. The one that runs goes on.
+
+## 0.9.52
+
+- iDrive 8: on the screens the Store shows without the renderer, every row shows its whole state after its name (`Apps · 1 update`), in lists too.
+- iDrive 8: Add source, Add token, Enter licence code, the proxy and a Wi-Fi password open the head unit's own speller on the screens the Store shows without the renderer.
+
+## 0.9.51
+
+- Wi-Fi and Preferred connection on the screens the Store shows without the renderer: join a network (on iDrive 7 a secured one's password in the head unit's speller), Use Wi-Fi, Allow 5 GHz, Scan, the preferred connection and Phone over USB, so the head unit can get online to install or repair the renderer.
+
+## 0.9.50
+
+- Opens on a tap even when the head unit starts it slowly: it tells the head unit it has started sooner, and opens its first screen itself once "Loading app..." has gone.
+- With a renderer that decodes pictures, the first screen shows the apps' icons at once.
+- Opens faster: the first screen comes before anything else the Store sends the head unit, each of its other screens gets ready when it first opens, and the check for updates it starts on opening stays light.
+- Opens sooner and uses less memory: a smaller bundle, the QR code, speller and iDrive 8 screen code loaded when first used, and its first steps run side by side.
+
+## 0.9.49
+
+- Lists apps a source offers without a download as Not owned, each with its page, a QR code to buy it and Enter licence code, or as Pending with the source's status; an https source's page lists its licence codes, with Add licence code and Remove.
+
+## 0.9.48
+
+- Opens faster, uses less memory (including smaller app icon caches on iDrive 7 and on-demand base fonts), and scrolls and navigates more smoothly with dial or touch.
+
+## 0.9.47
+
+- Smaller app package with lower memory use and smoother scrolling: translations load only for the active language, font data is more compact, and app icons decode as they scroll into view.
+
+## 0.9.46
+
+- Add source takes a catalog address without `https://`.
+
+## 0.9.45
+
+- While the updater is installing or has installs waiting, the list stays on screen when it restarts.
+
+## 0.9.44
+
+- A page that stays as it is is not drawn again while it is shown.
+- The Store asks the updater for the catalog texts of its display language only and for download progress on its own, which keeps its memory use lower during installs.
+
+## 0.9.43
+
+- An app whose source was removed names that source's repo.
+
+## 0.9.42
+
+- Settings → Share usage statistics turns the daily anonymous usage statistics on or off.
+
+## 0.9.41
+
+No change on screen: the renderer client it carries is updated.
+
+Restart now, Restart head unit and the confirm step's Restart are greyed
+out while an install, update or removal runs or waits, and can be pressed
+again once nothing is left.
 
 ## 0.9.40
 

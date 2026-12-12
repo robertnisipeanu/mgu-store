@@ -93,6 +93,18 @@ int main(void)
     for (uint32_t u = 100; u < 100 + 2 * KIT_MAX_APPS; u++) kit_sent(&k, u, t + u);
     CHECK(kit_connected(&k, 100 + 2 * KIT_MAX_APPS - 1, t + 300) == 1, "the newest entry was lost");
 
+    /* 20 kit apps (more than 16) sent back in one pass come back: each keeps its own strike and its hold */
+    struct kit k2;
+    memset(&k2, 0, sizeof k2);
+    uint64_t t2 = 1000 * S;
+    for (uint32_t u = 500; u < 520; u++) kit_sent(&k2, u, t2);
+    int struck = 0, held = 0;
+    for (uint32_t u = 500; u < 520; u++) {
+        struck += kit_connected(&k2, u, t2 + S) == 1;
+        held += !kit_may_send(&k2, u, t2 + 10 * S);
+    }
+    CHECK(struck == 20 && held == 20, "20 kit apps sent back in one pass: %d kept their strike, %d their hold", struck, held);
+
     /* the listener lookup: a socket listening at the path, by the kernel's table, with no connection made */
     snprintf(p, sizeof p, "%s/renderd.sock", dir);
     CHECK(share_listener(p) == 0, "nothing there, yet a listener");

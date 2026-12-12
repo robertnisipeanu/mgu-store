@@ -2,9 +2,74 @@
 
 ## Unreleased
 
-- iDrive 8: the controller gate is found in Hmi8 too (it loads into iDrive 8's HMI there, not HmiMain3D), so apps are
-  offered the controller (`info.controller`, and `controllerHold` with a parts-aware gate) on iDrive 8 as on iDrive 7.
+- On iDrive 8, apps can use the controller gate in Hmi8 and hold individual controls when the gate supports it.
+
+## 0.6.33
+
+- Up to 64 apps connected at once, so a head unit with many kit apps installed (each stays connected from its
+  start) still lets the Store and every other app connect.
+- Cached layers (LAYER) share 128 MiB among the apps not on screen, by the rules of the other shared room: the app
+  on screen gets room by freeing what apps seen least recently hold, and those connect again once shown. The app on
+  screen gets every layer it sends, past 128 MiB once no other app holds any. A layer the GPU refuses frees apps
+  ranked below, as fonts and pictures do.
+- A layer app that has not asked to show for 10 s gives up its buffers (w × h × 4 bytes each: about 5.5 MB at
+  1920x720, 8.8 MB at 2880x764), except the 4 hidden apps on screen most recently; display-bridge apps keep theirs.
+  Once it asks to show, its newest frame is drawn into new ones.
+- A client silent for 1 s has its emptied receive buffer cut back to 256 KiB.
+- Apps share a glyph atlas only when its pixels (their CRC-32) are the same too: two apps that give one id and size
+  to different glyphs each draw their own.
+
+## 0.6.32
+
+- An app on screen draws all its text, ramps and pictures whatever other apps hold and in whatever order they
+  started. Glyph atlases, ramp rows and images are shared by all apps; when the app on screen needs room, the apps
+  seen least recently have everything freed. Such an app keeps its last frame on screen and is disconnected once it is
+  on screen (every client then sends everything again): at once if it was freed in the background, otherwise when the
+  app that took its room is not on screen above it. Display-bridge apps included; their picture is never freed while
+  they are on screen. An app is refused only past its own limits.
+
+## 0.6.31
+
+- The native foreground gate runs on every head unit software: on vsomeip 3.1, and on vsomeip 2 from 2.10 on (the
+  oldest iDrive 7 software has 2.10 or 2.14; current software carries a vsomeip 2 layer over vsomeip 3), with the
+  libstdc++ of the oldest software (GCC 5), so the Node gate is gone: foreground_gate.js only starts the native
+  gate, for a renderer still running with a configuration that names it. A description without the HMI's notify
+  event still reports the app in front, and a gate that cannot run on the unit counts as unavailable, so the apps
+  show their own screens.
+
+## 0.6.30
+
+- The foreground gate is a native program on the unit's vsomeip, in place of the Node one: it watches only the apps the HMI shows, reports the app in front sooner after the renderer starts, and takes about 12 MB of memory instead of 77 MB. Units without vsomeip 3.1's libvsomeip3, or where the native gate cannot run (an older libstdc++), keep the Node gate.
+- Decodes PNG pictures and inflates compressed glyph atlases itself for apps that send them that way (X_PNG,
+  X_ATLAS_Z; X_READY caps 512), so an app's first screens show their icons and text without decoding them in
+  JavaScript. Apps that send pixels keep working as they are.
+
+## 0.6.29
+
+- Keeps the renderer service stable on the head unit across restarts and Store navigation.
+
+## 0.6.28
+
+- Uses less GPU, video memory (especially for Chinese, Japanese and Korean fonts), and idle CPU, and installs a smaller binary.
+
+## 0.6.27
+
+- Uses less memory and idle CPU while keeping text, images and embedded screens responsive, allocating fallback buffers and font pages only as needed. Reclaims gradient and font resources cleanly when apps close.
+
+## 0.6.26
+
+- A frame that repeats the one on screen, with nothing it draws changed since, is not drawn and shown again; the app still gets its next tick. The app client's `alive()` tells mgu-render an app is running without sending a frame.
+
+## 0.6.25
+
+- iDrive 7: `touch_area = auto` is the whole screen, 0,0,1920,720. Apps may claim any part of the screen, the back column included; a tap no app claims goes to the HMI. `touch_area` in the configuration sets any other area.
+
+## 0.6.24
+
 - Comments in the configuration and source only; no change on the unit.
+- Video frame files can be NV12, the layout hardware decoders write (the header's format word 1), so a player hands
+  over decoded frames without converting them to I420 on the CPU. X_READY caps 256 (`info.videoNv12` in the JS client)
+  tells a player the renderer reads NV12; I420 files stay as they are.
 
 ## 0.6.23
 

@@ -17,6 +17,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,6 +43,10 @@ type Lease struct {
 // returned as missing.
 func resolveUIDs(c config) (uids []int, byApp map[string]int, missing []string) {
 	dUIDs, dApps, _ := dropIns(c)
+	return resolveUIDsWith(c, dUIDs, dApps)
+}
+
+func resolveUIDsWith(c config, dUIDs []int, dApps []string) (uids []int, byApp map[string]int, missing []string) {
 	c.Apps = union(c.Apps, dApps)
 	c.UIDs = union(c.UIDs, dUIDs)
 	byApp = map[string]int{}
@@ -87,11 +92,11 @@ func marshalJSON(v interface{}) []byte {
 	return append(b, '\n')
 }
 
-// writeJSON replaces path with v atomically. It follows symlinks: only for
-// root's own directories.
-func writeJSON(path string, v interface{}, mode os.FileMode) error {
+// writeFileAtomic replaces path with data atomically. It follows symlinks:
+// only for root's own directories.
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, marshalJSON(v), mode); err != nil {
+	if err := os.WriteFile(tmp, data, mode); err != nil {
 		return err
 	}
 	if err := os.Chmod(tmp, mode); err != nil {
@@ -101,16 +106,21 @@ func writeJSON(path string, v interface{}, mode os.FileMode) error {
 	return os.Rename(tmp, path)
 }
 
-// writeJSONDurable is writeJSON for state that has to survive the power
-// being cut at any moment: the new file is synced before the rename and its
-// folder after it.
-func writeJSONDurable(path string, v interface{}, mode os.FileMode) error {
+// writeJSON replaces path with v atomically. It follows symlinks: only for
+// root's own directories.
+func writeJSON(path string, v interface{}, mode os.FileMode) error {
+	return writeFileAtomic(path, marshalJSON(v), mode)
+}
+
+// writeFileDurable writes data to path atomically and durably: the new file is
+// synced before the rename and its folder after it.
+func writeFileDurable(path string, data []byte, mode os.FileMode) error {
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(marshalJSON(v))
+	_, err = f.Write(data)
 	if err == nil {
 		err = f.Chmod(mode)
 	}
@@ -128,6 +138,13 @@ func writeJSONDurable(path string, v interface{}, mode os.FileMode) error {
 		return err
 	}
 	return syncDir(filepath.Dir(path))
+}
+
+// writeJSONDurable is writeJSON for state that has to survive the power
+// being cut at any moment: the new file is synced before the rename and its
+// folder after it.
+func writeJSONDurable(path string, v interface{}, mode os.FileMode) error {
+	return writeFileDurable(path, marshalJSON(v), mode)
 }
 
 func syncDir(dir string) error {
@@ -149,6 +166,30 @@ func readLease(path string) *Lease {
 		return nil
 	}
 	return &l
+}
+
+func sameLeaseCore(a, b *Lease) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Interface == b.Interface && a.IP == b.IP && a.Prefix == b.Prefix &&
+		a.Router == b.Router && a.LeaseSec == b.LeaseSec && slices.Equal(a.DNS, b.DNS)
+}
+
+func sameLeaseValue(a, b *Lease) bool {
+	if !sameLeaseCore(a, b) {
+		return false
+	}
+	return a == nil || a.Updated == b.Updated
+}
+
+func cloneLease(l *Lease) *Lease {
+	if l == nil {
+		return nil
+	}
+	cp := *l
+	cp.DNS = slices.Clone(l.DNS)
+	return &cp
 }
 
 // The app owns oap_<uid>/ and data/, so every access below them goes through
@@ -185,15 +226,36 @@ func readAppState(dir int) []byte {
 	return b
 }
 
-// writeAppState makes the app's uplink.json hold b, as root:<uid> 0640.
-func writeAppState(c config, uid int, b []byte) error {
+// sameLease reports whether two leases' JSON differ at most in when they
+// were renewed: a renewal that changes nothing else leaves an app's file as
+// it is.
+func sameLease(a, b []byte) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	var la, lb Lease
+	if a == nil || json.Unmarshal(a, &la) != nil || json.Unmarshal(b, &lb) != nil {
+		return false
+	}
+	return sameLeaseCore(&la, &lb)
+}
+
+// writeAppState makes the app's uplink.json hold b (for lease l), as root:<uid> 0640.
+func writeAppState(c config, uid int, l *Lease, b []byte) error {
 	dir, err := openAppData(c, uid)
 	if err != nil {
 		return fmt.Errorf("lease for uid %d: data dir: %w", uid, err)
 	}
 	defer unix.Close(dir)
-	if bytes.Equal(readAppState(dir), b) {
+	cur := readAppState(dir)
+	if bytes.Equal(cur, b) {
 		return nil
+	}
+	if cur != nil && l != nil {
+		var la Lease
+		if json.Unmarshal(cur, &la) == nil && sameLeaseCore(&la, l) {
+			return nil
+		}
 	}
 	tmp := appStateName + ".tmp"
 	unix.Unlinkat(dir, tmp, 0)
@@ -253,12 +315,12 @@ func syncAppState(c config, byApp map[string]int, l *Lease) error {
 	b := marshalJSON(l)
 	var errs []string
 	for uid := range want {
-		if err := writeAppState(c, uid, b); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := writeAppState(c, uid, l, b); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err.Error())
 		}
 	}
 	if cur, _ := os.ReadFile(c.leaseFile()); !bytes.Equal(cur, b) {
-		if err := writeJSON(c.leaseFile(), l, 0644); err != nil {
+		if err := writeFileAtomic(c.leaseFile(), b, 0644); err != nil {
 			errs = append(errs, "lease file: "+err.Error())
 		}
 	}

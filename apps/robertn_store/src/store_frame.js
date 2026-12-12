@@ -15,7 +15,7 @@
  *
  * layout: placement()'s; the iDrive 8 design when null.
  *
- * items: { x, y, w, h, r, label, act, reveal?, box? }; an item of a grid or
+ * items: { x, y, w, h, r, label, act (null: a greyed-out button that keeps its place), reveal?, box? }; an item of a grid or
  * list carries box: its grid's or list's box, which bounds where it takes a
  * touch, and while not wholly in view reveal { key, top }: the scroll that
  * shows it.
@@ -23,7 +23,6 @@
  * scroll ({ key: rows scrolled, fractional }) is kept by the caller and
  * follows the focus.
  */
-const SCREENS = require('./am_screens.js');
 const { record } = require('./am_gpu.js');
 const { Recorder } = require('./kit_record.js');
 const { withAlpha } = require('./kit_canvas.js');
@@ -34,6 +33,11 @@ const { gridView, listView, navItems, rightBoxes, keyBoxes, shown } = require('.
 const { compact } = require('./store_compact.js');
 const { t } = require('./i18n.js');
 
+let defaultScreens = null;
+function screensOf(layout) {
+    return layout || (defaultScreens || (defaultScreens = require('./am_screens.js')));
+}
+
 /* The part of the design the renderer's box shows: the screens' content
  * (the side menu at x 126 to the right edge, the title at y 114 to the
  * bottom at 840), with a margin. */
@@ -43,6 +47,8 @@ const FOCUS = '#ffffff';
 const EPS = 1e-6;                         // rows: a scrolled row this close to the edge counts as shown
 const SIZES = ['rowH', 'tileH', 'size'];  // a layout's own sizes: kept over the values' (made for the design)
 const measure = new Recorder(1, 1);       // text widths, as drawn
+const frameRec = new Recorder(1, 1);      // reused by frame() and dragFrame()
+const rowsRec = new Recorder(1, 1);       // reused by dragOf().draw()
 const WORDS = ['text', 'title', 'label', 'empty', 'items'];   // a layout's own words, in the display language
 const AFTER_GAP = 24;                     // a text placed after another (opts.after): the room between them
 
@@ -89,9 +95,11 @@ function itemsOf(st, page) {
             const ih = b.h / Math.max(1, list.length);
             list.forEach((it, i) => items.push({ x: b.x + 8, y: b.y + i * ih + 8, w: b.w - 24, h: ih - 16, r: 16, label: it.label, act: it.act }));
         } else if (c.gpu === 'vbutton') {
-            if (o.act && !o.disabled) {
+            // a greyed-out button is not pressed; one with keepPlace keeps its place in the focus order (act null)
+            if (o.act && (!o.disabled || o.keepPlace)) {
                 const round = o.style === 'round';
-                items.push({ x: b.x, y: b.y, w: b.w, h: b.h, r: round ? b.w / 2 : Math.min(18, b.h / 2), label: o.text || 'Back', act: o.act });
+                items.push(Object.assign({ x: b.x, y: b.y, w: b.w, h: b.h, r: round ? b.w / 2 : Math.min(18, b.h / 2), label: o.text || 'Back',
+                    act: o.act }, o.disabled ? { act: null, keepPlace: true } : {}));
             }
         } else if (c.gpu === 'tabs') {
             const t = tabCells(b, o);
@@ -137,7 +145,7 @@ function itemsOf(st, page) {
             });
         }
     });
-    return { items: items.filter((it) => it.act), regions };
+    return { items: items.filter((it) => it.act || it.keepPlace), regions };
 }
 
 /* A layout's options with its words in the display language. */
@@ -153,7 +161,7 @@ function translated(opts) {
  * end of that one's text. A shown component with opts.shift ({ name: [dx,
  * dw] }) moves those components right by dx and widens them by dw. */
 function screenOf(v, scroll, layout) {
-    const def = (layout || SCREENS).screens.find((s) => s.name === v.screen);
+    const def = screensOf(layout).screens.find((s) => s.name === v.screen);
     const components = def.components.map((c) => {
         const opts = Object.assign(translated(c.opts), v.values[c.name] || {});
         if (layout) {
@@ -206,7 +214,7 @@ function dragOf(m, opts, key) {
         ? Object.assign({}, c, { opts: Object.assign({}, c.opts, { hidden: true }) }) : x)) });
     const draw = (from, n) => record({ kind: 'gpu', name: st.name, theme: st.theme, bg: 'none',
         components: [Object.assign({}, c, { x: 0, y: 0, h: n * step, opts: Object.assign({}, c.opts, { top: from, bar: false }) })] },
-    Object.assign({}, ro, { design: { w: b.w, h: n * step }, area: { x: 0, y: 0, w: b.w, h: n * step } }));
+    Object.assign({}, ro, { design: { w: b.w, h: n * step }, area: { x: 0, y: 0, w: b.w, h: n * step }, rec: rowsRec }));
     return { rec: record(without, ro), box: b, step, rows: grid ? g.rows : g.all.length, shown: grid ? g.shown : g.n, max: g.max,
         bar: grid ? withAlpha(kitTheme(st.theme).text, 0.25) : null, draw };
 }
@@ -216,7 +224,10 @@ function dragOf(m, opts, key) {
  * top (rows) in the box, and the grid's scroll bar. */
 function dragFrame(d, baseLayer, rowsLayer, from, top, textScale) {
     const b = d.box;
-    const r = new Recorder(d.rec.w, d.rec.h, { textScale: textScale || 1 });
+    const r = frameRec.reset();
+    r.w = d.rec.w | 0;
+    r.h = d.rec.h | 0;
+    r.textScale = textScale || 1;
     r.clear([0, 0, 0, 0]);
     r.blit(baseLayer, 0, 0);
     r.clip(b.x, b.y, b.w, b.h);
@@ -245,13 +256,15 @@ function layoutOf(m, opts) {
         st = screenOf(v, scroll, layout);
         laid = itemsOf(st, page);
     }
-    return { st, screen: v.screen, items: laid.items, regions: laid.regions, icons: icons(v), values: v.values };
+    return { st, screen: v.screen, items: laid.items, regions: laid.regions, icons: icons(v, st), values: v.values };
 }
 
 function frame(m, opts) {
     const o = opts || {};
     const l = layoutOf(m, o);
-    const rec = record(l.st, recordOpts(o.layout || null, o.textScale));
+    const ro = recordOpts(o.layout || null, o.textScale);
+    ro.rec = frameRec;
+    const rec = record(l.st, ro);
     const f = l.items[o.focus];
     if (f && !f.reveal) {
         rec.strokeRoundRect(f.x - 8, f.y - 8, f.w + 16, f.h + 16, f.r + 8, 5, FOCUS);

@@ -2,6 +2,153 @@
 
 ## Unreleased
 
+## 0.8.81
+
+- Report available storage, free file slots and app ID counts to the Store.
+
+## 0.8.80
+
+- Installs, updates and repairs check storage before writing packages. Downloads and builds share a disk budget when RAM is short. The updater can discard cached Git blobs to make room.
+
+## 0.8.79
+
+- A download waiting for the network releases its output file so the head unit can make storage read-only at shutdown.
+
+## 0.8.78
+
+- Usage statistics carry the patch state a tool reports of the head-unit programs it patches (`patches`): for each, its version, a build fingerprint, whether it can be patched, a fixed code per edit (`applied`, `skipped`, `refused`, `other`) and the reason for each edit not applied. Read from `/run/mgu-patches/<id>.json` for a tool of a public source at its installed version; a tool that keeps no report sends nothing. Needs the statistics server that takes `patches`.
+
+## 0.8.77
+
+- Usage statistics carry each failure with its error (`events.failed`: `{ id, reason }`): a failed install or update, an updater version not kept (its trial's reason), a Store version rolled back, and an install or check that failed at the head unit's start. The names of other sources and the proxy, e-mail addresses, GitHub tokens, MAC and IP addresses, VIN-shaped text, a stick's name and a URL's query are taken out; at most 160 bytes, at most 10 kept. A failure is saved with the next write of `state/stats.json`, and at once for an updater version not kept. Needs the statistics server that takes `reason`.
+
+## 0.8.76
+
+- A start's clean-up removes only the download and build folders an earlier run left, so the catalog check or install that begins as the updater starts keeps its own (it failed with "cannot write …/dl-…: no such file or directory").
+
+## 0.8.75
+
+- The phone page's Update all is one request: the page's server hands the updater an install of each at once, as the Store does, so a Cancel all right after it cancels every one still waiting.
+
+## 0.8.74
+
+- The phone page's Logs offer `journal`, also in Download all logs: the end of this boot's journal, the car's own services included (its last 20000 lines, at most 4 MB).
+- The phone page's Logs offer `system`, also in Download all logs: a snapshot of the unit for finding what makes it slow, with load, memory, each process's and service's CPU and memory, free space, the network interfaces and the uplink's status, and the kernel's out-of-memory kills.
+- The phone page's server is part of the native updater instead of Node, so it takes less memory and CPU while the page is on.
+
+## 0.8.73
+
+- Installs, updates, removals, rollbacks and Set ups that wait in the queue can be cancelled, one or all (`cancel`; Cancel and Cancel all on the phone page). The one that runs goes on.
+
+## 0.8.72
+
+- Usage statistics carry the eMMC's wear: the life-time estimates it reports, what was written to it since the last ping and over how many hours, and what each app and tool of a public source (and the Store's own) wrote, the rest summed; sampled once a minute while statistics are on.
+
+## 0.8.71
+
+- The usage ping says which MainApp release and bundles app-privacy found, its version and state and a fixed result per edit (`mainapp`), and how many of MainApp's app uids are free and how many are held by no app (`uids`). README.md, "Usage statistics", lists the values.
+
+## 0.8.70
+
+- A version above what its source lists is offered the source's version as an update, even a lower one, when the source's repository never published it (above its `highest` and every version its listings hold): a renderer, tool or app another repository published under the same id, a local build, or one the builtin installed while it named another repository. A version the source published, a source without `highest`, and a component another source installed stay as they are. Needs the deploy tool that installs an older app with its data.
+
+## 0.8.69
+
+- Needs the deploy tool whose long `status --json` answer arrives whole (a head unit with many tools and apps), and installs it first, so the update is kept there. Why the deploy tool's answer could not be read goes to the log, and an answer of up to 8 MB is read.
+
+## 0.8.68
+
+- The updater is a native program instead of Node: it runs in about a third of the memory, with less CPU for each check and install. Its files, requests and state stay as they were, so it updates from and back to the versions before it.
+
+## 0.8.67
+
+- The check for updates that opening the Store starts reads the sources without asking the deploy tool again; at the head unit's start the first ask of the deploy tool waits until it has been up a minute; the Store gets the state once when it connects, in its language.
+
+## 0.8.66
+
+- The phone page shows each app's and tool's icon, with the running install's progress around it, and has the Store's tabs (Store, Installed, Settings), a page for each component, and the phone's Back button going back a page.
+- The phone page is also served on the uplink's address to the uplink's router, so a phone whose hotspot or USB tethering is the car's internet opens it there; the Store's QR code points to it while the uplink is a phone or Wi-Fi. Needs mgu-uplink with `pagePort` in its `status.json`; until it is updated, the page stays on the car's Wi-Fi.
+- The phone page does most of what the Store does: install, update, remove and undo apps and tools, check for updates, leave safe mode, the uplink's Wi-Fi (join with a password, forget, scan, 5 GHz), the preferred connection, Phone over USB and usage statistics. Its logs can be copied and downloaded, all of them as one file.
+- Adding a GitHub source on the phone page lists the repo's releases, tags and branches to pick from, and adds nothing when the repo can't be read (with Sign in with GitHub and Add token offered when no account reaches it).
+- Reads offers from catalogs (apps a source lists without a download) and keeps codes for https sources: sent to the source's own host only, added only when the source accepts them, removed with their source.
+- An address that cannot be read (a source's, or one its catalog names) is that download's error, and the other downloads under way go on.
+
+## 0.8.65
+
+- Uses less memory and idle CPU across downloads, builds, certificate checks and background polling, transfers catalog and repository metadata with gzip compression, and stops aborted multi-file downloads cleanly without lingering retries.
+
+## 0.8.64
+
+- Catalog checks, icon downloads, builds and installs run faster with lower memory use and fewer network requests on the head unit. Self-updates run ahead of dependent queued updates, and queued updates and state files survive restarts cleanly.
+
+## 0.8.63
+
+- The phone page's Add source takes a catalog address without `https://`.
+
+## 0.8.62
+
+- The updater asks the deploy tool and app-privacy again only when what their last answers rest on has changed, and at each periodic check, and reads the free space once for downloads close together.
+
+## 0.8.61
+
+- The updater uses less CPU at start and at each check: downloads close together share one download process, a check reuses the deploy tool's answer from just before, and a start reads the sources once and leaves files that are already right as they are.
+
+## 0.8.60
+
+- The updater runs in the head unit's slice for standard services, so it does not take CPU time ahead of the HMI.
+
+## 0.8.59
+
+- After the updater updates itself, it checks the new version against its built-in source, and against every source only when that one does not answer, and goes on with the queued updates straight away.
+
+## 0.8.58
+
+- A client can ask for the catalog texts of its own language only and for download progress on its own, and the updater checks installed components for changes without reading their files each time.
+
+## 0.8.57
+
+- A new GitHub source's id is made of its owner and repo, so two repos of the same name never share one, and the phone page names each component's source by its repo.
+
+## 0.8.56
+
+- A new source never takes over an installed component of a removed source, and the usage statistics name a component's source only while that source lists it.
+
+## 0.8.55
+
+- The usage statistics name the source each Store tool's version came from.
+
+## 0.8.54
+
+- The usage statistics tell a new Store install apart from an existing one sending its first report.
+
+## 0.8.53
+
+- Sends anonymous usage statistics once a day, with nothing from private sources. They can be turned off in the Store's Settings.
+
+## 0.8.52
+
+- Downloads and the phone page's server still running when the updater hands over to its new version stop quietly, with no error in the log.
+
+## 0.8.51
+
+- Downloads, the checked package handed to the deploy tool, and builds on the unit go to RAM when there is room (to storage otherwise), so they are not written to the head unit's storage. Source listings and the updater's state files are written only when they change.
+
+## 0.8.50
+
+- The Store gets fresh state within a few seconds when components are installed or removed outside the updater, and after the updater refuses an install, update or removal.
+
+## 0.8.49
+
+- Files downloaded from public repositories for installs are kept on the unit and reused by later installs and updates, within a fixed size limit. Removing a source clears them.
+
+## 0.8.48
+
+- Default source: hexlay/idrive7-system-monitor (System Monitor, iDrive 7 only) on its default branch, added once at the first start of this version (and seeded by the installers, `deploy/sources.json`), unless a source of that repo is there already. On iDrive 8 its app is not offered. Like any source it can be removed; once removed it is not added again.
+
+## 0.8.47
+
+- An app installed again from its kept package goes to the deploy tool with `--repair`: the deploy tool then installs it again once, and holds it after a failure or a second loss until it is installed from the Store.
+
 ## 0.8.46
 
 - An app built by its repository's script installs from a stick that holds more than the checkout: when the stick holds more than 200 MB or 20000 files, the build gets the app's folder, its shared files and the script. A folder too big to read says which folder, and whether bytes or files are over the limit.

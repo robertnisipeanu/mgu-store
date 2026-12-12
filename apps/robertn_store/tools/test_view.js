@@ -61,6 +61,13 @@ const cases = [
     [parsed('https://github.com'), 'null'],
     [parsed('https://raw.githubusercontent.com/owner/repo/main/catalog.json'),
         '{"type":"https","url":"https://raw.githubusercontent.com/owner/repo/main/catalog.json"}'],
+    // host/path without https://: a host name first, which no GitHub owner is
+    [parsed('example.org/k7q2m9'), '{"type":"https","url":"https://example.org/k7q2m9"}'],
+    [parsed(' apps.example.org:8443/c.json '), '{"type":"https","url":"https://apps.example.org:8443/c.json"}'],
+    [parsed('example.org/'), '{"type":"https","url":"https://example.org/"}'],
+    [parsed('example.org'), 'null'],
+    [parsed('www.github.com/owner/repo'), '{"type":"github","repo":"owner/repo"}'],
+    [parsed('github.com/owner'), 'null'],
     // a refused Remove: the updater's keptBy names the component that needs it, shown with its title in the rows
     [neededBy('Waze on cluster needs cluster-render'), 'Waze on cluster'],
     [neededBy('Waze on cluster needs a renderer: remove it first, or install another renderer'), 'Waze on cluster'],
@@ -76,6 +83,9 @@ const cases = [
     [rowState(row({ status: 'available', installed: null }), null), 'Install 1.0.1'],
     [rowState(row({ status: 'installed', installed: '1.0.1' }), null), 'Installed 1.0.1'],
     [rowState(row({ status: 'newer', installed: '1.2.0' }), null), 'Installed 1.2.0'],
+    // a version the source never published or withdrew: the updater offers its listing as an update, a lower version
+    [rowState(row({ status: 'update', installed: '1.2.0' }), null), 'Update 1.0.1'],
+    [rowAction(row({ status: 'update', installed: '1.2.0' }), null), 'install'],
     [rowState(row({}), { id: 'doom', phase: 'download', progress: 512, total: 1024 }), '50%'],
     [rowState(row({}), { id: 'doom', phase: 'verify' }), 'Verifying'],
     [rowState(row({}), { id: 'doom', phase: 'install' }), 'Installing'],

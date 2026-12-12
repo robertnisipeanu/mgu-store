@@ -2,7 +2,8 @@
 Description=mgu-deploy: apply queued iDrive 8 app changes before the app platform starts
 RequiresMountsFor=/var/opt
 Before=telematics-platform.service oapcontroller.service
-ConditionPathExists=/var/opt/mgu-deploy/id8/pending.json
+ConditionPathExists=|/var/opt/mgu-deploy/id8/pending.json
+ConditionPathExists=|/var/opt/mgu-deploy/id8/recover.json
 
 [Service]
 Type=oneshot

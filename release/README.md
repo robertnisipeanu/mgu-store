@@ -60,7 +60,8 @@ catalog fields `requires`, `optional`, `uninstallable`, `mguHmi`, `mguProvides`.
 
 ## Gated components
 
-`mgu-render` and `robertn_store` publish a new version to GitHub only when
+`mgu-render`, `robertn_store`, `mgu-updater` and `mgu-deploy` publish a new
+version to GitHub only when
 the component's source commit has a successful commit status
 `release-check/<id>`. `release.js publish` reads it through the GitHub API
 and refuses the version without it.
@@ -79,8 +80,16 @@ its build writes, so the source the check names is what ships.
 
 `x.y.z`, compared numerically. A changed component needs a higher version
 before it can be published again: publishing refuses a version that is
-already published with other bytes, and a version older than the published
-one.
+already published with other bytes, and any version not above the highest
+of its component ever published. That highest is the greatest of the
+published catalog's `version` and `highest` of the component, its tags
+`<id>@x.y.z` in the repository and the target's releases (drafts too): a
+deleted release or tag leaves the catalog's `highest`, and a lost catalog
+leaves the tags. That highest version itself publishes only while its
+release is there to complete (a publish that stopped part-way; not a
+draft) and no tag of it is here, or while its component is as its tag
+left it (a new folder or
+repository: the same source gives the same bytes).
 
 Every component's version is set at release time. Pull requests leave it
 alone, and `versions` (the Versions workflow, on every pull request) fails
@@ -89,11 +98,18 @@ lines under `## Unreleased`, or whose app's staged tree has a version in its
 folder name. The Release workflow's `stamp`:
 
 - takes each one changed since its last release (its `<id>@<version>` tag;
-  a change is a file it ships), or named in the workflow's input;
+  a change is a file it ships), of those named in the workflow's input when
+  it names any; a named component with no change is skipped;
 - gives it the next version: a patch, or minor/major when a merged pull
   request that changed it carries the label `release:minor` or
-  `release:major`; a named component with no change gets a patch, with
-  "No changes." in its CHANGELOG;
+  `release:major`; the step is taken from the highest
+  version of the component ever published (above) when that is above the
+  version in the tree, and a version in the tree at or below it without its
+  tag here gets the patch after it ("No changes." where its CHANGELOG has
+  nothing new), unless its release is there to complete (one the published
+  catalog does not list). `stamp` reads the
+  published catalog and releases only with `MGU_PUBLISH` set (the Release
+  workflow); without it, the repository's tags;
 - writes it into a tool's `component.json` and its `versionFiles`
   (`VERSION = 'x.y.z'`, relative to the tool's folder; the deploy tool's
   `unit/mgu-deploy.js`), or an app's `mgu-app.json` and its `package/`'s
@@ -139,6 +155,7 @@ compress differently, which publishing reports as other content.
       "title": "Store",
       "description": "Lists our published apps and head-unit tools …",
       "version": "0.4.0",
+      "highest": "0.4.0",
       "artifact": { "name": "robertn_store@0.4.0.tgz", "size": 41210, "sha256": "…", "url": "…" },
       "build": "unit",
       "requires": { "mgu-deploy": "0.2.0" },
@@ -156,7 +173,13 @@ compress differently, which publishing reports as other content.
 }
 ```
 
-It lists the newest published version of every component. `texts` is
+It lists the newest published version of every component, and as
+`highest` the highest version of it ever published (Versions, above),
+which `publish` writes on every entry and never lowers; the updater
+offers a unit with a higher version that it did not install from this
+source (a build someone else published under the same id, or a local
+build) the catalog's version (native/mgu-updater/README.md, "Versions").
+`texts` is
 each component's title and description in other languages, from
 `release/texts/<code>.json` (`{ "<id>": { "title", "description" } }`,
 one file per language of the Store's `locales/`); the Store shows the head

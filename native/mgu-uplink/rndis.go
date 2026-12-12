@@ -64,12 +64,25 @@ func rndisMessage(typ, reqID uint32, body []byte) []byte {
 // follows it, as Linux's usbnet does: the transfer then ends with a short
 // packet, and the device trims the message to its data length.
 func rndisPacket(frame []byte, outPacket int) []byte {
+	return rndisPacketInto(nil, frame, outPacket)
+}
+
+func rndisPacketInto(dst, frame []byte, outPacket int) []byte {
 	n := rndisPacketHeader + len(frame)
 	size := n
 	if outPacket > 0 && n%outPacket == 0 {
 		size++
 	}
-	b := make([]byte, size)
+	if cap(dst) < size {
+		dst = make([]byte, size)
+	} else {
+		dst = dst[:size]
+		clear(dst[:rndisPacketHeader])
+		if size > n {
+			dst[n] = 0
+		}
+	}
+	b := dst
 	binary.LittleEndian.PutUint32(b[0:], rndisMsgPacket)
 	binary.LittleEndian.PutUint32(b[4:], uint32(n))
 	binary.LittleEndian.PutUint32(b[8:], rndisPacketHeader-8) // DataOffset, from byte 8
@@ -105,17 +118,23 @@ type rndisFramer struct {
 	maxXfer    int    // the device's MaxTransferSize: the largest message it takes
 	mac        []byte // OID_802_3_PERMANENT_ADDRESS
 	lastStatus uint32
+	txBuf      []byte
 }
 
 func (f *rndisFramer) pipe() usbPipe { return f.p }
 func (f *rndisFramer) rxSize() int   { return rndisRxSize }
 
 func (f *rndisFramer) send(frame []byte) error {
-	pkt := rndisPacket(frame, f.p.outPacket)
-	if f.maxXfer > 0 && len(pkt) > f.maxXfer {
+	n := rndisPacketHeader + len(frame)
+	size := n
+	if f.p.outPacket > 0 && n%f.p.outPacket == 0 {
+		size++
+	}
+	if f.maxXfer > 0 && size > f.maxXfer {
 		return nil // larger than the device takes: dropped, as on a wire
 	}
-	return f.p.write(pkt, false)
+	f.txBuf = rndisPacketInto(f.txBuf, frame, f.p.outPacket)
+	return f.p.write(f.txBuf, false)
 }
 
 func (f *rndisFramer) recv(buf []byte, emit func([]byte)) error {

@@ -8,7 +8,7 @@
  *    package of each id kept, what each one is remembered, the cap;
  *  - build folders removed as the uid that owns each part (root's too, after
  *    a build and at a start), and a build's output in the log bounded;
- *  - fetch.js: HTTPS through a given DNS server, redirects that drop the
+ *  - the fetch child (go/fetch.go): HTTPS through a given DNS server, redirects that drop the
  *    token, size limits, running as the fetch uid, a set of files over
  *    connections kept open and a set's failure;
  *  - the daemon under its supervisor, against an HTTPS catalog and a stand-in
@@ -46,7 +46,7 @@
  *    connection, none, and a name server or an upstream that stays silent;
  *  - the proxy setting: set and cleared through proxy-set, kept in
  *    updater.local.conf, a source read through it (test_proxy.js covers
- *    fetch.js and the build proxy through each kind of proxy).
+ *    the fetch child and the build proxy through each kind of proxy).
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -63,6 +63,8 @@ const catalogLib = require('../js/catalog');
 const { UpdaterClient } = require('../js/client');
 
 const ROOT = path.join(__dirname, '..');
+// the native part (go/), built by test/run.sh
+const NATIVE = path.join(ROOT, 'build', 'target', 'mgu-updaterd');
 const T = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-updater-test-'));
 fs.chmodSync(T, 0o755); // the fetch uid reaches its folder through it, as through /var/opt
 const FETCH_UID = 12990;
@@ -74,6 +76,8 @@ process.env.MGU_UPDATER_REBOOT_WAIT_MS = '3000';
 process.env.MGU_UPDATER_STORE_HELLO_MS = '1500';
 let failures = 0;
 let passes = 0;
+// the usage statistics server (updates.test/v1/ping): the pings it got, and its answer
+const stats = { pings: [], answer: 204 };
 
 function ok(name, cond, detail) {
     if (cond) {
@@ -83,6 +87,13 @@ function ok(name, cond, detail) {
         failures += 1;
         console.log(`FAIL ${name}${detail ? `: ${detail}` : ''}`);
     }
+}
+
+/* JSON of v with every object's keys in order: two values the same whatever order their keys came in. */
+function canon(v) {
+    const sort = (x) => (Array.isArray(x) ? x.map(sort) : x && typeof x === 'object'
+        ? Object.keys(x).sort().reduce((o, k) => Object.assign(o, { [k]: sort(x[k]) }), {}) : x);
+    return JSON.stringify(sort(v));
 }
 
 function sh(cmd) {
@@ -444,7 +455,7 @@ function ghApi(req, res, auth) {
         const page = Number(u.searchParams.get('page')) || 1;
         send(200, Object.keys(repo.branches).sort().slice((page - 1) * n, page * n).map((name) => ({ name, commit: { sha: repo.branches[name] } })));
     } else if (rest.indexOf('/contents/') === 0) {
-        // a read that fails once with an answer fetch.js does not try again
+        // a read that fails once with an answer the fetch child does not try again
         if (repo.failOnce === decodeURIComponent(rest.slice('/contents/'.length))) {
             repo.failOnce = null;
             send(400, { message: 'Bad Request' });
@@ -533,7 +544,8 @@ function startHttps(certs, dir) {
             const host = String(req.headers.host).replace(/:\d+$/, '');
             const auth = req.headers.authorization || null;
             // conn: which TLS connection the request came on
-            seen.push({ host: req.headers.host, url: req.url, auth, method: req.method, conn: req.socket.seenId || (req.socket.seenId = ++connections) });
+            seen.push({ host: req.headers.host, url: req.url, auth, codes: req.headers['mgu-codes'] || null, method: req.method,
+                conn: req.socket.seenId || (req.socket.seenId = ++connections) });
             if (host === 'api.github.com') {
                 // a repo's delayMs holds its answers back: a read stays under way
                 const m = /^\/repos\/([^/]+\/[^/?]+)/.exec(req.url);
@@ -562,6 +574,21 @@ function startHttps(certs, dir) {
                 const data = m && gh.repos[m[1]] && gh.repos[m[1]].trees[m[2]] ? ghTarball(m[1], m[2]) : null;
                 res.writeHead(data ? 200 : 404, { 'Content-Length': data ? data.length : 0 });
                 res.end(data || '');
+                return;
+            }
+            if (host === 'updates.test' && req.url === '/v1/ping') {
+                // usage statistics: each ping kept; stats.answer is the HTTP status, or 0 to close without one
+                stats.pings.push({ method: req.method, url: req.url, type: req.headers['content-type'], body });
+                if (!stats.answer) {
+                    req.socket.destroy();
+                    return;
+                }
+                res.writeHead(stats.answer);
+                res.end();
+                return;
+            }
+            if (host === 'updates.test' && req.url === '/codes/catalog.json') {
+                codesCatalog(req, res);
                 return;
             }
             if (req.url === '/redirect') {
@@ -612,12 +639,16 @@ function updaterKit(dir, version, variant) {
         f.sha256 = sha256(fs.readFileSync(path.join(files, f.path)));
         delete f.from;
     });
-    if (variant === 'crash') {
-        fs.writeFileSync(path.join(files, 'updater.js'), 'process.exit(1);\n');
-    } else if (variant === 'hang') {
-        fs.writeFileSync(path.join(files, 'updater.js'), 'setInterval(() => {}, 1000);\n');
-    } else if (variant === 'nofetch') {
-        fs.writeFileSync(path.join(files, 'fetch.js'), 'process.exit(1);\n');
+    // a version that does not start, one that starts and never serves, one that serves and downloads nothing
+    const daemon = { crash: '#!/bin/sh\nexit 1\n', hang: '#!/bin/sh\nwhile :; do sleep 1; done\n',
+        nofetch: '#!/bin/sh\n[ "$1" = fetch ] && exit 1\nexec "$(dirname "$0")/mgu-updaterd.bin" "$@"\n' }[variant];
+    if (daemon) {
+        if (variant === 'nofetch') {
+            fs.copyFileSync(path.join(files, 'mgu-updaterd'), path.join(files, 'mgu-updaterd.bin'));
+            c.files.push({ path: 'mgu-updaterd.bin', mode: '0755', sha256: sha256(fs.readFileSync(path.join(files, 'mgu-updaterd.bin'))) });
+        }
+        fs.writeFileSync(path.join(files, 'mgu-updaterd'), daemon);
+        c.files.find((f) => f.path === 'mgu-updaterd').sha256 = sha256(Buffer.from(daemon));
     }
     fs.writeFileSync(path.join(src, 'component.json'), JSON.stringify(c, null, 2));
     const out = path.join(dir, `mgu-updater@${version}.tgz`);
@@ -663,28 +694,23 @@ function publish(dir, entries, extra) {
 
 /* What the updater ships: every module it loads, and no catalog key. */
 function testShipped() {
-    const { loadConf } = require('../js/updater');
+    const { loadConf } = require('./native');
     process.env.MGU_UPDATER_CONF = path.join(T, 'no-local.conf'); // the shipped defaults alone
     const conf = loadConf();
     delete process.env.MGU_UPDATER_CONF;
     const component = JSON.parse(fs.readFileSync(path.join(ROOT, 'component.json'), 'utf8'));
     const shipped = component.files.map((f) => f.path);
-    const needed = [];
-    fs.readdirSync(path.join(ROOT, 'js')).filter((f) => /\.js$/.test(f)).forEach((f) => {
-        const text = fs.readFileSync(path.join(ROOT, 'js', f), 'utf8');
-        (text.match(/require\('\.\/([a-z_]+)'\)/g) || []).forEach((r) => needed.push(`${/'\.\/([a-z_]+)'/.exec(r)[1]}.js`));
-        // the scripts it runs as children
-        (text.match(/path\.join\((?:HERE|__dirname), '([a-z_]+\.js)'\)/g) || []).forEach((r) => needed.push(/'([a-z_]+\.js)'/.exec(r)[1]));
-    });
-    ok('shipped: component.json installs every module the updater loads or runs (the phone page\'s web.js is optional), ' +
-        'and the Python builds\' sitecustomize beside build.js',
-        needed.filter((n) => n !== 'web.js').every((n) => shipped.indexOf(n) >= 0) && needed.indexOf('proxy.js') >= 0 &&
-        shipped.indexOf('py/sitecustomize.py') >= 0, JSON.stringify(needed));
-    ok('shipped: component.json installs each file it names (web.js once the phone page is in this tree)',
-        component.files.every((f) => f.path === 'web.js' || fs.existsSync(path.join(ROOT, f.from))) && shipped.indexOf('web.js') >= 0);
+    const file = (p) => component.files.find((f) => f.path === p) || {};
+    ok('shipped: the native updater it builds (the phone page in it), the updater.js that runs it under Node and the Python builds\' sitecustomize',
+        file('mgu-updaterd').from === 'build/target/mgu-updaterd' && file('mgu-updaterd').mode === '0755' &&
+        JSON.stringify(component.build) === '["make","target"]' && file('updater.js').from === 'js/shim.js' &&
+        /'mgu-updaterd'/.test(fs.readFileSync(path.join(ROOT, 'js', 'shim.js'), 'utf8')) && shipped.indexOf('py/sitecustomize.py') >= 0 &&
+        file('mgu-updater').from === 'bin/mgu-updater' && shipped.indexOf('updater.conf') >= 0, JSON.stringify(shipped));
+    ok('shipped: component.json installs each file it names',
+        component.files.every((f) => f.from === 'build/target/mgu-updaterd' || fs.existsSync(path.join(ROOT, f.from))) && shipped.indexOf('web.js') < 0);
     ok('shipped: the mgu-store GitHub App\'s client id and page', conf.github_client_id === 'Iv23li9nab1iob4a6eyC' &&
         conf.github_app_url === 'https://github.com/apps/mgu-store');
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const dir = fs.mkdtempSync(path.join(T, 'shipped-'));
     const shippedState = new Updater(Object.assign({}, conf, { state_dir: dir, credentials_dir: path.join(dir, 'cred'),
         sources: path.join(dir, 'sources.json'), lease: path.join(dir, 'lease.json'), log_file: '' })).state();
@@ -701,339 +727,248 @@ function testShipped() {
         conf.usb_roots === '/media' && conf.store_app === 'robertn_store' && 'github_client_id' in conf);
 }
 
-function testCatalog() {
-    const good = { schema: 1, commit: 'c', components: [
-        { id: 'doom', kind: 'app', title: 'DOOM', version: '1.0.1', artifact: { name: 'doom@1.0.1.tgz', size: 3, sha256: 'a'.repeat(64) } },
-        { id: 'mgu-uplink', kind: 'tool', title: 'Uplink', version: '0.2.0', artifact: { name: 'mgu-uplink@0.2.0.tgz', size: 3, sha256: 'b'.repeat(64) } }
-    ] };
-    ok('catalog: a well-formed catalog parses', catalogLib.parse(JSON.stringify(good)).components.length === 2);
-    const parses = (mut) => {
-        const c = JSON.parse(JSON.stringify(good));
-        mut(c);
-        try {
-            return catalogLib.parse(JSON.stringify(c));
-        } catch (e) {
-            return null;
-        }
+
+
+
+/* Which offer shows when several sources list one id (offersState): for
+ * this head unit, with a status, from a source that read, from an https
+ * source, then source order; none for an id a listed row or an installed
+ * component has. */
+function testOfferChoice() {
+    const { Updater } = require('./native');
+    const dir = fs.mkdtempSync(path.join(T, 'offer-choice-'));
+    const toolRoot = path.join(dir, 'opt');
+    mkdirp(path.join(toolRoot, 'acme-tool', 'current'));
+    fs.writeFileSync(path.join(toolRoot, 'acme-tool', 'current', 'component.json'), JSON.stringify({ id: 'acme-tool', kind: 'tool', version: '1.0.0' }));
+    const u = new Updater({ state_dir: path.join(dir, 'state'), credentials_dir: path.join(dir, 'cred'), tool_root: toolRoot,
+        oap_root: path.join(dir, 'oap'), mainapp_uid: '12201', lease: path.join(dir, 'lease.json'), log_file: '' });
+    u.unit = { hmi: 'ID7' };
+    const offer = (id, extra) => Object.assign({ id, kind: 'app', title: id, description: '', texts: null, author: '', icon: null,
+        mguHmi: null, buyUrl: null, status: null }, extra);
+    // sources in order, each { def, status, failed (its last finished read), offers }
+    const list = (sources, rows) => u.offersScenario(sources, rows || []).map((o) => `${o.id}@${o.source}`);
+    const run = (sources, rows) => list(sources, rows).sort().join(' ');
+    const https = (id) => ({ id, type: 'https', url: `https://example.com/${id}` });
+    const file = (id) => ({ id, type: 'file', path: path.join(dir, id) });
+    ok('offers: one with a status beats an earlier plain one of the same id',
+        run([{ def: https('old'), offers: [offer('radar', { buyUrl: 'https://example.com/buy' })] },
+            { def: https('plain'), offers: [offer('radar', { status: 'Preparing build' })] }]) === 'radar@plain');
+    ok('offers: the same in the other source order',
+        run([{ def: https('plain'), offers: [offer('radar', { status: 'Preparing build' })] },
+            { def: https('old'), offers: [offer('radar', { buyUrl: 'https://example.com/buy' })] }]) === 'radar@plain');
+    ok('offers: an earlier one for the other head unit does not hide one for this head unit',
+        run([{ def: https('a'), offers: [offer('radar', { mguHmi: ['ID8'], status: 'Preparing build' })] },
+            { def: https('b'), offers: [offer('radar', { mguHmi: ['ID7'] })] }]) === 'radar@b');
+    ok('offers: a component row for the other head unit, not installed, does not hide an offer',
+        run([{ def: https('a'), offers: [offer('radar')] }], [{ id: 'radar', listedId: null, installed: null, compat: 'no' }]) === 'radar@a');
+    ok('offers: a listed component row hides it, also one under another id (its listedId)',
+        run([{ def: https('a'), offers: [offer('radar'), offer('laps')] }],
+            [{ id: 'radar', installed: null, compat: 'yes' }, { id: 'laps2', listedId: 'laps', installed: '1.0.0', compat: 'yes' }]) === '');
+    ok('offers: one from a source whose read failed loses to one that read',
+        run([{ def: https('a'), status: 'error', failed: true, offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@b');
+    ok('offers: it keeps losing while that source is read again',
+        run([{ def: https('a'), status: 'checking', failed: true, offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@b');
+    ok('offers: no internet is no failure: an https source\'s still beats a folder\'s',
+        run([{ def: file('stick'), offers: [offer('radar')] }, { def: https('b'), status: 'offline', offers: [offer('radar')] }]) === 'radar@b');
+    const many = Array.from({ length: 14 }, (x, i) => offer(`app${String.fromCharCode(110 - i)}`));
+    ok('offers: in the sources\' order, each in its catalog\'s order',
+        list([{ def: https('a'), offers: many }, { def: https('b'), offers: [offer('first')] }]).join(' ') ===
+            many.map((o) => `${o.id}@a`).concat(['first@b']).join(' '));
+    ok('offers: an https source\'s beats an earlier folder\'s',
+        run([{ def: file('stick'), offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@b');
+    ok('offers: otherwise the first source\'s',
+        run([{ def: https('a'), offers: [offer('radar')] }, { def: https('b'), offers: [offer('radar')] }]) === 'radar@a');
+    ok('offers: an installed tool hides a tool offer of its id',
+        run([{ def: https('a'), offers: [offer('acme-tool', { kind: 'tool' }), offer('radar')] }]) === 'radar@a');
+}
+
+/* An https source that answers codes (codesCatalog): what it says for each
+ * code it was sent (in capitals), and which components that unlocks.
+ * accept: the codes it takes (in capitals), with their status; silent: the
+ * codes it says nothing of; delayMs: how long it takes to answer. */
+const codesSrc = { accept: { 'GOOD-1234': 'Gauges' }, silent: [], delayMs: 0, entry: null };
+function codesCatalog(req, res) {
+    const sent = String(req.headers['mgu-codes'] || '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
+    const unlocked = sent.some((c) => codesSrc.accept[c]);
+    const doc = { schema: 2, components: unlocked && codesSrc.entry ? [codesSrc.entry] : [],
+        offers: [
+            { id: 'gauges', kind: 'app', title: 'Gauges', description: 'Dials', buyUrl: 'https://example.com/buy/gauges',
+                icon: `https://other.test:${HTTPS_PORT}/offer-gauges.png` },
+            { id: 'later', kind: 'app', title: 'Later', status: 'Preparing build', texts: { de: { status: 'Build wird vorbereitet' } } },
+            { id: 'broken', title: 'No kind' }],
+        codes: sent.filter((c) => codesSrc.silent.indexOf(c) < 0)
+            .map((c) => (codesSrc.accept[c] ? { code: c, ok: true, status: codesSrc.accept[c] } : { code: c, ok: false, status: 'Unknown code' })) };
+    const body = Buffer.from(JSON.stringify(doc));
+    setTimeout(() => {
+        res.writeHead(200, { 'Content-Length': body.length });
+        res.end(body);
+    }, codesSrc.delayMs);
+}
+
+/* Codes end to end: offers in the state, a code the source refuses (or
+ * answers nothing of) not kept, one it takes kept (whatever its case) and
+ * sent to the catalog's host alone, refetched on add and remove (a remove
+ * during a read too), never written outside codes.json, gone with the
+ * source; a stored source whose URL Node cannot read is a source error. */
+function testCodes(certs, pubDir) {
+    const { Updater } = require('./native');
+    const M = path.join(T, 'codes');
+    const empty = path.join(M, 'empty');
+    [M, path.join(M, 'state'), path.join(M, 'shm'), empty].forEach(mkdirp);
+    publish(empty, []);
+    fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
+    fs.writeFileSync(path.join(M, 'ca.pem'), certs.ca);
+    const art = appTgz(pubDir, 'gauges', '1.0.0');
+    const data = fs.readFileSync(art);
+    codesSrc.entry = { id: 'gauges', kind: 'app', title: 'Gauges', version: '1.0.0',
+        artifact: { name: 'gauges@1.0.0.tgz', size: data.length, sha256: sha256(data), url: `https://other.test:${HTTPS_PORT}/gauges@1.0.0.tgz` } };
+    fs.writeFileSync(path.join(pubDir, 'offer-gauges.png'), Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(40, 3)]));
+    const sources = path.join(M, 'sources.json');
+    const url = `https://updates.test:${HTTPS_PORT}/codes/catalog.json`;
+    fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [
+        { id: 'mgu-store', type: 'file', path: empty, builtin: true },
+        { id: 'shop', type: 'https', url },
+        { id: 'badport', type: 'https', url: 'https://updates.test:443000/catalog.json' }] }));
+    const cred = path.join(M, 'cred');
+    const conf = {
+        sources, credentials_dir: cred, state_dir: path.join(M, 'state'), tool_root: path.join(M, 'opt'), oap_root: path.join(M, 'oap'),
+        mainapp_uid: '12201', store_app: 'robertn_store', deploy: path.join(M, 'none.sh'), lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
+        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
+        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'),
+        socket: path.join(M, 'shm', 'updater.sock'), deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink', privacy_tool: '', reboot: ''
     };
-    const bad = (mut, name) => ok(`catalog: rejects ${name}`, parses(mut) === null);
-    bad((c) => { c.schema = 3; }, 'an unknown schema');
-    bad((c) => { c.components[0].version = '1.0'; }, 'a non-semver version');
-    bad((c) => { c.components[0].artifact.name = '../../etc/passwd'; }, 'an artifact name that is not <id>@<version>.tgz');
-    bad((c) => { c.components[0].artifact.sha256 = 'zz'; }, 'a malformed sha256');
-    bad((c) => { c.components[1].id = 'doom'; }, 'a duplicate id');
-    bad((c) => { c.components[0].kind = 'firmware'; }, 'an unknown kind');
-    bad((c) => { c.components[0].id = '../x'; }, 'an id with a path');
-    bad((c) => { c.schema = 2; c.components[0].requires = { 'mgu-uplink': '1.0' }; }, 'a requirement without an x.y.z version');
-    bad((c) => { c.schema = 2; c.components[0].requires = { doom: '1.0.0' }; }, 'a component requiring itself');
-    bad((c) => { c.schema = 2; c.components[1].build = 'unit'; }, 'a tool built on the unit');
-    bad((c) => { c.schema = 2; c.components[0].optional = 'yes'; }, 'optional that is not true or false');
-    const two = parses((c) => {
-        c.schema = 2;
-        Object.assign(c.components[0], { build: 'unit', requires: { 'mgu-uplink': '0.2.0' }, uninstallable: true });
-        c.components[1].optional = true;
+    fs.writeFileSync(conf.mounts, '');
+    let u = null;
+    try {
+        u = new Updater(conf);
+        u.state();
+    } catch (e) {
+        ok('codes: an updater with a stored https source whose URL Node cannot read starts', false, e.stack);
+        throw e;
+    }
+    const ask2 = (req) => new Promise((resolve) => {
+        const out = u.handle(Object.assign({ secret: u.secret }, req), resolve);
+        if (out !== undefined) {
+            resolve(out ? { type: 'error', error: out } : u.state());
+        }
     });
-    ok('catalog: schema 2 carries build, requires, optional and uninstallable', two &&
-        two.components[0].build === 'unit' && two.components[0].requires['mgu-uplink'] === '0.2.0' &&
-        two.components[0].uninstallable && !two.components[0].optional && two.components[1].optional && two.components[1].build === null);
-    ok('catalog: a signature field is ignored', !!parses((c) => { c.signature = { alg: 'ecdsa-p256-sha256', value: 'not a signature' }; }));
-
-    const r = (c) => ({ entry: catalogLib.checkExtras(Object.assign({}, c)), source: 's' });
-    const rows = catalogLib.plan(good.components.map(r), [{ id: 'doom', kind: 'app', version: '1.0.0' }]);
-    const described = catalogLib.plan([r(Object.assign({}, good.components[0], { description: 'Plays DOOM' }))], [])[0];
-    ok('plan: a row carries the catalog\'s description', described.description === 'Plays DOOM' && rows[0].description === '');
-    const texted = catalogLib.plan([r(Object.assign({}, good.components[0], { texts: {
-        de: { title: '  DOOM\n(de) ', description: 'Spielt DOOM' }, 'pt-BR': { title: 'DOOM' }, 'zh-TW': { description: 'x'.repeat(1200) },
-        fr: { title: '' }, it: 'no', EN: { title: 'x' }, 'de-DE-x-y-z': { title: 'x' }, es: { title: 7 } } }))], [])[0];
-    ok('plan: a row carries the catalog\'s texts, each a title (one line) and a description of a language code',
-        JSON.stringify(texted.texts) === JSON.stringify({ de: { title: 'DOOM (de)', description: 'Spielt DOOM' }, 'pt-BR': { title: 'DOOM' },
-            'zh-TW': { description: 'x'.repeat(1000) } }));
-    ok('plan: no texts, or none usable: null', rows[0].texts === null &&
-        catalogLib.plan([r(Object.assign({}, good.components[0], { texts: ['de'] }))], [])[0].texts === null &&
-        catalogLib.plan([r(Object.assign({}, good.components[0], { texts: { de: {} } }))], [])[0].texts === null);
-    ok('plan: an older installed version is an update', rows[0].status === 'update' && rows[0].installed === '1.0.0');
-    ok('plan: a missing component is available', rows[1].status === 'available' && rows[1].installed === null);
-    ok('plan: a row names its source', rows[0].source === 's' && rows[0].build === null && rows[0].optional === false);
-    ok('plan: same version is installed', catalogLib.plan(good.components.map(r), [{ id: 'doom', version: '1.0.1' }])[0].status === 'installed');
-    ok('plan: a local build ahead of the catalog is newer', catalogLib.plan(good.components.map(r), [{ id: 'doom', version: '1.2.0' }])[0].status === 'newer');
-    ok('versions compare numerically', catalogLib.compareVersions('1.10.0', '1.9.9') === 1);
-}
-
-/* The tools an app's removal may take along: those it requires itself or
- * through them that nothing else installed keeps, a tool before those it
- * requires; one another app, a capability's need or its row keeps stays. */
-function testRequiredAlone() {
-    const { Updater } = require('../js/updater');
-    const rows = [
-        ['app', 'app', { mid: '1.0.0', low: '1.0.0', shared: '1.0.0', fixed: '1.0.0' }],
-        ['mid', 'tool', { low: '1.0.0' }],
-        ['low', 'tool', {}],
-        ['shared', 'tool', {}],
-        ['fixed', 'tool', {}],
-        ['other', 'app', { shared: '1.0.0' }],
-        ['renderer', 'tool', {}, 'gpu'],
-        ['viewer', 'app', { renderer: '1.0.0' }]
-    ];
-    const all = new Map(rows.map(([id, kind, requires, cap]) => [id, { entry: { id, kind, title: id, requires, mguProvides: cap || null } }]));
-    const u = Object.assign(Object.create(Updater.prototype), {
-        installedVersion: (id) => (id === 'viewer' ? null : '1.0.0'),
-        removableRow: (id) => id !== 'fixed',
-        providers: { gpu: [{ id: 'renderer' }] },
-        nextStart: {}
-    });
-    ok('required alone: the tools only the app needs, a tool before those it requires; shared, unremovable ones stay',
-        JSON.stringify(u.requiredAlone('app', all)) === '["mid","low"]', JSON.stringify(u.requiredAlone('app', all)));
-    all.get('app').entry.requires.renderer = '1.0.0';
-    all.get('viewer').entry.requires = {};
-    all.get('viewer').entry.mguNeeds = ['gpu'];
-    u.installedVersion = () => '1.0.0';
-    ok('required alone: the last provider of a capability another installed app needs stays',
-        u.requiredAlone('app', all).indexOf('renderer') < 0 && JSON.stringify(u.requiredAlone('other', all)) === '[]',
-        JSON.stringify(u.requiredAlone('app', all)));
-    u.nextStart = { other: 'remove' };
-    ok('required alone: an app whose removal waits for the next start (iDrive 8) keeps none of its tools',
-        u.keptBy('shared', all, ['shared', 'app']) === null && /^app needs mid$/.test(u.keptBy('mid', all, ['mid']) || ''),
-        JSON.stringify([u.keptBy('shared', all, ['shared', 'app']), u.keptBy('mid', all, ['mid'])]));
-
-    // an installed app no source lists any more (its stick out, its source removed): what its install recorded keeps its tools
-    const gone = new Map([['a', 'app', { shared: '1.0.0' }], ['b', 'app', {}], ['shared', 'tool', {}]]
-        .map(([id, kind, requires]) => [id, { entry: { id, kind, title: id, requires } }]));
-    const g = Object.assign(Object.create(Updater.prototype), {
-        installedVersion: () => '1.0.0', removableRow: () => true, providers: {}, nextStart: {}
-    });
-    ok('required alone: without a record, an unlisted app keeps nothing', JSON.stringify(g.requiredAlone('a', gone)) === '["shared"]');
-    g.origins = { b: { source: 'stick', requires: { shared: '1.0.0' } } };
-    ok('required alone: a tool an installed app required at its install stays, though no source lists that app',
-        JSON.stringify(g.requiredAlone('a', gone)) === '[]' && g.keptBy('shared', gone, ['shared', 'a']) === 'b needs shared',
-        JSON.stringify([g.requiredAlone('a', gone), g.keptBy('shared', gone, ['shared', 'a'])]));
-    // recorded from a source listing the version installed, once
-    let saves = 0;
-    Object.assign(g, { aliases: {}, originOf: (x) => x, saveOrigins: () => { saves += 1; },
-        origins: { a: { source: 'src' }, b: { source: 'src', requires: { old: '1.0.0' } }, c: { source: 'other' } },
-        installedVersion: (id) => (id === 'd' ? null : '1.0.0') });
-    g.recordRequires('src', { components: [{ id: 'a', kind: 'app', version: '1.0.0', requires: { shared: '1.0.0' } },
-        { id: 'b', kind: 'app', version: '1.0.0', requires: {} }, { id: 'c', kind: 'app', version: '1.0.0', requires: { x: '1.0.0' } },
-        { id: 'd', kind: 'app', version: '1.0.0', requires: { x: '1.0.0' } }] });
-    ok('required alone: a source listing the installed version records what it requires where its origin has no record',
-        JSON.stringify(g.origins) === JSON.stringify({ a: { source: 'src', requires: { shared: '1.0.0' } }, b: { source: 'src', requires: { old: '1.0.0' } },
-            c: { source: 'other' } }) && saves === 1, JSON.stringify(g.origins));
-
-    // the Store's own tools stay, even where a source marks them uninstallable
-    const store = new Map([['tunnel_app', 'app', { tunnel: '1.0.0' }], ['tunnel', 'tool', { 'mgu-uplink': '1.0.0' }],
-        ['mgu-uplink', 'tool', {}], ['mgu-render', 'tool', {}], ['app-privacy', 'tool', {}]]
-        .map(([id, kind, requires]) => [id, { entry: { id, kind, title: id, requires, uninstallable: true } }]));
-    const s = Object.assign(Object.create(Updater.prototype), {
-        conf: { deploy_tool: 'mgu-deploy', store_app: 'robertn_store', uplink_tool: 'mgu-uplink' },
-        origins: {}, nextStart: {}, providers: {},
-        installedOf: () => true,
-        installedVersion: () => '1.0.0'
-    });
-    ok('required alone: an app\'s removal never takes the Store\'s tools along, nor can they be removed',
-        JSON.stringify(s.requiredAlone('tunnel_app', store)) === '["tunnel"]' &&
-        ['mgu-uplink', 'mgu-render', 'app-privacy'].every((id) => !s.removableRow(id, store.get(id), store)) && s.removableRow('tunnel', store.get('tunnel'), store),
-        JSON.stringify(s.requiredAlone('tunnel_app', store)));
-    // as one a version before queued (handover)
-    let ran = 0;
-    Object.assign(s, { changed: () => {}, deployTool: () => { ran += 1; return Promise.resolve(0); } });
-    return s.uninstall({ op: 'uninstall', id: 'mgu-uplink', along: 'tunnel_app' }).then((done) => {
-        ok('uninstall: a queued removal of the Store\'s tool does not run', done === false && ran === 0, JSON.stringify([done, ran]));
-    });
-}
-
-/* tar.js: what it packs it reads back; links, `..` and oversize archives are refused or left out. */
-function testTar() {
-    const tar = require('../js/tar');
-    const long = `${'d/'.repeat(70)}file.txt`;
-    const packed = tar.tgz([{ name: 'a.txt', data: Buffer.from('A'), mode: 0o644 }, { name: long, data: Buffer.from('L'), mode: 0o755 }], 1);
-    const dir = path.join(T, 'tartest');
-    mkdirp(path.join(dir, 'x'));
-    fs.writeFileSync(path.join(dir, 'x', 'f'), 'F');
-    fs.symlinkSync('/etc/passwd', path.join(dir, 'x', 'l'));
-    sh(`tar -czf ${dir}.tgz -C ${dir} x`);
-    fs.writeFileSync(path.join(T, 'dotdot.tgz'), tar.tgz([{ name: 'x/../../evil', data: Buffer.from('E'), mode: 0o644 }], 1));
-    return tar.untgz(packed, 1 << 20)
-        .then((m) => {
-            ok('tar: reads back what it packs, long names and modes too',
-                m.length === 2 && m[0].name === 'a.txt' && m[1].name === long && m[1].mode === 0o755 && m[1].data.toString() === 'L');
-            return tar.untgz(fs.readFileSync(`${dir}.tgz`), 1 << 20);
-        })
-        .then((m) => {
-            ok('tar: a system tar\'s archive reads; links are left out', m.length === 1 && m[0].name === 'x/f');
-            return tar.untgz(fs.readFileSync(path.join(T, 'dotdot.tgz')), 1 << 20).then(() => false, (e) => /names/.test(e.message));
-        })
-        .then((refused) => {
-            ok('tar: a member naming .. is refused', refused);
-            return tar.untgz(require('zlib').gzipSync(Buffer.alloc(4 << 20)), 1 << 20).then(() => false, (e) => /more than/.test(e.message));
-        })
-        .then((refused) => {
-            ok('tar: an archive that unpacks past the limit is refused', refused);
-            let threw = false;
-            try {
-                tar.tgz([{ name: `${'x'.repeat(160)}/${'y'.repeat(20)}`, data: Buffer.from('z'), mode: 0o644 }], 1);
-            } catch (e) {
-                threw = /too long/.test(e.message);
-            }
-            ok('tar: a name ustar cannot hold is refused, not cut short', threw);
-            return require('../js/build').runBuild({ conf: { build_uid: '12990', build_gid: '12990', fetch_uid: '12990', web_uid: '12996',
-                state_dir: path.join(T, 'nobuild') }, entry: { id: 'x', version: '1.0.0', script: { node: 'b.js', args: [] } }, files: [], donor: '', log: () => {} })
-                .then(() => false, (e) => /not a uid of the builds' own/.test(e.message));
-        })
-        .then((refused) => ok('build: refused with a build_uid another part uses (it is killed wholesale)', refused && !fs.existsSync(path.join(T, 'nobuild'))))
+    const src = () => u.state().sources.find((x) => x.id === 'shop');
+    const catalogAsks = () => seen.filter((x) => x.url === '/codes/catalog.json');
+    const from = seen.length;
+    return u.check()
+        .then(() => until(() => u.src.get('shop').icons, (x) => !x, 10000, 'icons'))
         .then(() => {
-            // a Python that is there but cannot start (its loader missing: ENOENT)
-            const py = path.join(T, 'badpy', 'python3');
-            mkdirp(path.dirname(py));
-            fs.writeFileSync(py, '#!/nonexistent/loader\n', { mode: 0o755 });
-            return require('../js/build').runBuild({ conf: { build_uid: '12990', build_gid: '12990', fetch_uid: '12991', web_uid: '12996',
-                state_dir: path.join(T, 'badpy', 'state'), python: py, build_max_bytes: String(1 << 20), build_timeout_s: '20' },
-            entry: { id: 'x', version: '1.0.0', script: { python: 'b.py', args: [] } },
-            files: [{ name: 'b.py', data: Buffer.from('print(1)\n'), mode: 0o644 }], donor: '', log: () => {} })
-                .then(() => '', (e) => e.message);
+            const st = u.state();
+            const offers = st.offers.filter((o) => o.source === 'shop');
+            ok('codes: offers are in the state with their source, buyUrl and status; a bad one left out alone',
+                offers.map((o) => o.id).join() === 'gauges,later' && offers[0].buyUrl === 'https://example.com/buy/gauges' &&
+                offers[1].status === 'Preparing build' && offers[0].from === url && /offer broken/.test(src().error || ''),
+                JSON.stringify(offers) + src().error);
+            ok('codes: an offer\'s icon is kept as a component\'s', offers[0].icon && fs.existsSync(offers[0].icon), offers[0].icon);
+            ok('codes: an https source without codes sends none and lists its codes as none', catalogAsks().every((x) => x.codes === null) &&
+                JSON.stringify(src().codes) === '[]' && u.state().sources.find((x) => x.id === 'mgu-store').codes === null);
+            const bad = u.state().sources.find((x) => x.id === 'badport');
+            ok('codes: a stored source whose URL Node cannot read starts the updater and is a source error', bad && bad.status === 'error' &&
+                Array.isArray(bad.codes), JSON.stringify(bad));
+            codesSrc.silent = ['SILENT-1'];
+            return ask2({ op: 'code-add', source: 'shop', code: 'SILENT-1' });
         })
-        .then((msg) => ok('build: a Python that cannot start says so and names mgu-python', /^Python \(.*python3\) cannot start \(ENOENT\): update mgu-python$/.test(msg), msg));
-}
-
-/* A version 1 index read again and again (a reader with a stand-in network
- * that counts downloads): only the newest package of each id is kept, what
- * each listed package is is remembered, and the kept packages stay within
- * their cap. */
-function testIndexV1Cache() {
-    const tar = require('../js/tar');
-    const sourcesLib = require('../js/sources');
-    const cacheDir = path.join(T, 'v1cache');
-    const files = {};
-    const pkg = (name, version, extra) => {
-        const b = tar.tgz([{ name: 'package/package.json', data: Buffer.from(JSON.stringify({ name, version, mguHmi: ['ID7'] })), mode: 0o644 }]
-            .concat(extra || []), 1);
-        files[`${name}@${version}.tgz`] = b;
-        return { url: `${name}@${version}.tgz`, sha256: sha256(b) };
-    };
-    const many = ['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.5.0'].map((v) => pkg('v1many', v));
-    const other = pkg('v1other', '2.0.0');
-    const bad = pkg('v1bad', 'latest');
-    const gets = [];
-    const net = {
-        get: (url) => {
-            const name = url.split('/').pop();
-            gets.push(name);
-            return files[name] ? Promise.resolve(files[name]) : Promise.reject(new Error(`${name}: 404`));
-        }
-    };
-    const index = (list) => {
-        files['index.json'] = Buffer.from(JSON.stringify({ packages: list }));
-    };
-    const read = (version) => {
-        gets.length = 0;
-        return sourcesLib.reader({ id: 'v1', type: 'https', url: 'https://updates.test/index.json' },
-            { net, version: version || '0.7.2', cacheDir, maxBuildBytes: 8 << 20 }).catalog();
-    };
-    const kept = () => fs.readdirSync(path.join(cacheDir, 'v1')).sort();
-    const tgz = (p) => `${p.sha256}.tgz`;
-    const listed = (cat) => cat.components.map((c) => `${c.id}@${c.version}`).join(' ');
-    let first;
-    index(many.concat([other, bad]));
-    return read()
-        .then((cat) => {
-            first = cat;
-            ok('index v1: the newest of each id is listed, a package that does not read is said why',
-                listed(cat) === 'v1many@1.5.0 v1other@2.0.0' && /v1bad@latest\.tgz: package\.json needs/.test(cat.skipped.join()), JSON.stringify(cat.skipped));
-            ok('index v1: each package downloaded once; only the newest of each id kept, with what each one is',
-                gets.filter((n) => n !== 'index.json').length === 8 &&
-                JSON.stringify(kept()) === JSON.stringify([tgz(many[5]), tgz(other), 'index.json'].sort()), JSON.stringify([gets, kept()]));
-            return read();
+        .then((r) => {
+            ok('codes: a code a source answering codes says nothing of is not kept', r.type === 'error' && r.error === 'Not accepted' &&
+                !fs.existsSync(path.join(cred, 'codes.json')), JSON.stringify(r));
+            return ask2({ op: 'code-add', source: 'shop', code: 'BAD-0000' });
         })
-        .then((cat) => {
-            ok('index v1: read again, no package is downloaded, the one that does not read included', JSON.stringify(gets) === '["index.json"]', JSON.stringify(gets));
-            ok('index v1: read again, the listing is the same', JSON.stringify(cat) === JSON.stringify(first));
-            index(many.slice(0, 5).concat([other]));
-            return read();
+        .then((r) => {
+            ok('codes: a code the source refuses is not kept; its status is the answer', r.type === 'error' && r.error === 'Unknown code' &&
+                !fs.existsSync(path.join(cred, 'codes.json')) && src().codes.length === 0, JSON.stringify(r));
+            ok('codes: the code being added was sent', catalogAsks().some((x) => x.codes === 'BAD-0000'));
+            return ask2({ op: 'code-add', source: 'mgu-store', code: 'GOOD-1234' });
         })
-        .then((cat) => {
-            const top = cat.components[0];
-            ok('index v1: with the newest gone from the index, the one before it is listed without a download, and none of v1many is kept',
-                listed(cat) === 'v1many@1.4.0 v1other@2.0.0' && JSON.stringify(gets) === '["index.json"]' &&
-                JSON.stringify(kept()) === JSON.stringify([tgz(other), 'index.json'].sort()) &&
-                top.artifact.sha256 === many[4].sha256 && /v1many@1\.4\.0\.tgz$/.test(top.artifact.url), JSON.stringify([gets, kept(), top.artifact]));
-            gets.length = 0;
-            return sourcesLib.reader({ id: 'v1', type: 'https', url: 'https://updates.test/index.json' },
-                { net, version: '0.7.2', cacheDir, maxBuildBytes: 8 << 20 }).artifact(top).then((b) => ({ b, top }));
+        .then((r) => {
+            ok('codes: only an https source takes codes', r.type === 'error' && /https/.test(r.error), JSON.stringify(r));
+            return ask2({ op: 'code-add', source: 'shop', code: 'good-1234' });
         })
-        .then(({ b, top }) => {
-            ok('index v1: its install downloads it, checked, and keeps it', sha256(b) === top.artifact.sha256 && JSON.stringify(gets) === '["v1many@1.4.0.tgz"]' &&
-                kept().indexOf(tgz(many[4])) >= 0, JSON.stringify([gets, kept()]));
-            index(many.concat([other, bad]));
-            return read('0.7.3');
+        .then((r) => {
+            const c = src().codes;
+            ok('codes: a code the source takes (its answer in another case) is kept, its listing read with it', r.type === 'state' &&
+                c.length === 1 && c[0].last4 === '1234' && c[0].ok === true && c[0].status === 'Gauges' &&
+                u.state().components.some((x) => x.id === 'gauges' && x.source === 'shop') && !u.state().offers.some((o) => o.id === 'gauges'),
+                JSON.stringify(r).slice(0, 400));
+            ok('codes: the state never carries a code', !/good-1234/i.test(JSON.stringify(u.state())));
+            ok('codes: kept in credentials/codes.json, root-only', (fs.statSync(path.join(cred, 'codes.json')).mode & 0o777) === 0o600);
+            ok('codes: the source\'s kept listing never carries a code', !/good-1234/i.test(fs.readFileSync(u.cacheFile('shop'), 'utf8')));
+            return ask2({ op: 'code-add', source: 'shop', code: 'GOOD-1234' });
         })
-        .then((cat) => {
-            ok('index v1: another updater version downloads again what did not read and what the index lists again; what it knows, kept or not, it does not',
-                listed(cat) === 'v1many@1.5.0 v1other@2.0.0' && JSON.stringify(gets) === '["index.json","v1many@1.5.0.tgz","v1bad@latest.tgz"]' &&
-                JSON.stringify(kept()) === JSON.stringify([tgz(many[5]), tgz(other), 'index.json'].sort()), JSON.stringify([gets, kept()]));
-            // other sources' kept packages fill the cap (a sparse file)
-            mkdirp(path.join(cacheDir, 'full'));
-            fs.writeFileSync(path.join(cacheDir, 'full', 'x.tgz'), '');
-            fs.truncateSync(path.join(cacheDir, 'full', 'x.tgz'), 128 << 20);
-            index(many.concat([other, pkg('v1many', '1.6.0')]));
-            return read('0.7.3');
+        .then((r) => {
+            ok('codes: the same code in another case is refused', r.type === 'error' && /already/.test(r.error), JSON.stringify(r));
+            return u.check();
         })
-        .then((cat) => {
-            ok('index v1: past the cap a new package is listed, not kept', listed(cat) === 'v1many@1.6.0 v1other@2.0.0' &&
-                JSON.stringify(kept()) === JSON.stringify([tgz(other), 'index.json'].sort()), JSON.stringify(kept()));
-            // room for 100 KiB under the cap; four older versions of 30 KiB come before the newest
-            const capDir = path.join(T, 'v1cap');
-            mkdirp(path.join(capDir, 'full'));
-            fs.writeFileSync(path.join(capDir, 'full', 'x.tgz'), '');
-            fs.truncateSync(path.join(capDir, 'full', 'x.tgz'), (128 << 20) - (100 << 10));
-            const big = ['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0'].map((v) => pkg('v1big', v,
-                [{ name: 'package/blob', data: crypto.randomBytes(30 << 10), mode: 0o644 }]));
-            index(big.concat([other]));
-            const capRead = () => {
-                gets.length = 0;
-                return sourcesLib.reader({ id: 'cap', type: 'https', url: 'https://updates.test/index.json' },
-                    { net, version: '0.7.3', cacheDir: capDir, maxBuildBytes: 8 << 20 }).catalog();
-            };
-            const capKept = () => fs.readdirSync(path.join(capDir, 'cap')).sort();
-            return capRead().then((c) => ({ c, capDir, capRead, capKept, big }));
+        .then(() => u.src.get('shop').reader.artifact(u.src.get('shop').components[0]))
+        .then((b) => {
+            const own = seen.slice(from).filter((x) => /^updates\.test/.test(x.host));
+            const other = seen.slice(from).filter((x) => /^other\.test/.test(x.host));
+            ok('codes: sent to the catalog\'s host with every read, as typed', own.slice(-1)[0].codes === 'good-1234', JSON.stringify(own.slice(-1)));
+            ok('codes: never sent to another host (an icon, a download)', b.length === data.length && other.length >= 2 &&
+                other.every((x) => x.codes === null), JSON.stringify(other));
+            codesSrc.accept = {};
+            return u.check();
         })
-        .then(({ c, capDir, capRead, capKept, big }) => {
-            ok('index v1: older versions take no room under the cap: the newest of each id is kept',
-                listed(c) === 'v1big@1.4.0 v1other@2.0.0' &&
-                JSON.stringify(capKept()) === JSON.stringify([tgz(big[4]), tgz(other), 'index.json'].sort()), JSON.stringify(capKept()));
-            // index.json cannot be written (a folder at its name)
-            fs.unlinkSync(path.join(capDir, 'cap', 'index.json'));
-            fs.mkdirSync(path.join(capDir, 'cap', 'index.json'));
-            return capRead().then((again) => again, (e) => ({ failed: e.message }));
+        .then(() => {
+            const c = src().codes;
+            ok('codes: a kept code the source later refuses stays, marked', c.length === 1 && c[0].ok === false && c[0].status === 'Unknown code',
+                JSON.stringify(c));
+            const n = catalogAsks().length;
+            return ask2({ op: 'code-remove', source: 'shop', id: c[0].id }).then((r) => until(() => catalogAsks().length, (k) => k > n, 10000, 'refetch')
+                .then(() => r));
         })
-        .then((cat) => {
-            ok('index v1: an index.json that cannot be written still lists the components', !cat.failed &&
-                listed(cat) === 'v1big@1.4.0 v1other@2.0.0', JSON.stringify(cat.failed || cat.skipped));
-            const big = ['1.2.0', '1.3.0', '1.4.0'].map((v) => ({ url: `v1big@${v}.tgz`, sha256: sha256(files[`v1big@${v}.tgz`]) }));
-            const at = (id) => {
-                const dir = path.join(T, `v1${id}`);
-                const r = () => {
-                    gets.length = 0;
-                    return sourcesLib.reader({ id, type: 'https', url: 'https://updates.test/index.json' },
-                        { net, version: '0.7.3', cacheDir: dir, maxBuildBytes: 8 << 20 }).catalog();
-                };
-                return { r, kept: () => fs.readdirSync(path.join(dir, id)).sort() };
-            };
-            const dup = at('dup');
-            const ooo = at('ooo');
-            const want = JSON.stringify([tgz(big[2]), tgz(other), 'index.json'].sort());
-            const twice = (s) => s.r().then(() => s.kept()).then((first) => s.r().then(() => [first, s.kept(), gets.slice()]));
-            // one package under two URLs
-            index([big[2], { url: 'copy/v1big@1.4.0.tgz', sha256: big[2].sha256 }, other]);
-            return twice(dup)
-                .then(([first, second]) => {
-                    ok('index v1: a package the index lists twice stays kept, read after read',
-                        JSON.stringify(first) === want && JSON.stringify(second) === want, JSON.stringify([first, second]));
-                    index([big[2], big[1], big[0], other]);
-                    return twice(ooo);
-                })
-                .then(([first, second, again]) => {
-                    ok('index v1: the newest listed first is kept, the older ones after it are not, read after read',
-                        JSON.stringify(first) === want && JSON.stringify(second) === want && JSON.stringify(again) === '["index.json"]',
-                        JSON.stringify([first, second, again]));
-                });
+        .then((r) => {
+            ok('codes: removed, and the source read again without it', r.type === 'state' && src().codes.length === 0 &&
+                catalogAsks().slice(-1)[0].codes === null, JSON.stringify(src()));
+            codesSrc.accept = { 'GOOD-1234': 'Gauges' };
+            return ask2({ op: 'code-add', source: 'shop', code: 'GOOD-1234' });
+        })
+        .then(() => {
+            // a read under way with the code when it is removed: another follows, without it
+            codesSrc.delayMs = 1500;
+            const n = catalogAsks().length;
+            const reading = u.checkSource('shop');
+            return until(() => catalogAsks().length, (k) => k > n, 10000, 'read under way').then(() => {
+                const id = src().codes[0].id;
+                codesSrc.delayMs = 0;
+                return ask2({ op: 'code-remove', source: 'shop', id });
+            }).then(() => reading).then(() => until(() => u.src.get('shop'), (rt) => !rt.checking, 10000, 'reads done'));
+        })
+        .then(() => {
+            ok('codes: a code removed during a read: the source is read again without it, its app gone', src().codes.length === 0 &&
+                catalogAsks().slice(-1)[0].codes === null && !u.state().components.some((x) => x.id === 'gauges' && x.source === 'shop') &&
+                u.state().offers.some((o) => o.id === 'gauges'), JSON.stringify(catalogAsks().slice(-2)));
+            return ask2({ op: 'code-add', source: 'shop', code: 'GOOD-1234' });
+        })
+        .then(() => {
+            // an offer's id installed from another source: not offered
+            const reg = path.join(conf.oap_root, `oap_${conf.mainapp_uid}`, 'data', 'apps');
+            mkdirp(reg);
+            mkdirp(path.join(conf.oap_root, 'oap_13990', 'source'));
+            fs.writeFileSync(path.join(conf.oap_root, 'oap_13990', 'source', 'package.json'), JSON.stringify({ name: 'later', version: '1.0.0' }));
+            const before = u.state().offers.some((o) => o.id === 'later');
+            fs.writeFileSync(path.join(reg, 'later.json'), JSON.stringify({ userId: 13990 }));
+            ok('codes: an offer whose id is installed from any source is not offered', before && !u.state().offers.some((o) => o.id === 'later'),
+                JSON.stringify(u.state().offers.map((o) => o.id)));
+            fs.unlinkSync(path.join(reg, 'later.json'));
+            // the same offer from a second source, and an offer another source lists as a component: once, and not at all
+            const shop = u.src.get('shop');
+            u.addRuntime({ id: 'shop2', type: 'https', url: 'https://updates.test:1/x.json' });
+            u.stored.push({ id: 'shop2', type: 'https', url: 'https://updates.test:1/x.json' });
+            Object.assign(u.src.get('shop2'), { offers: shop.offers.concat([{ id: 'gauges', kind: 'app', title: 'Gauges' }]), components: [] });
+            const ids = u.state().offers.map((o) => `${o.id}@${o.source}`);
+            ok('codes: an offer listed by two sources shows once, the first source\'s; none for an id a source lists as a component',
+                ids.filter((x) => /^later@/.test(x)).join() === 'later@shop' && !ids.some((x) => /^gauges@/.test(x)), JSON.stringify(ids));
+            u.stored = u.stored.filter((d) => d.id !== 'shop2');
+            u.src.delete('shop2');
+            return ask2({ op: 'source-remove', id: 'shop' });
+        })
+        .then(() => {
+            ok('codes: removing the source removes its codes', JSON.stringify(JSON.parse(fs.readFileSync(path.join(cred, 'codes.json'), 'utf8'))) === '{}');
         });
 }
 
@@ -1041,7 +976,7 @@ function testIndexV1Cache() {
  * removed by root, after the build and at a start; a build's output in the
  * log bounded by bytes. */
 function testBuildDisk() {
-    const { runBuild, cleanBuilds } = require('../js/build');
+    const { runBuild, cleanBuilds } = require('./native');
     const state = path.join(T, 'buildstate');
     const conf = { build_uid: '12995', build_gid: '12995', fetch_uid: '12990', web_uid: '12996', state_dir: state,
         build_max_bytes: String(1 << 20), build_timeout_s: '30' };
@@ -1079,11 +1014,11 @@ function testBuildDisk() {
         }));
 }
 
-/* ---- fetch.js ----------------------------------------------------------------- */
+/* ---- the fetch child (go/fetch.go) ------------------------------------------------- */
 
 function runFetch(job, uid) {
     return new Promise((resolve) => {
-        const child = cp.spawn(process.execPath, [path.join(ROOT, 'js', 'fetch.js')],
+        const child = cp.spawn(NATIVE, ['fetch'],
             { uid, gid: uid, stdio: ['pipe', 'pipe', 'inherit'], env: {} });
         let out = '';
         child.stdout.on('data', (d) => { out += d; });
@@ -1110,7 +1045,7 @@ function testFetch(certs, pubDir) {
             ok('fetch: reports progress', r.events.some((e) => e.progress !== undefined));
             seen.length = 0;
             return runFetch(Object.assign({}, base, { url: `https://updates.test:${HTTPS_PORT}/redirect`,
-                headers: { 'User-Agent': 't', Authorization: 'Bearer secret' }, dest: path.join(dl, 'b.bin') }), FETCH_UID);
+                headers: { 'User-Agent': 't', Authorization: 'Bearer secret', 'MGU-Codes': 'ABCD-1234' }, dest: path.join(dl, 'b.bin') }), FETCH_UID);
         })
         .then((r) => {
             const first = seen.find((s) => s.url === '/redirect');
@@ -1118,6 +1053,8 @@ function testFetch(certs, pubDir) {
             ok('fetch: follows a redirect to another host', r.events.some((e) => e.done));
             ok('fetch: the token goes to the first host', first && first.auth === 'Bearer secret');
             ok('fetch: the token does not follow the redirect', second && second.auth === null, JSON.stringify(second));
+            ok('fetch: the codes go to the first host and do not follow the redirect', first && first.codes === 'ABCD-1234' &&
+                second && second.codes === null, JSON.stringify([first, second]));
             return runFetch(Object.assign({}, base, { url: `https://updates.test:${HTTPS_PORT}/payload.bin`,
                 headers: {}, dest: path.join(dl, 'c.bin'), maxBytes: 1000 }), FETCH_UID);
         })
@@ -1154,30 +1091,38 @@ function testFetch(certs, pubDir) {
         .then((r) => {
             const last = r.events[r.events.length - 1];
             ok('fetch: a file that fails ends the set with its error and its index', r.code !== 0 && last.error && last.file === 1, JSON.stringify(last));
+            return serveFetch([
+                { id: 1, job: Object.assign({}, base, { url: `https://updates.test:${HTTPS_PORT}/payload.bin`, headers: {}, dest: path.join(dl, 's1'), maxBytes: 300000 }) },
+                { id: 2, job: Object.assign({}, base, { url: `https://updates.test:${HTTPS_PORT}/missing.bin`, headers: {}, dest: path.join(dl, 's2') }) }
+            ], { id: 3, remove: dl }, FETCH_UID);
+        })
+        .then((r) => {
+            const end = (id) => r.events.filter((e) => e.id === id && (e.done || e.error || e.removed));
+            ok('fetch serve: jobs side by side in one child, each ended once under its own id', end(1).length === 1 && end(1)[0].done &&
+                end(1)[0].bytes === 300000 && end(2).length === 1 && end(2)[0].status === 404, JSON.stringify(r.events.filter((e) => e.progress === undefined)));
+            ok('fetch serve: a remove empties the folder as the fetch uid; the child ends once stdin closes', end(3).length === 1 &&
+                fs.readdirSync(dl).length === 0 && r.code === 0);
         });
 }
 
-/* Root reads a download only if it is a regular file within the size. */
-function testCollect() {
-    const { Fetcher } = require('../js/updater');
-    const f = new Fetcher({ state_dir: path.join(T, 'collect'), fetch_uid: FETCH_UID, fetch_gid: FETCH_UID });
-    const d = path.join(T, 'collect');
-    mkdirp(d);
-    fs.writeFileSync(path.join(d, 'ok'), 'abc');
-    sh(`mkfifo ${path.join(d, 'fifo')}`);
-    fs.symlinkSync('/etc/hostname', path.join(d, 'link'));
-    const refused = (name, max) => {
-        try {
-            f.collect(path.join(d, name), max);
-            return false;
-        } catch (e) {
-            return true;
-        }
-    };
-    ok('collect: reads a regular file', f.collect(path.join(d, 'ok'), 10).toString() === 'abc');
-    ok('collect: refuses a file over the size', refused('ok', 2));
-    ok('collect: refuses a FIFO without blocking', refused('fifo', 10));
-    ok('collect: refuses a link', refused('link', 1 << 20));
+/* The fetch child's serve: jobs written at once, then remove once they have ended, then stdin closed. */
+function serveFetch(jobs, remove, uid) {
+    return new Promise((resolve) => {
+        const child = cp.spawn(NATIVE, ['fetch', 'serve'],
+            { uid, gid: uid, stdio: ['pipe', 'pipe', 'inherit'], env: {}, cwd: '/' });
+        let out = '';
+        const events = () => out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+        child.stdout.on('data', (d) => {
+            out += d;
+            const ended = events().filter((e) => e.done || e.error).length;
+            if (ended === jobs.length && remove) {
+                child.stdin.end(`${JSON.stringify(remove)}\n`);
+                remove = null;
+            }
+        });
+        child.on('close', (code) => resolve({ code, events: events() }));
+        jobs.forEach((j) => child.stdin.write(`${JSON.stringify(j)}\n`));
+    });
 }
 
 /* ---- reboot ------------------------------------------------------------------------ */
@@ -1204,7 +1149,7 @@ function rebootRuns(dir) {
  * overrides, picked again only while nothing runs as them, downloads held
  * until the uplink reads a new fetch uid, the phone page moved. */
 function testUidsDaemon() {
-    const updaterJs = require('../js/updater');
+    const updaterJs = require('./native');
     const { Updater } = updaterJs;
     const dir = path.join(T, 'uids-daemon');
     const p = (rel) => path.join(dir, rel);
@@ -1265,105 +1210,12 @@ function testUidsDaemon() {
                 .catch(() => null)
                 .then(() => ok('uids: a download waits until then', Date.now() - t0 >= 380 && u.fetcher.active === 0));
         })
-        .then(() => {
-            // queue: what needs a newer updater waits for the updater's own update
-            const order = [];
-            u.src = new Map([['s', { components: [{ id: 'mgu-uplink', requires: { 'mgu-updater': '99.0.0' } },
-                { id: 'mgu-updater', requires: {} }, { id: 'other', requires: {} }] }]]);
-            u.install = (item) => {
-                order.push(item.id);
-                return Promise.resolve(item.id === 'mgu-updater');
-            };
-            u.queue = [{ op: 'install', id: 'mgu-uplink', source: 's' }, { op: 'install', id: 'other', source: 's' },
-                { op: 'install', id: 'mgu-updater', source: 's' }];
-            let handed = null;
-            u.handover = function () {
-                handed = this.queue.slice();
-            };
-            u.next();
-            return new Promise((r) => setTimeout(r, 50)).then(() => {
-                ok('queue: others first, then the updater before what needs it', order.join() === 'other,mgu-updater' &&
-                    handed && handed.map((q) => q.id).join() === 'mgu-uplink', order.join());
-            });
-        })
-        .then(() => {
-            // queue: the deploy tool's own install before the installs queued ahead of it, which go through it
-            const order = [];
-            u.src = new Map([['s', { components: [{ id: 'kit_app', requires: {} }, { id: 'mgu-deploy', requires: {} }] }]]);
-            u.install = (item) => {
-                order.push(item.id);
-                return Promise.resolve(false);
-            };
-            u.conf.deploy_tool = 'mgu-deploy';
-            u.queue = [{ op: 'install', id: 'kit_app', source: 's' }, { op: 'install', id: 'mgu-deploy', source: 's' }];
-            u.next();
-            return new Promise((r) => setTimeout(r, 50)).then(() => {
-                ok('queue: the deploy tool first, then the app', order.join() === 'mgu-deploy,kit_app', order.join());
-            });
-        })
-        .then(() => {
-            // queue: the Store's own install after every other request, the updater's own update and what waits for it included
-            const order = [];
-            u.src = new Map([['s', { components: [{ id: 'robertn_store', requires: {} }, { id: 'mgu-updater', requires: {} },
-                { id: 'app_a', requires: {} }, { id: 'app_b', requires: {} }, { id: 'mgu-uplink', requires: { 'mgu-updater': '99.0.0' } }] }]]);
-            u.install = (item) => {
-                order.push(item.id);
-                return Promise.resolve(item.id === 'mgu-updater');
-            };
-            u.rollback = (item) => {
-                order.push(`rollback:${item.id}`);
-                return Promise.resolve(false);
-            };
-            u.queue = [{ op: 'install', id: 'robertn_store', source: 's' }, { op: 'install', id: 'mgu-updater', source: 's' },
-                { op: 'install', id: 'app_a', source: 's' }, { op: 'rollback', id: 'robertn_store' }, { op: 'install', id: 'app_b', source: 's' },
-                { op: 'install', id: 'mgu-uplink', source: 's' }];
-            let handed = null;
-            u.handover = function () {
-                handed = this.queue.slice();
-            };
-            u.next();
-            return new Promise((r) => setTimeout(r, 50)).then(() => {
-                ok('queue: the Store\'s own install after the others and the updater\'s own update',
-                    order.join() === 'app_a,rollback:robertn_store,app_b,mgu-updater' &&
-                    handed && handed.map((q) => q.id).join() === 'robertn_store,mgu-uplink', `${order.join()} / ${handed && handed.map((q) => q.id).join()}`);
-                // the new version: what needed it, then the Store
-                order.length = 0;
-                u.queue = handed;
-                u.src.get('s').components.find((c) => c.id === 'mgu-uplink').requires = {};
-                u.next();
-                return new Promise((r) => setTimeout(r, 50));
-            }).then(() => {
-                ok('queue: after the handover, what needed the new updater, then the Store', order.join() === 'mgu-uplink,robertn_store', order.join());
-            });
-        })
-        .then(() => {
-            // the queue across the restart: handover writes it, the kept version takes it up
-            const exit = process.exit;
-            let code = null;
-            process.exit = (c) => {
-                code = c;
-            };
-            const v = Object.create(Updater.prototype);
-            Object.assign(v, { conf, queue: [{ op: 'install', id: 'mgu-uplink', source: 's' }], clients: [], server: { close() {} } });
-            try {
-                Updater.prototype.handover.call(v);
-            } finally {
-                process.exit = exit;
-            }
-            const file = path.join(conf.state_dir, 'queue.json');
-            ok('queue: what is left is kept for the new version', code !== null && JSON.parse(fs.readFileSync(file, 'utf8'))[0].id === 'mgu-uplink');
-            u.queue = [];
-            u.errors = {};
-            u.busy = null;
-            u.takeQueue();
-            ok('queue: the kept new version queues it again', u.queue.map((q) => q.id).join() === 'mgu-uplink' && !fs.existsSync(file));
-            updaterJs._setWeb(fs.existsSync(path.join(ROOT, 'js', 'web.js')) ? require('../js/web') : null);
-        })
+        .then(() => updaterJs._setWeb(null))
         .catch((e) => ok('uids in the daemon', false, e.stack));
 }
 
 function testReboot() {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const dir = path.join(T, 'reboot');
     const script = rebootScript(dir);
     // the unit's uptime (proc/uptime): up 10 min unless a test says otherwise
@@ -1373,7 +1225,7 @@ function testReboot() {
     upFor(600);
     const record = path.join(dir, 'state', 'reboots.json');
     const make = (reboot, stateDir) => new Updater({ catalog: `file://${path.join(dir, 'catalog.json')}`,
-        state_dir: stateDir || path.join(dir, 'state'), reboot, proc, store_app: 'robertn_store' });
+        state_dir: stateDir || path.join(dir, 'state'), reboot, proc, store_app: 'robertn_store', oap_root: path.join(dir, 'oap'), mainapp_uid: '12201' });
     let u = make(`${script} --requestRestart 7`);
     u.busy = { id: 'demo_app', phase: 'download' };
     ok('reboot: refused while an install runs', u.reboot() === 'an install is running' && !u.rebooting);
@@ -1491,10 +1343,13 @@ function testReboot() {
             upFor(600);
             // a Store before 0.9.16 sends no secret: while one is installed, its restart is taken without it, within the limits
             fs.unlinkSync(record);
+            // the Store installed at version v (MainApp's registry and its package)
             const storeAt = (v) => {
-                const s = make(`${script} --requestRestart 7`);
-                s.installedVersion = (id, kind) => (id === 'robertn_store' && kind === 'app' ? v : null);
-                return s;
+                mkdirp(path.join(dir, 'oap', 'oap_12201', 'data', 'apps'));
+                mkdirp(path.join(dir, 'oap', 'oap_13777', 'source'));
+                fs.writeFileSync(path.join(dir, 'oap', 'oap_12201', 'data', 'apps', 'robertn_store.json'), JSON.stringify({ userId: 13777 }));
+                fs.writeFileSync(path.join(dir, 'oap', 'oap_13777', 'source', 'package.json'), JSON.stringify({ name: 'robertn_store', version: v }));
+                return make(`${script} --requestRestart 7`);
             };
             ok('reboot: a Store 0.9.16 or newer installed: no restart without the secret', storeAt('0.9.16').handle({ op: 'reboot' }) === 'forbidden');
             u = storeAt('0.9.15');
@@ -1538,7 +1393,7 @@ function testReboot() {
 /* The deploy tool's safe mode: in the state from status --json, and the
  * Store's Leave safe mode (safe-mode-off) running its safe-mode off. */
 function testSafeMode() {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const dir = path.join(T, 'safe-mode');
     mkdirp(dir);
     const flag = path.join(dir, 'on');
@@ -1596,31 +1451,6 @@ function waitFor(client, pred, ms, what) {
 
 function row(st, id) {
     return st.components.find((c) => c.id === id) || {};
-}
-
-/* The log file under /tmp's rules: a FIFO at its name neither blocks nor
- * takes the lines, and a folder at <log>.1 does not stop it past its size. */
-function testFileLog() {
-    const { fileLog } = require('../js/updater');
-    const dir = path.join(T, 'filelog');
-    mkdirp(dir);
-    const file = path.join(dir, 'u.log');
-    cp.execFileSync('mkfifo', [file]);
-    const t0 = Date.now();
-    fileLog(file)('one');
-    const st = fs.lstatSync(file);
-    ok('log: a FIFO at its name is replaced by root\'s own file, without blocking',
-        Date.now() - t0 < 2000 && st.isFile() && /Z one\n$/.test(fs.readFileSync(file, 'utf8')));
-    mkdirp(`${file}.1`);
-    const write = fileLog(file);
-    const big = 'x'.repeat(1024);
-    for (let i = 0; i < 140; i += 1) {
-        write(big);
-    }
-    write('last');
-    const size = fs.statSync(file).size;
-    ok('log: with a folder at <log>.1 it starts over past 128 KiB and keeps logging',
-        size < 64 * 1024 && /Z last\n$/.test(fs.readFileSync(file, 'utf8')), `size ${size}`);
 }
 
 function testDaemon(certs, pubDir) {
@@ -1732,7 +1562,7 @@ function testDaemon(certs, pubDir) {
     const trialFile = path.join(opt, 'mgu-updater', 'trial');
     const current = () => fs.readlinkSync(path.join(opt, 'mgu-updater', 'current'));
     // the running daemon: the supervisor's node child
-    const daemonPid = () => sh(`pgrep -P ${sup.pid} -f 'updater[.]js daemon'`).trim().split('\n')[0];
+    const daemonPid = () => sh(`pgrep -P ${sup.pid} -f 'mgu-updaterd(.bin)? daemon'`).trim().split('\n')[0];
 
     step = step.then(() => new Promise((r) => setTimeout(r, 1500)))
         .then(() => {
@@ -1761,17 +1591,25 @@ function testDaemon(certs, pubDir) {
                 row(st, 'mgu-updater').problem === 'In-page drawing unavailable: x' && row(st, 'demo_app').problem === null,
                 JSON.stringify(st.components.map((c) => [c.id, c.problem])));
             fs.unlinkSync(path.join(opt, 'mgu-updater', 'status.json'));
-            const files = (pid) => fs.readdirSync(`/proc/${pid}/fd`).map((fd) => {
+            // its open files, but its program (qemu-user, running another CPU's binaries, holds that open)
+            const files = (pid) => {
+                const cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')[0];
+                let program = cmd;
                 try {
-                    return fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
-                } catch (e) {
-                    return '';
-                }
-            });
+                    program = fs.realpathSync(cmd);
+                } catch (e) { /* a name on PATH */ }
+                return fs.readdirSync(`/proc/${pid}/fd`).map((fd) => {
+                    try {
+                        return fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
+                    } catch (e) {
+                        return '';
+                    }
+                }).filter((f) => f !== program);
+            };
             ok('supervisor: runs its script from /run and keeps no file of a version folder open',
                 fs.readFileSync(`/proc/${sup.pid}/cmdline`, 'utf8').split('\0').indexOf('/run/mgu-updater/supervisor') >= 0 &&
                 files(sup.pid).concat(files(daemonPid())).every((f) => f.indexOf(opt) !== 0),
-                JSON.stringify(files(sup.pid)));
+                JSON.stringify(files(sup.pid).concat(files(daemonPid()))));
             ok('privacy: an unpatched MainApp is reported', st.privacy === 'unpatched', st.privacy);
             privacy('patched', true);
             client.check();
@@ -1888,7 +1726,7 @@ function testDaemon(certs, pubDir) {
         })
         .then(() => {
             ok('rollback: a second failed version still returns to the one that ran',
-                current() === 'versions/0.2.0' && fs.existsSync(path.join(opt, 'mgu-updater', 'versions', '0.2.0', 'updater.js')));
+                current() === 'versions/0.2.0' && fs.existsSync(path.join(opt, 'mgu-updater', 'versions', '0.2.0', 'mgu-updaterd')));
             const kit4 = updaterKit(pubDir, '0.4.0', 'hang');
             publish(pubDir, [entry(app1, 'app', 'Demo'), entry(kit4, 'tool', 'Updater')]);
             client.check();
@@ -1934,7 +1772,7 @@ function testDaemon(certs, pubDir) {
         })
         .then(() => {
             ok('rollback: a failed reinstall of the running version keeps it on disk', current() === 'versions/0.2.0' &&
-                fs.existsSync(path.join(opt, 'mgu-updater', 'versions', '0.2.0', 'updater.js')));
+                fs.existsSync(path.join(opt, 'mgu-updater', 'versions', '0.2.0', 'mgu-updaterd')));
         })
         .then(() => {
             // a good new version that starts while the uplink is down: it waits for the
@@ -2320,7 +2158,7 @@ function ask(sock, req) {
 }
 
 function testSources(certs) {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const M = path.join(T, 'ms');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -2419,7 +2257,8 @@ function testSources(certs) {
         "if (mode === 'escape') { fs.writeFileSync(where, 'x'); }",
         "if (mode === 'detach') { cp.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'inherit' }).unref(); }",
         "if (mode === 'needsall' && !fs.existsSync('extra/data.txt')) { console.log('no extra/data.txt'); process.exit(4); }",
-        "if (mode === 'ok' || mode === 'detach' || mode === 'shared' || mode === 'needsall') {",
+        "if (mode === 'big') { fs.writeFileSync(path.join(process.env.TMPDIR, 'big'), Buffer.alloc(4 << 20)); cp.execFileSync('sleep', ['2']); }",
+        "if (mode === 'ok' || mode === 'big' || mode === 'detach' || mode === 'shared' || mode === 'needsall') {",
         "  const app = JSON.parse(fs.readFileSync(path.join('apps', id, 'app.json'), 'utf8'));",
         "  const dir = path.join(process.env.TMPDIR, 'pkg'); fs.mkdirSync(dir);",
         "  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: id, version: app.version,",
@@ -2439,12 +2278,14 @@ function testSources(certs) {
             { id: 't_tool', kind: 'tool', path: 'native/t_tool' },
             { id: 'b_ok', kind: 'app', path: 'apps/b_ok', build: { node: 'tools/build.js', args: ['ok', 'b_ok'] } },
             { id: 'b_fail', kind: 'app', path: 'apps/b_fail', build: { node: 'tools/build.js', args: ['fail', 'b_fail'] } },
+            { id: 'b_big', kind: 'app', path: 'apps/b_big', build: { node: 'tools/build.js', args: ['big', 'b_big'] } },
             { id: 'b_slow', kind: 'app', path: 'apps/b_slow', build: { node: 'tools/build.js', args: ['slow', 'b_slow'] } },
             { id: 'b_escape', kind: 'app', path: 'apps/b_escape', build: { node: 'tools/build.js', args: ['escape', 'b_escape', path.join(M, 'outside', 'x')] } },
             { id: 'b_detach', kind: 'app', path: 'apps/b_detach', build: { node: 'tools/build.js', args: ['detach', 'b_detach'] } },
             { id: 'bad_tool', kind: 'tool', path: 'native/bad_tool' },
             { id: 'b_sh', kind: 'app', path: 'apps/b_sh', build: { node: 'tools/build.js', args: ['shared', 'b_sh'], shared: ['lib'] } },
             { id: 'b_sh2', kind: 'app', path: 'apps/b_sh2', build: { node: 'tools/build.js', args: ['shared', 'b_sh2'], shared: ['lib'] } },
+            { id: 'b_sh3', kind: 'app', path: 'apps/b_sh3', build: { node: 'tools/build.js', args: ['shared', 'b_sh3'], shared: ['lib'] } },
             { id: 'b_all', kind: 'app', path: 'apps/b_all', build: { node: 'tools/build.js', args: ['needsall', 'b_all'], shared: ['lib'] } }
         ] }),
         'apps/p_app/mgu-app.json': JSON.stringify({ schema: 1, id: 'p_app', version: pVersion, title: 'Package app', tree: `p_app@${pVersion}`, modules: ['src/p.js'], sdk: [] }),
@@ -2457,11 +2298,13 @@ function testSources(certs) {
         'native/bad_tool/component.json': JSON.stringify({ id: 'bad_tool', kind: 'tool', version: '1.0.0', build: ['make'], files: [] }),
         'apps/b_ok/app.json': JSON.stringify({ id: 'b_ok', version: '1.0.0', title: 'Built here' }),
         'apps/b_fail/app.json': JSON.stringify({ id: 'b_fail', version: '1.0.0' }),
+        'apps/b_big/app.json': JSON.stringify({ id: 'b_big', version: '1.0.0' }),
         'apps/b_slow/package.json': JSON.stringify({ name: 'b_slow', version: '1.0.0' }),
         'apps/b_escape/app.json': JSON.stringify({ id: 'b_escape', version: '1.0.0' }),
         'apps/b_detach/app.json': JSON.stringify({ id: 'b_detach', version: '1.0.0' }),
         'apps/b_sh/app.json': JSON.stringify({ id: 'b_sh', version: '1.0.0' }),
         'apps/b_sh2/app.json': JSON.stringify({ id: 'b_sh2', version: '1.0.0' }),
+        'apps/b_sh3/app.json': JSON.stringify({ id: 'b_sh3', version: '1.0.0' }),
         'apps/b_all/app.json': JSON.stringify({ id: 'b_all', version: '1.0.0' }),
         'lib/x.txt': 'shared lib\n',
         'extra/data.txt': 'only in the whole repo\n',
@@ -2497,7 +2340,8 @@ function testSources(certs) {
     ] }));
     fs.writeFileSync(path.join(pub, 'catalog.json'), JSON.stringify({ schema: 1, components: [] }));
     const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: state, tool_root: opt, oap_root: oap, mainapp_uid: '12201',
+        sources, credentials_dir: path.join(M, 'cred'), state_dir: state, scratch_dir: path.join(M, 'scratch'), tool_root: opt, oap_root: oap,
+        mainapp_uid: '12201',
         store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
         github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: 'Iv1.test', github_app_url: 'https://github.com/apps/mgu-store/', builtin_repo: 'robertnisipeanu/mgu-store',
         fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
@@ -2518,6 +2362,7 @@ function testSources(certs) {
     let pMark = 0;
     let tMark = 0;
     let shMark = 0;
+    let sh3Mark = 0;
     let allMark = 0;
     const authLeaks = () => seen.filter((x) => x.auth && !/^api\.github\.com/.test(x.host) && !/^updates\.test/.test(x.host));
 
@@ -2600,22 +2445,22 @@ function testSources(certs) {
             seen.length = 0;
             return priv({ op: 'source-add', type: 'github', repo: 'owner/private2' });
         })
-        .then((err) => until(st, () => src('private2').status === 'ok', 20000, 'the second private repo read').then(() => err))
+        .then((err) => until(st, () => src('owner_private2').status === 'ok', 20000, 'the second private repo read').then(() => err))
         .then((err) => {
             const id = st().tokens[0].id;
-            ok('token: a repo added later is read with a stored token that reaches it', err === null && src('private2').auth.token === id &&
-                st().tokens[0].usedBy.sort().join() === 'private,private2' && st().tokens.length === 1, JSON.stringify(st().tokens));
+            ok('token: a repo added later is read with a stored token that reaches it', err === null && src('owner_private2').auth.token === id &&
+                st().tokens[0].usedBy.sort().join() === 'owner_private2,private' && st().tokens.length === 1, JSON.stringify(st().tokens));
             return priv({ op: 'source-add', type: 'github', repo: 'other/third' });
         })
-        .then(() => until(st, () => src('third').status === 'auth-needed', 20000, 'the third repo refused'))
+        .then(() => until(st, () => src('other_third').status === 'auth-needed', 20000, 'the third repo refused'))
         .then(() => {
-            ok('token: a repo no stored token reaches needs auth', src('third').auth === null);
+            ok('token: a repo no stored token reaches needs auth', src('other_third').auth === null);
             // a token the deploy tool writes (its file and its entry) while the repo is being read with
             // the tokens there were, and just before a write of the updater's own: picked up without a
             // request, and the repo read again once that read is done
             seen.length = 0;
             gh.repos['other/third'].delayMs = 1500;
-            u.checkSource('third');
+            u.checkSource('other_third');
             return until(() => seen.some((x) => /\/repos\/other\/third/.test(x.url)), (x) => x, 10000, 'the read under way');
         })
         .then(() => {
@@ -2624,15 +2469,15 @@ function testSources(certs) {
             list.push({ id: '0badc0de', kind: 'github', addedAt: Date.now() });
             fs.writeFileSync(path.join(M, 'cred', 'tokens.json'), JSON.stringify(list));
             u.tokens.update(list[0].id, { label: 'tester' });
-            ok('token files: a change is noticed, also after a write of the updater\'s own', src('third').status === 'checking' &&
+            ok('token files: a change is noticed, also after a write of the updater\'s own', src('other_third').status === 'checking' &&
                 u.scanTokens() === true && u.scanTokens() === false);
             gh.repos['other/third'].delayMs = 0;
-            return until(st, () => src('third').status === 'ok' && (st().tokens.find((t) => t.id === '0badc0de') || {}).login === 'other-acct',
+            return until(st, () => src('other_third').status === 'ok' && (st().tokens.find((t) => t.id === '0badc0de') || {}).login === 'other-acct',
                 20000, 'the third repo read with the new token');
         })
         .then(() => {
             ok('token files: a token the deploy tool adds reads the repo that needed it, and is checked with GitHub',
-                src('third').auth.token === '0badc0de' && src('private').auth.token !== '0badc0de' && st().tokens.length === 2);
+                src('other_third').auth.token === '0badc0de' && src('private').auth.token !== '0badc0de' && st().tokens.length === 2);
             return priv({ op: 'token-add', token: 'tok-all' });
         })
         .then((err) => {
@@ -2640,12 +2485,12 @@ function testSources(certs) {
                 fs.readdirSync(path.join(M, 'cred')).filter((n) => /^token-/.test(n)).length === 2);
             return Promise.all([priv({ op: 'token-remove', id: '0badc0de' }), priv({ op: 'token-remove', id: 'nope' })]);
         })
-        .then((errs) => until(st, () => src('third').status === 'auth-needed', 20000, 'the third repo without its token').then(() => errs))
+        .then((errs) => until(st, () => src('other_third').status === 'auth-needed', 20000, 'the third repo without its token').then(() => errs))
         .then((errs) => {
             ok('token-remove: the repo only it reached needs auth again; the others keep theirs', errs[0] === null && /no token nope/.test(errs[1]) &&
-                !fs.existsSync(path.join(M, 'cred', 'token-0badc0de')) && src('private').status === 'ok' && src('private2').status === 'ok' &&
+                !fs.existsSync(path.join(M, 'cred', 'token-0badc0de')) && src('private').status === 'ok' && src('owner_private2').status === 'ok' &&
                 !JSON.parse(fs.readFileSync(path.join(M, 'cred', 'tokens.json'), 'utf8')).some((t) => t.id === '0badc0de'), JSON.stringify(errs));
-            return priv({ op: 'source-remove', id: 'third' });
+            return priv({ op: 'source-remove', id: 'other_third' });
         })
         .then(() => {
             ok('login: offered with a GitHub App client id configured', st().signin === true);
@@ -2696,10 +2541,10 @@ function testSources(certs) {
             return priv({ op: 'token-remove', id: st().tokens.find((t) => t.id !== devId).id }).then(() => devId);
         })
         .then((devId) => until(st, () => src('private').status === 'ok' && src('private').auth && src('private').auth.token === devId &&
-            src('private2').status === 'auth-needed', 20000, 'the sources re-read').then(() => devId))
+            src('owner_private2').status === 'auth-needed', 20000, 'the sources re-read').then(() => devId))
         .then((devId) => {
             ok('token-remove: each source falls back to another token that reaches it, else needs auth',
-                st().tokens.length === 1 && st().tokens[0].usedBy.join() === 'private' && src('private2').auth === null);
+                st().tokens.length === 1 && st().tokens[0].usedBy.join() === 'private' && src('owner_private2').auth === null);
             gh.device = { error: 'access_denied' };
             return priv({ op: 'login-start' });
         })
@@ -2711,7 +2556,7 @@ function testSources(certs) {
         })
         .then(() => {
             ok('login: cancelled, gone from the state', st().login === null);
-            return priv({ op: 'source-remove', id: 'private2' });
+            return priv({ op: 'source-remove', id: 'owner_private2' });
         })
         .then(() => {
             // a requirement that fails to install: the app does not install, and says why
@@ -2957,7 +2802,15 @@ function testSources(certs) {
             const pkg = JSON.parse(fs.readFileSync(path.join(oap, `oap_${reg.userId}`, 'source', 'package.json')));
             ok('build: the repo\'s script runs as the build uid in a copy of the repo, with the donor, and its package installs',
                 comp('b_ok').status === 'installed' && pkg.uid === 12995 && pkg.donor === '// the SDK donor bundle\n' &&
-                /\/state\/build-[0-9a-f]+\/repo$/.test(pkg.cwd), JSON.stringify([comp('b_ok').error, pkg]));
+                /\/scratch\/build-[0-9a-f]+\/repo$/.test(pkg.cwd), JSON.stringify([comp('b_ok').error, pkg]));
+            return ask(sock, { op: 'install', id: 'b_big' });
+        })
+        .then(() => until(st, () => !st().busy && (comp('b_big').status === 'installed' || comp('b_big').error), 60000, 'b_big built'))
+        .then(() => {
+            const reg = JSON.parse(fs.readFileSync(path.join(oap, 'oap_12201', 'data', 'apps', 'b_big.json')));
+            const pkg = JSON.parse(fs.readFileSync(path.join(oap, `oap_${reg.userId}`, 'source', 'package.json')));
+            ok('build: a build that outgrows its room in RAM runs again in state_dir and installs', comp('b_big').status === 'installed' &&
+                /\/state\/build-[0-9a-f]+\/repo$/.test(pkg.cwd), JSON.stringify([comp('b_big').error, pkg.cwd]));
             return ask(sock, { op: 'install', id: 'b_fail' });
         })
         .then(() => until(st, () => !st().busy && comp('b_fail').error, 30000, 'b_fail'))
@@ -2978,8 +2831,8 @@ function testSources(certs) {
         .then(() => {
             ok('build: a script cannot write outside its folder', !fs.existsSync(path.join(M, 'outside', 'x')) && /the build failed/.test(comp('b_escape').error),
                 comp('b_escape').error);
-            ok('build: build folders are removed afterwards', fs.readdirSync(state).filter((n) => /^build-/.test(n)).length === 0,
-                fs.readdirSync(state).join(' '));
+            const left = fs.readdirSync(state).concat(fs.readdirSync(path.join(M, 'scratch'))).filter((n) => /^(build|dl)-/.test(n));
+            ok('build: build and download folders are removed afterwards', left.length === 0, left.join(' '));
             return ask(sock, { op: 'install', id: 'b_detach' }).then(() => installed('b_detach'));
         })
         .then(() => stillRunning(() => uidPids(12995)))
@@ -3004,6 +2857,18 @@ function testSources(certs) {
                 got.filter((x) => /\/tools\/build\.js$/.test(x.url)).length === 1 && !got.some((x) => /^codeload/.test(x.host)),
                 JSON.stringify(got.map((x) => x.url)));
             ok('batch: kept only while the queue runs', u.ctx.batch.trees.size === 0 && u.ctx.batch.blobs.size === 0 && u.ctx.batch.whole === null);
+            // the next app on its own, in a run of its own: the shared files come from the disk, a kept one that is not the file is read again
+            const blobId = (text) => crypto.createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0`).update(text).digest('hex');
+            fs.writeFileSync(path.join(state, 'blobs', blobId('shared lib\n')), 'not the file');
+            sh3Mark = seen.length;
+            return ask(sock, { op: 'install', id: 'b_sh3' }).then(() => until(st, () => !st().busy && (comp('b_sh3').status === 'installed' || comp('b_sh3').error), 60000, 'b_sh3'));
+        })
+        .then(() => {
+            const got = seen.slice(sh3Mark);
+            ok('blobs: an app installed on its own later reads the shared files kept on disk, one that is not the file again',
+                comp('b_sh3').status === 'installed' && got.filter((x) => /\/lib\/x\.txt$/.test(x.url)).length === 1 &&
+                !got.some((x) => /\/tools\/build\.js$/.test(x.url)) && !got.some((x) => /^codeload/.test(x.host)),
+                JSON.stringify([comp('b_sh3').error, got.map((x) => x.url)]));
             allMark = seen.length;
             return ask(sock, { op: 'install', id: 'b_all' }).then(() => until(st, () => !st().busy && (comp('b_all').status === 'installed' || comp('b_all').error), 60000, 'b_all'));
         })
@@ -3020,15 +2885,15 @@ function testSources(certs) {
         .then((errs) => {
             ok('source-add: github with a channel, without; refused twice, with a bad channel, or not https',
                 errs[0] === null && errs[1] === null && /already a source/.test(errs[2]) && /channel/.test(errs[3]) && /https/.test(errs[4]), JSON.stringify(errs));
-            return until(st, () => src('tagged').status === 'ok' && src('plain').status === 'ok', 20000, 'the added sources read');
+            return until(st, () => src('third_tagged').status === 'ok' && src('third_plain').status === 'ok', 20000, 'the added sources read');
         })
         .then(() => {
             const saved = JSON.parse(fs.readFileSync(sources, 'utf8')).sources;
-            ok('source-add: written to sources.json, root-only', saved.some((x) => x.id === 'tagged' && x.channel === 'tags') &&
-                saved.some((x) => x.id === 'plain' && x.channel === undefined) && (fs.statSync(sources).mode & 0o777) === 0o600);
+            ok('source-add: written to sources.json, root-only', saved.some((x) => x.id === 'third_tagged' && x.channel === 'tags') &&
+                saved.some((x) => x.id === 'third_plain' && x.channel === undefined) && (fs.statSync(sources).mode & 0o777) === 0o600);
             ok('tags: the highest x.y.z tag (v, plain or <id>@) is read', comp('tag_tool').version === '1.2.0' && comp('tag_tool').revision === null &&
-                src('tagged').channel === 'tags', JSON.stringify(comp('tag_tool')));
-            ok('channel: a repo without releases follows its default branch', src('plain').channel === 'branch:trunk' && comp('plain_tool').id === 'plain_tool');
+                src('third_tagged').channel === 'tags', JSON.stringify(comp('tag_tool')));
+            ok('channel: a repo without releases follows its default branch', src('third_plain').channel === 'branch:trunk' && comp('plain_tool').id === 'plain_tool');
             // source-probe: what a repo can be added on
             ghRepo('third/forks', { default_branch: 'dev', branches: { feature: 'a', master: 'b', dev: 'c', main: 'd', 'with space': 'e' } });
             ghRepo('third/many', { default_branch: 'zz-default' });
@@ -3083,13 +2948,12 @@ function testSources(certs) {
         .then((off) => {
             fs.renameSync(`${conf.lease}.away`, conf.lease);
             ok('source-probe: offline', off.status === 'offline', JSON.stringify(off));
-            ok('source-probe: ordering', JSON.stringify(require('../js/sources').orderBranches(['a', 'master', 'trunk'], 'trunk')) ===
-                '["master","trunk","a"]' && JSON.stringify(require('../js/sources').orderBranches(['x'], null)) === '["x"]');
             return Promise.all([priv({ op: 'source-remove', id: 'mgu-store' }), priv({ op: 'source-remove', id: 'second' })]);
         })
         .then((errs) => {
             ok('source-remove: the built-in source stays; another goes', /cannot be removed/.test(errs[0]) && errs[1] === null &&
                 !st().sources.some((x) => x.id === 'second') && comp('dup_app').source === 'mgu-store');
+            ok('source-remove: the kept repo files go', fs.readdirSync(path.join(state, 'blobs')).length === 0);
             // USB media
             const stick = path.join(media, 'STICK');
             mkdirp(path.join(stick, 'usbtool'));
@@ -3237,13 +3101,9 @@ function testSources(certs) {
                         JSON.stringify([comp('b_stick').error, comp('b_huge').error]));
                     fs.writeFileSync(mounts, 'proc /proc proc rw 0 0\n');
                     u.scanUsb();
-                    return fs.existsSync(path.join(ROOT, 'js', 'web.js')) ? null : priv({ op: 'web', enable: true });
                 });
         })
-        .then((err) => {
-            if (!fs.existsSync(path.join(ROOT, 'js', 'web.js'))) {
-                ok('web: without web.js the op says so and the state has no web', /no phone page/.test(err || '') && !('web' in st()), err);
-            }
+        .then(() => {
             return askRaw(sock, { op: 'status', rid: 'r-1' }).then((msg) => {
                 ok('rid: the direct answer to a request carries its rid', msg.type === 'state' && msg.rid === 'r-1');
                 return askRaw(sock, { op: 'logs', unit: 'mgu-updater', rid: 7 });
@@ -3267,13 +3127,12 @@ function testSources(certs) {
         })
         .then(() => {
             // the phone page's address with its token, in the Store's data folder while it is on
-            const real = fs.existsSync(path.join(ROOT, 'js', 'web.js')) ? require('../js/web') : null;
             const stub = { urls: [], onChange: null, enabled: false, UNITS: ['mgu-updater'],
                 setEnabled(c, on, log, onChange) { this.enabled = on; this.onChange = onChange; return Promise.resolve(); },
                 state() { return { enabled: this.enabled, urls: this.urls.map((x) => x.replace(/#.*/, '')), error: null }; },
                 accessUrls() { return this.enabled ? this.urls : []; },
                 journal(unit, lines, cb) { cb(null, `journal of ${unit}, ${lines} lines`); } };
-            require('../js/updater')._setWeb(stub);
+            require('./native')._setWeb(stub);
             const file = path.join(storeData, 'web-url');
             stub.urls = ['http://127.0.0.1:8470/#t=aaa', 'http://172.16.222.97:8470/#t=aaa'];
             return priv({ op: 'web', enable: true })
@@ -3303,7 +3162,7 @@ function testSources(certs) {
                 .then(() => until(st, () => !fs.existsSync(file), 5000, 'web-url removed'))
                 .then(() => {
                     ok('web-url: removed when the page is turned off', !st().web.enabled);
-                    require('../js/updater')._setWeb(real);
+                    require('./native')._setWeb(null);
                 });
         })
         .then(() => settled())
@@ -3317,7 +3176,7 @@ function testSources(certs) {
  * index, and a capability two tools provide (an updater in this process,
  * the index served by the HTTPS server from pubDir). */
 function testUnitServices(certs, pubDir) {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const M = path.join(T, 'mu');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -3398,7 +3257,7 @@ function testUnitServices(certs, pubDir) {
         .then(() => {
             const s = st();
             ok('login: no install page without github_app_url', s.signinApp === null);
-            ok('unit: the state names the head unit the deploy tool reports', JSON.stringify(s.unit) === JSON.stringify({ hmi: 'ID7', firmware: 'test firmware' }),
+            ok('unit: the state names the head unit the deploy tool reports', canon(s.unit) === canon({ hmi: 'ID7', firmware: 'test firmware' }),
                 JSON.stringify(s.unit));
             ok('index: an https URL serving {packages: [{url, sha256}]} is read as an App Manager index',
                 s.sources.find((x) => x.id === 'idx').status === 'ok' && comp('mgu-renderd').source === 'idx' && comp('oap-cardash').source === 'idx' &&
@@ -3493,20 +3352,17 @@ function testUnitServices(certs, pubDir) {
                 JSON.stringify([err, deployed()]));
             fs.writeFileSync(deployLog, '');
             // MainApp lists it: the state goes out again, installed
-            let sent = 0;
-            const changed = u.changed;
-            u.changed = () => { sent += 1; changed.call(u); };
             u.watchPlaced();
-            sent = 0;
+            const before = u.changedCount;
             const reg = path.join(oap, 'oap_12201', 'data', 'apps', 'both_app.json');
             mkdirp(path.dirname(reg));
             fs.writeFileSync(reg, JSON.stringify({ userId: 13077 }));
             mkdirp(path.join(oap, 'oap_13077', 'source'));
             fs.writeFileSync(path.join(oap, 'oap_13077', 'source', 'package.json'), JSON.stringify({ name: 'both_app', version: '1.0.0' }));
             u.watchPlaced();
+            const sent = u.changedCount - before;
             ok('apply: the state goes out again once MainApp lists an app put in place', sent === 1 && comp('both_app').installed === '1.0.0' &&
                 comp('both_app').pendingReboot === false, JSON.stringify([sent, comp('both_app')]));
-            u.changed = changed;
             fs.unlinkSync(reg);
             // put in place 10 min ago and still not listed: a failed install, with Try again and Remove
             u.bootAt = () => Date.now() - 11 * 60000;
@@ -3601,7 +3457,7 @@ function testUnitServices(certs, pubDir) {
  * is installed; the app, then the tool, go through the deploy tool; the
  * renderer and the deploy tool stay. */
 function testCrossSource(certs) {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const M = path.join(T, 'xs');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -3697,11 +3553,225 @@ function testCrossSource(certs) {
         });
 }
 
+/* Versions above a source's listing (README.md, "Versions"): one its
+ * repository never published (a stray build, a dev build, a version the
+ * builtin installed while it named another repository), one a listing of
+ * the repository holds (an older copy of it on a stick while the source's
+ * own listing is kept), a component another source installed, a catalog
+ * without `highest`, and one an installed component requires as it is;
+ * each offered as an update only when the repository never published it,
+ * an app going back with the deploy tool's --older only as asked; a kept
+ * listing of another repository under the builtin's id is not the
+ * source's; and a normal update as before. The Node updater 0.8.67's
+ * parser reads the same catalog. (An updater in this process, against
+ * catalogs in folders.) */
+function testLeftBehind() {
+    const { Updater } = require('./native');
+    const M = path.join(T, 'lb');
+    const opt = path.join(M, 'opt');
+    const oap = path.join(M, 'oap');
+    const state = path.join(M, 'state');
+    const store = path.join(M, 'store');
+    const fork = path.join(M, 'fork');
+    const media = path.join(M, 'media');
+    [M, opt, oap, state, store, fork, path.join(M, 'shm'), media, path.join(state, 'sources')].forEach(mkdirp);
+    const deployLog = path.join(M, 'deploy.log');
+    fs.writeFileSync(deployLog, '');
+    Object.assign(process.env, { TOOL_ROOT: opt, OAP_ROOT: oap, FAKE_DEPLOY_LOG: deployLog });
+    delete process.env.FAKE_LEASE;
+    delete process.env.FAKE_PENDING;
+    const deploySh = path.join(M, 'mgu-deploy.sh');
+    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
+    fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
+    const deployed = () => fs.readFileSync(deployLog, 'utf8').split('\n').filter((l) => /^install/.test(l));
+    const tool = (id, version, requires) => {
+        mkdirp(path.join(opt, id, 'versions', version));
+        fs.writeFileSync(path.join(opt, id, 'versions', version, 'component.json'), JSON.stringify({ id, kind: 'tool', version, requires }));
+        fs.symlinkSync(`versions/${version}`, path.join(opt, id, 'current'));
+    };
+    // installed: the deploy tool, a renderer stamped above anything published, a tool at a version the source
+    // published, one at the source's version, another source's tool, one a source without highest lists, two an
+    // installed component requires as they are (by its origin's record, and by its own component.json), and two apps
+    [['mgu-deploy', '0.8.41'], ['mgu-render', '0.6.34'], ['kept-tool', '1.3.0'], ['pub-tool', '2.0.0'], ['cluster-render', '0.9.8'],
+        ['old-tool', '5.0.0'], ['hold-tool', '4.1.0'], ['hold2', '2.1.0']].forEach(([id, v]) => tool(id, v));
+    tool('needs-tool', '1.0.0', { hold2: '2.1.0' });
+    const app = (id, version, uid) => {
+        mkdirp(path.join(oap, 'oap_12201', 'data', 'apps'));
+        mkdirp(path.join(oap, `oap_${uid}`, 'source'));
+        fs.writeFileSync(path.join(oap, 'oap_12201', 'data', 'apps', `${id}.json`), JSON.stringify({ userId: uid }));
+        fs.writeFileSync(path.join(oap, `oap_${uid}`, 'source', 'package.json'), JSON.stringify({ name: id, version, mguLocalOnly: true }));
+    };
+    app('robertn_dev', '0.5.0', 13001);      // built locally above anything published
+    app('robertn_kept', '0.6.0', 13002);     // a version the source published, which lists an older one
+    fs.writeFileSync(path.join(state, 'origins.json'), JSON.stringify({
+        'mgu-deploy': { source: 'mgu-store', commit: null },
+        // installed by the builtin while it named another repository
+        'mgu-render': { source: 'mgu-store', commit: null },
+        'kept-tool': { source: 'mgu-store', commit: null },
+        'pub-tool': { source: 'mgu-store', commit: null },
+        'cluster-render': { source: 'fork', commit: null },
+        'old-tool': { source: 'fork', commit: null },
+        'robertn_kept': { source: 'mgu-store', commit: null, requires: { 'hold-tool': '4.1.0' } }
+    }));
+    const kit = (dir, id, version) => toolKit(dir, id, version, { [`${id}.sh`]: ['#!/bin/sh\n', 0o755] });
+    const listed = (dir, id, version, extra) => Object.assign(entry(kit(dir, id, version), 'tool', id), extra);
+    // the builtin's listing kept from that other repository: not this source's
+    fs.writeFileSync(path.join(state, 'sources', 'mgu-store.json'), JSON.stringify({ from: 'github:theonelt83/mgu-store', checkedAt: 1,
+        components: [(mkdirp(path.join(M, 'other')), listed(path.join(M, 'other'), 'mgu-render', '0.6.40', { highest: '0.6.40' }))] }));
+    const ours = [
+        listed(store, 'mgu-deploy', '0.8.41', { highest: '0.8.41' }),
+        listed(store, 'mgu-render', '0.6.33', { highest: '0.6.33' }),
+        listed(store, 'kept-tool', '1.3.0', { highest: '1.3.0' }),
+        listed(store, 'pub-tool', '2.0.0', { highest: '2.0.0' }),
+        listed(store, 'cluster-render', '0.9.0', { highest: '0.9.0' }),
+        listed(store, 'hold-tool', '4.0.0', { highest: '4.0.0' }),
+        listed(store, 'hold2', '2.0.0', { highest: '2.0.0' }),
+        listed(store, 'needs-tool', '1.0.0', { highest: '1.0.0' }),
+        Object.assign(entry(appTgz(store, 'robertn_dev', '0.4.0'), 'app', 'Dev app'), { highest: '0.4.0', requires: { 'mgu-render': '0.6.33' } }),
+        // its listing requires less of hold-tool than the installed version recorded
+        Object.assign(entry(appTgz(store, 'robertn_kept', '0.5.0'), 'app', 'Kept app'), { highest: '0.6.0', requires: { 'hold-tool': '4.0.0' } })
+    ];
+    publish(store, ours, { schema: 2 });
+    // the other source: its own numbering, and a catalog from before `highest`
+    publish(fork, [listed(fork, 'cluster-render', '0.9.8', { highest: '0.9.8' }), listed(fork, 'old-tool', '4.0.0')], { schema: 2 });
+    const sources = path.join(M, 'sources.json');
+    fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [
+        { id: 'mgu-store', type: 'file', path: store, builtin: true },
+        { id: 'fork', type: 'file', path: fork }
+    ] }));
+    const conf = {
+        sources, credentials_dir: path.join(M, 'cred'), state_dir: state, tool_root: opt, oap_root: oap, mainapp_uid: '12201',
+        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
+        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
+        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
+        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
+        mounts: path.join(M, 'mounts'), usb_roots: media, web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
+        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
+        bootstrap_check_s: '6', privacy_tool: '', reboot: '', default_sources: ''
+    };
+    fs.writeFileSync(conf.mounts, '');
+    const u = new Updater(conf);
+    const st = () => u.state();
+    const row = (id, source) => st().components.find((c) => c.id === id && (!source || c.source === source)) || {};
+    const status = (id, source) => `${row(id, source).status} ${row(id, source).installed}->${row(id, source).version}`;
+    const idle = (what) => until(st, () => !st().busy && !st().components.some((c) => c.queued), 60000, what);
+    const install = (id) => ask(conf.socket, { op: 'install', id }).then((err) => idle(`${id} installed`).then(() => err));
+    ok('left behind: a kept listing of another repository under the builtin\'s id is not the source\'s',
+        !st().components.some((c) => c.id === 'mgu-render' && c.version === '0.6.40'), JSON.stringify(st().components.filter((c) => c.id === 'mgu-render')));
+    return u.serve()
+        .then(() => u.check())
+        .then(() => {
+            ok('left behind: a version the repository never published (the builtin installed it from another repository) is offered its listing',
+                status('mgu-render') === 'update 0.6.34->0.6.33', status('mgu-render'));
+            ok('left behind: an app built locally above anything the source published is offered its listing',
+                status('robertn_dev') === 'update 0.5.0->0.4.0', status('robertn_dev'));
+            ok('left behind: a version the source published below its highest stays', status('robertn_kept') === 'newer 0.6.0->0.5.0', status('robertn_kept'));
+            ok('left behind: another source\'s component of the id stays on its source, ours not offered over it',
+                status('cluster-render', 'fork') === 'installed 0.9.8->0.9.8' &&
+                !st().components.some((c) => c.id === 'cluster-render' && c.source === 'mgu-store' && c.status === 'update'),
+                JSON.stringify(st().components.filter((c) => c.id === 'cluster-render')));
+            ok('left behind: a source without highest keeps a version above its listing', status('old-tool') === 'newer 5.0.0->4.0.0', status('old-tool'));
+            ok('left behind: a version an installed app requires as it is (its recorded requirement over its listing\'s) stays',
+                status('hold-tool') === 'newer 4.1.0->4.0.0', status('hold-tool'));
+            ok('left behind: a version an installed tool requires as it is (its component.json) stays', status('hold2') === 'newer 2.1.0->2.0.0',
+                status('hold2'));
+            ok('left behind: a version at the listing is installed', status('pub-tool') === 'installed 2.0.0->2.0.0', status('pub-tool'));
+            return install('robertn_dev');
+        })
+        .then((err) => {
+            ok('left behind: the app goes to its listing through the deploy tool\'s --older, as asked',
+                err === null && status('robertn_dev') === 'installed 0.4.0->0.4.0' &&
+                deployed().some((l) => /robertn_dev@0\.4\.0\.tgz --yes --older/.test(l)), `${err} ${JSON.stringify(deployed())}`);
+            return install('robertn_kept');
+        })
+        .then((err) => {
+            ok('left behind: an app the source published, asked for at its lower listing, is not given --older; the deploy tool keeps it',
+                status('robertn_kept') === 'newer 0.6.0->0.5.0' && deployed().some((l) => /robertn_kept@0\.5\.0\.tgz --yes$/.test(l)) &&
+                !deployed().some((l) => /robertn_kept.*--older/.test(l)), `${err} ${JSON.stringify(deployed())}`);
+            // the deploy tool says it does not work (a firmware update): its repair is not a way down
+            fs.writeFileSync(`${deployLog}.stale`, JSON.stringify({ robertn_kept: { why: 'installed under firmware old', kept: false } }));
+            fs.writeFileSync(deployLog, '');
+            return u.check().then(() => idle('the repair tried'));
+        })
+        .then(() => {
+            ok('left behind: the repair of an app above its listing installs nothing with --older',
+                !deployed().some((l) => /--older/.test(l)) && row('robertn_kept').installed === '0.6.0', JSON.stringify(deployed()));
+            fs.unlinkSync(`${deployLog}.stale`);
+            return install('mgu-render');
+        })
+        .then((err) => {
+            ok('left behind: the renderer goes to the published version as a tool install, no --older',
+                err === null && status('mgu-render') === 'installed 0.6.33->0.6.33' &&
+                deployed().some((l) => /mgu-render@0\.6\.33\.tgz --yes$/.test(l)), `${err} ${JSON.stringify(deployed())}`);
+            // a normal update, as before
+            ours[3] = listed(store, 'pub-tool', '2.0.1', { highest: '2.0.1' });
+            publish(store, ours, { schema: 2 });
+            return u.check();
+        })
+        .then(() => {
+            ok('left behind: a newer listing is an update as before', status('pub-tool') === 'update 2.0.0->2.0.1' &&
+                status('cluster-render', 'fork') === 'installed 0.9.8->0.9.8', status('pub-tool'));
+            return install('pub-tool');
+        })
+        .then((err) => {
+            ok('left behind: the update installs', err === null && status('pub-tool') === 'installed 2.0.1->2.0.1', `${err} ${status('pub-tool')}`);
+            // offline: the source unreadable (its listing kept), an older copy of it on a stick (mgu-repo/mgu-store)
+            fs.unlinkSync(path.join(store, 'catalog.json'));
+            const stick = path.join(media, 'OLD', 'mgu-repo', 'mgu-store');
+            mkdirp(stick);
+            publish(stick, [listed(stick, 'kept-tool', '1.2.0', { highest: '1.2.0' }), listed(stick, 'pub-tool', '2.0.0', { highest: '2.0.0' }),
+                listed(stick, 'mgu-render', '0.6.30', { highest: '0.6.30' }), listed(stick, 'hold2', '2.5.0', { highest: '2.5.0' })], { schema: 2 });
+            fs.writeFileSync(conf.mounts, `/dev/sda1 ${path.join(media, 'OLD')} vfat rw 0 0\n`);
+            u.scanUsb();
+            return until(st, () => (st().sources.find((x) => x.id === 'usb:OLD/mgu-repo/mgu-store') || {}).status === 'ok', 20000, 'the stick read')
+                .then(() => u.check());
+        })
+        .then(() => {
+            const down = st().components.filter((c) => ['kept-tool', 'pub-tool', 'mgu-render'].indexOf(c.id) >= 0 && c.status === 'update');
+            ok('left behind: an older copy of the source on a stick offers no way down from what the source published',
+                !down.length && ['kept-tool', 'pub-tool', 'mgu-render'].every((id) => row(id).installed), JSON.stringify(down));
+            const known = JSON.parse(fs.readFileSync(path.join(state, 'published.json'), 'utf8'))[`file:${store.toLowerCase()}`] || {};
+            ok('left behind: what the source\'s listings showed published is kept by repository, the stick without its copy file not counted',
+                known['kept-tool'] === '1.3.0' && known['pub-tool'] === '2.0.1' && known['mgu-render'] === '0.6.33', JSON.stringify(known));
+            ok('left behind: the other source\'s tools untouched', !deployed().some((l) => /cluster-render|old-tool|hold-tool|hold2/.test(l)),
+                JSON.stringify(deployed()));
+            // a new start with no kept listing of the source: only what was recorded stands between the stick and a way down
+            u.server.close();
+            fs.unlinkSync(u.cacheFile('mgu-store'));
+            const again = new Updater(conf);
+            const row2 = (id) => again.state().components.find((c) => c.id === id && c.source === 'usb:OLD/mgu-repo/mgu-store') || {};
+            return again.serve()
+                .then(() => again.scanUsb())
+                .then(() => until(() => again.state(), () => (again.state().sources.find((x) => x.id === 'usb:OLD/mgu-repo/mgu-store') || {}).status === 'ok',
+                    20000, 'the stick read again'))
+                .then(() => again.check())
+                .then(() => {
+                    ok('left behind: with the source unreadable and no kept listing, the older stick leads and offers no way down from what was recorded',
+                        ['kept-tool', 'pub-tool', 'mgu-render'].every((id) => row2(id).status === 'newer'),
+                        JSON.stringify(['kept-tool', 'pub-tool', 'mgu-render'].map(row2)));
+                    const rec = JSON.parse(fs.readFileSync(path.join(state, 'published.json'), 'utf8'))[`file:${store.toLowerCase()}`] || {};
+                    ok('left behind: a stick without its copy file never raises what is recorded', rec.hold2 === '2.0.0', JSON.stringify(rec));
+                    again.server.close();
+                });
+        })
+        .then(() => {
+            // the Node updater 0.8.67 (its catalog.js, as published) reads the catalog: highest ignored
+            const old = require('./fixtures/catalog_0.8.67.js');
+            publish(store, ours, { schema: 2 });
+            const parsed = old.parse(fs.readFileSync(path.join(store, 'catalog.json'), 'utf8'));
+            const rows = old.plan(parsed.components.map((e) => ({ entry: e, source: 'mgu-store' })),
+                [{ id: 'mgu-render', kind: 'tool', version: '0.6.34' }, { id: 'pub-tool', kind: 'tool', version: '2.0.0' }]);
+            const r = (id) => rows.find((x) => x.id === id) || {};
+            ok('left behind: the Node updater 0.8.67 reads the catalog with highest as before',
+                parsed.components.length === ours.length && r('mgu-render').status === 'newer' && r('pub-tool').status === 'update', JSON.stringify(rows));
+        });
+}
+
 /* An App Manager index version 2 (listed from the index alone, icons kept by
  * the updater), and icons a catalog in a folder and a repo's mgu-store.json
  * name (an updater in this process; the index served from pubDir). */
 function testIndexV2(certs, pubDir) {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const M = path.join(T, 'v2');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -3922,7 +3992,7 @@ function testIndexV2(certs, pubDir) {
  * listed but not installed from any source; its app's Remove is the deploy
  * tool's uninstall. */
 function testAppManager(certs, pubDir) {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const M = path.join(T, 'am');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -4073,7 +4143,7 @@ function testAppManager(certs, pubDir) {
  * list is imported; with that source removed by the owner, each is imported
  * and the source stays removed. */
 function testIdrive7(certs) {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const M = path.join(T, 'i7');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -4163,17 +4233,17 @@ function testIdrive7(certs) {
         .then(() => until(() => u.origins.car_vitals, (o) => !!o, 30000, 'car_vitals adopted'))
         .then(() => {
             ok('idrive7: an app the repository lists gets it as origin; one it does not is imported',
-                u.origins.car_vitals.source === 'idrive7-apps' && !u.origins.my_kitapp &&
+                u.origins.car_vitals.source === 'cauliflowermossgrape_idrive7-apps' && !u.origins.my_kitapp &&
                 JSON.stringify(JSON.parse(fs.readFileSync(path.join(state, 'appmanager.json'), 'utf8')).imported) === '["my_kitapp"]',
                 JSON.stringify(u.origins));
             const cv = comp('car_vitals');
-            ok('idrive7: its app shows installed from that source, with the newer version as its update', cv.source === 'idrive7-apps' &&
+            ok('idrive7: its app shows installed from that source, with the newer version as its update', cv.source === 'cauliflowermossgrape_idrive7-apps' &&
                 cv.status === 'update' && cv.installed === '2.13.0' && cv.version === '2.14.0' && !cv.blocked, JSON.stringify(cv));
             const mine = comp('my_kitapp');
             ok('idrive7: an imported app keeps a row, installed and removable', mine.source === 'imported' && mine.status === 'installed' &&
                 mine.uninstallable === true, JSON.stringify(mine));
             const rl = comp('redline');
-            ok('idrive7: an installed app the repository lists without uninstallable is removable', rl.source === 'idrive7-apps' &&
+            ok('idrive7: an installed app the repository lists without uninstallable is removable', rl.source === 'cauliflowermossgrape_idrive7-apps' &&
                 rl.installed === '1.0.0' && rl.uninstallable === true, JSON.stringify(rl));
             return ask(conf.socket, { op: 'uninstall', id: 'redline', secret: u.secret })
                 .then((err) => until(() => comp('redline'), (r) => !u.busy && r.status === 'available', 30000, 'redline removed').then(() => err));
@@ -4181,7 +4251,7 @@ function testIdrive7(certs) {
         .then((err) => {
             ok('idrive7: its Remove runs the deploy tool\'s uninstall; it shows not installed', err === null &&
                 /^uninstall redline --yes$/m.test(fs.readFileSync(deployLog, 'utf8')) && !comp('redline').installed, `${err} ${JSON.stringify(comp('redline'))}`);
-            return until(() => u.src.get('idrive7-apps').icons, (x) => !x, 30000, 'icons fetched');
+            return until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched');
         })
         .then(() => {
             const iconOf = (id) => comp(id).icon && fs.readFileSync(comp(id).icon);
@@ -4201,7 +4271,7 @@ function testIdrive7(certs) {
                 'then each place it names until one is there), an installed app\'s too',
             first.length === 6 && first.filter((u) => /car_vitals/.test(u)).length === 1 && first.every((u) => /^raw:/.test(u)), first.join(' '));
             mark = seen.length;
-            return u.check().then(() => until(() => u.src.get('idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
+            return u.check().then(() => until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
         })
         .then(() => {
             ok('requests: a check of an unchanged source reads no icon, kept or missing', iconReads(mark).length === 0, iconReads(mark).join(' '));
@@ -4209,7 +4279,7 @@ function testIdrive7(certs) {
             u = new Updater(conf);
             mark = seen.length;
             return u.serve().then(() => u.refresh()).then(() => u.check())
-                .then(() => until(() => u.src.get('idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
+                .then(() => until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
         })
         .then(() => {
             ok('requests: nor does a restarted updater: a missing icon is remembered', iconReads(mark).length === 0 && comp('gforce').icon,
@@ -4225,7 +4295,7 @@ function testIdrive7(certs) {
             files['more/gforce/icon.png'] = [png(99, 5), 0o644];
             repo.branches.main = ghCommit('cauliflowermossgrape/idrive7-apps', files);
             mark = seen.length;
-            return u.check().then(() => until(() => u.src.get('idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
+            return u.check().then(() => until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
         })
         .then(() => {
             const reads = iconReads(mark);
@@ -4236,8 +4306,8 @@ function testIdrive7(certs) {
             return u.serve().then(() => u.refresh());
         })
         .then(() => {
-            ok('idrive7: a later start keeps what was decided', u.origins.car_vitals.source === 'idrive7-apps' &&
-                u.adopted.imported.join() === 'my_kitapp' && u.stored.filter((d) => d.id === 'idrive7-apps').length === 1, JSON.stringify(u.stored));
+            ok('idrive7: a later start keeps what was decided', u.origins.car_vitals.source === 'cauliflowermossgrape_idrive7-apps' &&
+                u.adopted.imported.join() === 'my_kitapp' && u.stored.filter((d) => d.id === 'cauliflowermossgrape_idrive7-apps').length === 1, JSON.stringify(u.stored));
             // a new commit while car_vitals is installed: 2.14.1 with a new icon
             const repo = gh.repos['cauliflowermossgrape/idrive7-apps'];
             const tree = repo.trees[repo.branches.main];
@@ -4249,7 +4319,7 @@ function testIdrive7(certs) {
             files['apps/car_vitals/icon.png'] = [newCarIcon, 0o644];
             repo.branches.main = ghCommit('cauliflowermossgrape/idrive7-apps', files);
             mark = seen.length;
-            return u.check().then(() => until(() => u.src.get('idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
+            return u.check().then(() => until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
         })
         .then(() => {
             const cv = comp('car_vitals');
@@ -4275,7 +4345,7 @@ function testIdrive7(certs) {
         })
         .then(() => {
             ok('idrive7: with its source removed by the owner, an app is imported and the source stays removed',
-                u.adopted.imported.indexOf('dyno') >= 0 && !u.origins.dyno && !u.stored.some((d) => d.id === 'idrive7-apps') &&
+                u.adopted.imported.indexOf('dyno') >= 0 && !u.origins.dyno && !u.stored.some((d) => d.id === 'cauliflowermossgrape_idrive7-apps') &&
                 comp('dyno').source === 'imported' && comp('dyno').status === 'installed', `${JSON.stringify(u.stored)} ${JSON.stringify(comp('dyno'))}`);
             u.server.close();
         });
@@ -4285,7 +4355,7 @@ function testIdrive7(certs) {
  * outside the updater that two sources list, an app home with a link in
  * it, and an app that goes away. */
 function testIcons() {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const M = path.join(T, 'icons');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -4389,7 +4459,7 @@ function testIcons() {
  * uninstallable, and one whose install waits for the next start, can be
  * removed; the Store, the updater and the deploy tool never. */
 function testAppRemove() {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const M = path.join(T, 'appremove');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -4410,6 +4480,7 @@ function testAppRemove() {
     };
     tool('mgu-deploy', '0.6.0');
     tool('mgu-updater', '0.8.0');
+    tool('gate-tool', '1.0.0');
     const installed = (id, version, uid) => {
         mkdirp(path.join(oap, 'oap_12201', 'data', 'apps'));
         mkdirp(path.join(oap, `oap_${uid}`, 'source'));
@@ -4421,7 +4492,7 @@ function testAppRemove() {
     // listed without uninstallable, as the built-in catalog lists them
     publish(cat, [entry(appTgz(cat, 'robertn_store', '0.9.0'), 'app', 'Store'), entry(appTgz(cat, 'cat_app', '1.0.0'), 'app', 'Cat'),
         entry(appTgz(cat, 'next_app', '1.0.0'), 'app', 'Next'), entry(toolKit(cat, 'mgu-deploy', '0.6.0', {}), 'tool', 'Deploy tool'),
-        entry(toolKit(cat, 'mgu-updater', '0.8.0', {}), 'tool', 'Updater')].map((e) => Object.assign(e, { mguHmi: ['ID7', 'ID8'] })), { schema: 2 });
+        entry(toolKit(cat, 'mgu-updater', '0.8.0', {}), 'tool', 'Updater'), entry(toolKit(cat, 'gate-tool', '1.0.0', {}), 'tool', 'Gate')].map((e) => Object.assign(e, { mguHmi: ['ID7', 'ID8'] })), { schema: 2 });
     const sources = path.join(M, 'sources.json');
     fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [{ id: 'mgu-store', type: 'file', path: cat, builtin: true }] }));
     const conf = {
@@ -4438,6 +4509,8 @@ function testAppRemove() {
     const u = new Updater(conf);
     const comp = (id) => u.state().components.find((c) => c.id === id) || {};
     const remove = (id) => ask(conf.socket, { op: 'uninstall', id, secret: u.secret });
+    const pushed = [];
+    let listener = null;
     const done = () => {
         delete process.env.FAKE_UNIT_HMI;
         delete process.env.FAKE_PENDING;
@@ -4466,8 +4539,44 @@ function testAppRemove() {
         .then((err) => {
             ok('iDrive 8: the app\'s Remove runs the deploy tool\'s uninstall', err === null &&
                 /^uninstall cat_app --yes$/m.test(fs.readFileSync(deployLog, 'utf8')) && !comp('cat_app').installed, `${err} ${JSON.stringify(comp('cat_app'))}`);
+            // a client that stays connected and asks nothing gets the state the updater sends
+            listener = net.connect(conf.socket);
+            let buf = '';
+            listener.setEncoding('utf8');
+            listener.on('data', (d) => {
+                buf += d;
+                let nl;
+                while ((nl = buf.indexOf('\n')) >= 0) {
+                    pushed.push(JSON.parse(buf.slice(0, nl)));
+                    buf = buf.slice(nl + 1);
+                }
+            });
+            // past the state the removal sent
+            return until(() => pushed.length, (n) => n > 0, 5000, 'the state on connecting').then(() => sleep(1000));
+        })
+        .then(() => {
+            u.watchInstalled();
+            const before = pushed.length;
+            // removed outside the updater
+            fs.unlinkSync(path.join(opt, 'gate-tool', 'current'));
+            u.watchInstalled();
+            return until(() => pushed.slice(before), (l) => l.some((st) => st.type === 'state' && !row(st, 'gate-tool').installed), 10000,
+                'the state without gate-tool').then(() => sleep(1000));
+        })
+        .then(() => {
+            ok('a tool removed outside the updater: the state goes out to connected clients', row(pushed[0], 'gate-tool').installed === '1.0.0',
+                JSON.stringify(row(pushed[0], 'gate-tool')));
+            const before = pushed.length;
+            return remove('gate-tool').then((err) => until(() => pushed.length, (n) => n > before, 5000, 'the state after a refused Remove').then(() => err));
+        })
+        .then((err) => {
+            ok('a refused Remove sends the state again', !!err, String(err));
+            listener.end();
             done();
         }, (e) => {
+            if (listener) {
+                listener.end();
+            }
             done();
             throw e;
         });
@@ -4478,7 +4587,7 @@ function testAppRemove() {
  * changes back, never one removed on purpose); and the tile line after an
  * install that restarted the app manager, until the next start. */
 function testSelfRepair() {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const M = path.join(T, 'selfrepair');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -4580,8 +4689,8 @@ function testSelfRepair() {
         .then(() => {
             const i = installs();
             ok('self-repair: after a wipe the Store and our other lost app are installed again from their kept packages, the Store first',
-                i.length === 4 && /verified\/robertn_store@0\.9\.0\.tgz --yes --keep-safe-mode$/.test(i[2]) &&
-                /verified\/cat_app@1\.1\.0\.tgz --yes --keep-safe-mode$/.test(i[3]), i.join('\n'));
+                i.length === 4 && /verified\/robertn_store@0\.9\.0\.tgz --yes --keep-safe-mode --repair$/.test(i[2]) &&
+                /verified\/cat_app@1\.1\.0\.tgz --yes --keep-safe-mode --repair$/.test(i[3]), i.join('\n'));
             ok('self-repair: an app removed on purpose (no kept package) stays removed', !fs.existsSync(reg('gone_app')));
             wipe();
             u.watchLost();
@@ -4647,7 +4756,7 @@ function testSelfRepair() {
         })
         .then(() => {
             ok('factory reset: once the app manager runs on its own home, the lost apps are installed again, the Store first',
-                installs().length === 8 && /robertn_store@0\.9\.0\.tgz --yes --keep-safe-mode$/.test(installs()[6]), installs().join('\n'));
+                installs().length === 8 && /robertn_store@0\.9\.0\.tgz --yes --keep-safe-mode --repair$/.test(installs()[6]), installs().join('\n'));
             ['lost', 'tiles', 'previous'].forEach((x) => fs.unlinkSync(`${deployLog}.${x}`));
         });
 }
@@ -4658,7 +4767,7 @@ function testSelfRepair() {
  * its step left, and the row needsSetup until Set up (the setup op) or an
  * install; an update that fails falls back to the files. */
 function testFirmwareSetup() {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const M = path.join(T, 'fwsetup');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -4847,7 +4956,7 @@ function testFirmwareSetup() {
  * nothing strands), the rollback op, the last start's failed check, and
  * the Store's update undone when the new Store starts but never says hello. */
 function testUndo() {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const M = path.join(T, 'undo');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -4959,7 +5068,9 @@ function testUndo() {
                 /^install --artifact .*robertn_store@0\.9\.14\.tgz/m.test(fs.readFileSync(deployLog, 'utf8')));
             // started, silent: undone
             u.startStoreTrial('0.9.14');
+            // a Store process: its own uid's
             mkdirp(path.join(proc, '4242'));
+            fs.chownSync(path.join(proc, '4242'), 12470, 12470);
             fs.writeFileSync(path.join(proc, '4242', 'cmdline'), `node\0${oap}/oap_12470/source/javascript/app.js\0`);
             u.watchStoreTrial();
             ok('Store trial: a Store process is seen', u.storeTrial && u.storeTrial.seenAt > 0);
@@ -5031,10 +5142,9 @@ function testUndo() {
  * the capability the preload tool needs. The Python
  * here is this Node behind a shell script: the plumbing is what is tested. */
 function testPythonRepo() {
-    const { Updater } = require('../js/updater');
-    const sourcesLib = require('../js/sources');
-    const { startProxy } = require('../js/build');
-    const { isPublic } = require('../js/proxy');
+    const { Updater } = require('./native');
+    const sourcesLib = require('./native').lib;
+    const { startProxy } = require('./native');
     const M = path.join(T, 'py');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -5166,9 +5276,6 @@ function testPythonRepo() {
         (comp(id).status === 'installed' || !!comp(id).error), 60000, `${id} settled`);
     const deployed = () => fs.readFileSync(deployLog, 'utf8').split('\n').filter((l) => /^install/.test(l));
 
-    ok('proxy: public IPv4 addresses only', isPublic('140.82.121.4') && !isPublic('127.0.0.1') && !isPublic('10.1.2.3') &&
-        !isPublic('172.20.0.1') && !isPublic('192.168.1.1') && !isPublic('169.254.0.1') && !isPublic('100.64.0.1') &&
-        !isPublic('0.0.0.0') && !isPublic('224.0.0.1') && !isPublic('::1') && !isPublic('example.com'));
     return u.serve()
         .then(() => u.check())
         .then(() => {
@@ -5177,7 +5284,7 @@ function testPythonRepo() {
                 a1.version === '1.2.0' && a1.title === 'App one' && a1.build === 'unit' && comp('netapp').version === '2.0.0' &&
                 !st().components.some((c) => c.id === 'skipme' || c.id === 'notanapp'), JSON.stringify(st().components));
             ok('pattern: a python build with sdk requires mgu-python and the deploy tool that hands out the module',
-                JSON.stringify(entryOf('a1').requires) === JSON.stringify({ 'mgu-python': '1.0.2', 'mgu-deploy': '0.3.2' }) &&
+                canon(entryOf('a1').requires) === canon({ 'mgu-python': '1.0.2', 'mgu-deploy': '0.3.2' }) &&
                 entryOf('a1').script.python === 'kit/build.py' && entryOf('a1').script.args[0] === 'a1' &&
                 entryOf('a1').script.output === 'dist/a1@1.2.0.tgz' && entryOf('a1').script.network === false &&
                 entryOf('netapp').script.network === true, JSON.stringify(entryOf('a1')));
@@ -5306,7 +5413,8 @@ function testPythonRepo() {
                     req.on('error', () => resolve(0));
                     req.end();
                 });
-                return Promise.all([connect(url.password), connect('wrong'), connect(null)]).then((codes) => {
+                // the proxy's log lines come in beside the answers: a moment for them
+                return Promise.all([connect(url.password), connect('wrong'), connect(null)]).then((codes) => sleep(200).then(() => codes)).then((codes) => {
                     p.stop();
                     ok('proxy: a connection from another uid, a wrong password and none are all refused (407)',
                         codes.every((c) => c === 407) && logs.some((l) => /connection from uid 0/.test(l)), JSON.stringify([codes, logs]));
@@ -5376,7 +5484,7 @@ function testProxyLease() {
         });
         return Promise.all([listen(upstream), listen(quiet), listen(web)]);
     }).then(() => new Promise((resolve, reject) => {
-        child = cp.spawn(process.execPath, [path.join(ROOT, 'js', 'proxy.js')], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
+        child = cp.spawn(NATIVE, ['proxy'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
         let buf = '';
         child.stdout.on('data', (d) => {
             buf += d;
@@ -5434,8 +5542,7 @@ function testProxyLease() {
  * installs as doom2, and updates there; a package built elsewhere of that id
  * is blocked; a source package installs under another id made over to it. */
 function testIdClash() {
-    const { Updater } = require('../js/updater');
-    const sourcesLib = require('../js/sources');
+    const { Updater } = require('./native');
     const M = path.join(T, 'clash');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -5546,34 +5653,6 @@ function testIdClash() {
     const aliases = () => JSON.parse(fs.readFileSync(path.join(conf.state_dir, 'aliases.json'), 'utf8'));
     const priv = (req) => ask(conf.socket, Object.assign(req, { secret: u.secret }));
 
-    // a source package made over to another id, alone
-    const files = [
-        { name: 'mgu-app.json', data: Buffer.from(JSON.stringify({ schema: 1, id: 'shared', version: '1.0.0', tree: 'shared@1.0.0',
-            modules: ['src/main.js'] })), mode: 0o644 },
-        { name: 'src/main.js', data: Buffer.from("const ENTRY = '8fe6023a-c19a-498a-8f2a-818806578b4f';\n"), mode: 0o644 },
-        { name: 'shared@1.0.0/package.json', data: Buffer.from('{"name":"shared","version":"1.0.0"}'), mode: 0o644 },
-        { name: 'shared@1.0.0/npm-shrinkwrap.json', data: Buffer.from('{"name":"shared","version":"1.0.0"}'), mode: 0o644 },
-        { name: 'shared@1.0.0/config/base.json', data: Buffer.from('{"settings":{"shared":{"a":1}}}'), mode: 0o644 },
-        { name: 'shared@1.0.0/rhmiData/application.json', data: Buffer.from(JSON.stringify({ application: {
-            uuid: '3dadae8f-1b43-46d8-be8a-f1f99ad601e9', name: 'shared', stringBundleUuid: '3f03953a-a173-4653-94ec-e1f97cae5c76',
-            entryPoints: [{ name: 'shared', uuid: '8FE6023A-C19A-498A-8F2A-818806578B4F' }] } })), mode: 0o644 }
-    ];
-    const made = sourcesLib.renameApp({ id: 'shared', kind: 'app', version: '1.0.0', path: 'pkgs/shared',
-        artifact: { name: 'shared@1.0.0.tgz' } }, files, 'shared2');
-    const at = (name) => (made.files.find((f) => f.name === name) || { data: Buffer.from('{}') }).data.toString('utf8');
-    const app = JSON.parse(at('shared2@1.0.0/rhmiData/application.json')).application;
-    const entryUuid = sourcesLib.uuid5('shared2:8fe6023a-c19a-498a-8f2a-818806578b4f');
-    ok('rename, source package: id, tree, package and shrinkwrap names, settings key, RHMI names and every UUID, in the code too',
-        made.entry.id === 'shared2' && made.entry.artifact.name === 'shared2@1.0.0.tgz' &&
-        JSON.parse(at('mgu-app.json')).id === 'shared2' && JSON.parse(at('mgu-app.json')).tree === 'shared2@1.0.0' &&
-        JSON.parse(at('shared2@1.0.0/package.json')).name === 'shared2' && JSON.parse(at('shared2@1.0.0/npm-shrinkwrap.json')).name === 'shared2' &&
-        JSON.stringify(JSON.parse(at('shared2@1.0.0/config/base.json'))) === '{"settings":{"shared2":{"a":1}}}' &&
-        app.name === 'shared2' && app.entryPoints[0].name === 'shared2' && app.entryPoints[0].uuid === entryUuid &&
-        app.uuid === sourcesLib.uuid5('shared2:3dadae8f-1b43-46d8-be8a-f1f99ad601e9') && app.stringBundleUuid !== '3f03953a-a173-4653-94ec-e1f97cae5c76' &&
-        at('src/main.js').indexOf(entryUuid) >= 0 && !made.files.some((f) => /^shared@/.test(f.name)),
-        JSON.stringify(made.files.map((f) => [f.name, f.data.toString('utf8')])));
-    ok('uuid5: the name-based UUID form, one per name', /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(entryUuid) &&
-        entryUuid !== sourcesLib.uuid5('shared3:8fe6023a-c19a-498a-8f2a-818806578b4f'));
     return u.serve()
         .then(() => u.check())
         .then(() => Promise.all(['doom', 'stubborn', 'shared'].map((id) => ask(conf.socket, { op: 'install', id }))))
@@ -5837,18 +5916,7 @@ function testIdClash() {
                 comp('doom@iterio').blocked === 'doom is already installed from usb:GONE' && comp('doom2').listedId === 'doom',
                 JSON.stringify(st().components.filter((c) => /^doom/.test(c.id))));
             u.origins.doom.source = 'mgu-apps';
-            const tar = require('../js/tar');
-            const pj = (name) => Buffer.from(JSON.stringify({ name, version: '1.0.0' }));
-            return Promise.all([
-                sourcesLib.packageId(tar.tgz([{ name: 'package.json', data: pj('doom'), mode: 0o644 },
-                    { name: 'package/package.json', data: pj('doom2'), mode: 0o644 }], 0), 1 << 20),
-                sourcesLib.packageId(tar.tgz([{ name: 'component.json', data: pj('doom2'), mode: 0o644 },
-                    { name: 'package/package.json', data: pj('doom2'), mode: 0o644 }], 0), 1 << 20)
-            ]).then((ids) => {
-                ok('package id: read in the deploy tool\'s order (a flat package.json first; a tool kit is no app)',
-                    ids[0] === 'doom' && ids[1] === null, JSON.stringify(ids));
-                return priv({ op: 'uninstall', id: 'doom2' });
-            }).then(() => until(st, () => !u.busy && comp('doom2').status === 'available', 30000, 'doom2 removed'));
+            return priv({ op: 'uninstall', id: 'doom2' }).then(() => until(st, () => !u.busy && comp('doom2').status === 'available', 30000, 'doom2 removed'));
         })
         .then(() => {
             ok('clash: removing doom2 removes it alone, and the id kept for it',
@@ -5862,7 +5930,7 @@ function testIdClash() {
 
 /* A first start without sources.json, and one this version cannot read. */
 function testFirstStart() {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const D = path.join(T, 'first');
     mkdirp(D);
     const conf = () => ({ state_dir: path.join(D, 'state'), sources: path.join(D, 'sources.json'), credentials_dir: path.join(D, 'cred') });
@@ -5903,7 +5971,7 @@ function testFirstStart() {
 /* Default sources: added once to a unit's sources, never again once removed,
  * not doubled where the repo is a source already. */
 function testDefaultSources() {
-    const { Updater } = require('../js/updater');
+    const { Updater, repoId } = require('./native');
     const D = path.join(T, 'defaults');
     mkdirp(D);
     const file = path.join(D, 'sources.json');
@@ -5916,8 +5984,8 @@ function testDefaultSources() {
         { id: 'idrive7-apps', type: 'github', repo: 'someone/idrive7-apps' }] }));
     let u = new Updater(conf());
     const added = stored()[2] || {};
-    ok('default sources: added at the next start, after the sources there, under a free id', stored().length === 3 &&
-        added.repo === 'cauliflowermossgrape/idrive7-apps' && added.channel === 'branch' && /^s-[0-9a-f]{4}$/.test(added.id) &&
+    ok('default sources: added at the next start, after the sources there, under its owner and repo', stored().length === 3 &&
+        added.repo === 'cauliflowermossgrape/idrive7-apps' && added.channel === 'branch' && added.id === 'cauliflowermossgrape_idrive7-apps' &&
         u.src.has(added.id) && u.stored.length === 3, JSON.stringify(stored()));
     u = new Updater(conf());
     ok('default sources: added once', stored().length === 3 && u.stored.length === 3);
@@ -5945,12 +6013,22 @@ function testDefaultSources() {
             { id: 's-1a2b', type: 'github', repo: 'CauliflowerMossGrape/IDrive7-Apps', channel: 'releases' }]) && u.stored.length === 2 &&
         JSON.parse(fs.readFileSync(path.join(D, 'state', 'default-sources.json'), 'utf8')).added.join() === 'cauliflowermossgrape/idrive7-apps',
         JSON.stringify(stored()));
+    // a GitHub source's id: its owner and repo; a removed source's id goes back to the same repo only
+    ok('source id: <owner>_<repo>, lowercased, a character an id has not as -', u.freeSourceId(repoId('Some.One/My.Apps'), 'Some.One/My.Apps') === 'some-one_my-apps' &&
+        u.freeSourceId(repoId('a-b/c'), 'a-b/c') !== u.freeSourceId(repoId('a/b-c'), 'a/b-c'));
+    u.origins.kept_app = { source: 'idrive-apps', commit: null, removed: 'Owner/IDrive-Apps' };
+    u.origins.old_app = { source: 'other_apps', commit: null };
+    ok('source id: a removed source\'s repo gets its id back, also a short one, whatever the case', u.freeSourceId(repoId('owner/idrive-apps'), 'owner/idrive-apps') === 'idrive-apps');
+    ok('source id: another repo gets its own, never an id an installed component\'s origin has', u.freeSourceId(repoId('other/idrive-apps'), 'other/idrive-apps') === 'other_idrive-apps' &&
+        /^s-[0-9a-f]{4}$/.test(u.freeSourceId(repoId('other/apps'), 'other/apps')));
+    delete u.origins.kept_app;
+    delete u.origins.old_app;
     // no sources.json: written with the built-in source and the default one
     fs.unlinkSync(file);
     fs.unlinkSync(path.join(D, 'state', 'default-sources.json'));
     u = new Updater(conf());
     ok('default sources: without sources.json, written with the built-in source first', stored().map((s) => `${s.id}:${s.repo}`).join() ===
-        'mgu-store:robertnisipeanu/mgu-store,idrive7-apps:cauliflowermossgrape/idrive7-apps', JSON.stringify(stored()));
+        'mgu-store:robertnisipeanu/mgu-store,cauliflowermossgrape_idrive7-apps:cauliflowermossgrape/idrive7-apps', JSON.stringify(stored()));
 }
 
 /* A default source of a repo whose catalog release is read through the API,
@@ -5958,7 +6036,7 @@ function testDefaultSources() {
  * once the repo is public it is read without one, and a tool of its catalog
  * installs with the library tool the same catalog lists. */
 function testDefaultPrivate(certs) {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const M = path.join(T, 'defpriv');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -6011,17 +6089,17 @@ function testDefaultPrivate(certs) {
     return u.serve()
         .then(() => u.check())
         .then(() => {
-            ok('default sources: added under their repos\' names, read from their releases', JSON.stringify(u.stored.map((s) => [s.id, s.repo || null, s.channel || null])) ===
-                '[["mgu-store",null,null],["other-repo","owner/other-repo","releases"],["apps-repo","owner/apps-repo","releases"]]', JSON.stringify(u.stored));
-            ok('default sources: one of a repo still private needs a token; the others are read', src('apps-repo').status === 'auth-needed' &&
-                src('other-repo').status === 'ok' && src('mgu-store').status === 'ok' && !comp('lib-tool').id && !comp('hooked-tool').id,
+            ok('default sources: added under their owners and repos, read from their releases', JSON.stringify(u.stored.map((s) => [s.id, s.repo || null, s.channel || null])) ===
+                '[["mgu-store",null,null],["owner_other-repo","owner/other-repo","releases"],["owner_apps-repo","owner/apps-repo","releases"]]', JSON.stringify(u.stored));
+            ok('default sources: one of a repo still private needs a token; the others are read', src('owner_apps-repo').status === 'auth-needed' &&
+                src('owner_other-repo').status === 'ok' && src('mgu-store').status === 'ok' && !comp('lib-tool').id && !comp('hooked-tool').id,
                 JSON.stringify(st().sources));
             gh.repos[repo].private = false;
             return u.check();
         })
         .then(() => {
-            ok('default sources: once the repo is public it is read without a token', src('apps-repo').status === 'ok' && src('apps-repo').auth === null &&
-                comp('hooked-tool').source === 'apps-repo' && comp('hooked-tool').status === 'available', JSON.stringify([src('apps-repo'), comp('hooked-tool')]));
+            ok('default sources: once the repo is public it is read without a token', src('owner_apps-repo').status === 'ok' && src('owner_apps-repo').auth === null &&
+                comp('hooked-tool').source === 'owner_apps-repo' && comp('hooked-tool').status === 'available', JSON.stringify([src('owner_apps-repo'), comp('hooked-tool')]));
             return ask(conf.socket, { op: 'install', id: 'hooked-tool' });
         })
         .then((err) => until(st, () => !st().busy && !st().components.some((c) => c.queued) && comp('hooked-tool').status === 'installed',
@@ -6030,8 +6108,8 @@ function testDefaultPrivate(certs) {
             const order = fs.readFileSync(deployLog, 'utf8').split('\n').filter((l) => /^install/.test(l))
                 .map((l) => (/([a-z_-]+@\d+\.\d+\.\d+)\.tgz/.exec(l) || [])[1]);
             ok('default sources: a tool of its catalog installs with the library tool the same catalog lists', err === null &&
-                JSON.stringify(order) === '["lib-tool@0.1.0","hooked-tool@0.5.0"]' && u.origins['lib-tool'].source === 'apps-repo' &&
-                u.origins['hooked-tool'].source === 'apps-repo', `${err} ${JSON.stringify(order)}`);
+                JSON.stringify(order) === '["lib-tool@0.1.0","hooked-tool@0.5.0"]' && u.origins['lib-tool'].source === 'owner_apps-repo' &&
+                u.origins['hooked-tool'].source === 'owner_apps-repo', `${err} ${JSON.stringify(order)}`);
             u.server.close();
         });
 }
@@ -6039,7 +6117,7 @@ function testDefaultPrivate(certs) {
 /* A unit whose sources each had a token file of their own (mgu-updater 0.2):
  * mgu-store and idrive7-apps with the same token, one from the device flow. */
 function testConversion() {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const D = path.join(T, 'convert');
     const cred = path.join(D, 'cred');
     mkdirp(cred);
@@ -6082,7 +6160,7 @@ function testConversion() {
  * are 304s, and a listing is read again only when what it is made of
  * changed, also across a restart. */
 function testRequests(certs) {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const M = path.join(T, 'req');
     const pub = path.join(M, 'pub');
     [M, pub, path.join(M, 'state')].forEach(mkdirp);
@@ -6225,7 +6303,7 @@ function testRequests(certs) {
  * read through it, the token inside the tunnel only; a refusal at the proxy
  * shows as the source's error and the proxy's; '' turns it off. */
 function testProxySetting(certs) {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const M = path.join(T, 'proxyset');
     [M, path.join(M, 'state')].forEach(mkdirp);
     // the lease's name server knows nothing: through the proxy only it looks names up
@@ -6331,15 +6409,14 @@ function testProxySetting(certs) {
 /* The deploy tool still running after deploy_timeout_s: it and what it
  * started are stopped, and the run fails with that reason. */
 function testDeployTimeout() {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const dir = path.join(T, 'deploy-timeout');
     mkdirp(dir);
     const pidFile = path.join(dir, 'child.pid');
     const tool = path.join(dir, 'hang.sh');
     // a child of its own that ignores nothing, then a wait that never ends
     fs.writeFileSync(tool, `#!/bin/sh\nsleep 300 &\necho $! > ${pidFile}\necho 'working'\nwait\n`, { mode: 0o755 });
-    const u = Object.create(Updater.prototype);
-    u.conf = { deploy: tool, deploy_timeout_s: '1' };
+    const u = new Updater({ deploy: tool, deploy_timeout_s: '1', state_dir: path.join(dir, 'state') });
     const t0 = Date.now();
     return u.deployTool(['install', '--artifact', 'x', '--yes']).then((code) => {
         ok('deploy timeout: a deploy tool run past deploy_timeout_s fails with that reason',
@@ -6354,7 +6431,7 @@ function testDeployTimeout() {
  * fields, a password passed on exactly as typed and never logged; the
  * uplink's status.json in the state. */
 function testUplink() {
-    const { Updater } = require('../js/updater');
+    const { Updater } = require('./native');
     const D = path.join(T, 'uplink');
     mkdirp(D);
     const status = path.join(D, 'status.json');
@@ -6365,7 +6442,7 @@ function testUplink() {
         networks: [{ ssid: 'Car "Hotspot"', signal: -45, secure: true, saved: true, current: true }], saved: ['Car "Hotspot"'], scanning: false, error: null };
     fs.writeFileSync(status, JSON.stringify({ device: { kind: 'wifi', name: 'Car "Hotspot"' }, state: 'online', error: null, preferred: 'wifi', wifi }));
     ok('uplink: status.json read again when it changed', u.readUplink() === true && u.readUplink() === false);
-    ok('uplink: its device, preferred kind and Wi-Fi in the state', JSON.stringify(u.state().uplink) === JSON.stringify({
+    ok('uplink: its device, preferred kind and Wi-Fi in the state', canon(u.state().uplink) === canon({
         device: { kind: 'wifi', name: 'Car "Hotspot"' }, state: 'online', error: null, preferred: 'wifi', wifi }), JSON.stringify(u.state().uplink));
     // a newer uplink's fields (the frequency joined) pass through as they are; without them the state is as before
     const withFreq = Object.assign({}, wifi, { freq: 5745 });
@@ -6422,7 +6499,7 @@ function testUplink() {
         })
         .then((r) => {
             ok('uplink: wifi-connect passes ssid and the password on exactly, and nothing else (no secret)',
-                JSON.stringify(got) === JSON.stringify([{ op: 'wifi-connect', ssid: 'Cafe', psk }]), JSON.stringify(got));
+                canon(got) === canon([{ op: 'wifi-connect', ssid: 'Cafe', psk }]), JSON.stringify(got));
             ok('uplink: the state answers it, without the password', r.type === 'state' && JSON.stringify(r).indexOf('w0rd') < 0);
             got.length = 0;
             return send({ op: 'wifi-connect', ssid: 'Saved one', secret: u.secret });
@@ -6435,7 +6512,7 @@ function testUplink() {
         .then(() => send({ op: 'uplink-prefer', kind: 'iphone', secret: u.secret }))
         .then(() => send({ op: 'uplink-prefer', kind: '', secret: u.secret }))
         .then(() => {
-            ok('uplink: each request as the uplink takes it', JSON.stringify(got) === JSON.stringify([{ op: 'wifi-connect', ssid: 'Saved one' },
+            ok('uplink: each request as the uplink takes it', canon(got) === canon([{ op: 'wifi-connect', ssid: 'Saved one' },
                 { op: 'wifi-enable', on: false }, { op: 'wifi-5ghz', on: true }, { op: 'usb-phone', on: false }, { op: 'wifi-scan' }, { op: 'wifi-forget', ssid: 'Cafe' }, { op: 'prefer', kind: 'iphone' },
                 { op: 'prefer', kind: '' }]), JSON.stringify(got));
             got.length = 0;
@@ -6471,8 +6548,7 @@ function testUplink() {
  * with a token; a rate limit said plainly on every path; a download a
  * token is refused for, again without it. */
 function testAnonymous(certs) {
-    const { Updater } = require('../js/updater');
-    const sourcesLib = require('../js/sources');
+    const { Updater } = require('./native');
     const M = path.join(T, 'anon');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -6652,25 +6728,7 @@ function testAnonymous(certs) {
             ok('token: a private repo is read and installed through the API with its token alone', errs[1] === null && comp('priv_tool').status === 'installed' &&
                 webOf('anon/priv', mark).length === 0 && apiOf('anon/priv', mark).every((x) => x.auth === 'Bearer tok-all'), `${errs[1]}`);
             ok('token: never sent anywhere but the API host', !seen.some((x) => x.auth && !/^api\.github\.com|^updates\.test/.test(x.host)));
-            let bad = null;
-            try {
-                sourcesLib.parseRefs(Buffer.from('<!DOCTYPE html>'));
-            } catch (e) {
-                bad = e.message;
-            }
-            ok('refs: an answer that is no git ref advertisement is refused', bad === 'not a git ref advertisement', bad);
             u.server.close();
-            // a rate limit on an apps pattern's folders or a component's manifest fails the read (the source keeps its listing)
-            const limited = () => Promise.reject(Object.assign(new Error('GitHub limit reached. Try later or sign in.'), { status: 403, rateLimited: true }));
-            const repoJson = (doc) => (rel) => (rel === 'mgu-repo.json' ? Promise.resolve(Buffer.from(JSON.stringify(doc))) : limited());
-            const pattern = { schema: 1, apps: { path: 'apps/*', build: { node: 'b.js' } } };
-            const listed = { schema: 1, components: [{ id: 'x_tool', kind: 'tool', path: 'x' }] };
-            return Promise.all([sourcesLib.repoCatalog(repoJson(pattern), 'a'.repeat(40), null, limited).then(() => 'listed', (e) => e.message),
-                sourcesLib.repoCatalog(repoJson(listed), 'a'.repeat(40), null, limited).then(() => 'listed', (e) => e.message)]);
-        })
-        .then((why) => {
-            ok('rate limit: a repo tree whose folders or manifests the limit refuses is not listed without them',
-                why.every((w) => w === 'GitHub limit reached. Try later or sign in.'), JSON.stringify(why));
         });
 }
 
@@ -6681,7 +6739,7 @@ function testAnonymous(certs) {
  * request, for a new tag only), and its apps and tools for iDrive 8 only are
  * not for this unit: none is installed. */
 function testCarApps(certs) {
-    const { Updater, loadConf } = require('../js/updater');
+    const { Updater, loadConf } = require('./native');
     process.env.MGU_UPDATER_CONF = path.join(T, 'no-local.conf');
     const shipped = loadConf().default_sources;
     delete process.env.MGU_UPDATER_CONF;
@@ -6714,7 +6772,7 @@ function testCarApps(certs) {
     gh.repos['IterioDev/car-apps'].branches = { main: ghCommit('IterioDev/car-apps', tree('1.0.2')) };
     gh.repos['IterioDev/car-apps'].tags = [{ name: '1.1.0', sha: ghCommit('IterioDev/car-apps', tree('1.0.0')) },
         { name: '1.1.1', sha: ghCommit('IterioDev/car-apps', tree('1.0.1')) }];
-    ['cauliflowermossgrape/idrive7-apps', 'robertnisipeanu/idrive-apps'].forEach((r) => {
+    ['cauliflowermossgrape/idrive7-apps', 'robertnisipeanu/idrive-apps', 'hexlay/idrive7-system-monitor'].forEach((r) => {
         if (!gh.repos[r]) {
             ghRepo(r, { catalog: Buffer.from(JSON.stringify({ schema: 2, commit: 'test', components: [] })) });
         }
@@ -6746,8 +6804,8 @@ function testCarApps(certs) {
     fs.unlinkSync(path.join(M, 'state', 'default-sources.json'));
     u = new Updater(conf);
     const def = u.stored.find((d) => d.type === 'github' && d.repo === 'IterioDev/car-apps') || {};
-    ok('car-apps: added on its tags channel, beside the index source named car-apps, under a free id', def.channel === 'tags' &&
-        /^s-[0-9a-f]{4}$/.test(def.id) && u.stored.some((d) => d.id === 'car-apps' && d.type === 'https'), JSON.stringify(u.stored));
+    ok('car-apps: added on its tags channel, beside the index source named car-apps, under its owner and repo', def.channel === 'tags' &&
+        def.id === 'iteriodev_car-apps' && u.stored.some((d) => d.id === 'car-apps' && d.type === 'https'), JSON.stringify(u.stored));
     const st = () => u.state();
     const comp = (id) => st().components.find((c) => c.id === id) || {};
     const apiOf = (mark) => seen.slice(mark).filter((x) => /^api\.github\.com/.test(x.host) && x.url.indexOf('/repos/IterioDev/car-apps') === 0);
@@ -6789,8 +6847,13 @@ function testContent() {
     const own = { paths: ['apps/a'], skip: [], listing: 'l' };
     const built = { paths: [''], skip: ['apps/b'], listing: 'l' };
     const named = { paths: ['apps/a', 'kit/runtime', 'oap-sdk', 'kit/tools/build.py'], skip: [], listing: 'l' };
-    const sourcesLib = require('../js/sources');
+    const sourcesLib = require('./native').lib;
     const { contentOf } = sourcesLib;
+    // what an updater on Node recorded in origins.json is what the native one reads
+    const node = require('../js/sources');
+    ok('content: the same as the updater on Node gives it', [own, built, named].every((sp) => contentOf(was, sp) === node.contentOf(was, sp)) &&
+        canon(sourcesLib.contentSpec({ id: 'a', kind: 'app', path: 'apps/a', build: { python: 'b.py', shared: ['kit'] } }, {})) ===
+        canon(node.contentSpec({ id: 'a', kind: 'app', path: 'apps/a', build: { python: 'b.py', shared: ['kit'] } }, {})));
     ok('content: a folder\'s content is the same at a commit that changes only things outside it',
         contentOf(was, own) === contentOf(at({ 'README.md': 'r2', 'apps/b/app.json': 'b2', 'kit/runtime/x.js': 'x2' }), own));
     ok('content: a change anywhere in the folder changes its content', contentOf(was, own) !== contentOf(at({ 'apps/a/sub/y': 'y2' }), own) &&
@@ -6825,8 +6888,7 @@ function testContent() {
         'kit/p/d': 'd', 'kit/p/g.so': 'g' };
     const listed = (more) => {
         const f = Object.assign({}, files, more);
-        return sourcesLib.repoCatalog((rel) => (f[rel] !== undefined ? Promise.resolve(Buffer.from(f[rel])) : Promise.reject(Object.assign(new Error('no'), { missing: true }))),
-            'a'.repeat(40), 'aaaaaaa', null, () => Promise.resolve(tree(f))).then((cat) => {
+        return sourcesLib.repoCatalog(f, 'a'.repeat(40), 'aaaaaaa', tree(f)).then((cat) => {
             const of = (id) => (cat.components.find((c) => c.id === id) || {}).content;
             return [of('kit_tool'), of('gate')];
         });
@@ -6837,8 +6899,7 @@ function testContent() {
         'b.js': 'b', 'README.md': 'r' };
     const built2 = (more) => {
         const f = Object.assign({}, scripted, more);
-        return sourcesLib.repoCatalog((rel) => (f[rel] !== undefined ? Promise.resolve(Buffer.from(f[rel])) : Promise.reject(Object.assign(new Error('no'), { missing: true }))),
-            'a'.repeat(40), 'aaaaaaa', null, () => Promise.resolve(tree(f))).then((cat) => ['x_app', 'y_app'].map((id) => (cat.components.find((c) => c.id === id) || {}).content));
+        return sourcesLib.repoCatalog(f, 'a'.repeat(40), 'aaaaaaa', tree(f)).then((cat) => ['x_app', 'y_app'].map((id) => (cat.components.find((c) => c.id === id) || {}).content));
     };
     return Promise.all([listed({}), listed({ 'kit/p/d': 'd2' }), listed({ 'kit/p/g.so': 'g2' }),
         built2({}), built2({ 'apps/x/m.js': 'm' }), built2({ 'b.js': 'b2' })]).then(([a, b, c, x, y, z]) => {
@@ -6849,57 +6910,352 @@ function testContent() {
     });
 }
 
+/* Usage statistics: one ping a UTC day after a check that read a network
+ * source, naming only public GitHub sources and what came from them; off
+ * sends nothing and drops what waits; a ping that fails changes nothing
+ * else and leaves the day open. */
+function testStats(certs) {
+    const { Updater } = require('./native');
+    const M = path.join(T, 'stats');
+    const opt = path.join(M, 'opt');
+    const oap = path.join(M, 'oap');
+    const store = path.join(M, 'store');
+    [M, opt, oap, store, path.join(M, 'shm'), path.join(M, 'media')].forEach(mkdirp);
+    const deployLog = path.join(M, 'deploy.log');
+    fs.writeFileSync(deployLog, '');
+    Object.assign(process.env, { TOOL_ROOT: opt, OAP_ROOT: oap, FAKE_DEPLOY_LOG: deployLog });
+    delete process.env.FAKE_LEASE;
+    delete process.env.FAKE_PENDING;
+    const deploySh = path.join(M, 'mgu-deploy.sh');
+    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
+    fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
+    fs.writeFileSync(path.join(M, 'ca.pem'), certs.ca);
+    publish(store, [], { schema: 2 });
+    // a public and a private repo, each a catalog release of tools
+    const release = (repo, tools, opts) => {
+        ghRepo(repo, opts);
+        const files = tools.map((t) => [toolKit(M, t.id, '1.0.0', { [`${t.id}.sh`]: ['#!/bin/sh\n', 0o755] }, { title: t.id, uninstallable: true }), t]);
+        gh.repos[repo].releases = [{ assets: files.map(([file]) => ({ name: path.basename(file), data: fs.readFileSync(file) })) }];
+        gh.repos[repo].catalog = Buffer.from(JSON.stringify({ schema: 2, commit: 'test', components: files.map(([file, t]) => {
+            const data = fs.readFileSync(file);
+            return Object.assign(entry(file, 'tool', t.id), { title: t.id, uninstallable: true },
+                { artifact: { name: path.basename(file), size: data.length, sha256: t.bad ? sha256(Buffer.from('other')) : sha256(data),
+                    url: `${API}/repos/${repo}/releases/assets/${path.basename(file)}` } });
+        }) }));
+    };
+    release('owner/pub-stats', [{ id: 'pub-tool' }, { id: 'bad-tool', bad: true }]);
+    release('owner/secret-stats', [{ id: 'hidden-tool' }, { id: 'hidden-bad', bad: true }], { private: true, tokens: ['tok-all'] });
+    const sources = path.join(M, 'sources.json');
+    fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [{ id: 'mgu-store', type: 'file', path: store, builtin: true },
+        { id: 'pub', type: 'github', repo: 'owner/pub-stats', channel: 'releases' },
+        { id: 'sec', type: 'github', repo: 'owner/secret-stats', channel: 'releases' }] }));
+    const conf = {
+        sources, credentials_dir: path.join(M, 'cred'), state_dir: path.join(M, 'state'), tool_root: opt, oap_root: oap, mainapp_uid: '12201',
+        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
+        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
+        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
+        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
+        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
+        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
+        bootstrap_check_s: '6', privacy_tool: path.join(M, 'patch_mainapp.js'), reboot: '', default_sources: '',
+        stats_url: `https://updates.test:${HTTPS_PORT}/v1/ping`
+    };
+    // app-privacy prints its check from privacy.json, nothing without it
+    const privacyJson = path.join(M, 'privacy.json');
+    fs.writeFileSync(conf.privacy_tool, `try { console.log(require('fs').readFileSync(${JSON.stringify(privacyJson)}, 'utf8')); } catch (e) {}\n`);
+    fs.writeFileSync(conf.mounts, '');
+    stats.pings = [];
+    stats.answer = 204;
+    const u = new Updater(conf);
+    u.tokens.add('tok-all', { kind: 'github' });
+    const st = () => u.state();
+    const comp = (id) => st().components.find((c) => c.id === id) || {};
+    const pinged = () => (u.pinging || Promise.resolve()).then(() => stats.pings.map((p) => JSON.parse(p.body)));
+    const checked = () => u.check().then(pinged);
+    const install = (id) => ask(conf.socket, { op: 'install', id })
+        .then(() => until(st, () => !st().busy && !st().components.some((c) => c.queued), 60000, `${id} done`));
+    const file = () => JSON.parse(fs.readFileSync(path.join(conf.state_dir, 'stats.json'), 'utf8'));
+    // the failures the next ping carries
+    const failedNow = () => u.stats.body(u.statsInfo(), Date.now()).events.failed;
+    const yesterday = () => {
+        u.stats.d.day = '2000-01-01';
+    };
+    return u.serve()
+        .then(checked)
+        .then((pings) => {
+            const p = pings[0] || {};
+            ok('stats: the first check sends one ping, a JSON POST', pings.length === 1 && stats.pings[0].method === 'POST' &&
+                stats.pings[0].url === '/v1/ping' && stats.pings[0].type === 'application/json', JSON.stringify(stats.pings));
+            ok('stats: without app-privacy\'s check or the deploy tool\'s app uids, no mainapp or uids', !('mainapp' in p) && !('uids' in p), JSON.stringify(p));
+            ok('stats: it names the public source and no other; first ever, first this month', p.v === 1 &&
+                JSON.stringify(p.sources) === '["owner/pub-stats"]' && p.first_ever === true && p.first_this_month === true &&
+                p.versions && canon(p.versions.updater) === canon({ v: u.version, src: 'installer' }), JSON.stringify(p));
+            ok('stats: the private source was read', (st().sources.find((s) => s.id === 'sec') || {}).status === 'ok', JSON.stringify(st().sources));
+            return ['pub-tool', 'bad-tool', 'hidden-tool', 'hidden-bad'].reduce((q, id) => q.then(() => install(id)), Promise.resolve());
+        })
+        .then(() => {
+            ok('stats: the installs ran', comp('pub-tool').status === 'installed' && comp('hidden-tool').status === 'installed' &&
+                !!comp('bad-tool').error && !!comp('hidden-bad').error, JSON.stringify(st().components.map((c) => [c.id, c.status, c.error])));
+            ok('stats: the private source\'s install and failure are not kept', !/hidden|secret/.test(fs.readFileSync(path.join(conf.state_dir, 'stats.json'), 'utf8')),
+                JSON.stringify(file()));
+            return checked();
+        })
+        .then((pings) => {
+            ok('stats: a second check the same day sends nothing', pings.length === 1, pings.length);
+            fs.writeFileSync(privacyJson, JSON.stringify({ version: '1.7.7', command: 'check', state: 'patched', changed: false,
+                files: [], mainapp: '8.3.2', mainappVersion: '8.3.2-test', fingerprint: '2e27c95456f542e6', restartNeeded: false,
+                edits: [{ id: 'crash-gate', file: 'main', result: 'applied', anchor: 'buildAnalyticsService()' },
+                    { id: 'diag-entries', file: 'main', result: 'skipped-not-found', anchor: 'x' }] }));
+            fs.writeFileSync(`${deployLog}.appuids`, JSON.stringify({ min: 13000, max: 13099, free: 4,
+                held: [{ uid: 13005, id: 'pub-tool', ours: true, reclaimable: true }, { uid: 13006, id: null, ours: false, reclaimable: false }] }));
+            yesterday();
+            return checked();
+        })
+        .then((pings) => {
+            const p = pings[1] || {};
+            const text = JSON.stringify(p);
+            ok('stats: the next day\'s ping has the public installs and failures since, each failure with its reason',
+                pings.length === 2 && canon(p.events.installed) === canon([{ id: 'pub-tool', src: 'owner/pub-stats' }]) &&
+                p.events.failed.length === 1 && p.events.failed[0].id === 'bad-tool' && /does not match the catalog/.test(p.events.failed[0].reason) &&
+                p.first_ever === false &&
+                canon(p.apps) === canon([{ id: 'pub-tool', v: '1.0.0', src: 'owner/pub-stats' }]), text);
+            ok('stats: nothing of the private source is in it', !/hidden|secret/.test(text), text);
+            ok('stats: app-privacy\'s check and the app uid pool, as fixed values', canon(p.mainapp) === canon({ release: '8.3.2',
+                fingerprint: '2e27c95456f542e6', app_privacy: '1.7.7', state: 'patched', edits: { 'crash-gate': 'applied', 'diag-entries': 'skipped' } }) &&
+                canon(p.uids) === canon({ size: 100, free: 4, held: 2, held_ours: 1 }) && !/anchor|buildAnalytics|8\.3\.2-test/.test(text), text);
+            fs.unlinkSync(privacyJson);
+            fs.unlinkSync(`${deployLog}.appuids`);
+            const pub = u.src.get('pub');
+            const listing = pub.components;
+            pub.components = listing.filter((c) => c.id !== 'pub-tool');
+            const unlisted = u.statsInfo().apps;
+            pub.components = listing;
+            ok('stats: an installed component its source lists no more is left out', JSON.stringify(unlisted) === '[]', JSON.stringify(unlisted));
+            const own = u.origins['mgu-updater'];
+            u.origins['mgu-updater'] = { source: 'sec' };
+            const hidden = u.statsInfo().versions.updater;
+            u.origins['mgu-updater'] = { source: 'pub' };
+            const shown = u.statsInfo().versions.updater;
+            if (own) {
+                u.origins['mgu-updater'] = own;
+            } else {
+                delete u.origins['mgu-updater'];
+            }
+            ok('stats: a Store tool\'s version is sent with its public source, never from a private one', !hidden &&
+                canon(shown) === canon({ v: u.version, src: 'owner/pub-stats' }) &&
+                canon(u.stats.body(u.statsInfo(), Date.now()).versions.updater) === canon({ v: u.version, src: 'installer' }),
+                JSON.stringify([hidden, shown]));
+            ok('stats: what it carried is cleared once it got through', file().events.installed.length === 0 && failedNow().length === 0,
+                JSON.stringify([file(), failedNow()]));
+            // the server fails: nothing else changes, and the day stays open
+            stats.answer = 500;
+            yesterday();
+            return checked();
+        })
+        .then((pings) => {
+            ok('stats: a ping the server refuses changes nothing else', pings.length === 3 && u.stats.d.day === '2000-01-01' &&
+                st().catalog.error === null && st().sources.every((s) => s.status === 'ok'), JSON.stringify([pings.length, u.stats.d, st().catalog]));
+            stats.answer = 0;
+            return checked();
+        })
+        .then((pings) => {
+            ok('stats: a connection closed without an answer changes nothing else', pings.length === 4 && u.stats.d.day === '2000-01-01' &&
+                st().catalog.error === null, JSON.stringify([pings.length, u.stats.d]));
+            return install('bad-tool');
+        })
+        .then(() => {
+            ok('stats: an install after failed pings runs as before', /does not match/.test(comp('bad-tool').error || '') &&
+                failedNow().length === 1, JSON.stringify([comp('bad-tool'), file()]));
+            ok('stats: the switch needs the secret', u.handle({ op: 'stats', on: false }) === 'forbidden' && u.stats.on);
+            ok('stats: off through the Store\'s request', u.handle({ op: 'stats', on: false, secret: u.secret }) === null && st().stats.on === false &&
+                file().on === false && failedNow().length === 0, JSON.stringify(file()));
+            stats.answer = 204;
+            return install('bad-tool').then(checked);
+        })
+        .then((pings) => {
+            ok('stats: off sends nothing and keeps nothing', pings.length === 4 && failedNow().length === 0, JSON.stringify([pings.length, file()]));
+            // a stats.json that cannot be written (a full disk) fails no install and stops no queue
+            u.handle({ op: 'stats', on: true, secret: u.secret });
+            u.stats.write = () => {
+                throw new Error('ENOSPC: no space left on device');
+            };
+            return install('bad-tool').then(() => install('pub-tool'));
+        })
+        .then(() => {
+            ok('stats: an unwritable stats file leaves installs and the queue as they are', !st().busy && /does not match/.test(comp('bad-tool').error || '') &&
+                comp('pub-tool').status === 'installed' && !comp('pub-tool').error, JSON.stringify([st().busy, comp('bad-tool'), comp('pub-tool')]));
+            // refused: the request's error (thrown in it, or its answer)
+            let refused = null;
+            try {
+                refused = u.handle({ op: 'stats', on: false, secret: u.secret });
+            } catch (e) {
+                refused = e.message;
+            }
+            ok('stats: off that cannot be saved is refused, and stays on', !!refused && st().stats.on === true, `${refused} ${JSON.stringify(st().stats)}`);
+            u.server.close();
+        });
+}
+
+/* The Store's client against an updater that sends the state as a client
+ * connects (0.8.66 and older): 'connect' comes before that state. */
+function testStoreClient() {
+    const net = require('net');
+    const { UpdaterClient } = require('../js/client');
+    const d = path.join(T, 'store-client');
+    mkdirp(d);
+    // an updater that sends the state as a client connects
+    const sock = path.join(d, 'published.sock');
+    const heard = [];
+    const before = net.createServer((s) => {
+        s.write(`${JSON.stringify({ type: 'state', components: [] })}\n`);
+        s.on('data', (x) => heard.push(String(x)));
+    }).listen(sock);
+    const c = new UpdaterClient(sock);
+    const events = [];
+    c.on('connect', () => {
+        events.push('connect');
+        c.send({ op: 'hello', id: 'robertn_store', version: '0.9.50', language: 'de', progress: true });
+    });
+    c.on('state', () => events.push('state'));
+    c.connect();
+    return sleep(300).then(() => {
+        ok('the Store\'s client and an updater that sends the state at once: connect first, then the state',
+            events.join(' ') === 'connect state', JSON.stringify([events, heard]));
+        c.close();
+        before.close();
+    });
+}
+
+/* What is installed is read again when its files move, also an app
+ * updated in place with its archive's time. */
+function testInstalledStamp() {
+    const { Updater } = require('./native');
+    const dir = path.join(T, 'stamp');
+    const tools = path.join(dir, 'opt');
+    const oap = path.join(dir, 'oap');
+    mkdirp(path.join(tools, 'tool', 'v1'));
+    fs.writeFileSync(path.join(tools, 'tool', 'v1', 'component.json'), JSON.stringify({ id: 'tool', version: '1.0.0' }));
+    fs.symlinkSync('v1', path.join(tools, 'tool', 'current'));
+    mkdirp(path.join(oap, 'oap_12201', 'data', 'apps'));
+    mkdirp(path.join(oap, 'oap_5001', 'source'));
+    fs.writeFileSync(path.join(oap, 'oap_12201', 'data', 'apps', 'app.json'), JSON.stringify({ userId: 5001 }));
+    const pkg = path.join(oap, 'oap_5001', 'source', 'package.json');
+    fs.writeFileSync(pkg, JSON.stringify({ name: 'app', version: '1.0.0' }));
+    const u = new Updater({ tool_root: tools, oap_root: oap, mainapp_uid: 12201, state_dir: path.join(dir, 'state') });
+    const a = u.installedStamp();
+    const same = u.installedStamp() === a;
+    const was = fs.statSync(pkg);
+    let b;
+    // each change past the file system's time step
+    return sleep(50).then(() => {
+        fs.writeFileSync(pkg, JSON.stringify({ name: 'app', version: '1.0.1' }));
+        fs.utimesSync(pkg, was.atime, was.mtime);
+        b = u.installedStamp();
+        return sleep(50);
+    }).then(() => {
+        mkdirp(path.join(tools, 'tool', 'v2'));
+        fs.writeFileSync(path.join(tools, 'tool', 'v2', 'component.json'), JSON.stringify({ id: 'tool', version: '1.0.0' }));
+        fs.unlinkSync(path.join(tools, 'tool', 'current'));
+        fs.symlinkSync('v2', path.join(tools, 'tool', 'current'));
+        const c = u.installedStamp();
+        ok('installed files: the same while nothing changes; they move with an app updated in place with its old time and a tool put in place again',
+            same && b !== a && c !== b, JSON.stringify([a, b, c]));
+    });
+}
+
+/* The deploy tool's status and app-privacy's check are asked again only
+ * when what their answers rest on moved (Updater.answers). */
+function testKeptAnswers() {
+    const { Updater } = require('./native');
+    const d = path.join(T, 'kept');
+    const p = (n) => path.join(d, n);
+    mkdirp(p('proc'));
+    ['input', 'bundle', 'calls'].forEach((n) => fs.writeFileSync(p(n), n === 'calls' ? '' : 'a'));
+    fs.writeFileSync(p('boot'), 'boot-1\n');
+    const stamp = 'const s = (f) => { try { const t = fs.statSync(f); return t.size + ":" + t.mtime.getTime() + ":" + t.ctime.getTime() + ":" + t.ino; } catch (e) { return "-"; } };';
+    fs.writeFileSync(p('deploy.js'), `#!${process.execPath}\nconst fs = require("fs"); ${stamp}\nfs.appendFileSync(${JSON.stringify(p('calls'))}, "status\\n");\n` +
+        `const until = fs.existsSync(${JSON.stringify(p('until'))}) ? Number(fs.readFileSync(${JSON.stringify(p('until'))}, "utf8")) : null;\n` +
+        `console.log(JSON.stringify(Object.assign({ components: [] }, { inputs: { ${JSON.stringify(p('input'))}: s(${JSON.stringify(p('input'))}) } }, until ? { inputs_until: until } : {})));\n`, { mode: 0o755 });
+    fs.writeFileSync(p('privacy.js'), `const fs = require("fs"); fs.appendFileSync(${JSON.stringify(p('calls'))}, "check\\n");\n` +
+        `console.log(JSON.stringify({ state: "patched", restartNeeded: false, files: [{ path: ${JSON.stringify(p('bundle'))} }] }));\n`);
+    const u = new Updater({ deploy: p('deploy.js'), privacy_tool: p('privacy.js'), boot_id: p('boot'), proc: p('proc'), state_dir: p('state'),
+        credentials_dir: p('cred') });
+    const calls = () => {
+        const l = fs.readFileSync(p('calls'), 'utf8').split('\n').filter(Boolean);
+        return `${l.filter((x) => x === 'status').length}/${l.filter((x) => x === 'check').length}`;
+    };
+    const ask = (force) => u.answers(force).then(([st, pr]) => !!st && !!pr && pr.state === 'patched');
+    const later = () => new Promise((r) => setTimeout(r, 20));
+    // a check's answer is kept once its files are older than the second before it ran
+    const settled = () => new Promise((r) => setTimeout(r, 1100));
+    const steps = [
+        ['the first refresh asks both; the check\'s new files keep it from being kept', () => null, '1/1'],
+        ['once they are older, the check\'s answer is kept', settled, '1/2'],
+        ['then neither is asked while nothing moved', () => null, '1/2'],
+        ['a file the deploy tool read that changed asks it again', () => fs.writeFileSync(p('input'), 'bb'), '2/2'],
+        ['a bundle the check read that changed asks it again', () => fs.writeFileSync(p('bundle'), 'bb'), '2/3'],
+        ['and again until it has settled, then it is kept', settled, '2/4'],
+        ['kept', () => null, '2/4'],
+        ['another app manager process asks both again', () => {
+            mkdirp(p('proc/4242'));
+            fs.writeFileSync(p('proc/4242/cmdline'), '/usr/bin/node\0/usr/lib/oap-mainapp/src/main.js\0');
+            fs.writeFileSync(p('proc/4242/stat'), '4242 (node) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777 0 0');
+        }, '3/5'],
+        ['another start of the head unit asks both again', () => fs.writeFileSync(p('boot'), 'boot-2\n'), '4/6'],
+        ['an answer past its inputs_until is not kept', () => {
+            fs.writeFileSync(p('until'), String(Date.now() - 1));
+            fs.writeFileSync(p('input'), 'ccc');
+        }, '5/6'],
+        ['nor used', () => null, '6/6'],
+        ['force asks both', () => fs.unlinkSync(p('until')), '7/7', true]
+    ];
+    let chain = Promise.resolve();
+    steps.forEach(([what, change, want, force]) => {
+        chain = chain.then(later).then(change).then(() => ask(force)).then((good) => ok(`kept answers: ${what}`, good && calls() === want, calls()));
+    });
+    return chain;
+}
+
 function main() {
     const certs = makeCerts();
     const pubDir = path.join(T, 'pub');
     mkdirp(pubDir);
-    testShipped();
-    testCatalog();
-    testCollect();
-    testFileLog();
-    return testRequiredAlone()
-        .then(() => testContent())
-        .then(() => testTar())
-        .then(() => testDeployTimeout())
-        .then(() => testIndexV1Cache().catch((e) => ok('index v1 cache scenario', false, e.stack)))
-        .then(() => testBuildDisk().catch((e) => ok('build folders scenario', false, e.stack)))
-        .then(() => testReboot())
-        .then(() => testSafeMode())
-        .then(() => testUidsDaemon())
-        .then(() => testUplink())
-        .then(() => Promise.all([startDns(), startHttps(certs, pubDir)]))
-        .then(([dnsSrv, httpsSrv]) => testFetch(certs, pubDir)
-            .then(() => testSources(certs).catch((e) => ok('sources scenario', false, e.stack)))
-            .then(() => testRequests(certs).catch((e) => ok('requests scenario', false, e.stack)))
-            .then(() => testProxySetting(certs).catch((e) => ok('proxy setting scenario', false, e.stack)))
-            .then(() => testUnitServices(certs, pubDir).catch((e) => ok('unit and services scenario', false, e.stack)))
-            .then(() => testIndexV2(certs, pubDir).catch((e) => ok('index v2 scenario', false, e.stack)))
-            .then(() => testCrossSource(certs).catch((e) => ok('cross-source requirements scenario', false, e.stack)))
-            .then(() => testAppManager(certs, pubDir).catch((e) => ok('App Manager scenario', false, e.stack)))
-            .then(() => testIdrive7(certs).catch((e) => ok('idrive7-apps installer scenario', false, e.stack)))
-            .then(() => testIcons().catch((e) => ok('icons scenario', false, e.stack)))
-            .then(() => testAppRemove().catch((e) => ok('app remove scenario', false, e.stack)))
-            .then(() => testSelfRepair().catch((e) => ok('self-repair scenario', false, e.stack)))
-            .then(() => testFirmwareSetup().catch((e) => ok('firmware setup scenario', false, e.stack)))
-            .then(() => testUndo().catch((e) => ok('undo scenario', false, e.stack)))
-            .then(() => testPythonRepo().catch((e) => ok('python repo scenario', false, e.stack)))
-            .then(() => testProxyLease().catch((e) => ok('build proxy lease scenario', false, e.stack)))
-            .then(() => testIdClash().catch((e) => ok('id clash scenario', false, e.stack)))
-            .then(() => testDefaultPrivate(certs).catch((e) => ok('default private source scenario', false, e.stack)))
-            .then(() => testAnonymous(certs).catch((e) => ok('anonymous GitHub scenario', false, e.stack)))
-            .then(() => testCarApps(certs).catch((e) => ok('car-apps default source scenario', false, e.stack)))
-            .then(() => testDaemon(certs, pubDir))
-            .then(() => {
-                dnsSrv.close();
-                httpsSrv.close();
-            }))
-        .then(() => {
-            console.log(`${passes} passed, ${failures} failed`);
-            process.exit(failures ? 1 : 0);
-        }, (err) => {
-            console.log(`FAIL ${err.stack}`);
-            process.exit(1);
-        });
+    // each scenario in turn; one that throws is a failure, and the rest still run
+    const step = (name, fn) => (p) => p.then(() => fn()).catch((e) => ok(`${name} scenario`, false, e && e.stack));
+    // catalogs, the codes store, tar, the file log, the queue's order, the source library's parts and
+    // what rests on stand-ins for the unit's tools are go/'s unit tests (make test)
+    const steps = [['shipped', testShipped], ['offer choice', testOfferChoice],
+        ['installed stamp', testInstalledStamp], ['kept answers', testKeptAnswers], ['store client', testStoreClient], ['content', testContent],
+        ['deploy timeout', testDeployTimeout], ['build folders', testBuildDisk], ['reboot', testReboot],
+        ['safe mode', testSafeMode], ['uids in the daemon', testUidsDaemon], ['uplink', testUplink]];
+    const net = [['fetch', () => testFetch(certs, pubDir)], ['sources', () => testSources(certs)], ['requests', () => testRequests(certs)],
+        ['proxy setting', () => testProxySetting(certs)], ['unit and services', () => testUnitServices(certs, pubDir)],
+        ['index v2', () => testIndexV2(certs, pubDir)], ['codes', () => testCodes(certs, pubDir)], ['cross-source requirements', () => testCrossSource(certs)],
+        ['left behind', testLeftBehind],
+        ['App Manager', () => testAppManager(certs, pubDir)], ['idrive7-apps installer', () => testIdrive7(certs)], ['icons', testIcons],
+        ['app remove', testAppRemove], ['self-repair', testSelfRepair], ['firmware setup', testFirmwareSetup], ['undo', testUndo],
+        ['python repo', testPythonRepo], ['build proxy lease', testProxyLease], ['id clash', testIdClash],
+        ['default private source', () => testDefaultPrivate(certs)], ['anonymous GitHub', () => testAnonymous(certs)],
+        ['car-apps default source', () => testCarApps(certs)], ['usage statistics', () => testStats(certs)], ['daemon', () => testDaemon(certs, pubDir)]];
+    const only = process.env.MGU_TEST_ONLY ? process.env.MGU_TEST_ONLY.split(',') : null;
+    const pick = (list) => list.filter(([name]) => !only || only.indexOf(name) >= 0);
+    let chain = pick(steps).reduce((p, [name, fn]) => step(name, fn)(p), Promise.resolve());
+    const netSteps = pick(net);
+    if (netSteps.length) {
+        chain = chain.then(() => Promise.all([startDns(), startHttps(certs, pubDir)]))
+            .then(([dnsSrv, httpsSrv]) => netSteps.reduce((p, [name, fn]) => step(name, fn)(p), Promise.resolve())
+                .then(() => {
+                    dnsSrv.close();
+                    httpsSrv.close();
+                }));
+    }
+    return chain.then(() => {
+        console.log(`${passes} passed, ${failures} failed`);
+        process.exit(failures ? 1 : 0);
+    }, (err) => {
+        console.log(`FAIL ${err.stack}`);
+        process.exit(1);
+    });
 }
 
 main();

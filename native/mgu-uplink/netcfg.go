@@ -29,6 +29,13 @@ const (
 	prefSource = 2
 	rulePrefs  = 3
 	mainTable  = 254
+	// pathMTU is the default route's MTU (the link's when that is smaller):
+	// the most a packet to the internet may be. The head unit sends without
+	// path MTU discovery (net.ipv4.ip_no_pmtu_disc=1), and a phone, stick or
+	// hotspot may reach the internet over a smaller MTU than its link and
+	// drop what does not fit, such as a TLS ClientHello with a post-quantum
+	// key share (about 1.5 KB). TCP sizes the segments it sends from it.
+	pathMTU = 1280
 )
 
 // ruleKey identifies a policy rule this tool owns.
@@ -146,8 +153,9 @@ func flushTable(c config) {
 var anyDst = &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)}
 
 // wantRoutes is the uplink table's content: unreachable without a lease; the
-// lease's subnet and a default via its router with one.
-func wantRoutes(c config, ifindex int, l *Lease) []netlink.Route {
+// lease's subnet and a default via its router, of pathMTU at most, with one.
+// linkMTU is the uplink interface's.
+func wantRoutes(c config, ifindex, linkMTU int, l *Lease) []netlink.Route {
 	if l == nil || ifindex == 0 {
 		return []netlink.Route{{Table: c.Table, Dst: anyDst, Type: unix.RTN_UNREACHABLE}}
 	}
@@ -158,7 +166,7 @@ func wantRoutes(c config, ifindex int, l *Lease) []netlink.Route {
 		// onlink: the router is on the link by DHCP's word; the kernel would
 		// otherwise look for a route to it outside this table.
 		{Table: c.Table, LinkIndex: ifindex, Dst: anyDst, Gw: net.ParseIP(l.Router).To4(), Src: ip,
-			Flags: int(netlink.FLAG_ONLINK), Type: unix.RTN_UNICAST},
+			Flags: int(netlink.FLAG_ONLINK), Type: unix.RTN_UNICAST, MTU: min(pathMTU, linkMTU)},
 	}
 }
 
@@ -171,13 +179,13 @@ func dstString(d *net.IPNet) string {
 
 func sameRoute(a, b netlink.Route) bool {
 	return dstString(a.Dst) == dstString(b.Dst) && a.Type == b.Type && a.LinkIndex == b.LinkIndex &&
-		a.Gw.Equal(b.Gw) && a.Src.Equal(b.Src)
+		a.Gw.Equal(b.Gw) && a.Src.Equal(b.Src) && a.MTU == b.MTU
 }
 
 // syncRoutes makes the uplink table hold exactly wantRoutes. It reports
 // whether it changed anything.
-func syncRoutes(c config, ifindex int, l *Lease) (bool, error) {
-	want := wantRoutes(c, ifindex, l)
+func syncRoutes(c config, ifindex, linkMTU int, l *Lease) (bool, error) {
+	want := wantRoutes(c, ifindex, linkMTU, l)
 	have := tableRoutes(c)
 	match := len(have) == len(want)
 	for i := 0; match && i < len(want); i++ {

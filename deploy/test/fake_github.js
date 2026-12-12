@@ -11,12 +11,24 @@
  * [{ name, n }] }] } } }. Asset n is /repos/<o>/<r>/releases/assets/<n>,
  * which redirects to localhost (another host) for files[n]. Writes its port
  * to <port file> once listening; each request is a JSON line in <log>
- * ({ path, auth, accept }).
+ * ({ path, auth, accept }). config.fail { "<path prefix>": n } answers the
+ * first n requests under that prefix with 503; config.stall the same way
+ * leaves them unanswered.
  */
 const fs = require('fs');
 const http = require('http');
 
 const [configFile, log, portFile] = process.argv.slice(2);
+const seen = {};
+function first(map, url, kind) {
+    const prefix = Object.keys(map || {}).find((x) => url.startsWith(x));
+    if (prefix === undefined) {
+        return false;
+    }
+    const key = `${kind} ${prefix}`;
+    seen[key] = (seen[key] || 0) + 1;
+    return seen[key] <= map[prefix];
+}
 
 const server = http.createServer((req, res) => {
     const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
@@ -27,6 +39,12 @@ const server = http.createServer((req, res) => {
         res.writeHead(status, { 'Content-Type': type || 'application/json' });
         res.end(body);
     };
+    if (first(config.stall, req.url, 'stall')) {
+        return;
+    }
+    if (first(config.fail, req.url, 'fail')) {
+        return send(503, '{"message":"Service Unavailable"}');
+    }
     const blob = /^\/blob\/(\d+)$/.exec(req.url);
     if (blob) {
         return send(200, fs.readFileSync(config.files[Number(blob[1])]), 'application/octet-stream');

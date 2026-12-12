@@ -7,7 +7,7 @@ paths; the patch in this directory makes each of them skip local-only
 apps. It also makes MainApp only restart a local-only app that crashed.
 Genuine backend-delivered apps are reported, updated, diagnosed and
 recovered as stock. It covers iDrive 7's MainApp 8.3.2,
-8.2.10, 8.1.1, 6.5.5 and 6.4.8 (`/usr/lib/oap-mainapp`) and iDrive 8's MainApp-21 9.3.4 and
+8.2.10, 8.2.0, 8.1.1, 6.5.5 and 6.4.8 (`/usr/lib/oap-mainapp`) and iDrive 8's MainApp-21 9.3.4 and
 9.2.15 (`/usr/lib/oap-mainapp21`).
 
 ## Which apps are local-only
@@ -41,15 +41,16 @@ such a package.
 All sites are in `/usr/lib/oap-mainapp/src/main.js` and
 `/usr/lib/oap-mainapp/src/AppManagement/AppManagement.js` (on 6.5.5 and
 6.4.8 `main.bundle.js` and `AppManagement.bundle.js`, which the
-bytecode-loader stubs `main.js` and `AppManagement.js` run). MainApp
-8.1.1, 6.5.5 and 6.4.8 have no platform analytics, no update-availability sweep and no
-`DiagOapProvider`, so those rows apply to 8.3.2 and 8.2.10 only.
+bytecode-loader stubs `main.js` and `AppManagement.js` run). The
+platform analytics row applies to 8.3.2 and 8.2.10 only, the diagnostic
+readout row to 8.3.2, 8.2.10 and 8.2.0. MainApp 8.1.1, 6.5.5 and 6.4.8
+also have no update-availability sweep.
 
 | Path | Site |
 |---|---|
 | Backend app inventory, `AppManagement_ff.getAllInstalledApps` → `AppManagementResult.getAllInstalledAppsResult` (joynr, domain `inf.apr`) | `AppManagementFfProviderImpl.getAllInstalledApps` (6.4.8: and `AppManagementProviderImpl.getAllInstalledApps`) |
 | Backend-triggered update of every app | `AppManagementFfProviderImpl.updateAllApps` (6.4.8: and `AppManagementProviderImpl.updateAllApps`) |
-| App-repository version queries (`GET <repo_url>/<appId>` with a `BMW-Vin` header) | `NpmPackageManager.getLatestAppVersion`; the sweeps in `AppManagementController.getAvailableUpdatesFromBackend` (8.2.10: `AppsAutoupdater._areUpdatesAvailable`), `AppsAutoupdater._performUpdate` and `MainApp._contextUpdateHandler` skip local-only apps as well |
+| App-repository version queries (`GET <repo_url>/<appId>` with a `BMW-Vin` header) | `NpmPackageManager.getLatestAppVersion`; the sweeps in `AppManagementController.getAvailableUpdatesFromBackend` (8.2.10 and 8.2.0: `AppsAutoupdater._areUpdatesAvailable`), `AppsAutoupdater._performUpdate` and `MainApp._contextUpdateHandler` skip local-only apps as well |
 | App-repository package downloads | `NpmPackageManager.download` (preinstalled folder only) |
 | Platform analytics events carrying an app name (`APP_INSTALL`, `APP_CRASH`), forwarded via the CDC app | `AppManagementController.queuedRecursiveRetry`, `CorruptAppsHandler._tryRecoverApp` (with the crash recovery below); `APP_DOWNLOAD` and `APP_SIGNATURE_CHECK` fire only for app-repository downloads, which local-only apps never make |
 | Corrupt-app reports (`appId`, version, VIN) | `CorruptAppsHandler._handleAsIrrecoverable`, `AppManager._reportCorruptApp` |
@@ -108,9 +109,12 @@ Python. It ships as the `app-privacy` tool component (`component.json`,
 the deploy tool's format; `"mguHmi": ["ID7", "ID8"]`), installed at
 `/var/opt/app-privacy/current/patch_mainapp.js`, with `app-privacy.service`,
 a boot oneshot ordered before `oapcontroller.service` that runs `boot`
-(apply, always exit 0). When the bundles are replaced (a software update
-that leaves `/etc` in place, a restored copy), the next boot patches them
-again before MainApp starts. `/etc` is on the root filesystem: an update
+(apply, always exit 0). While each bundle has the sha256 the record's
+latest entry gives it, patched by this release, `boot` only hashes the
+bundles; at a start with the bundles, the tool and its record unchanged
+since, the unit runs no Node at all. When the bundles are replaced (a
+software update that leaves `/etc` in place, a restored copy), the next
+boot patches them again before MainApp starts. `/etc` is on the root filesystem: an update
 that rewrites all of it removes the unit too, and the component has to be
 installed again.
 
@@ -137,7 +141,7 @@ remounted read-write for the write only; a file bind-mounted over a bundle
 path is written in place. With `--json`, the last stdout line is
 `{"version","command","state","changed","files":[...],"edits":[...],"skipped":[...],"restartNeeded","unit","mainapp","mainappVersion","fingerprint"}`;
 `mainapp` names the MainApp release whose edits the bundles take (`8.3.2`,
-`8.2.10`, `8.1.1`, `6.5.5`, `6.4.8`, on iDrive 8 `9.3.4`, `9.2.15`; null on a mismatch; when releases share edits, a bundle carrying no stock fingerprint takes the first release's name),
+`8.2.10`, `8.2.0`, `8.1.1`, `6.5.5`, `6.4.8`, on iDrive 8 `9.3.4`, `9.2.15`; null on a mismatch; when releases share edits, a bundle carrying no stock fingerprint takes the first release's name),
 `mainappVersion` the installed MainApp's own version, `fingerprint` its
 stock bundles (the same patched or not). `edits` holds every edit's
 result (see "Record"), `skipped` the ids of the optional ones left out;
@@ -179,10 +183,10 @@ their data safely without:
 Every other edit is optional: it keeps our apps out of a backend report or
 query (inventory, update-all, update-availability sweeps, repository version
 queries, release notes, analytics events, corrupt-app reports, diagnostic
-readout). With all of them left out, our apps install from the Store and
-start on both head units. A predicate copy (`helper:<module>`) goes in
-only with an edit that calls it, and is required when a required edit
-calls it.
+readout), or it is one of MainApp's own fixes below. With all of them left
+out, our apps install from the Store and start on both head units. A
+predicate copy (`helper:<module>`) goes in only with an edit that calls
+it, and is required when a required edit calls it.
 
 `apply` and `boot` apply them by these rules, and `check` reports by them:
 
@@ -198,10 +202,28 @@ calls it.
   with the fewest left out, the newest on a tie. So does a MainApp release
   this tool does not know; its required edits must still fit exactly.
 
+## MainApp's own fixes
+
+Three optional edits fix how MainApp keeps its registry and frees an app's
+uid, for every app, ours or not. Each runs MainApp's own code instead on
+any error. Like every optional edit, each goes in wherever its anchor
+fits: all three on MainApp 8.3.2, 8.2.10, 8.2.0 and 8.1.1 (the
+provisioning fallback's copy of `main.js` included) and on MainApp-21
+9.3.4; `pkg-folder-retry` and `fresh-install-cleanup` on 6.4.8, whose
+registry writes take another path; on 6.5.5 each where its code matches
+8.1.1's; none on 9.2.15.
+
+| id | Without it |
+|---|---|
+| `atomic-registry-write` | MainApp writes an app's registry entry (`data/apps/<appId>.json`) and its other files under `/var/opt/public/oap/oap_12201/data/` in place: a power cut, or MainApp being killed, during the write leaves the file empty or cut short, and at the next start MainApp drops the app and installs it again under a new uid, keeping the old home and its uid for good. With it, MainApp writes a new `<file>.mgu-tmp` beside the file, syncs it to flash and renames it over the file, so the file is always either the old one or the new one, with the same owner, mode and ACL. When the temporary file cannot be written (a full disk or quota, any other error), MainApp writes the file in place as it always did. The first write in a folder after MainApp starts removes the `.mgu-tmp` files a cut-short write left there. |
+| `pkg-folder-retry` | When MainApp cannot remove an app's home (`oap_<uid>`) because the app made a folder only it may enter, it deletes the app's own files as the app and then reports the uninstall failed, so the uid is never freed. With it, MainApp removes the home again after deleting the app's files: the uninstall goes on to free the uid, its disk space and its trigger_service permissions. On 9.3.4 it is in both bundles. |
+| `fresh-install-cleanup` | When an install of a new app fails, MainApp removes its home without deleting the app's own files first, and a home it cannot remove keeps its uid. With it, the cleanup removes the home as an uninstall does (with `pkg-folder-retry`) and frees the uid once the home is gone. |
+
 ## Record
 
-After every `apply`, `check`, `boot` and `revert` of the unit's own
-bundles, the tool writes `/var/opt/app-privacy/edit-record.json`:
+After every `apply`, `check` and `revert` of the unit's own bundles, and
+every `boot` that does not find them as the latest entry records them
+patched by this release, the tool writes `/var/opt/app-privacy/edit-record.json`:
 
 ```json
 { "latest": [ { "time": "2026-11-01T10:24:19.000Z", "command": "apply", "appPrivacy": "1.7.0",
@@ -241,5 +263,6 @@ node native/app-privacy/patch_mainapp.js check-apps apps
 Set `FIRMWARE_MAINAPP_DIR` to a decoded oap-mainapp folder to also test
 against its bundles; `run.sh` passes it into the container.
 `FIRMWARE_MAINAPP21_DIR` does the same with a decoded MainApp-21 (9.3.4 or 9.2.15),
-`FIRMWARE_MAINAPP_8_1_1_DIR`, `FIRMWARE_MAINAPP_8_2_10_DIR`, `FIRMWARE_MAINAPP_6_5_5_DIR` and
-`FIRMWARE_MAINAPP_6_4_8_DIR` with a decoded oap-mainapp 8.1.1, 8.2.10, 6.5.5 or 6.4.8.
+`FIRMWARE_MAINAPP_8_1_1_DIR`, `FIRMWARE_MAINAPP_8_2_10_DIR`, `FIRMWARE_MAINAPP_8_2_0_DIR`,
+`FIRMWARE_MAINAPP_6_5_5_DIR` and `FIRMWARE_MAINAPP_6_4_8_DIR` with a decoded oap-mainapp 8.1.1, 8.2.10,
+8.2.0, 6.5.5 or 6.4.8.
