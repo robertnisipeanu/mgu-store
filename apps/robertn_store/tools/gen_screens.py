@@ -42,6 +42,14 @@ restart_now(st, 'filter', 936, 134, 84, {})
 i = next(k for k, c in enumerate(st['components']) if c['name'] == 'filter')
 st['components'].insert(i, comp('safeModeOff', 'vbutton', 936, 134, 540, 84, {'text': 'Leave safe mode', 'vicon': 'unlock', 'style': 'primary',
     'size': 34, 'color': '#3d9bff', 'hidden': True}, 'event:safeModeOff'))
+i = st['components'].index(get(st, 'grid'))
+st['components'].insert(i, comp('repository', 'vbutton', 480, 282, 2360, 68, {'text': '', 'style': 'outline', 'size': 32}, 'event:repository'))
+get(st, 'grid').update({'y': 364, 'h': 476})
+get(st, 'grid')['opts']['tileH'] = 238
+screens.append(st)
+st = base('repositories')
+st['components'] += [copy.deepcopy(BACK), text('title', 610, 138, 2200, 90, 'Sources', 72, 'bold'),
+                     comp('list', 'appList', 480, 258, 2360, 582, {'items': [], 'rowH': 108})]
 screens.append(st)
 # app: his, and under the description what an installed tool says is wrong
 st = copy.deepcopy(S['app']); get(st, 'desc')['h'] = 250

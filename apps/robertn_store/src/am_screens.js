@@ -134,22 +134,103 @@ module.exports = {
      }
     },
     {
+     "name": "repository",
+     "rtype": "gpu",
+     "gpu": "vbutton",
+     "x": 480,
+     "y": 282,
+     "w": 2360,
+     "h": 68,
+     "opts": {
+      "text": "",
+      "style": "outline",
+      "size": 32
+     },
+     "onTap": "event:repository"
+    },
+    {
      "name": "grid",
      "rtype": "gpu",
      "gpu": "appGrid",
      "x": 460,
-     "y": 292,
+     "y": 364,
      "w": 2380,
-     "h": 548,
+     "h": 476,
      "opts": {
       "items": "",
       "cols": 5,
-      "tileH": 274,
+      "tileH": 238,
       "empty": ""
      }
     }
    ],
    "entry": true
+  },
+  {
+   "kind": "gpu",
+   "name": "repositories",
+   "theme": "m_tricolour",
+   "bg": "theme",
+   "components": [
+    {
+     "name": "nav",
+     "rtype": "gpu",
+     "gpu": "sideNav",
+     "x": 126,
+     "y": 114,
+     "w": 300,
+     "h": 726,
+     "opts": {
+      "items": "Store, grid\nInstalled, check\nUSB, usb\nSettings, gear",
+      "sel": 0
+     }
+    },
+    {
+     "name": "back",
+     "rtype": "gpu",
+     "gpu": "vbutton",
+     "x": 480,
+     "y": 138,
+     "w": 96,
+     "h": 96,
+     "opts": {
+      "text": "",
+      "vicon": "back",
+      "style": "round",
+      "color": "#f4f7fb"
+     },
+     "onTap": "event:back"
+    },
+    {
+     "name": "title",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 610,
+     "y": 138,
+     "w": 2200,
+     "h": 90,
+     "opts": {
+      "text": "Sources",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "list",
+     "rtype": "gpu",
+     "gpu": "appList",
+     "x": 480,
+     "y": 258,
+     "w": 2360,
+     "h": 582,
+     "opts": {
+      "items": [],
+      "rowH": 108
+     }
+    }
+   ]
   },
   {
    "name": "app",

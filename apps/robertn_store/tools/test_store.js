@@ -365,7 +365,33 @@ function run() {
         app._client.emit('state', ST);
         return tick();
     }).then(() => {
-
+        const catalogue = Object.assign({}, ST, { components: [
+            comp({ source: 'mgu-store', status: 'update' }), comp({ id: 'quake', title: 'Quake', source: 'idrive7-apps' }),
+            comp({ id: 'helper', kind: 'tool', title: 'Helper', source: 'idrive7-apps' })
+        ], offers: [{ id: 'radar', kind: 'app', title: 'Radar', source: 'mgu-store' }] });
+        app._client.emit('state', catalogue);
+        const press = (name, row) => app._components[name].emit('action', { row });
+        states.length = sent.length = 0;
+        press('storeAllRepository');
+        return tick().then(() => {
+            eq(states, ['open ST_OnlineApps_StoreAllRepositories']);
+            eq(listRow('storeAllRepositories', 2)[0], 'someone/idrive7-apps');
+            press('storeAllRepositories', 2);
+            eq(states[1], 'close ST_OnlineApps_StoreAllRepositories');
+            eq([app._rows.all, app._rows.app, app._rows.tool], [['quake', 'helper'], ['quake'], ['helper']]);
+            eq(last(/^storeToolRepository\.0\.Text=/), 'storeToolRepository.0.Text=someone/idrive7-apps');
+            press('storeToolRepository');
+            app._states.ST_OnlineApps_StoreToolRepositories.emit('visible', { visible: false });
+            press('storeToolRepositories', 0);
+            eq(app._rows.app, ['quake'], 'Back cancels the chooser, even with a late press');
+            press('storeAppRepository');
+            press('storeAppRepositories', 0);
+            eq(app._rows.app, ['doom', 'quake', 'offer\0mgu-store\0radar']);
+            eq(sent, [], 'browsing never sends an updater request');
+            app._client.emit('state', ST);
+            return tick();
+        });
+    }).then(() => {
         // without the secret nothing is sent
         reset();
         spellerAnswers.push('https://example.org/c.json');
@@ -1321,9 +1347,86 @@ function runDrawn() {
         eq(frames.length > 0 && drawn.items.some((i) => i.label === 'DOOM'), true, 'the Store tab drawn');
         eq(drawn.filter, 'app', 'the Store tab opens on Apps');
         eq(app._drawnModel().version, 'test', 'the Store\'s version, from where this HMI\'s oap-sdk keeps package.json');
-        eq([lastText(proxy(1, 0)), lastText(proxy(1, 3)), lastText(proxy(1, 4)), lastText(proxy(1, 7))],
-            ['Store', 'Settings', 'All', 'DOOM'], 'proxies in focus order: side menu, filters, tiles');
+        eq([lastText(proxy(1, 0)), lastText(proxy(1, 3)), lastText(proxy(1, 5)), lastText(proxy(1, 8)), lastText(proxy(1, 9))],
+            ['Store', 'Settings', 'All', 'All repositories', 'DOOM'], 'proxies in focus order: side menu, filters, tiles');
         eq(last(new RegExp(`^${proxy(1, 12)}\\.Visible`)), `${proxy(1, 12)}.Visible=0`, 'unused proxies hidden');
+        if (HMI === 'ID8') {
+            gpu.emit('ready', { w: 2880, h: 960 }, { modes: ['layer'], appArea: { x: 0, y: 196, w: 2880, h: 764 }, controller: true });
+        }
+        const catalog = Object.assign({}, st, { components: [
+            comp({ source: 'mgu-store', status: 'update' }),
+            comp({ source: 'idrive7-apps', id: 'quake', title: 'Quake', status: 'update' }),
+            comp({ source: 'idrive7-apps', id: 'helper', title: 'Helper', kind: 'tool' })
+        ], offers: [{ id: 'radar', title: 'Radar', kind: 'app', source: 'idrive7-apps' }] });
+        const tiles = () => drawn.items.filter((i) => i.box).map((i) => i.label);
+        const focus = (d, i) => app._components[proxy(d, i)].emit('focus', { value: true });
+        const press = (d, i) => app._components[proxy(d, i)].emit('action', {});
+        const label = () => drawn.items[drawn.focus].label;
+        app._client.emit('state', catalog);
+        reset();
+        focus(1, 8);
+        eq(label(), 'All repositories');
+        press(1, 8);
+        eq(drawn.top().name, 'repositories');
+        focus(2, 26);
+        eq(label(), 'someone/idrive7-apps');
+        press(2, 26);
+        eq([label(), tiles()], ['someone/idrive7-apps', ['Quake', 'Radar']]);
+        tap('All');
+        eq(tiles(), ['Quake', 'Helper', 'Radar']);
+        tap('Tools');
+        eq(tiles(), ['Helper']);
+        tap('Apps');
+        tap('someone/idrive7-apps');
+        app._states[host(1)].emit('focus', { focus: true });
+        eq([label(), tiles()], ['someone/idrive7-apps', ['Quake', 'Radar']], 'native Back keeps the choice');
+        tap('someone/idrive7-apps');
+        tap('Back');
+        eq(tiles(), ['Quake', 'Radar']);
+        tap('Quake');
+        drawn.proxyPress(2, 24);
+        eq([drawn.top().id, sent], ['quake', []], 'a delayed chooser event cannot press Update');
+        drawn.pop();
+        tap('Installed');
+        drawn.proxyPress(1, 8);
+        eq(sent, [], 'the selector has no action on Installed');
+        tap('Update all (2)');
+        eq(sent.map((r) => r.id), ['doom', 'quake'], 'updates include the other repository');
+        tap('Store');
+        tap('someone/idrive7-apps');
+        app._client.emit('state', Object.assign({}, catalog, { sources: ST.sources.slice(0, 1), safeMode: {} }));
+        eq([drawn.top().name, label(), tiles()], ['main', 'All repositories', ['DOOM', 'Quake', 'Radar']],
+            'losing a source dismisses the chooser and restores the selector even when the header moves');
+        app._client.emit('state', Object.assign({}, catalog, { sources: [] }));
+        eq([label(), drawn.items[drawn.focus].act], ['All repositories', null]);
+        const manySources = Array.from({ length: 51 }, (_, i) => ({ id: 'r' + i, label: 'Repo ' + i }));
+        app._client.emit('state', Object.assign({}, catalog, { sources: manySources }));
+        tap('All repositories');
+        for (const range of ['17–32 / 51', '33–48 / 51', '49–51 / 51']) {
+            const index = drawn.items.findIndex((i) => i.label === range);
+            focus(2, 24 + index);
+            eq([label(), !!drawn.items[drawn.focus].reveal], [range, false], 'the dial reveals the next page link');
+            drawn.proxyPress(2, 24 + index);
+        }
+        tap('Repo 50');
+        eq([label(), tiles()], ['Repo 50', []]);
+        tap('Repo 50');
+        tap('33–48 / 51');
+        eq(drawn.items.some((i) => i.label === 'Repo 32'), true, 'back one range');
+        tap('All repositories');
+        app._client.emit('state', st);
+        eq(tiles(), ['DOOM', 'Gauges']);
+        const dial = (knob, seq, push) => gpu.emit('ccu', { knob, seq, press: push ? 1 : 0, tilt: 0 });
+        dial(1, 0);
+        dial(1, 1, true);
+        dial(2, 1);
+        eq(label(), 'robertnisipeanu/mgu-store');
+        dial(2, 2, true);
+        eq([drawn.top().name, label()], ['main', 'robertnisipeanu/mgu-store']);
+        drawn.ccu = null;
+        tap('robertnisipeanu/mgu-store');
+        tap('All repositories');
+        drawn.focus = 0;
         // a drag moves the grid's rows: each move one frame of two cached layers (the page as the drag started,
         // the rows); the release keeps them, and the next drag draws from them
         const many = Object.assign({}, st, { components: st.components.concat(Array.from({ length: 30 }, (_, i) =>
@@ -1504,11 +1607,11 @@ function runDrawn() {
         });
     }).then(() => {
         // focus moves with the HMI's
-        app._components[proxy(1, 8)].emit('focus', { value: true });
+        app._components[proxy(1, 9)].emit('focus', { value: true });
         eq(drawn.focus, 8);
         // a tile press opens its page at depth 2
         reset();
-        app._components[proxy(1, 7)].emit('action', {});
+        app._components[proxy(1, 9)].emit('action', {});
         return tick();
     }).then(() => {
         eq(states, [`open ${host(2)}`], 'the app page is the next host state');
@@ -1556,7 +1659,7 @@ function runDrawn() {
     }).then(() => {
         eq(drawn.stack.length, 1, 'BACK leaves the page');
         eq(gpu.visible, true, 'and the tabs show');
-        eq(drawn.focus, 7, 'the focus back on the tile the page opened from');
+        eq(drawn.focus, 8, 'the focus back on the tile the page opened from');
         // touch: under Tools, a tap on Renderer's tile opens it; Install installs it beside the other renderer
         app._act({ do: 'filter', filter: 'tool' });
         reset();
@@ -2001,24 +2104,25 @@ function runDrawn() {
             eq(drawn.focus, 6, 'nothing while an HMI popup has the focus');
             drawn.focusLost = false;
             ccu(101);
-            eq(drawn.focus, 7);
+            eq(drawn.items[drawn.focus].label, 'All repositories');
+            ccu(102);
             reset();
-            ccu(101, 'DREHGEBER_KURZ_GEDRUECKT');
-            ccu(101, 'DREHGEBER_KURZ_GEDRUECKT');
-            ccu(101, 'SIGNAL_UNGUELTIG', 5);
-            ccu(101, 'DREHGEBER_KURZ_GEDRUECKT');
+            ccu(102, 'DREHGEBER_KURZ_GEDRUECKT');
+            ccu(102, 'DREHGEBER_KURZ_GEDRUECKT');
+            ccu(102, 'SIGNAL_UNGUELTIG', 5);
+            ccu(102, 'DREHGEBER_KURZ_GEDRUECKT');
             eq({ name: drawn.top().name, id: drawn.top().id }, { name: 'app', id: 'doom' }, 'a push presses the focused tile (DOOM)');
             eq(states.length, 1, 'once while held, an invalid sample in between');
-            ccu(101);
+            ccu(102);
             drawn.pop();
-            drawn.focus = 7;
+            drawn.focus = 8;
             reset();
-            ccu(101, 'DREHGEBER_KURZ_GEDRUECKT', 1);
+            ccu(102, 'DREHGEBER_KURZ_GEDRUECKT', 1);
             drawn.pop();
-            drawn.focus = 7;
-            ccu(101, 'DREHGEBER_KURZ_GEDRUECKT', 2);
+            drawn.focus = 8;
+            ccu(102, 'DREHGEBER_KURZ_GEDRUECKT', 2);
             eq(states.filter((x) => x.indexOf('open') === 0).length, 2, 'a new sequence number while pushed is a new push');
-            ccu(101);
+            ccu(102);
             drawn.pop();
             drawn.focus = 5;
             drawn.controller = true;

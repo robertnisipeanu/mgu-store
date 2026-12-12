@@ -65,9 +65,10 @@ Object.keys(UNITS).forEach((unit) => fixture.screens().forEach(([name, over, stO
 // the Store tab: side menu, filters, a tile per component with its state
 let f = screen('store');
 eq(f.labels.slice(0, 8), ['Store', 'Installed', 'USB', 'Settings', 'Restart now', 'All', 'Apps', 'Tools']);
-eq(f.labels.length, 8 + fixture.state().components.length - 1, 'a tile per component but the one for another head unit only');
+eq(f.labels[8], 'All repositories');
+eq(f.labels.length, 9 + fixture.state().components.length - 1, 'a tile per component but the one for another head unit only');
 ok(f.labels.indexOf('Car Data') < 0, 'Car Data (iDrive 8 only, not installed) is not listed');
-eq(f.items[8].act, { do: 'open', page: { name: 'app', id: 'robertn_store', source: 'mgu-store', listed: 'robertn_store' } });
+eq(f.items[9].act, { do: 'open', page: { name: 'app', id: 'robertn_store', source: 'mgu-store', listed: 'robertn_store' } });
 const subs = f.values.grid.items.map((t) => t.sub);
 ['Downloading 42 %', 'Update a1b2c3d', 'Waiting', 'Restart pending', 'Failed', 'Installed', '2.1.0 · 402 KB']
     .forEach((s) => ok(subs.indexOf(s) >= 0, `a tile says ${s}`));
@@ -76,12 +77,29 @@ eq(f.values.online.items[0].text, 'Online');
 eq(text(f, 'subtitle'), 'Downloading 42 % · DOOM');
 ok(screen('store-apps').values.grid.items.every((t) => t.kind === 'app'), 'Apps leaves the tools out');
 
+const choices = screen('repositories', {}, { sources: [{ id: null }, { id: 2 }, { id: '' }, { id: 'one', label: 'First' },
+    { id: 'one', label: 'Duplicate' }, { id: 'stick', usb: true }, { id: 'stick2', type: 'usb' }] });
+eq(own(choices), ['All repositories', 'First', 'Back']);
+eq(screen('store', { repository: 'car-apps' }).values.grid.items, []);
+eq(screen('store', { repository: 'car-apps' }).values.nav, f.values.nav, 'badges ignore the repository');
+eq(text(screen('store', { repository: 'car-apps' }), 'subtitle'), 'Downloading 42 % · DOOM');
+Object.keys(UNITS).forEach((unit) => {
+    const p = UNITS[unit];
+    const g = frame(fixture.model({}), { textScale: p.scale, layout: p.layout });
+    const selector = g.items.find((i) => i.label === 'All repositories');
+    const filters = g.items.find((i) => i.label === 'Tools');
+    const grid = g.regions[0];
+    ok(filters.y + filters.h < selector.y && selector.y + selector.h < grid.y, unit + ': selector between tabs and tiles');
+    eq(selector.x + selector.w, grid.x + grid.w);
+    eq(hit(g.items, selector.x + 10, selector.y + 10), g.items.indexOf(selector));
+});
+
 // focus on a tile out of view scrolls it in; hit() takes only what is in view
 const many = fixture.state();
 for (let i = 0; i < 30; i++) {
     many.components.push(Object.assign({}, many.components[3], { id: `x${i}`, title: `Extra ${i}` }));
 }
-const T = 8;                    // the first tile: after the side menu, Restart now and the filters
+const T = 9;                    // the first tile: after the side menu, Restart now, filters and repository
 const scroll = {};
 f = frame(fixture.model({}, many), { textScale: 1, focus: T + 40, scroll, layout: ID7.layout });
 ok(scroll['store.grid'] > 0 && !f.items[T + 40].reveal, 'the focused tile scrolled into view');

@@ -31,7 +31,7 @@
  *
  * The start screen has the status line, Leave safe mode while the deploy
  * tool's safe mode keeps our tools off ("safe-mode-off"), Check for updates, the progress of
- * the running install, the rows Apps and Head-unit tools, which open their
+ * the running install, the rows All, Apps and Head-unit tools, which open their
  * lists, Wi-Fi and Preferred connection, Sources and Phone access (each shown
  * when the updater reports it),
  * and Restart head unit, which opens its confirm step (Cancel, Restart). A
@@ -83,7 +83,7 @@ const { qrPng } = require('./qr.js');
 const { Drawn, DEPTHS } = require('./store_drawn.js');
 const { typeKey, wifiOf, proxyOf, statsOf, restartShown, canRestart, offerTag, wifiLine, wifiNets, netLine, bandNote, scanningOf,
     GROUPS, groupLabel, groupInUse, preferStatus } = require('./store_ui.js');
-const { PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel, sourceState,
+const { PHASE, percent, rowState, rowAction, groupState, statusLine, repositories, sourceLabel, sourceState,
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState,
     loginStatus, loginCode, phoneState, phoneAddress, parseSource, pickOptions, probeStatus, neededBy, sourcesMessage, tokenMessage,
     removable, requiredAlone, undoable, withSources, listed, localized, proxyUrlError, setClusterTime,
@@ -126,7 +126,7 @@ const HMI_CONTEXTS = [['de.bmw.infotainment.hmi.hmicontext.HMIContext', 'HMI_CID
 const UPLINK_OPS = ['uplink-prefer', 'usb-phone', 'wifi-enable', 'wifi-5ghz', 'wifi-scan', 'wifi-connect', 'wifi-forget'];
 
 /* The drawn screens' host states and their proxies (tools/gen_rhmi.js). */
-const PROXIES = [48, 24, 12];
+const PROXIES = [50, 48, 12];
 const HOST_NAMES = { layer: 'Layer', embed: 'Embed' };
 const hostName = (mode, depth) => `ST_OnlineApps_Store${HOST_NAMES[mode]}${depth}`;
 const proxyName = (mode, depth, i) => `store${HOST_NAMES[mode]}${depth}P${i}`;
@@ -160,8 +160,12 @@ const S = {
     prefer: 'ST_OnlineApps_StorePrefer'
 };
 const LISTS = {
-    app: { state: 'ST_OnlineApps_StoreApps', nav: 'storeNavApps', list: 'storeAppList', label: 'Apps' },
-    tool: { state: 'ST_OnlineApps_StoreTools', nav: 'storeNavTools', list: 'storeToolList', label: 'Head-unit tools' }
+    all: { state: 'ST_OnlineApps_StoreAll', nav: 'storeNavAll', list: 'storeAllList', selector: 'storeAllRepository',
+        chooser: 'ST_OnlineApps_StoreAllRepositories', repositories: 'storeAllRepositories', label: 'All' },
+    app: { state: 'ST_OnlineApps_StoreApps', nav: 'storeNavApps', list: 'storeAppList', selector: 'storeAppRepository',
+        chooser: 'ST_OnlineApps_StoreAppRepositories', repositories: 'storeAppRepositories', label: 'Apps' },
+    tool: { state: 'ST_OnlineApps_StoreTools', nav: 'storeNavTools', list: 'storeToolList', selector: 'storeToolRepository',
+        chooser: 'ST_OnlineApps_StoreToolRepositories', repositories: 'storeToolRepositories', label: 'Head-unit tools' }
 };
 const KINDS = Object.keys(LISTS);
 const C = { status: 'storeStatus', safeModeOff: 'storeSafeModeOff', check: 'storeCheck', progress: 'storeProgress', restart: 'storeRestart',
@@ -325,7 +329,10 @@ class Store extends OnlineApp {
         this._stateOf = null;
         this._showing = {};             // state name -> what waits for it to show (_shown)
         this._startValuesSent = false;  // the start has sent its first screen's starting values
-        this._rows = { app: [], tool: [], source: [], token: [], pick: [], code: [], wifi: [], prefer: [] };
+        this._repository = null;
+        this._repositories = [];
+        this._repositoryChooser = null;
+        this._rows = { all: [], app: [], tool: [], source: [], token: [], pick: [], code: [], wifi: [], prefer: [] };
         this._sizing = {};              // lists whose row count is being set
         this._sourceId = null;          // the source whose page is open
         this._removingSource = null;    // the source this Store asked the updater to remove
@@ -408,6 +415,7 @@ class Store extends OnlineApp {
             if (reconnecting || st !== this._stRaw) {
                 this._stRaw = st;
                 this._st = localized(st);
+                this._syncRepositories(st.sources);
             }
             this._tokenAdded(st);
             this._codeAdded(st);
@@ -682,7 +690,7 @@ class Store extends OnlineApp {
     _setupRhmi() {
         const rhmi = this.rhmiApplication;
         const byName = byNameLookup(rhmi);
-        const stateNames = Object.values(S).concat(KINDS.map((k) => LISTS[k].state));
+        const stateNames = Object.values(S).concat(KINDS.map((k) => LISTS[k].state), KINDS.map((k) => LISTS[k].chooser));
         for (const name of stateNames) {
             this._states[name] = byName(name);
             if (!this._states[name]) {
@@ -726,7 +734,7 @@ class Store extends OnlineApp {
         });
         this._hosts = hosts;
         const names = Object.values(C);
-        KINDS.forEach((kind) => names.push(LISTS[kind].nav, LISTS[kind].list));
+        Object.values(LISTS).forEach((list) => names.push(list.nav, list.list, list.selector, list.repositories));
         names.forEach((name) => {
             this._components[name] = byName(name);
             if (!this._components[name]) {
@@ -740,8 +748,21 @@ class Store extends OnlineApp {
         this._bind(C.restartCancel, () => this._closeState(S.restart));
         this._bind(C.restartConfirm, () => this._restart());
         KINDS.forEach((kind) => {
-            this._bind(LISTS[kind].nav, () => this._openState(LISTS[kind].state));
-            this._bind(LISTS[kind].list, (row) => this._onRow(kind, row));
+            const list = LISTS[kind];
+            this._bind(list.nav, () => this._openState(list.state));
+            this._bind(list.list, (row) => this._onRow(kind, row));
+            this._bind(list.selector, () => {
+                this._repositoryChooser = list.chooser;
+                this._openState(list.chooser);
+            });
+            this._bind(list.repositories, (row) => {
+                if (this._repositoryChooser === list.chooser && (row === 0 || this._repositories[row - 1])) {
+                    this._repositoryChooser = null;
+                    this._selectRepository(row ? this._repositories[row - 1].id : null);
+                    this._closeState(list.chooser);
+                    this._render();
+                }
+            });
         });
         this._bind(C.removeCancel, () => this._closeState(S.remove));
         this._bind(C.removeConfirm, () => this._remove());
@@ -848,6 +869,9 @@ class Store extends OnlineApp {
                 this._setVisible(true);
                 this._render();
             } else {
+                if (name === this._repositoryChooser) {
+                    this._repositoryChooser = null;
+                }
                 this._visibleStates.delete(name);
                 clearTimeout(this._hideTimer);
                 this._hideTimer = setTimeout(() => {
@@ -979,7 +1003,7 @@ class Store extends OnlineApp {
         const top = this._drawn.top();
         const onPhone = !!(top && top.name === 'phone');
         return { st: this._connected ? this._st : null, connected: this._connected && !!this._st, secret: !!readSecret(),
-            version: this._version(), note: this._sourcesNote, login: this._login,
+            repository: this._repository, version: this._version(), note: this._sourcesNote, login: this._login,
             webText: web && web.enabled && onPhone ? readFile(WEB_URL_FILE) : '', accountsNote: this._accountsNote,
             pick: this._pick && { repo: this._pick.repo, probe: this._pick.probe, tokenNote: !!this._pick.tokenNote },
             uplinkNote: this._uplinkNote, proxyNote: this._proxyNote, removeNote: this._removeNote, codeNote: this._codeNote, language: i18n.language() };
@@ -994,6 +1018,13 @@ class Store extends OnlineApp {
         switch (act.do) {
         case 'tab': this._drawn.setTab(act.tab); break;
         case 'filter': this._drawn.setFilter(act.filter); break;
+        case 'repository':
+            this._selectRepository(act.id);
+            this._drawn.pop();
+            break;
+        case 'repository-page':
+            this._drawn.repositoryPage(act.start);
+            break;
         case 'back': this._back(); break;
         case 'check': this._send({ op: 'check' }); break;
         case 'open':
@@ -1284,6 +1315,27 @@ class Store extends OnlineApp {
     _removeTools() {
         const row = this._component(this._removeId);
         return row ? requiredAlone(this._st.components, row) : [];
+    }
+
+    _selectRepository(id) {
+        this._repository = id;
+        delete this._drawn.scroll['store.grid'];
+    }
+
+    _syncRepositories(sources) {
+        const choices = repositories(sources);
+        if (this._repository && !choices.some((s) => s.id === this._repository)) {
+            this._selectRepository(null);
+        }
+        // A press in flight must not select the successor of a removed row.
+        if (this._repositories.some((s, i) => !choices[i] || choices[i].id !== s.id)) {
+            this._drawn.closePage(isPage('repositories'));
+            if (this._repositoryChooser) {
+                this._closeState(this._repositoryChooser);
+                this._repositoryChooser = null;
+            }
+        }
+        this._repositories = choices;
     }
 
     _source(id) {
@@ -2037,13 +2089,25 @@ class Store extends OnlineApp {
         this._enable(C.restart, canRestart(restart));
         this._enable(C.restartConfirm, canRestart(restart));
 
+        const selected = this._repositories.find((s) => s.id === this._repository);
+        const all = tr("All repositories");
+        const choices = [[all, '']].concat(this._repositories.map((s) => [sourceLabel(s), '']));
+        const components = connected ? withSources(st.components.filter(listed), st.sources) : [];
+        const offers = connected ? withSources(offersOf(st), st.sources) : [];
+        const matches = (c) => !selected || c.source === selected.id;
         KINDS.forEach((kind) => {
-            const rows = connected ? withSources(st.components.filter(listed), st.sources).filter((c) => c.kind === kind) : [];
-            const offered = connected ? withSources(offersOf(st), st.sources).filter((o) => o.kind === kind) : [];
-            this._stateRow(LISTS[kind].nav, tr(LISTS[kind].label), groupState(rows, busy));
-            this._show(LISTS[kind].nav, connected);
-            this._renderList(LISTS[kind].list, rows.map((r) => [r.title, rowState(r, busy)])
-                .concat(offered.map((o) => [o.title, offerTag(o)])));
+            const list = LISTS[kind];
+            const category = (c) => kind === 'all' || c.kind === kind;
+            const group = components.filter(category);
+            const rows = group.filter(matches);
+            const offered = offers.filter(category).filter(matches);
+            this._stateRow(list.nav, tr(list.label), groupState(group, busy));
+            this._show(list.nav, connected);
+            this._text(list.selector, selected ? sourceLabel(selected) : all);
+            this._show(list.selector, connected && this._repositories.length > 0);
+            this._renderList(list.repositories, choices);
+            const cells = rows.map((r) => [r.title, rowState(r, busy)]).concat(offered.map((o) => [o.title, offerTag(o)]));
+            this._renderList(list.list, connected && !cells.length ? [[tr("Nothing here"), '']] : cells);
             this._rows[kind] = rows.map((r) => r.id).concat(offered.map((o) => `${OFFER_ROW}${o.source}\0${o.id}`));
         });
         const removingComponent = this._component(this._removeId);

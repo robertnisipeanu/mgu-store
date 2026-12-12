@@ -12,9 +12,11 @@
  *   1  ST_OnlineApps_Store             the entry state: a status line, Leave
  *                                      safe mode (in safe mode), Check for
  *                                      updates, the progress of the running
- *                                      install, the rows Apps, Head-unit tools,
+ *                                      install, the rows All, Apps, Head-unit tools,
  *                                      Wi-Fi, Preferred connection, Sources and
  *                                      Phone access, and Restart head unit
+ *  57  ST_OnlineApps_StoreAll          apps and tools together
+ *  58,59,74                            each category's repository chooser
  *   2  ST_OnlineApps_StoreApps         one list, a row (name | state) per app
  *   3  ST_OnlineApps_StoreTools        one list, a row per head-unit tool
  *   4  ST_OnlineApps_StoreRestart      the confirm step of Restart head unit:
@@ -78,7 +80,7 @@
  * renderer's own layer) and, on iDrive 7, ST_OnlineApps_StoreEmbed1..3
  * (LT_State_A4A_WelcomeApp, the page template the renderer draws into).
  * Each holds focusable buttons, the proxies of what the drawn page has to
- * press in focus order (48, 24, 12 by depth): the HMI moves its focus over
+ * press in focus order (50, 48, 12 by depth): the HMI moves its focus over
  * them with the controller and reports focus and presses; BACK closes the
  * state. Each depth's state has the one below as its parent (on iDrive 8
  * none, statesFor); depth 1 is the entry state while its mode is in use.
@@ -106,7 +108,7 @@ const DIR = (hmi) => path.join(PKG, 'rhmiData', 'uiDescriptions', hmi);
 const TEXTS = path.join(PKG, 'rhmiData', 'variantGroups', 'Common', 'texts');
 const ID7 = DIR('ID7');
 const ID8 = DIR('ID8');
-const PROXIES = [48, 24, 12];
+const PROXIES = [50, 48, 12];
 
 /* Abstract components: kind button, row (two columns, a name and its
  * state; a list too; on iDrive 8 one, the state after the name), label,
@@ -159,6 +161,7 @@ const MAIN = {
         button(150, 'storeSafeModeOff', 'Leave safe mode'),
         button(21, 'storeCheck', 'Check for updates'),
         { id: 22, kind: 'progress', name: 'storeProgress', focusable: 0 },
+        row(195, 'storeNavAll', 'All'),
         row(23, 'storeNavApps', 'Apps'),
         row(24, 'storeNavTools', 'Head-unit tools'),
         row(184, 'storeNavWifi', 'Wi-Fi'),
@@ -209,8 +212,12 @@ const ACCOUNTS = state(32, 'ST_OnlineApps_StoreAccounts', 41, 'Accounts', SOURCE
 
 const WIDGET_STATES = [
     MAIN,
-    state(2, 'ST_OnlineApps_StoreApps', 11, 'Apps', MAIN.id, [list(40, 'storeAppList')]),
-    state(3, 'ST_OnlineApps_StoreTools', 12, 'Head-unit tools', MAIN.id, [list(60, 'storeToolList')]),
+    state(57, 'ST_OnlineApps_StoreAll', 48, 'All', MAIN.id, [button(196, 'storeAllRepository', 'All repositories'), list(198, 'storeAllList')]),
+    state(2, 'ST_OnlineApps_StoreApps', 11, 'Apps', MAIN.id, [button(199, 'storeAppRepository', 'All repositories'), list(40, 'storeAppList')]),
+    state(3, 'ST_OnlineApps_StoreTools', 12, 'Head-unit tools', MAIN.id, [button(201, 'storeToolRepository', 'All repositories'), list(60, 'storeToolList')]),
+    state(58, 'ST_OnlineApps_StoreAllRepositories', 71, 'Sources', 57, [list(197, 'storeAllRepositories')]),
+    state(59, 'ST_OnlineApps_StoreAppRepositories', 72, 'Sources', 2, [list(200, 'storeAppRepositories')]),
+    state(74, 'ST_OnlineApps_StoreToolRepositories', 73, 'Sources', 3, [list(225, 'storeToolRepositories')]),
     state(4, 'ST_OnlineApps_StoreRestart', 13, 'Restart head unit?', MAIN.id, [
         button(80, 'storeRestartCancel', 'Cancel'),
         button(81, 'storeRestartConfirm', 'Restart')

@@ -13,6 +13,7 @@ const ICONS = {
     clock(cv, x, y, s, c) { const cx = x + s / 2, cy = y + s / 2, w = s * 0.09;
         cv.arc(cx, cy, s * 0.4 - w, s * 0.4, 0, 360, c); cv.line(cx, cy, cx, cy - s * 0.22, w, c); cv.line(cx, cy, cx + s * 0.16, cy + s * 0.08, w, c); },
     back(cv, x, y, s, c) { const p = P(x, y, s); cv.polyline([p(0.6, 0.2), p(0.3, 0.5), p(0.6, 0.8)], s * 0.11, c); },
+    chevronDown(cv, x, y, s, c) { const p = P(x, y, s); cv.polyline([p(0.2, 0.4), p(0.5, 0.7), p(0.8, 0.4)], s * 0.11, c); },
     plus(cv, x, y, s, c) { const p = P(x, y, s), w = s * 0.11; cv.line(...p(0.5, 0.18), ...p(0.5, 0.82), w, c); cv.line(...p(0.18, 0.5), ...p(0.82, 0.5), w, c); },
     trash(cv, x, y, s, c) { const p = P(x, y, s), w = s * 0.08;
         cv.line(...p(0.18, 0.24), ...p(0.82, 0.24), w, c); cv.line(...p(0.4, 0.13), ...p(0.6, 0.13), w, c);
