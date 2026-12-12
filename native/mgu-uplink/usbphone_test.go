@@ -359,3 +359,52 @@ func TestScanUeventAndFallback(t *testing.T) {
 		t.Fatal("fallback poll did not wake watchPreferred")
 	}
 }
+
+func TestIPhoneHaltAfterPortReuse(t *testing.T) {
+	defer func(s string) { sysBusUSB = s }(sysBusUSB)
+	sysBusUSB = t.TempDir()
+	fakeIPhoneSysfs(t, 9)
+	info, _ := readUSBDevice("1-3.1")
+	path := authorizedPath(info)
+	writeFile(t, path, "0\n")
+	auth, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameAttachment(auth) {
+		t.Fatal("original attachment missing")
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, "0\n")
+	if sameAttachment(auth) {
+		t.Fatal("mistook a replacement with the same device number for the original")
+	}
+	fr := iphethFramer{auth: auth}
+	fr.halt()
+	for file, want := range map[string]string{path: "0\n", path + ".old": "1\n"} {
+		if got, err := os.ReadFile(file); err != nil || string(got) != want {
+			t.Fatalf("%s: %q, %v", file, got, err)
+		}
+	}
+}
+
+func TestIPhoneStaleCandidate(t *testing.T) {
+	defer func(s string) { sysBusUSB = s }(sysBusUSB)
+	sysBusUSB = t.TempDir()
+	fakeIPhoneSysfs(t, 9)
+	c, ok := iphoneCandidate(newScanUplink(defaults()))
+	if !ok {
+		t.Fatal("no iPhone candidate")
+	}
+	fakeIPhoneSysfs(t, 10)
+	path := authorizedPath(c.info)
+	writeFile(t, path, "untouched\n")
+	if _, err := openIPhoneLink(context.Background(), c.info, c.fn, "", func() error { return nil }); err == nil || !strings.Contains(err.Error(), "disconnected before authorization") {
+		t.Fatalf("open stale candidate: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "untouched\n" {
+		t.Fatalf("replacement: %q, %v", got, err)
+	}
+}

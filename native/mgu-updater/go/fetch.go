@@ -737,6 +737,31 @@ func get(j *fetchJob, tr *http.Transport, rawURL string, headers map[string]stri
 	return request(j, tr, rawURL, target, headers, hops, from, v)
 }
 
+// A download can spill to /var/opt. Keep it open only while writing so a
+// network wait cannot prevent the head unit from remounting it read-only.
+func writeDownload(path string, original os.FileInfo, offset int64, chunk []byte) (os.FileInfo, error) {
+	flags := os.O_WRONLY | os.O_APPEND | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	if original == nil && offset == 0 {
+		flags |= os.O_CREATE | os.O_TRUNC
+	}
+	f, err := os.OpenFile(path, flags, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil {
+		switch {
+		case !info.Mode().IsRegular() || original != nil && !os.SameFile(info, original):
+			err = errors.New("download file replaced")
+		case info.Size() != offset:
+			err = fmt.Errorf("download file has %d bytes, expected %d", info.Size(), offset)
+		case len(chunk) > 0:
+			_, err = f.Write(chunk)
+		}
+	}
+	return info, closeWritten(f, err)
+}
+
 func request(j *fetchJob, tr *http.Transport, rawURL string, target *url.URL, headers map[string]string, hops int, from int64, v *validator) *result {
 	host := target.Hostname()
 	post := hops == 0 && j.Method == "POST"
@@ -876,11 +901,7 @@ func request(j *fetchJob, tr *http.Transport, rawURL string, target *url.URL, he
 	if !partial {
 		resumeWith = validatorOf(j, res)
 	}
-	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-	if partial {
-		flags = os.O_WRONLY | os.O_CREATE | os.O_APPEND
-	}
-	out, err := os.OpenFile(j.Dest, flags, 0o600)
+	original, err := writeDownload(j.Dest, nil, bytes, nil)
 	if err != nil {
 		return fail(fmt.Sprintf("cannot write %s: %v", j.Dest, err))
 	}
@@ -913,7 +934,7 @@ func request(j *fetchJob, tr *http.Transport, rawURL string, target *url.URL, he
 			}
 		}
 		if n > 0 {
-			if _, werr := out.Write(buf[:n]); werr != nil {
+			if _, werr := writeDownload(j.Dest, original, bytes, buf[:n]); werr != nil {
 				failure = fail(fmt.Sprintf("cannot write %s: %v", j.Dest, werr))
 				break
 			}
@@ -948,9 +969,6 @@ func request(j *fetchJob, tr *http.Transport, rawURL string, target *url.URL, he
 		}
 	}
 	wd.stop()
-	if cerr := out.Close(); cerr != nil && failure == nil {
-		failure = fail(fmt.Sprintf("cannot write %s: %v", j.Dest, cerr))
-	}
 	if failure == nil && ((gunzip && wireTotal != nil && raw.n != *wireTotal) || (!gunzip && total != nil && bytes != *total)) {
 		failure = retryable("connection closed mid-download")
 	}
