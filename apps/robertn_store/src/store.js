@@ -1022,9 +1022,6 @@ class Store extends OnlineApp {
             this._selectRepository(act.id);
             this._drawn.pop();
             break;
-        case 'repository-page':
-            this._drawn.repositoryPage(act.start);
-            break;
         case 'back': this._back(); break;
         case 'check': this._send({ op: 'check' }); break;
         case 'open':

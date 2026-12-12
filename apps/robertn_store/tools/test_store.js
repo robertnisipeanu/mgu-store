@@ -1402,6 +1402,24 @@ function runDrawn() {
         const manySources = Array.from({ length: 51 }, (_, i) => ({ id: 'r' + i, label: 'Repo ' + i }));
         app._client.emit('state', Object.assign({}, catalog, { sources: manySources }));
         tap('All repositories');
+        focus(2, 41);
+        eq(label(), '17–32 / 51');
+        drawn.proxyPress(2, 41);
+        eq([label(), !!drawn.items[drawn.focus].reveal], ['Repo 31', false], 'paging keeps the native button highlighted and in view');
+        drawn.proxyPress(2, 41);
+        eq([drawn.top().name, label()], ['main', 'Repo 31'], 'a second push without turning selects the highlighted repository');
+        tap('Repo 31');
+        tap('All repositories');
+        app._client.emit('state', Object.assign({}, catalog, { sources: manySources.slice(0, 30) }));
+        tap('All repositories');
+        focus(2, 41);
+        eq(label(), '17–30 / 30');
+        drawn.proxyPress(2, 41);
+        drawn.proxyPress(2, 41);
+        eq([drawn.top().name, label()], ['repositories', 'All repositories'], 'a hidden button cannot press the side menu');
+        tap('Back');
+        app._client.emit('state', Object.assign({}, catalog, { sources: manySources }));
+        tap('All repositories');
         for (const range of ['17–32 / 51', '33–48 / 51', '49–51 / 51']) {
             const index = drawn.items.findIndex((i) => i.label === range);
             focus(2, 24 + index);

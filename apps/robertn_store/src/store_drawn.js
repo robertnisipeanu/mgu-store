@@ -441,9 +441,14 @@ class Drawn extends EventEmitter {
         this.render();
     }
 
-    repositoryPage(start) {
-        this.top().start = start;
-        this.focus = 0;
+    _press(act, proxyIndex = 0) {
+        if (!act || act.do !== 'repository-page') {
+            this.host.act(act);
+            return;
+        }
+        // The HMI keeps focus on the pressed button while its host stays open.
+        this.top().start = act.start;
+        this.focus = proxyIndex;
         this._page();
         this.render();
     }
@@ -502,7 +507,7 @@ class Drawn extends EventEmitter {
         if (depth === this.stack.length && this.proxyPage === this.top() && this.items[index]) {
             this._proxyInput();
             this.focus = index;
-            this.host.act(this.items[index].act);
+            this._press(this.items[index].act, index);
         }
     }
 
@@ -579,8 +584,10 @@ class Drawn extends EventEmitter {
             }
             this.storeSelector = selector;
         }
-        // a page whose items shrank under the focus (a button hidden): the focus on its last item
-        if (this.focus >= r.items.length && r.items.length) {
+        // A short final range can hide the focused row. Keep the focus in the list until the HMI refocuses.
+        if (r.screen === 'repositories' && this.focus >= r.values.list.items.length && this.items[this.focus] && this.items[this.focus].list) {
+            this.focus = 0;
+        } else if (this.focus >= r.items.length && r.items.length) {
             this.focus = r.items.length - 1;
         }
         if (this.drawnFocus !== this.focus) {
@@ -832,7 +839,10 @@ class Drawn extends EventEmitter {
         if (depth === 2) {
             order = order.slice(0, n / 2);
             if (this.top().name === 'repositories') {
-                order = new Array(n / 2).concat(order);
+                // A short range must not reuse a repository button for Back or a tab.
+                const menu = order.splice(-1 - TABS.length);
+                order.length = n / 2 - menu.length;
+                order = new Array(n / 2).concat(order, menu);
             }
         } else if (depth === 1) {
             // Reserve the selector's button after the menu, optional header and three filters.
@@ -905,7 +915,7 @@ class Drawn extends EventEmitter {
             if (t.drag) {
                 this._settle(t);
             } else if (t.item >= 0 && hit(this.items, x, y) === t.item) {
-                this.host.act(this.items[t.item].act);
+                this._press(this.items[t.item].act);
             }
         }
     }
@@ -1128,7 +1138,7 @@ class Drawn extends EventEmitter {
             this.render();
         }
         if (pushed && this.items[this.focus]) {
-            this.host.act(this.items[this.focus].act);
+            this._press(this.items[this.focus].act);
         }
     }
 }
