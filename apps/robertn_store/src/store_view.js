@@ -294,6 +294,13 @@ function groupState(rows, busy) {
     return updates ? (updates > 1 ? tr('{0} updates', updates) : tr('{0} update', updates)) : '';
 }
 
+function capacityWarning(c) {
+    if (c && c.lowSpace) return tr("Low storage");
+    if (c && c.lowFiles) return tr("Few file slots");
+    if (c && c.uids && c.uids.free === 0) return tr("No free app IDs");
+    return '';
+}
+
 /* The start screen's status line. Unreachable, the updater has either run
  * since this Store was installed (it left its secret here: secret true) or
  * not yet, which after the first install over SSH is until the next start. */
@@ -324,6 +331,8 @@ function statusLine(st, connected, secret) {
     if (hidden) {
         return tr("Restart head unit to show {0}", hidden.title);
     }
+    const warning = capacityWarning(st.capacity);
+    if (warning) return warning;
     if (st.catalog.checking) {
         return tr("Checking for updates");
     }
@@ -578,6 +587,6 @@ function sourcesMessage(m) {
     }
 }
 
-module.exports = { offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, removeRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel, sourceState,
+module.exports = { offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, removeRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, capacityWarning, statusLine, sourceLabel, sourceState,
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode,
     phoneState, phoneAddress };

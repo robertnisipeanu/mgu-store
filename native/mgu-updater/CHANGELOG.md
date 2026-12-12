@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report available storage, free file slots and app ID counts to the Store.
+
 ## 0.8.80
 
 - Installs, updates and repairs check storage before writing packages. Downloads and builds share a disk budget when RAM is short. The updater can discard cached Git blobs to make room.

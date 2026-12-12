@@ -276,8 +276,18 @@ function compact(W, H) {
         list('rows', X, HEAD + 14, proxyW, LIST.rowH, { empty: '' }),
         text('about', X, aboutY, CW, B - aboutY, '', 25, 'label', TEXT, { wrap: true })
     ]);
+    const storage = screen('storage', 3, [back(), title('Storage', titleX)]);
+    const metrics = [['available', 'Available'], ['used', 'Used'], ['reserved', 'Reserved'],
+        ['files', 'Free file slots'], ['ids', 'Free app IDs'], ['held', 'Unregistered IDs']];
+    metrics.forEach(([name, caption], i) => {
+        const col = (R - titleX) / 3;
+        const x = titleX + (i % 3) * col;
+        const y = HEAD + 66 + Math.floor(i / 3) * 212;
+        storage.components.push(text(name + 'Label', x, y, col - 20, 46, caption, 30, 'label', DIM),
+            text(name, x, y + 48, col - 20, 82, '', 56, 'bold'));
+    });
     return { design: { w: W, h: H }, screens: [store, app, confirm, installed, usb, settings, source, offer, accounts, pick, login, phone, type,
-        wifi, prefer, proxy, stats] };
+        wifi, prefer, proxy, stats, storage] };
 }
 
 module.exports = { compact };

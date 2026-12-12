@@ -1916,6 +1916,7 @@ func (u *updater) makeState() O {
 		"sources": sources, "tokens": tokens, "signin": u.conf["github_client_id"] != "", "signinApp": appInstall(u.conf["github_app_url"]),
 		"login": u.login.state(), "busy": nilO(u.busy), "rebooting": u.rebooting, "rebootError": u.rebootError, "safeMode": u.safeMode,
 		"components": rowsAny, "offers": u.offersState(rows)}
+	st["capacity"] = capacity(u.conf["state_dir"], u.appUIDs)
 	st["web"] = u.web.state()
 	return st
 }

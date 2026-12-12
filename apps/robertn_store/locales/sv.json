@@ -213,6 +213,15 @@
     "Licence code added": "Licenskod tillagd",
     "A licence code is 4 to 64 letters, digits or -": "En licenskod har 4 till 64 bokstäver, siffror eller -",
     "Add licence code failed: {0}": "Licenskoden kunde inte läggas till: {0}",
-    "Pending": "Väntar"
+    "Pending": "Väntar",
+    "Storage": "Lagring",
+    "Low storage": "Lite lagringsutrymme",
+    "Few file slots": "Få filplatser",
+    "No free app IDs": "Inga lediga app-ID:n",
+    "Used": "Använt",
+    "Reserved": "Reserverat",
+    "Free file slots": "Lediga filplatser",
+    "Free app IDs": "Lediga app-ID:n",
+    "Unregistered IDs": "Oregistrerade ID:n"
   }
 }

@@ -6,7 +6,7 @@
  * app, confirm (the sheet), installed, usb and settings are IterioDev's App
  * Manager 2 screens (mgu-app-store apps/oap-appmanager/renderer/screens.json
  * @ 4d5f508, the HMI UI builder's export of projects/app-manager.json) with the Store's labels; source, offer, pick, accounts, login, phone,
- * type (his Add repository page's text box and keyboard), wifi (his App Manager 2.0.6's Wi-Fi page), prefer, proxy and stats are the Store's
+ * type (his Add repository page's text box and keyboard), wifi (his App Manager 2.0.6's Wi-Fi page), prefer, proxy, stats and storage are the Store's
  * own in the same frame. Each element is drawn by am_gpu.js; src/store_ui.js gives their values.
  */
 module.exports = {
@@ -2490,6 +2490,251 @@ module.exports = {
       "align": "left",
       "color": "text",
       "wrap": true
+     }
+    }
+   ]
+  },
+  {
+   "kind": "gpu",
+   "name": "storage",
+   "theme": "m_tricolour",
+   "bg": "theme",
+   "components": [
+    {
+     "name": "nav",
+     "rtype": "gpu",
+     "gpu": "sideNav",
+     "x": 126,
+     "y": 114,
+     "w": 300,
+     "h": 726,
+     "opts": {
+      "items": "",
+      "sel": 0
+     }
+    },
+    {
+     "name": "back",
+     "rtype": "gpu",
+     "gpu": "vbutton",
+     "x": 480,
+     "y": 138,
+     "w": 96,
+     "h": 96,
+     "opts": {
+      "text": "",
+      "vicon": "back",
+      "style": "round",
+      "color": "#f4f7fb"
+     },
+     "onTap": "event:back"
+    },
+    {
+     "name": "title",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 610,
+     "y": 138,
+     "w": 1600,
+     "h": 90,
+     "opts": {
+      "text": "Storage",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "availableLabel",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 610,
+     "y": 302,
+     "w": 700,
+     "h": 60,
+     "opts": {
+      "text": "Available",
+      "size": 40,
+      "font": "label",
+      "align": "left",
+      "color": "dim"
+     }
+    },
+    {
+     "name": "available",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 610,
+     "y": 370,
+     "w": 700,
+     "h": 102,
+     "opts": {
+      "text": "",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "usedLabel",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 1330,
+     "y": 302,
+     "w": 700,
+     "h": 60,
+     "opts": {
+      "text": "Used",
+      "size": 40,
+      "font": "label",
+      "align": "left",
+      "color": "dim"
+     }
+    },
+    {
+     "name": "used",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 1330,
+     "y": 370,
+     "w": 700,
+     "h": 102,
+     "opts": {
+      "text": "",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "reservedLabel",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 2050,
+     "y": 302,
+     "w": 700,
+     "h": 60,
+     "opts": {
+      "text": "Reserved",
+      "size": 40,
+      "font": "label",
+      "align": "left",
+      "color": "dim"
+     }
+    },
+    {
+     "name": "reserved",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 2050,
+     "y": 370,
+     "w": 700,
+     "h": 102,
+     "opts": {
+      "text": "",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "filesLabel",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 610,
+     "y": 570,
+     "w": 700,
+     "h": 60,
+     "opts": {
+      "text": "Free file slots",
+      "size": 40,
+      "font": "label",
+      "align": "left",
+      "color": "dim"
+     }
+    },
+    {
+     "name": "files",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 610,
+     "y": 638,
+     "w": 700,
+     "h": 102,
+     "opts": {
+      "text": "",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "idsLabel",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 1330,
+     "y": 570,
+     "w": 700,
+     "h": 60,
+     "opts": {
+      "text": "Free app IDs",
+      "size": 40,
+      "font": "label",
+      "align": "left",
+      "color": "dim"
+     }
+    },
+    {
+     "name": "ids",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 1330,
+     "y": 638,
+     "w": 700,
+     "h": 102,
+     "opts": {
+      "text": "",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
+     }
+    },
+    {
+     "name": "heldLabel",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 2050,
+     "y": 570,
+     "w": 700,
+     "h": 60,
+     "opts": {
+      "text": "Unregistered IDs",
+      "size": 40,
+      "font": "label",
+      "align": "left",
+      "color": "dim"
+     }
+    },
+    {
+     "name": "held",
+     "rtype": "gpu",
+     "gpu": "text",
+     "x": 2050,
+     "y": 638,
+     "w": 700,
+     "h": 102,
+     "opts": {
+      "text": "",
+      "size": 72,
+      "font": "bold",
+      "align": "left",
+      "color": "text"
      }
     }
    ]

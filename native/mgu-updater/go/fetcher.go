@@ -214,6 +214,28 @@ func (s *scratch) fits(bytes int64) bool {
 const diskReserve = 512 << 20
 const inodeReserve = 2048
 
+// Count what non-root services can use separately from the filesystem's reserve.
+func capacity(dir string, appUIDs any) O {
+	out := O{}
+	if uids := uidsOf(appUIDs); uids != nil {
+		out["uids"] = uids
+	}
+	var st syscall.Statfs_t
+	if syscall.Statfs(dir, &st) == nil {
+		block := uint64(st.Bsize)
+		free := st.Bavail * block
+		out["available"] = free
+		out["used"] = (st.Blocks - st.Bfree) * block
+		out["reserved"] = (st.Bfree - st.Bavail) * block
+		out["lowSpace"] = free < 2*diskReserve
+		if st.Files > 0 {
+			out["filesFree"] = st.Ffree
+			out["lowFiles"] = st.Ffree < 2*inodeReserve
+		}
+	}
+	return out
+}
+
 func checkSpace(dir string, bytes, files int64) error {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(dir, &st); err != nil {

@@ -86,6 +86,9 @@ function screens() {
         expiresAt: 0, status: 'pending', error: null } });
     const webOn = Object.assign({}, st, { web: { enabled: true, urls: ['http://172.16.222.97:8470/'], error: null } });
     const main = [{ name: 'main' }];
+    const low = Object.assign(idleSt(st), { capacity: { available: 734003200, used: 9663676416, reserved: 268435456,
+        lowSpace: true, filesFree: 91302, uids: { size: 248, free: 0, held: 220 } } });
+    low.components.forEach((c) => { c.error = null; });
     return [
         ['store', { tab: 'store', stack: main }],
         ['store-apps', { tab: 'store', filter: 'app', stack: main, focus: 9 }],
@@ -111,6 +114,9 @@ function screens() {
         ['installed-restart', { tab: 'installed', stack: main }, failedSt(idleSt(st), 'mgu-uplink', { repair: 'installed under firmware 23-07' })],
         ['usb', { tab: 'usb', stack: main }],
         ['settings', { tab: 'settings', stack: main }],
+        ['store-low', { tab: 'store', stack: main }, low],
+        ['settings-low', { tab: 'settings', stack: main }, low],
+        ['storage', { tab: 'settings', stack: main.concat([{ name: 'storage' }]) }, low],
         ['confirm-restart', { tab: 'settings', stack: main.concat([{ name: 'confirm', kind: 'restart' }]), focus: 0 }, idleSt(st)],
         ['source', { tab: 'settings', stack: main.concat([{ name: 'source', id: 'idrive7-apps' }]) }],
         ['source-install-app', { tab: 'settings', stack: main.concat([{ name: 'source', id: 'car-apps' }]) }],

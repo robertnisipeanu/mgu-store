@@ -213,6 +213,15 @@
     "Licence code added": "Đã thêm mã giấy phép",
     "A licence code is 4 to 64 letters, digits or -": "Mã giấy phép gồm 4 đến 64 chữ cái, chữ số hoặc -",
     "Add licence code failed: {0}": "Không thêm được mã giấy phép: {0}",
-    "Pending": "Đang chờ xử lý"
+    "Pending": "Đang chờ xử lý",
+    "Storage": "Bộ nhớ",
+    "Low storage": "Sắp hết bộ nhớ",
+    "Few file slots": "Còn ít chỗ cho tệp",
+    "No free app IDs": "Hết ID ứng dụng trống",
+    "Used": "Đã dùng",
+    "Reserved": "Dành riêng",
+    "Free file slots": "Chỗ trống cho tệp",
+    "Free app IDs": "ID ứng dụng trống",
+    "Unregistered IDs": "ID chưa đăng ký"
   }
 }

@@ -213,6 +213,15 @@
     "Licence code added": "تمت إضافة رمز الترخيص",
     "A licence code is 4 to 64 letters, digits or -": "يتكون رمز الترخيص من 4 إلى 64 حرفًا أو رقمًا أو -",
     "Add licence code failed: {0}": "تعذرت إضافة رمز الترخيص: {0}",
-    "Pending": "قيد الانتظار"
+    "Pending": "قيد الانتظار",
+    "Storage": "التخزين",
+    "Low storage": "مساحة التخزين منخفضة",
+    "Few file slots": "خانات الملفات قليلة",
+    "No free app IDs": "لا معرّفات تطبيقات متاحة",
+    "Used": "مستخدم",
+    "Reserved": "محجوز",
+    "Free file slots": "خانات الملفات المتاحة",
+    "Free app IDs": "معرّفات التطبيقات المتاحة",
+    "Unregistered IDs": "معرّفات غير مسجلة"
   }
 }

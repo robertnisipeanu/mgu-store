@@ -213,6 +213,15 @@
     "Licence code added": "Ο κωδικός άδειας προστέθηκε",
     "A licence code is 4 to 64 letters, digits or -": "Ο κωδικός άδειας έχει 4 έως 64 γράμματα, ψηφία ή -",
     "Add licence code failed: {0}": "Αποτυχία προσθήκης κωδικού άδειας: {0}",
-    "Pending": "Σε εκκρεμότητα"
+    "Pending": "Σε εκκρεμότητα",
+    "Storage": "Αποθηκευτικός χώρος",
+    "Low storage": "Λίγος χώρος",
+    "Few file slots": "Λίγες θέσεις αρχείων",
+    "No free app IDs": "Δεν υπάρχουν ελεύθερα ID εφαρμογών",
+    "Used": "Σε χρήση",
+    "Reserved": "Δεσμευμένα",
+    "Free file slots": "Ελεύθερες θέσεις αρχείων",
+    "Free app IDs": "Ελεύθερα ID εφαρμογών",
+    "Unregistered IDs": "Μη καταχωρισμένα ID"
   }
 }

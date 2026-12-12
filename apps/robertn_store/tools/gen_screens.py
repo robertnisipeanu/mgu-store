@@ -200,6 +200,14 @@ st['components'] += [copy.deepcopy(BACK),
     text('about', 610, 450, 2100, 390, '', 32, 'label', 'text', wrap=True),
 ]
 screens.append(st)
+st = base('storage')
+st['components'] += [copy.deepcopy(BACK), text('title', 610, 138, 1600, 90, 'Storage', 72, 'bold')]
+for i, (name, label) in enumerate([('available', 'Available'), ('used', 'Used'), ('reserved', 'Reserved'),
+                                   ('files', 'Free file slots'), ('ids', 'Free app IDs'), ('held', 'Unregistered IDs')]):
+    x, y = 610 + (i % 3) * 720, 302 + (i // 3) * 268
+    st['components'] += [text(name + 'Label', x, y, 700, 60, label, 40, 'label', 'dim'),
+                         text(name, x, y + 68, 700, 102, '', 72, 'bold')]
+screens.append(st)
 body = json.dumps({'design': d['design'], 'screens': screens}, indent=1)
 open(out, 'w').write("""'use strict';
 /**
@@ -209,7 +217,7 @@ open(out, 'w').write("""'use strict';
  * app, confirm (the sheet), installed, usb and settings are IterioDev's App
  * Manager 2 screens (mgu-app-store apps/oap-appmanager/renderer/screens.json
  * @ %s, the HMI UI builder's export of projects/app-manager.json) with the Store's labels; source, offer, pick, accounts, login, phone,
- * type (his Add repository page's text box and keyboard), wifi (his App Manager 2.0.6's Wi-Fi page), prefer, proxy and stats are the Store's
+ * type (his Add repository page's text box and keyboard), wifi (his App Manager 2.0.6's Wi-Fi page), prefer, proxy, stats and storage are the Store's
  * own in the same frame. Each element is drawn by am_gpu.js; src/store_ui.js gives their values.
  */
 module.exports = %s;

@@ -213,6 +213,15 @@
     "Licence code added": "Dodano kod licencji",
     "A licence code is 4 to 64 letters, digits or -": "Kod licencji ma od 4 do 64 liter, cyfr lub -",
     "Add licence code failed: {0}": "Nie udało się dodać kodu licencji: {0}",
-    "Pending": "Oczekuje"
+    "Pending": "Oczekuje",
+    "Storage": "Pamięć",
+    "Low storage": "Mało miejsca",
+    "Few file slots": "Mało miejsc na pliki",
+    "No free app IDs": "Brak wolnych ID aplikacji",
+    "Used": "Zajęte",
+    "Reserved": "Zarezerwowane",
+    "Free file slots": "Wolne miejsca na pliki",
+    "Free app IDs": "Wolne ID aplikacji",
+    "Unregistered IDs": "Niezarejestrowane ID"
   }
 }
