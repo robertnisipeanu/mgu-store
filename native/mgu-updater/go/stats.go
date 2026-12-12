@@ -33,6 +33,9 @@ const (
 	statsMaxBytes   = 8192
 	statsMaxEdits   = 40
 	statsMaxUIDs    = 100000
+	statsMaxPatches = 8  // patch report targets a ping carries
+	statsMaxTargets = 4  // targets of one tool's report
+	statsMaxPatched = 16 // edits of one target
 )
 
 var (
@@ -66,6 +69,13 @@ var (
 	editCodes = []string{"applied", "unapplied", "skipped", "other", "refused"}
 	editCode  = map[string]string{"applied": "applied", "not-applied": "unapplied", "skipped-not-found": "skipped",
 		"refused-not-found": "refused", "refused-ambiguous": "refused"}
+)
+
+// The ping's patch reports (patchesOf).
+var (
+	targetRe     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	targetVerRe  = regexp.MustCompile(`^[0-9]{1,6}(\.[0-9]{1,6}){0,3}$`)
+	patchResults = []string{"applied", "skipped", "refused", "other"}
 )
 
 // statsReason: a failure's message for the ping, without the proxy's
@@ -358,6 +368,9 @@ func (s *stats) body(info O, now float64) O {
 	if u := uidsOf(info["uids"]); u != nil {
 		out["uids"] = u
 	}
+	if p := patchesOf(info["patches"]); len(p) > 0 {
+		out["patches"] = p
+	}
 	if st := s.storageBody(obj(info["emmc"]), arr(info["named"])); st != nil {
 		out["storage"] = st
 	}
@@ -416,6 +429,74 @@ func mainappOf(c O) O {
 	return out
 }
 
+// patchesOf: each target of the tools' patch reports, as {tool, v, src,
+// target, target_v, build, patchable, edits, reasons}, at most
+// statsMaxPatches. A report is taken only for the tool's installed version
+// (v) from a public source (src); a target only when each of its fields
+// is valid and every edit not applied has a reason, which statsReason
+// cleans; whatever else either holds is left out.
+func patchesOf(v any) []any {
+	out := []any{}
+	for _, x := range arr(v) {
+		p := obj(x)
+		rep := obj(p["report"])
+		tool, ver := str(p, "tool"), str(p, "v")
+		if rep == nil || !statsIDRe.MatchString(tool) || !statsVersionRe.MatchString(ver) || !repoRe.MatchString(str(p, "src")) ||
+			rep["tool"] != tool || rep["v"] != ver {
+			continue
+		}
+		targets, ok := rep["targets"].([]any)
+		if !ok || len(targets) > statsMaxTargets {
+			continue
+		}
+		for _, t := range targets {
+			if e := patchTarget(obj(t)); e != nil && len(out) < statsMaxPatches {
+				out = append(out, assign(O{"tool": tool, "v": ver, "src": p["src"]}, e))
+			}
+		}
+	}
+	return out
+}
+
+// patchTarget: one target of a patch report, nil when any part is off its
+// schema.
+func patchTarget(t O) O {
+	target, build := str(t, "target"), str(t, "build")
+	tv, tvOK := t["target_v"]
+	patchable, pOK := t["patchable"].(bool)
+	edits, reasons := obj(t["edits"]), obj(t["reasons"])
+	if t == nil || !targetRe.MatchString(target) || !fingerprintRe.MatchString(build) || !pOK || edits == nil || reasons == nil ||
+		len(edits) == 0 || len(edits) > statsMaxPatched || (tvOK && tv != nil && !targetVerRe.MatchString(str(t, "target_v"))) {
+		return nil
+	}
+	outEdits, outReasons := O{}, O{}
+	for id, r := range edits {
+		code, _ := r.(string)
+		if !editIDRe.MatchString(id) || !contains(patchResults, code) {
+			return nil
+		}
+		outEdits[id] = code
+		if code == "applied" {
+			continue
+		}
+		why, _ := reasons[id].(string)
+		if !reasonSaved.MatchString(why) {
+			return nil
+		}
+		if outReasons[id] = statsReason(why); outReasons[id] == "" {
+			return nil
+		}
+	}
+	if len(reasons) != len(outReasons) {
+		return nil
+	}
+	out := O{"target": target, "build": build, "patchable": patchable, "edits": outEdits, "reasons": outReasons}
+	if tv != nil && tvOK {
+		out["target_v"] = tv
+	}
+	return out
+}
+
 // uidsOf: the app uid pool of the deploy tool's app_uids: its size, the
 // free uids, those held by no app and of those the homes of ours; nil
 // without a valid range and free count.
@@ -445,13 +526,20 @@ func uidsOf(v any) O {
 }
 
 // fit: the body within statsMaxBytes, counting the smallest writes as
-// other, then leaving out the edits, then MainApp, then the uid pool while
-// it is over.
+// other, then leaving out the patch reports' targets (the last first),
+// the edits, MainApp, then the uid pool while it is over.
 func fit(out O) {
 	st := obj(out["storage"])
 	for w := arr(st["writes"]); len(w) > 0 && len(toJSON(out)) > statsMaxBytes; w = arr(st["writes"]) {
 		st["writes"] = w[:len(w)-1]
 		st["other_mb"] = numOf(st["other_mb"]) + numOf(obj(w[len(w)-1])["mb"])
+	}
+	for p := arr(out["patches"]); len(p) > 0 && len(toJSON(out)) > statsMaxBytes; p = arr(out["patches"]) {
+		if len(p) == 1 {
+			delete(out, "patches")
+		} else {
+			out["patches"] = p[:len(p)-1]
+		}
 	}
 	if len(toJSON(out)) <= statsMaxBytes {
 		return

@@ -294,3 +294,195 @@ func TestReportStartFailures(t *testing.T) {
 		t.Errorf("statistics off: apply_at %q, %v", u.stats.d.ApplyAt, u.stats.d.Events.Failed)
 	}
 }
+
+const patchReportJSON = `{"tool":"waze-on-cluster","v":"0.16.2","extra":1,"targets":[
+{"target":"aapd","target_v":"22.39.3","build":"2dfb9881706bff43","patchable":true,"edits":{"gate":"applied","readystart":"skipped"},
+ "reasons":{"readystart":"ready start: onAlternateVideoReady not found"}},
+{"target":"carplay","target_v":null,"build":"5de62156575d7373","patchable":false,"edits":{"variant":"applied","sink":"refused","mapurl":"skipped"},
+ "reasons":{"sink":"sink: URL slot found 2 times","mapurl":"map URL: log at 10.0.0.1 not found"},"note":"left out"}]}`
+
+func patchInfo(t *testing.T, v, src, report string) []any {
+	return []any{O{"tool": "waze-on-cluster", "v": v, "src": src, "report": parsed(t, report)}}
+}
+
+// A patch report's targets: each with the tool's version and source, its
+// fields as given, reasons cleaned; nothing for another version, a source
+// that is not public, or a target off its schema.
+func TestStatsPatches(t *testing.T) {
+	got := canonJSON(t, patchesOf(patchInfo(t, "0.16.2", "robertnisipeanu/idrive-apps", patchReportJSON)))
+	want := `[{"build":"2dfb9881706bff43","edits":{"gate":"applied","readystart":"skipped"},"patchable":true,` +
+		`"reasons":{"readystart":"ready start: onAlternateVideoReady not found"},"src":"robertnisipeanu/idrive-apps","target":"aapd","target_v":"22.39.3","tool":"waze-on-cluster","v":"0.16.2"},` +
+		`{"build":"5de62156575d7373","edits":{"mapurl":"skipped","sink":"refused","variant":"applied"},"patchable":false,` +
+		`"reasons":{"mapurl":"map URL: log at \u003cip\u003e not found","sink":"sink: URL slot found 2 times"},"src":"robertnisipeanu/idrive-apps","target":"carplay","tool":"waze-on-cluster","v":"0.16.2"}]`
+	if got != want {
+		t.Fatalf("patches:\n got %s\nwant %s", got, want)
+	}
+	for name, p := range map[string][]any{
+		"another version":     patchInfo(t, "0.16.1", "robertnisipeanu/idrive-apps", patchReportJSON),
+		"not a public source": patchInfo(t, "0.16.2", "installer", patchReportJSON),
+		"another tool":        {O{"tool": "app-privacy", "v": "0.16.2", "src": "robertnisipeanu/idrive-apps", "report": parsed(t, patchReportJSON)}},
+		"no targets":          patchInfo(t, "0.16.2", "robertnisipeanu/idrive-apps", `{"tool":"waze-on-cluster","v":"0.16.2"}`),
+		"too many targets": patchInfo(t, "0.16.2", "robertnisipeanu/idrive-apps", `{"tool":"waze-on-cluster","v":"0.16.2","targets":[`+
+			strings.TrimSuffix(strings.Repeat(`{"target":"aapd","build":"2dfb9881706bff43","patchable":true,"edits":{"gate":"applied"},"reasons":{}},`, statsMaxTargets+1), ",")+`]}`),
+		"no report": {O{"tool": "waze-on-cluster", "v": "0.16.2", "src": "robertnisipeanu/idrive-apps"}},
+	} {
+		if got := patchesOf(p); len(got) != 0 {
+			t.Fatalf("%s: %s", name, toJSON(got))
+		}
+	}
+	target := func(fields string) string {
+		return `{"tool":"waze-on-cluster","v":"0.16.2","targets":[{` + fields + `},` +
+			`{"target":"aapd","build":"2dfb9881706bff43","patchable":true,"edits":{"gate":"applied"},"reasons":{}}]}`
+	}
+	var many []string
+	for i := 0; i <= statsMaxPatched; i++ {
+		many = append(many, fmt.Sprintf(`"e%d":"applied"`, i))
+	}
+	for _, c := range []string{
+		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{"variant":"maybe"},"reasons":{}`,
+		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{"variant":"refused"},"reasons":{}`,
+		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{"variant":"applied"},"reasons":{"variant":"x"}`,
+		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{"variant":"refused"},"reasons":{"variant":"café"}`,
+		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{"variant":"refused"},"reasons":{"variant":"` + strings.Repeat("x", statsMaxReason+1) + `"}`,
+		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{"Variant":"applied"},"reasons":{}`,
+		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{},"reasons":{}`,
+		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{` + strings.Join(many, ",") + `},"reasons":{}`,
+		`"target":"carplay","build":"5DE62156575D7373","patchable":true,"edits":{"variant":"applied"},"reasons":{}`,
+		`"target":"/usr/bin/carplay","build":"5de62156575d7373","patchable":true,"edits":{"variant":"applied"},"reasons":{}`,
+		`"target":"carplay","target_v":"22.28.3+gitr624","build":"5de62156575d7373","patchable":true,"edits":{"variant":"applied"},"reasons":{}`,
+		`"target":"carplay","build":"5de62156575d7373","patchable":"yes","edits":{"variant":"applied"},"reasons":{}`,
+		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{"variant":"applied"}`,
+	} {
+		got := patchesOf(patchInfo(t, "0.16.2", "robertnisipeanu/idrive-apps", target(c)))
+		if len(got) != 1 || obj(got[0])["target"] != "aapd" {
+			t.Fatalf("%s: %s", c, toJSON(got))
+		}
+	}
+	// at most statsMaxPatches targets in all
+	var tools []any
+	for i := 0; i < statsMaxPatches; i++ {
+		tools = append(tools, patchInfo(t, "0.16.2", "robertnisipeanu/idrive-apps", patchReportJSON)...)
+	}
+	if got := patchesOf(tools); len(got) != statsMaxPatches {
+		t.Fatalf("%d targets sent", len(got))
+	}
+}
+
+// The body carries the patches when a report gives any, and none without.
+func TestStatsBodyPatches(t *testing.T) {
+	s := testStats(t)
+	b := s.body(O{"hmi": "ID7", "patches": patchInfo(t, "0.16.2", "robertnisipeanu/idrive-apps", patchReportJSON)}, 1.8e12)
+	if len(arr(b["patches"])) != 2 {
+		t.Fatalf("body: %s", toJSON(b))
+	}
+	b = s.body(O{"hmi": "ID7", "patches": []any{}}, 1.8e12)
+	if _, ok := b["patches"]; ok {
+		t.Fatalf("patches without a report: %s", toJSON(b))
+	}
+	// over statsMaxBytes: the patches' targets go before MainApp's edits, the last first
+	long := strings.Repeat("x", statsMaxReason)
+	var edits, reasons []string
+	for i := 0; i < statsMaxPatched; i++ {
+		edits = append(edits, fmt.Sprintf(`"e%d":"refused"`, i))
+		reasons = append(reasons, fmt.Sprintf(`"e%d":"%s"`, i, long))
+	}
+	one := `{"target":"t%d","build":"5de62156575d7373","patchable":false,"edits":{` + strings.Join(edits, ",") + `},"reasons":{` + strings.Join(reasons, ",") + `}}`
+	var targets []string
+	for i := 0; i < statsMaxTargets; i++ {
+		targets = append(targets, fmt.Sprintf(one, i))
+	}
+	rep := `{"tool":"waze-on-cluster","v":"0.16.2","targets":[` + strings.Join(targets, ",") + `]}`
+	b = s.body(O{"hmi": "ID7", "mainapp": parsed(t, privacyCheckJSON), "patches": patchInfo(t, "0.16.2", "robertnisipeanu/idrive-apps", rep)}, 1.8e12)
+	p := arr(b["patches"])
+	if len(toJSON(b)) > statsMaxBytes || len(p) == 0 || len(p) == statsMaxTargets || obj(p[0])["target"] != "t0" || obj(obj(b["mainapp"])["edits"]) == nil {
+		t.Fatalf("capped body (%d bytes, %d targets): %s", len(toJSON(b)), len(p), toJSON(b)[:200])
+	}
+}
+
+// A tool's patch report file: a regular file of at most 64 KiB; nothing
+// for a missing one, a link, a larger file or one that is not an object.
+func TestPatchReportFile(t *testing.T) {
+	dir := t.TempDir()
+	conf := map[string]string{"patch_reports": dir}
+	f := filepath.Join(dir, "waze-on-cluster.json")
+	if patchReport(conf, "waze-on-cluster") != nil {
+		t.Fatal("a missing report read")
+	}
+	if err := os.WriteFile(f, []byte(patchReportJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := patchReport(conf, "waze-on-cluster"); r == nil || r["v"] != "0.16.2" {
+		t.Fatalf("report: %v", r)
+	}
+	if patchReport(map[string]string{}, "waze-on-cluster") != nil || patchReport(conf, "../waze-on-cluster") != nil {
+		t.Fatal("read without a folder, or outside it")
+	}
+	if err := os.WriteFile(f, []byte(`["not an object"]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if patchReport(conf, "waze-on-cluster") != nil {
+		t.Fatal("not an object read")
+	}
+	if err := os.WriteFile(f, []byte(`{"pad":"`+strings.Repeat("x", 64<<10)+`"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if patchReport(conf, "waze-on-cluster") != nil {
+		t.Fatal("a report over 64 KiB read")
+	}
+	os.Remove(f)
+	real := filepath.Join(dir, "real.json")
+	if err := os.WriteFile(real, []byte(patchReportJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, f); err != nil {
+		t.Fatal(err)
+	}
+	if patchReport(conf, "waze-on-cluster") != nil {
+		t.Fatal("a link read")
+	}
+}
+
+// The ping's patches come from the reports of installed tools that a public
+// source lists, at their installed version: not from a tool of a private
+// source, one an installer put there, or a report of another version.
+func TestStatsInfoPatches(t *testing.T) {
+	dir := t.TempDir()
+	u := testUpdater(t, map[string]string{"tool_root": filepath.Join(dir, "opt"), "patch_reports": filepath.Join(dir, "run")})
+	u.stored = []O{{"id": "pub", "type": "github", "repo": "o/pub"}, {"id": "priv", "type": "github", "repo": "me/secret"}}
+	u.src["pub"] = &runtime{public: true, components: []O{{"id": "waze-on-cluster"}, {"id": "old-tool"}}}
+	u.src["priv"] = &runtime{components: []O{{"id": "priv-tool"}}}
+	u.origins["waze-on-cluster"] = O{"source": "pub"}
+	u.origins["old-tool"] = O{"source": "pub"}
+	u.origins["priv-tool"] = O{"source": "priv"}
+	report := func(id, v string) string {
+		return strings.Replace(strings.Replace(patchReportJSON, `"tool":"waze-on-cluster"`, `"tool":"`+id+`"`, 1), `"v":"0.16.2"`, `"v":"`+v+`"`, 1)
+	}
+	for _, x := range [][3]string{{"waze-on-cluster", "0.16.2", "0.16.2"}, {"old-tool", "2.0.0", "1.9.9"}, {"priv-tool", "1.0.0", "1.0.0"},
+		{"mgu-uplink", "0.7.25", "0.7.25"}} {
+		home := filepath.Join(dir, "opt", x[0], "current")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "component.json"), []byte(`{"id":"`+x[0]+`","version":"`+x[1]+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "run"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "run", x[0]+".json"), []byte(report(x[0], x[2])), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u.mu.Lock()
+	b := u.stats.body(u.statsInfo(), 1.8e12)
+	u.mu.Unlock()
+	p := arr(b["patches"])
+	if len(p) != 2 {
+		t.Fatalf("patches: %s", toJSON(b["patches"]))
+	}
+	for _, x := range p {
+		if e := obj(x); e["tool"] != "waze-on-cluster" || e["v"] != "0.16.2" || e["src"] != "o/pub" {
+			t.Fatalf("patch entry: %s", toJSON(e))
+		}
+	}
+}
