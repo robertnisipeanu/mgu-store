@@ -321,7 +321,7 @@ func TestWiFiWakeScans(t *testing.T) {
 	}
 	before := scans()
 	p.reqMu.Lock()
-	p.auto.wall = p.auto.wall.Add(-time.Hour) // the wall clock moved on an hour since the last tick
+	p.auto.boot -= time.Hour
 	p.reqMu.Unlock()
 	for end := time.Now().Add(3 * time.Second); scans() == before && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 	}
@@ -451,4 +451,91 @@ func TestCarWiFiRequestFindsRestart(t *testing.T) {
 	waitWiFi(t, p, "the car's own network", func(st wifiStatus) bool {
 		return st.Link == "unavailable" && st.Error != nil && strings.Contains(*st.Error, "network of its own")
 	})
+}
+
+// A short sleep with the radio blocked again. The control reply must
+// follow release, and no tick may unblock the station early.
+func TestWiFiSleep(t *testing.T) {
+	fastWiFi(t)
+	scan := filepath.Join(t.TempDir(), "scan")
+	writeScan(t, scan, "0a:3c:ff:5b:bc:a7\t2437\t-40\t[WPA2-PSK-CCMP][ESS]\tHome\trightpass1")
+	p, c, soft := testProvider(t, scan)
+	s := service{wifi: p}
+	ln, err := listenCtl(c.ctlSocket(), s.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "ready", func(st wifiStatus) bool { return len(st.Networks) > 0 })
+	if err := p.connect("Home", "rightpass1"); err != nil {
+		t.Fatal(err)
+	}
+	joined := func(st wifiStatus) bool { return st.Link == "connected" && st.SSID == "Home" }
+	waitWiFi(t, p, "joined", joined)
+	l := p.openLink("Home")
+	defer l.Close()
+	if err := os.Mkdir(p.sleepDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the link open as if DHCP were slow to exit.
+	if err := prepareSleep(c.ctlSocket()); err != nil {
+		t.Fatal(err)
+	}
+	if p.guarding() || p.mgu.isRunning() || exists(c.wifiFile()) || !p.status().Enabled {
+		t.Fatalf("sleep reply before release or Wi-Fi turned off: %+v", p.status())
+	}
+	if err := l.Err(); err == nil || err.Error() != "preparing for sleep" {
+		t.Fatalf("link ended: %v", err)
+	}
+	l.Close()
+	writeFile(t, soft, "1\n")
+	p.tick()
+	if v, _ := readSysctl(soft); v != "1" || p.guarding() || p.mgu.isRunning() {
+		t.Fatal("took the radio during sleep")
+	}
+	if err := os.Remove(p.sleepDir); err != nil {
+		t.Fatal(err)
+	}
+	waitWiFi(t, p, "rejoined saved network", joined)
+	// A late request cannot release a station taken after resume.
+	if err := prepareSleep(c.ctlSocket()); err != nil {
+		t.Fatal(err)
+	}
+	if !p.guarding() || !p.mgu.isRunning() {
+		t.Fatal("late sleep request released the station")
+	}
+}
+
+func TestWiFiSleepAtStart(t *testing.T) {
+	p, _, soft := testProvider(t, filepath.Join(t.TempDir(), "scan"))
+	if err := os.Mkdir(p.sleepDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	p.tick()
+	if p.status().Link != "off" {
+		t.Fatal("sleep changed Wi-Fi off")
+	}
+	p.setEnabled(true)
+	p.tick()
+	if v, _ := readSysctl(soft); v != "1" || p.guarding() || p.mgu.isRunning() {
+		t.Fatal("took the radio while starting during sleep")
+	}
+}
+
+func TestWiFiSleepLeavesCarSupplicant(t *testing.T) {
+	p, _, _ := carProvider(t)
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "car supplicant", func(st wifiStatus) bool { return st.Backend == p.car.name() && len(st.Networks) > 0 })
+	if err := os.Mkdir(p.sleepDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	p.tick()
+	if !p.guarding() || !p.car.isRunning() {
+		t.Fatal("released the car's station")
+	}
 }

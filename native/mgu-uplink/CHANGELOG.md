@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On NXP units the uplink releases its Wi-Fi station before sleep so the car can unload the driver. It waits for the sleep scripts to finish before taking the station again. Wi-Fi wake detection works even when the head unit's date is wrong.
+
 ## 0.7.25
 
 - A USB stick or phone that is slow to start, as after the head unit wakes from sleep, comes back sooner: a stick that couldn't be switched out of CD-ROM mode, or a device that couldn't be set up, is tried again sooner and then less often each time; a stick back in CD-ROM mode is switched at once; and DHCP asks for an address more often.

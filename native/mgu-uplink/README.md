@@ -120,6 +120,14 @@ never counts as the last failure. A wpa_supplicant that stops answering on
 its control socket is started again. After the unit wakes from sleep, a
 wpa_supplicant that is only searching scans once.
 
+On NXP units an up station keeps the `moal` driver in use even while
+disconnected. Sleep handling starts at the first boot with the service
+in the recovery manager's list. Before `sleep.target`, `mgu-uplink-sleep.service` asks the
+uplink to release its station. It waits up to half a second for a reply.
+Its runtime directory keeps the uplink from taking the station again
+until the unit finishes its sleep scripts, including the driver reload.
+The Wi-Fi setting and saved networks stay in place.
+
 While the unit starts, a radio the car also uses (the car's `wlan0` below,
 or `wlan1` on the same radio as an interface of the car's) is taken once
 the car has set its own Wi-Fi up there: one of its P2P groups (its hotspot,
@@ -339,7 +347,9 @@ Store's "Internet uplink" row. `mgu-uplink --version` prints its version.
 | `/var/opt/mgu-uplink/wifi/wpa.conf` | the saved Wi-Fi networks (folder 0700) |
 | `/var/opt/mgu-uplink/uids.d/`, `apps.d/` | per-component drop-ins (the deploy tool's) |
 | `/etc/systemd/system/mgu-uplink.service` | enabled for `multi-user.target` |
-| `/etc/recmgr-restartlist.conf` | `mgu-uplink` in `[Whitelist]` and `[WhitelistExitSuccess]` |
+| `/etc/systemd/system/mgu-uplink.target` | enabled for `sysinit.target` |
+| `/etc/systemd/system/mgu-uplink-sleep.service` | enabled for `sleep.target` |
+| `/etc/recmgr-restartlist.conf` | `mgu-uplink` and `mgu-uplink-sleep` in `[Whitelist]` and `[WhitelistExitSuccess]` |
 
 A first install starts the service at the next boot. An update restarts
 it once the head unit has loaded its restart-list entry (until then the
