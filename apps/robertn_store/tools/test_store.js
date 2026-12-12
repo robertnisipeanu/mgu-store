@@ -1400,6 +1400,14 @@ function runDrawn() {
         app._client.emit('state', Object.assign({}, catalog, { sources: [] }));
         eq([label(), drawn.items[drawn.focus].act], ['All repositories', null]);
         const manySources = Array.from({ length: 51 }, (_, i) => ({ id: 'r' + i, label: 'Repo ' + i }));
+        app._client.emit('state', Object.assign({}, catalog, { sources: manySources.slice(0, 2) }));
+        tap('All repositories');
+        focus(2, 43);
+        eq(label(), 'Back');
+        app._client.emit('state', Object.assign({}, catalog, { sources: manySources.slice(0, 3) }));
+        eq(label(), 'Back', 'adding a source from a phone keeps Back highlighted');
+        drawn.proxyPress(2, 43);
+        eq([drawn.top().name, label()], ['main', 'All repositories']);
         app._client.emit('state', Object.assign({}, catalog, { sources: manySources }));
         tap('All repositories');
         focus(2, 41);

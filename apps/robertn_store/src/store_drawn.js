@@ -584,9 +584,14 @@ class Drawn extends EventEmitter {
             }
             this.storeSelector = selector;
         }
-        // A short final range can hide the focused row. Keep the focus in the list until the HMI refocuses.
-        if (r.screen === 'repositories' && this.focus >= r.values.list.items.length && this.items[this.focus] && this.items[this.focus].list) {
-            this.focus = 0;
+        if (r.screen === 'repositories' && this.proxyPage === this.top() && this.items[this.focus]) {
+            if (!this.items[this.focus].list) {
+                // Back and the tabs keep their buttons when a phone adds a source.
+                this.focus += r.items.length - this.items.length;
+            } else if (this.focus >= r.values.list.items.length) {
+                // A short final range can hide the focused row until the HMI refocuses.
+                this.focus = 0;
+            }
         } else if (this.focus >= r.items.length && r.items.length) {
             this.focus = r.items.length - 1;
         }
