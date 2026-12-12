@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.26
+
 - On NXP units the uplink releases its Wi-Fi station before sleep so the car can unload the driver. It waits for the sleep scripts to finish before taking the station again. Wi-Fi wake detection works even when the head unit's date is wrong.
 
 ## 0.7.25
