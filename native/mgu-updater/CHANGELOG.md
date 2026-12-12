@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.81
+
 - Report available storage, free file slots and app ID counts to the Store.
 
 ## 0.8.80

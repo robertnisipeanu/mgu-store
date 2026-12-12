@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.54
+
 - Settings shows storage use, remaining file slots and app ID counts with a compatible updater. The Store warns when storage or file slots run low or no app IDs are free.
 
 ## 0.9.53
