@@ -210,10 +210,19 @@ skipped. The unit-specific ones:
 | screen, app area | read from Winston's output: 1920×720, area 108,82,1790,638 | 2880×960, area 0,76,2880,764 |
 | `touch_iface`, `touch_saddr` | `vlan73`, `160.48.199.115` (`auto`: `lo` when there is no vlan73) | same |
 | `touch_area` | 0,0,1920,720 (`auto` by screen size) | 0,76,2880,764 |
-| `embed`, `embed_area` | 1, 104,88,1796,632 | never offered: no HmiMain3D, so no template is loaded |
+| `embed`, `embed_area`, `embed_page` | 1, 104,88,1796,632, `player` | never offered: no HmiMain3D, so no template is loaded |
 | `embed_zero_copy`, `tick_early`, `readback_pbo`, `embed_finish` | 1, 1, 1, 0 (embed: "Embed buffers") | same |
 | `fps`, `fps.<app>` | 0: an app that asks for a rate (the Store: 60) gets it; N: N frames a second in its place, for every such app or one (`fps.robertn_store = 30`) | same |
 | `foreground_gate`, `hmi_process` | `foreground_gate`, `HmiMain3D` | the gate reads `RemoteHmiApplication2` from `oap-mainapp21` |
+
+The page template follows `embed_area` and `embed_page`. The box ends at the
+screen's bottom edge (`y + h` = 720: its top is at `y = 720 - h`), so `0,76,1920,644` is the whole width from
+y 76. `embed_page = player` is the HMI's regular app page, with a line under its title bar (as Installed apps
+has); `fullscreen` is the same page without that line (the title bar and the popups are the HMI's in both). The
+page template is made at install from the configuration and the unit's local file (the later wins), so a change
+there takes effect once it is made again (`mgu-render-hmi.sh --build`, the install's last step) and the HMI starts
+again. A box or page kind the generator does not take is shown on the Renderer's page as the reason in-page
+drawing is unavailable.
 
 ### On the car
 

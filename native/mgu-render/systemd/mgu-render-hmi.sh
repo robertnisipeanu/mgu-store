@@ -5,11 +5,13 @@
 # template (default: hmi beside DIR, DIR being <root>/current); status.json beside OUT says how its last build went.
 #
 # --build (the install runs it: component.json postInstall) makes the template from the installed
-# HmiMain3D for the conf's embed_surface_id, unless OUT holds it for this stamp already (that binary,
-# the generator and the id: its identifier numbers belong to one HmiMain3D build) or the last build
-# for this stamp failed for good (the generator found HmiMain3D lacking what the template needs). The
-# generator runs at nice 19, first in line for the out-of-memory killer, for at most 120 s; any other
-# failure (that limit, a signal, memory or disk) is tried again at the next install.
+# HmiMain3D for the conf's embed_surface_id, embed_area and embed_page (mgu-render.conf, then this unit's
+# mgu-render.local.conf beside the version folder: the later one wins), unless OUT holds it for this stamp
+# already (that binary, the generator, the id, the box and the page kind: its identifier numbers belong to one
+# HmiMain3D build) or the last build for this stamp failed for good (the generator found HmiMain3D lacking
+# what the template needs, or a value above is not one it takes). The generator runs at nice 19, first in
+# line for the out-of-memory killer, for at most 120 s; any other failure (that limit, a signal, memory or
+# disk) is tried again at the next install. A change of the values takes effect with the next --build.
 #   status.json: {"template": "ok" | "building" | "failed", "stamp", "reason", "retry", "problem", "hmi"}
 #
 # Without --build (mgu-render-hmi.service, before the HMI starts) nothing is generated: when OUT holds
@@ -45,8 +47,8 @@
 #     menu, the Store, an update), a power cut or a slow HMI leaves no such record and counts nothing.
 #     Only a confirmed boot clears the count.
 # At FAILS failures the template is marked failed ("failed") and not mounted again, the HMI keeping its
-# stock widgets, until the key changes (another generator, HmiMain3D, embed_surface_id or template) or
-# mgu-render is removed and installed again. A template marked failed is never mounted; any other error
+# stock widgets, until the key changes (another generator, HmiMain3D, embed_surface_id, embed_area, embed_page
+# or template) or mgu-render is removed and installed again. A template marked failed is never mounted; any other error
 # in the count mounts the template.
 #   hmi-boot: template=<key>, fails=<n>, boot=<boot id>, at=<s>, seen=<recmgr's> <crashhandler's>
 #             (each <mtime>.<size>.<inode> or -),
@@ -62,6 +64,7 @@ esac
 DIR=${1:-$(dirname "$0")}
 OUT=${2:-$(dirname "$DIR")/hmi}
 STATUS=$(dirname "$OUT")/status.json
+LOCAL_CONF=${MGU_RENDER_LOCAL_CONF:-$(dirname "$OUT")/mgu-render.local.conf}
 STATE=$(dirname "$OUT")/hmi-boot
 MARK=$(dirname "$OUT")/hmi-shutdown
 HMI=${MGU_RENDER_HMI:-/usr/bin/HmiMain3D}
@@ -79,6 +82,12 @@ POLL=${MGU_RENDER_POLL_S:-5}
 WAIT=${MGU_RENDER_WAIT_S:-600}
 FAILS=2
 
+# conf KEY PATTERN: KEY's value in mgu-render.conf, then in this unit's local file (the later wins), matching PATTERN;
+# blank when neither sets it. Whitespace is dropped.
+conf() {
+	{ cat "$DIR/mgu-render.conf"; echo; cat "$LOCAL_CONF"; } 2>/dev/null |
+		sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\($2\).*/\1/p" | tail -n 1 | tr -d '[:space:]'
+}
 # A JSON string's contents: control characters dropped, \ and " escaped, at most 200 characters.
 json() { printf '%s' "$1" | tr -d '\000-\037' | cut -c1-200 | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 # status STATE REASON RETRY [STAMP [HMI]]: HMI "failed" when the boot count stopped mounting the template
@@ -289,10 +298,13 @@ if [ ! -e "$HMI" ]; then
 	[ "$MODE" = boot ] || rm -f "$STATUS"
 	exit 0
 fi
-id=$(sed -n 's/^[[:space:]]*embed_surface_id[[:space:]]*=[[:space:]]*\([0-9A-Fa-fx]*\).*/\1/p' \
-	"$DIR/mgu-render.conf" 2>/dev/null | tail -n 1)
+id=$(conf embed_surface_id '[0-9A-Fa-fx]*')
 id=${id:-0x500}
+area=$(conf embed_area '[0-9,[:space:]-]*')
+page=$(conf embed_page '[A-Za-z]*')
 stamp="$(stat -L -c '%s %Y' "$HMI") $(md5sum < "$DIR/hmi_template.js" | cut -d' ' -f1) $id"
+[ -z "$area" ] || stamp="$stamp area=$area"
+[ -z "$page" ] || stamp="$stamp page=$page"
 
 if [ "$MODE" = build ]; then
 	if built; then
@@ -309,7 +321,10 @@ if [ "$MODE" = build ]; then
 	NEW=$OUT.new
 	rm -rf "$NEW"
 	mkdir -p "$NEW"
-	"$NODE" "$DIR/hmi_template.js" --hmi "$HMI" --surface-id "$id" --out "$NEW" >/dev/null 2>"$NEW/log" &
+	set -- --hmi "$HMI" --surface-id "$id" --out "$NEW"
+	[ -z "$area" ] || set -- "$@" --area "$area"
+	[ -z "$page" ] || set -- "$@" --page "$page"
+	"$NODE" "$DIR/hmi_template.js" "$@" >/dev/null 2>"$NEW/log" &
 	gen=$!
 	# the unit's shell has renice, not nice
 	renice -n 19 -p $gen >/dev/null 2>&1 || :
@@ -340,7 +355,8 @@ if [ "$MODE" = build ]; then
 	else
 		reason=$(grep -v '^[[:space:]]*$' "$NEW/log" | tail -n 1)
 		reason=${reason:-the page template generator exited $rc}
-		retry=true; [ $rc -eq 1 ] && retry=false
+		# 1: HmiMain3D lacks what the template needs; 2: a configured value is not one it takes
+		retry=true; [ $rc -eq 1 ] || [ $rc -eq 2 ] && retry=false
 	fi
 	rm -rf "$NEW"
 	status failed "$reason" $retry

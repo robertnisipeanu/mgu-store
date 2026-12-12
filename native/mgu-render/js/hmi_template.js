@@ -3,7 +3,8 @@
  * Writes the HMI page template that shows mgu-render's embed surface, for the
  * HmiMain3D it is given.
  *
- *   node hmi_template.js [--hmi /usr/bin/HmiMain3D] [--surface-id 0x500] --out DIR
+ *   node hmi_template.js [--hmi /usr/bin/HmiMain3D] [--surface-id 0x500] [--area x,y,w,h]
+ *       [--page player|fullscreen] --out DIR
  *
  * HmiMain3D builds its pages from widget definitions it reads from the *.pbw
  * files of its widget directories (protobuf; every name is an index into an
@@ -12,11 +13,12 @@
  * defines one of them, LT_State_A4A_WelcomeApp: a state with the stock title
  * bar and, below it, an embedded-surface widget over the content area that
  * samples the ivi surface `surface id` from the HMI's embedded compositor
- * (wayland-1), stretched to the box (mgu-render.conf's embed_area is the same
- * box). Writes DIR/LT_State_A4A_WelcomeApp.pbw; systemd/mgu-render-hmi.sh --build
+ * (wayland-1), stretched to the box (--area: mgu-render.conf's embed_area) on the page
+ * kind --page (embed_page). Writes DIR/LT_State_A4A_WelcomeApp.pbw; systemd/mgu-render-hmi.sh --build
  * runs it on the unit's Node 8 when mgu-render is installed. An error is one line
- * on stderr: exit status 1 when this HmiMain3D lacks what the template needs, 3 for
- * anything else (memory, disk), which may pass on another try.
+ * on stderr: exit status 1 when this HmiMain3D lacks what the template needs, 2 when
+ * an option's value is not one it takes, 3 for anything else (memory, disk), which
+ * may pass on another try.
  */
 'use strict';
 
@@ -24,10 +26,36 @@ const fs = require('fs');
 const path = require('path');
 
 const TEMPLATE = 'eGfxIdWidgetType_LT_State_A4A_WelcomeApp';
-// The stream box: the HMI's content area of an app's page on the 1920x720
-// centre display. The layout puts it below the title bar (y 88); x and size
-// are the template's.
-const AREA = { x: 104, w: 1796, h: 632 };
+// The centre display (iDrive 7), in px.
+const SCREEN = { w: 1920, h: 720 };
+// The stream box on it: the HMI's content area of an app's page, below the title bar and right of the back column.
+const DEFAULT_AREA = { x: 104, y: 88, w: 1796, h: 632 };
+// The page the box is on, by the HMI's prototype for it. player: the HMI's regular app page, with a line under its
+// title bar (as Installed apps has); fullscreen: the same page without that line.
+const PAGES = { player: 'eWidgetType_PlayerBasic', fullscreen: 'eWidgetType_FullScreenBasic' };
+
+/* The page kind's name, one of PAGES. */
+function parsePage(name) {
+    if (!Object.prototype.hasOwnProperty.call(PAGES, name)) {
+        throw Object.assign(new Error(`page ${name}: ${Object.keys(PAGES).join(' or ')} expected`), { usage: true });
+    }
+    return name;
+}
+
+/*
+ * "x,y,w,h" as the box. The layout puts the box's bottom edge at the screen's bottom edge, so its top is at
+ * y = screen height - h: the box ends there (y + h is the screen height) and lies on the screen.
+ */
+function parseArea(text) {
+    const n = String(text).split(',').map((part) => Number(part.trim()));
+    const [x, y, w, h] = n;
+    if (n.length !== 4 || !n.every(Number.isInteger) || x < 0 || w < 1 || h < 1 || x + w > SCREEN.w || y + h !== SCREEN.h) {
+        throw Object.assign(
+            new Error(`area ${text}: x,y,w,h on the ${SCREEN.w}x${SCREEN.h} screen, ending at its bottom edge (y + h = ${SCREEN.h})`),
+            { usage: true });
+    }
+    return { x, y, w, h };
+}
 
 /* Identifier name -> number from HmiMain3D's table of pointers to names. */
 function identifiers(data) {
@@ -113,7 +141,9 @@ function varint(n) {
     return Buffer.from(out);
 }
 
-function template(ids, surfaceId) {
+function template(ids, surfaceId, options) {
+    const area = (options && options.area) || DEFAULT_AREA;
+    const page = parsePage((options && options.page) || 'player');
     const v = (f, n) => Buffer.concat([varint(f * 8), varint(n)]);
     const f32 = (f, x) => {
         const b = Buffer.alloc(4);
@@ -176,13 +206,13 @@ function template(ids, surfaceId) {
         flow,
         m(7, m(2, m(1, v(41, 0)))));
     const streamBox = m(1, id(1, 'eGfxIdWidget_layer'),
-        m(3, vec3(val(AREA.w), ref(P('defaultD_ID7')), val(AREA.h))),
-        m(5, vec3(val(AREA.x), val(0), val(0))),
+        m(3, vec3(val(area.w), ref(P('defaultD_ID7')), val(area.h))),
+        m(5, vec3(val(area.x), val(0), val(0))),
         flow,
         m(7, m(2, m(1, v(41, 0)))));
     const layout = m(9, id(1, 'eGfxIdLayout_content'),
         m(2, m(1, m(2, id(1, 'eGfxIdLayout_spec'), m(2, titlebarBox, streamBox)))));
-    return m(1, id(1, TEMPLATE), id(2, 'eGfxIdWidgetType_eWidgetType_PlayerBasic'),
+    return m(1, id(1, TEMPLATE), id(2, 'eGfxIdWidgetType_' + PAGES[page]),
         titlebar, stream, ...params, layout,
         id(14, 'eGfxIdImportDefinition_WID_State_Generic'),
         id(14, 'eGfxIdImportDefinition_StatesWithTitlebarImport'),
@@ -196,17 +226,18 @@ if (require.main === module) {
     }
     const surfaceId = Number(opt['surface-id']);
     if (!opt.out || !Number.isInteger(surfaceId) || surfaceId < 0) {
-        console.error('usage: node hmi_template.js [--hmi FILE] [--surface-id ID] --out DIR');
+        console.error('usage: node hmi_template.js [--hmi FILE] [--surface-id ID] [--area x,y,w,h] [--page player|fullscreen] --out DIR');
         process.exit(2);
     }
     const file = path.join(opt.out, `${TEMPLATE.replace('eGfxIdWidgetType_', '')}.pbw`);
     try {
-        fs.writeFileSync(file, template(identifiers(fs.readFileSync(opt.hmi)), surfaceId));
+        const options = { area: opt.area ? parseArea(opt.area) : DEFAULT_AREA, page: parsePage(opt.page || 'player') };
+        fs.writeFileSync(file, template(identifiers(fs.readFileSync(opt.hmi)), surfaceId, options));
     } catch (e) {
         console.error(e.message);
-        process.exit(e.hmi ? 1 : 3);
+        process.exit(e.hmi ? 1 : e.usage ? 2 : 3);
     }
     console.log(`${file}: surface ${opt['surface-id']}`);
 }
 
-module.exports = { identifiers, template, TEMPLATE };
+module.exports = { identifiers, template, parseArea, parsePage, DEFAULT_AREA, PAGES, TEMPLATE };
