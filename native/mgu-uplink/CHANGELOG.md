@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.27
+
 - When an iPhone disconnects, ending USB tethering leaves the next device plugged into that port alone.
 
 ## 0.7.26

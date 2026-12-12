@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.79
+
 - A download waiting for the network releases its output file so the head unit can make storage read-only at shutdown.
 
 ## 0.8.78
