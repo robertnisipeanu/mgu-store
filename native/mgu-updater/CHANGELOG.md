@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.78
+
 - Usage statistics carry the patch state a tool reports of the head-unit programs it patches (`patches`): for each, its version, a build fingerprint, whether it can be patched, a fixed code per edit (`applied`, `skipped`, `refused`, `other`) and the reason for each edit not applied. Read from `/run/mgu-patches/<id>.json` for a tool of a public source at its installed version; a tool that keeps no report sends nothing. Needs the statistics server that takes `patches`.
 
 ## 0.8.77
