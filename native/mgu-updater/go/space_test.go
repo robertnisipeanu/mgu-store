@@ -35,7 +35,16 @@ func TestDiskFallback(t *testing.T) {
 	if _, err := s.take(0, free/2, 1); err == nil {
 		t.Fatal("concurrent reservations exceeded the available space")
 	}
-	first.release()
+	copyTo := first.handoff(func(size int64) (string, error) {
+		dst, err := s.take(0, size, 1)
+		if err == nil {
+			dst.release()
+		}
+		return dir, err
+	})
+	if _, err := copyTo(free / 2); err != nil {
+		t.Fatal("completed writes still charged at handoff:", err)
+	}
 	first.release()
 	next, err := s.take(0, free/2, 1)
 	if err != nil {
@@ -57,8 +66,9 @@ func TestStorageCleanup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	u := &updater{conf: map[string]string{"state_dir": dir}, ctx: &sourceCtx{batch: cache}}
-	if err := u.installRoom(freeBytes(dir) + (1 << 30)); err == nil {
+	s := newScratch(map[string]string{"state_dir": dir}, nil)
+	s.cache = cache
+	if _, err := s.take(0, freeBytes(dir)+(1<<30), 1); err == nil {
 		t.Fatal("a request larger than the disk must fail even after trimming")
 	}
 	if left := listDir(dir); len(left) != 1 || left[0] != "other.tmp" {

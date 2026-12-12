@@ -1011,11 +1011,11 @@ function kitUpload(entries, stage, install, listingMarker) {
         'P=; I=; { read P I _ < /var/opt/mgu-deploy/lock; } 2>/dev/null || :; ' +
         'case $P in \'\'|*[!0-9]*) ;; *) if [ x$I = x$B ] && kill -0 $P 2>/dev/null; then stop Another deployment is running; fi;; esac; ' +
         'mkdir -m 700 /run/mgu-first-install || stop Another installation may still be running; ' +
-        'trap \'rmdir /run/mgu-first-install\' EXIT; ' +
+        'trap \'rmdir /run/mgu-first-install\' EXIT; trap \'exit 1\' HUP INT TERM; ' +
         'for D in /var/opt/mgu-deploy-kit-[0-9]*; do ' +
         'case ${D#/var/opt/mgu-deploy-kit-} in *[!0-9]*) continue;; esac; ' +
         '[ -d $D ] && [ ! -L $D ] && [ -f $D/.install-boot ] && [ ! -L $D/.install-boot ] || continue; ' +
-        'read I < $D/.install-boot && [ x$I != x$B ] && rm -rf $D; done; ';
+        'if [ ! -s $D/.install-boot ] || { read I < $D/.install-boot && [ x$I != x$B ]; }; then rm -rf $D; fi; done; ';
     const release = install ? '; rmdir /run/mgu-first-install' : '';
     return mounted + (install ? lock : '') + guard +
         `K=${shQuote(stage)}; umask 022; mkdir -m 700 $K || exit 1; ` +

@@ -182,7 +182,11 @@ storage_reserve() {
     if [ "$mib" -lt 128 ] || [ "$3" -lt 256 ]; then
       rm -f "$reserve" && say "released the boot reserve ($mib MiB and $3 inodes available at start)"
     fi
-  elif [ "$mib" -ge 1088 ] && [ "$3" -gt 4096 ] && [ ! -e "$reserve" ]; then
+  elif [ "$mib" -ge 1088 ] && [ "$3" -gt 4096 ]; then
+    if [ -e "$reserve" ]; then
+      [ -f "$reserve" ] && [ "$(stat -c %s "$reserve")" -lt 67108864 ] || return 0
+      rm -f "$reserve" || return 0
+    fi
     (umask 077; set -C; dd if=/dev/zero bs=1048576 count=64 > "$reserve" 2>/dev/null) || say "could not fill the boot reserve"
   fi
 }
@@ -342,13 +346,13 @@ stop)
   ;;
 up)
   wait_up "$UP_S"
-  storage_reserve up
   read_first "$COUNT"
   if [ "$LINE" != "0 $boot 0" ]; then
     put "$COUNT" "0 $boot 0"
     sync_files "$COUNT" "$DIR"
     say "up ${UP_S} s: the count starts again"
   fi
+  storage_reserve up
   ;;
 esac
 exit 0

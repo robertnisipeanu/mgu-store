@@ -2764,7 +2764,7 @@ function inspectTgz(file) {
     if (list.status !== 0) throw refuse('unreadable tgz: ' + file);
     var gnu = /^([\-dlhcbps])\S+\s+\S+\s+(\d+|\d+,\s*\d+)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})? (.+)$/;
     var bsd = /^([\-dlhcbps])\S+\s+\d+\s+\S+\s+\S+\s+(\d+|\d+,\s*\d+)\s+\S+\s+\d+\s+\S+ (.+)$/;
-    var lines = list.stdout.split('\n'), total = 0, nodes = 0, i, line, m, kind, raw, name;
+    var lines = list.stdout.split('\n'), total = 0, nodes = new Set(), i, line, m, kind, raw, name;
     for (i = 0; i < lines.length; i++) {
         line = lines[i];
         if (!line) continue;
@@ -2778,11 +2778,15 @@ function inspectTgz(file) {
         if (kind === 'l') throw refuse('symlink in artifact: ' + name);
         if (kind === 'h') throw refuse('hardlink in artifact: ' + name);
         if (kind !== '-' && kind !== 'd') throw refuse('special file in artifact: ' + name);
-        nodes += name.split('/').length;
+        var member = path.normalize(name).replace(/\/$/, '');
+        while (member && member !== '.' && !nodes.has(member)) {
+            nodes.add(member);
+            member = path.dirname(member);
+        }
         total += Number(m[2]);
     }
     if (!Number.isSafeInteger(total)) throw refuse('cannot determine unpacked size: ' + file);
-    return { bytes: total + nodes * 4096, files: nodes };
+    return { bytes: total + nodes.size * 4096, files: nodes.size };
 }
 /* Extracts and validates one artifact without changing anything outside
  * the staging directory. Returns a tool or app descriptor. */
@@ -6623,6 +6627,7 @@ function settleStashes(state) {
 function reinstallApp(app, file, again, version) {
     var id = app.id, id8 = isId8();
     preflightApp(file);
+    if (again && again !== file && fs.existsSync(again)) preflightApp(again);
     /* in root's own folder beside the homes: the same filesystem as the data folder */
     var data = path.join(appHome(app.uid), 'data'), aside = rootDirMade(asideDir()), stash = path.join(aside, id + '-' + process.pid), n = 1;
     /* a name of its own beside the folders kept from earlier runs */
@@ -6720,7 +6725,7 @@ function reinstallApp(app, file, again, version) {
  * anything changes when it would not install. */
 function preflightApp(file) {
     var dir = path.join(CFG.run, 'preflight-' + process.pid), twin = path.join(DEPLOY_DIR, 'stage-' + process.pid);
-    var twinThere = fs.existsSync(twin);
+    var twinThere = fs.existsSync(twin), staged = ramStaged;
     rmrf(dir);
     mkdirp(dir);
     try {
@@ -6728,6 +6733,7 @@ function preflightApp(file) {
         if (a.kind === 'app' && !isId8()) a = checkSomeip(prepareApp(a));
         checkInstallSpace([a]);
     } finally {
+        ramStaged = staged;
         rmrf(dir);
         if (!twinThere) rmrf(twin);
     }
@@ -9744,7 +9750,7 @@ function checkInstallSpace(work) {
         }
     });
     requireStorage(CFG.varOpt, bytes, nodes);
-    requireStorage(CFG.rootfs, root, units);
+    if (units) requireStorage(CFG.rootfs, root, units);
 }
 /* Each artifact is its own transaction: its own snapshot, and on failure
  * only its own changes are undone. Artifacts installed before it in the
@@ -10842,11 +10848,12 @@ function keepPackage(a) {
  * installs as without --older (a tool takes an older version as it is). */
 function installOlder(args) {
     if (args.artifacts.length !== 1) throw refuse('--older takes one --artifact');
-    var file = path.resolve(args.artifacts[0]), a;
+    var file = path.resolve(args.artifacts[0]), a, staged = ramStaged;
     var dir = path.join(CFG.run, 'older-' + process.pid), twin = path.join(DEPLOY_DIR, 'stage-' + process.pid), twinThere = fs.existsSync(twin);
     rmrf(dir);
     mkdirp(dir);
     try { a = validateArtifact(file, dir); checkInstallSpace([a]); } finally {
+        ramStaged = staged;
         rmrf(dir);
         if (!twinThere) rmrf(twin);
     }

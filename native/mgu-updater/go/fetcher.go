@@ -98,6 +98,7 @@ type scratch struct {
 	confV                atomic.Pointer[map[string]string]
 	used                 int64
 	diskBytes, diskFiles int64
+	cache                *batchCache
 	own                  *bool
 	read                 *struct {
 		dir   string
@@ -116,6 +117,18 @@ type room struct {
 	dir     string
 	ram     bool
 	release func()
+}
+
+// Once the writer has finished, statfs accounts for the source on disk.
+// RAM stays charged against the scratch limit until the source is removed.
+func (r room) handoff(to func(int64) (string, error)) func(int64) (string, error) {
+	if r.ram || to == nil {
+		return to
+	}
+	return func(size int64) (string, error) {
+		r.release()
+		return to(size)
+	}
 }
 
 func (s *scratch) dir() string { return confOr(s.conf(), "scratch_dir", "/run/mgu-updater/scratch") }
@@ -213,8 +226,20 @@ func checkSpace(dir string, bytes, files int64) error {
 	return nil
 }
 
-// Parallel downloads share the same disk budget until their directories
-// have been retired. Builds can outgrow their RAM estimate on disk.
+// Only Git blobs can be discarded here. Kept packages may be needed for repair.
+func (s *scratch) diskRoom(dir string, bytes, files int64) error {
+	if err := mkdirp(dir, 0o755); err != nil {
+		return err
+	}
+	err := checkSpace(dir, bytes, files)
+	if err != nil && s.cache != nil {
+		s.cache.trim()
+		return checkSpace(dir, bytes, files)
+	}
+	return err
+}
+
+// Parallel downloads share a disk budget. Builds can outgrow their RAM estimate on disk.
 func (s *scratch) take(ramBytes, diskBytes, files int64) (room, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -233,10 +258,7 @@ func (s *scratch) take(ramBytes, diskBytes, files int64) (room, error) {
 		return room{}, errors.New("invalid storage request")
 	}
 	dir := s.conf()["state_dir"]
-	if err := mkdirp(dir, 0o755); err != nil {
-		return room{}, err
-	}
-	if err := checkSpace(dir, s.diskBytes+diskBytes, s.diskFiles+files); err != nil {
+	if err := s.diskRoom(dir, s.diskBytes+diskBytes, s.diskFiles+files); err != nil {
 		return room{}, err
 	}
 	s.diskBytes += diskBytes
@@ -996,7 +1018,7 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 	case res != nil && truthy(res["done"]) && files != nil:
 		return &got{inMemory: true, files: gotFiles}, nil
 	case res != nil && truthy(res["done"]) && r.to != nil:
-		info, err := copyFileHashed(dest, r.to, r.maxBytes, false, "")
+		info, err := copyFileHashed(dest, rm.handoff(r.to), r.maxBytes, false, "")
 		if err != nil {
 			return nil, err
 		}

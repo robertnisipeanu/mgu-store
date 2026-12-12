@@ -1184,20 +1184,20 @@ func (u *updater) buildIn(made *madeOver, donor *donorInfo, to func(int64) (stri
 	defer rm.release()
 	conf := cloneConf(u.conf)
 	l := readLease(u.conf)
-	run := func(dir string, ram bool) (*got, error) {
+	run := func(slot room) (*got, error) {
 		max := int64(0)
-		if ram {
+		if slot.ram {
 			max = need
 		}
 		var g *got
 		var err error
 		u.unlocked(func() {
 			g, err = runBuild(buildOpts{conf: conf, entry: made.entry, files: made.files, donor: donor.path, sdk: donor.module, lease: l,
-				log: u.log, base: dir, maxBytes: max, to: to, pyDir: filepath.Join(jsDir(), "py")})
+				log: u.log, base: slot.dir, maxBytes: max, to: slot.handoff(to), pyDir: filepath.Join(jsDir(), "py")})
 		})
 		return g, err
 	}
-	g, err := run(rm.dir, rm.ram)
+	g, err := run(rm)
 	rm.release()
 	if err != nil {
 		var be *buildErr
@@ -1208,7 +1208,7 @@ func (u *updater) buildIn(made *madeOver, donor *donorInfo, to func(int64) (stri
 				return nil, err
 			}
 			defer disk.release()
-			return run(disk.dir, false)
+			return run(disk)
 		}
 		return nil, err
 	}
@@ -1221,20 +1221,6 @@ func cloneConf(c map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
-}
-
-// Repo blobs can be downloaded again. Packages kept for repair and
-// rollback stay in place.
-func (u *updater) installRoom(bytes int64) error {
-	dir := u.conf["state_dir"]
-	if err := mkdirp(dir, 0o755); err != nil {
-		return err
-	}
-	if err := checkSpace(dir, bytes, 1); err != nil {
-		u.ctx.batch.trim()
-		return checkSpace(dir, bytes, 1)
-	}
-	return nil
 }
 
 // install: downloads (or builds), verifies and installs one component;
@@ -1346,7 +1332,7 @@ func (u *updater) install(item O) bool {
 				return errors.New(u.installedWhy(id, &lead))
 			}
 		}
-		if err := u.installRoom(int64(size)); err != nil {
+		if err := u.scratch.diskRoom(u.conf["state_dir"], int64(size), 1); err != nil {
 			return err
 		}
 		g, err := u.artifact(rt, entry, own, artOpts{to: allocVerified})
@@ -1378,7 +1364,7 @@ func (u *updater) install(item O) bool {
 		} else {
 			verified = g.file
 		}
-		if err := checkSpace(u.conf["state_dir"], g.length(), 1); err != nil {
+		if err := u.scratch.diskRoom(u.conf["state_dir"], g.length(), 1); err != nil {
 			return err
 		}
 		if !exists(u.conf["deploy"]) {
@@ -1686,14 +1672,11 @@ func (u *updater) restore(item O) bool {
 			return nil
 		}
 		stateDir := u.conf["state_dir"]
-		if err := u.installRoom(0); err != nil {
-			return err
-		}
 		var cerr error
 		pkg := str(item, "package")
 		u.unlocked(func() {
 			_, cerr = copyFileHashed(pkg, func(size int64) (string, error) {
-				if err := checkSpace(stateDir, size, 1); err != nil {
+				if err := u.scratch.diskRoom(stateDir, size, 1); err != nil {
 					return "", err
 				}
 				r, err := u.scratch.take(size, size, 2)

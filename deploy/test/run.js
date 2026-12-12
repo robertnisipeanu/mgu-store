@@ -716,11 +716,15 @@ function testStorage() {
     check('first install: a second upload leaves the first install alone', upload(kit).status === 2 && fs.existsSync(lock));
     fs.rmdirSync(lock);
     write(root.p('var/opt/mgu-deploy-kit-12/.install-boot'), 'past-boot\n');
+    write(root.p('var/opt/mgu-deploy-kit-13/.install-boot'), '');
     const broken = upload(kit.subarray(0, kit.length - 10));
     check('first install: a power cut and a truncated tar leave no kit or lock after a retry',
         broken.status === 1 && clean(), broken.stderr);
     const failed = upload(kit);
     check('first install: run.sh failure survives cleanup', failed.status === 7 && clean(), failed.stderr);
+    write(path.join(bin, 'stat'), '#!/bin/sh\nkill -TERM "$PPID"\n', 0o755);
+    const interrupted = upload(kit);
+    check('first install: a signal during the space check releases the slot', interrupted.status !== 0 && clean(), interrupted.stderr);
     write(root.p('proc/mounts'), 'rootfs / ext4 rw,relatime 0 0\n');
     check('first install: never stages on the root filesystem under a missing mount', upload(kit).status === 2 && clean());
 }
@@ -4379,6 +4383,14 @@ function testAppRollback() {
         r.status === 0 && !fs.existsSync(kept('1.0.0')) && fs.existsSync(kept('1.1.0')) && fs.existsSync(kept('1.2.0')) &&
         app().previous === '1.1.0', fs.readdirSync(root.p('var/opt/mgu-deploy/kept/fixture_app')).join(' '));
 
+    const { bin } = installBin(root);
+    const original = fs.readFileSync(kept('1.2.0'));
+    fs.copyFileSync(appArtifact('fixture_app', '1.2.0', true, { description: 'x'.repeat(1048576) }), kept('1.2.0'));
+    write(path.join(bin, 'stat'), '#!/bin/sh\necho "131328 4096 6000"\n', 0o755);
+    const short = root.run(['rollback', 'fixture_app', '--yes'], { PATH: `${bin}:${root.env.PATH}` });
+    check('app rollback: the current package must fit for recovery before uninstall',
+        short.status !== 0 && short.out.includes('MiB') && app().version === '1.2.0', short.out);
+    fs.writeFileSync(kept('1.2.0'), original);
     r = root.run(['rollback', 'fixture_app', '--yes']);
     const now = app();
     check('app rollback: uninstall, then the kept older package installs', r.status === 0 && now.version === '1.1.0' &&
@@ -7156,6 +7168,7 @@ function testSafeMode() {
     const reserve = gp('var/opt/mgu-deploy/boot-reserve');
     const room = (blocks) => write(gp('bin/stat'), `#!/bin/sh\nif [ "$2" = -c ]; then echo "${blocks} 4096 6000"; else exec /usr/bin/stat "$@"; fi\n`, 0o755);
     room(400000);
+    write(reserve, 'interrupted');
     guard('up');
     check('safe mode: a healthy start sets aside real blocks', fs.existsSync(reserve) && fs.statSync(reserve).blocks * 512 >= 64 * 1048576);
     room(0);
