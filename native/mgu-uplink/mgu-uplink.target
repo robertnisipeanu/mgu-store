@@ -1,0 +1,6 @@
+[Unit]
+Description=Enable the uplink's sleep handling from boot
+DefaultDependencies=no
+
+[Install]
+WantedBy=sysinit.target

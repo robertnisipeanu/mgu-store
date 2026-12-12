@@ -23,6 +23,8 @@ import (
 	"os"
 	"slices"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Replaced by tests.
@@ -30,7 +32,7 @@ var (
 	autoScanPoll   = 500 * time.Millisecond // a scan under way is looked at this often
 	autoScanSettle = 6 * time.Second        // a scan never seen under way is over after this
 	autoScanMax    = 30 * time.Second       // any scan is over after this
-	autoScanSlept  = 30 * time.Second       // the wall clock moving this much more between looks: the unit slept
+	autoScanSlept  = 30 * time.Second       // minimum sleep detected without the NXP sleep unit
 	autoScanFirst  = 10 * time.Second       // the wait before the second scan; doubles up to autoScanEvery
 	autoScanEvery  = 2 * time.Minute
 )
@@ -80,13 +82,13 @@ func autoScanPlan(inUse bool, band int, last []int) (probe []int, sweep, ok bool
 
 // autoScan is the search's state, with reqMu held.
 type autoScan struct {
-	step  int       // scans since the search started (probes only while in use)
-	next  time.Time // the next scan; zero: at once
-	at    time.Time // the scan under way was asked for then; zero: none
-	probe bool      // it covers the last channels only
-	busy  bool      // the supplicant reported it under way
-	wall  time.Time // the wall clock at the last look
-	poll  bool      // a look is due within autoScanPoll
+	step  int           // scans since the search started (probes only while in use)
+	next  time.Time     // the next scan; zero: at once
+	at    time.Time     // the scan under way was asked for then; zero: none
+	probe bool          // it covers the last channels only
+	busy  bool          // the supplicant reported it under way
+	boot  time.Duration // time since boot, including suspend
+	poll  bool          // a look is due within autoScanPoll
 	freqs map[string]int
 	file  string // freqs, kept across a restart of the service
 }
@@ -104,16 +106,19 @@ func (a *autoScan) restart() {
 	a.step, a.next = 0, time.Time{}
 }
 
-// tick restarts the search when the wall clock moved on more than the
-// provider's ticks did (the unit slept), and reports that it did. Each
-// provider tick, with reqMu held.
+// CLOCK_BOOTTIME advances during suspend and ignores corrections to the
+// head unit's date. The NXP sleep unit also reports short sleeps.
 func (a *autoScan) tick() bool {
-	wall := time.Now().Round(0)
-	slept := !a.wall.IsZero() && wall.Sub(a.wall) > wifiEvery+autoScanSlept
+	var ts unix.Timespec
+	if unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts) != nil {
+		return false
+	}
+	now := time.Duration(ts.Nano())
+	slept := a.boot != 0 && now-a.boot > wifiEvery+autoScanSlept
+	a.boot = now
 	if slept {
 		a.restart()
 	}
-	a.wall = wall
 	return slept
 }
 

@@ -47,6 +47,11 @@ func main() {
 		os.Exit(2)
 	}
 	switch args[0] {
+	case "prepare-sleep":
+		if err := prepareSleep(defaults().ctlSocket()); err != nil {
+			logf("wifi: prepare for sleep: %v", err)
+			os.Exit(1)
+		}
 	case "--version", "-version", "version":
 		fmt.Println(version)
 	case "run", "status", "clean":

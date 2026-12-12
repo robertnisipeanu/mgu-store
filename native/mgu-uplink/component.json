@@ -13,8 +13,16 @@
     { "path": "mgu-uplink.conf", "from": "mgu-uplink.conf", "mode": "0644" },
     { "path": "LICENSES.txt", "from": "LICENSES.txt", "mode": "0644" }
   ],
-  "units": [{ "name": "mgu-uplink.service", "from": "mgu-uplink.service" }],
-  "enable": [{ "unit": "mgu-uplink.service", "target": "multi-user.target" }],
+  "units": [
+    { "name": "mgu-uplink.service", "from": "mgu-uplink.service" },
+    { "name": "mgu-uplink.target", "from": "mgu-uplink.target" },
+    { "name": "mgu-uplink-sleep.service", "from": "mgu-uplink-sleep.service" }
+  ],
+  "enable": [
+    { "unit": "mgu-uplink.service", "target": "multi-user.target" },
+    { "unit": "mgu-uplink.target", "target": "sysinit.target" },
+    { "unit": "mgu-uplink-sleep.service", "target": "sleep.target" }
+  ],
   "recmgr": ["mgu-uplink"],
   "crashNames": ["mgu-uplink", "mgu-wpa"],
   "restart": ["mgu-uplink.service"]

@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -207,6 +208,9 @@ type wifiProvider struct {
 	reqMu sync.Mutex // one request or tick talks to the supplicant at a time
 
 	// with reqMu held
+	stateDir  string
+	sleepDir  string
+	sleeping  bool
 	used      string // why the stock system uses the interface, "" free
 	usedSure  bool   // used is a finding, not a check that failed
 	usedAt    time.Time
@@ -251,6 +255,7 @@ func newWiFiProvider(c config, bin string) *wifiProvider {
 	mgu := &supplicant{bin: bin, iface: c.WiFiIf, conf: c.wpaConf(), ctrl: c.wpaCtrl(), local: c.wpaLocal()}
 	car := newCarSupplicant(carIfname, c.wpaConf(), c.wpaCtrl())
 	return &wifiProvider{
+		stateDir: c.StateDir, sleepDir: c.RunDir + "-sleep",
 		ownIf: c.WiFiIf, carIf: carIfname, bcmdhd: "/sys/module/bcmdhd",
 		proj: newProjection(), groupFreq: car.groupFreq, freqs: map[string]int{}, groupPhy: map[string]string{},
 		bands: map[string]int{}, dropped: map[string]bool{},
@@ -332,6 +337,30 @@ func (p *wifiProvider) loop() {
 	}
 }
 
+// An up station holds a reference to moal even without an association.
+// systemd owns sleepDir across the driver's unload and reload, including
+// when the uplink starts during suspend. With reqMu held.
+func (p *wifiProvider) pauseForSleep(st wifiStatus) bool {
+	if p.wpa != wifiBackend(p.mgu) || !exists(p.sleepDir) {
+		return false
+	}
+	if !st.Enabled && !p.guarding() {
+		return false
+	}
+	p.sleeping = true
+	why := "preparing for sleep"
+	p.unavailable(&st, why)
+	p.publish(st)
+	p.release(errors.New(why), false)
+	return true
+}
+
+func (p *wifiProvider) initialStatus() wifiStatus {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return wifiStatus{Enabled: p.enabled, Allow5: p.allow5, Networks: []wifiNetwork{}, Saved: []string{}}
+}
+
 func (p *wifiProvider) tick() {
 	p.reqMu.Lock()
 	defer p.reqMu.Unlock()
@@ -341,10 +370,16 @@ func (p *wifiProvider) tick() {
 			logf("wifi: %v", r)
 		}
 	}()
-	p.mu.Lock()
-	st := wifiStatus{Enabled: p.enabled, Allow5: p.allow5, Networks: []wifiNetwork{}, Saved: []string{}}
-	p.mu.Unlock()
-	if p.auto.tick() {
+	st := p.initialStatus()
+	if p.pauseForSleep(st) {
+		return
+	}
+	if p.sleeping && st.Enabled && errors.Is(unix.Access(p.stateDir, unix.W_OK), unix.EROFS) {
+		// The driver is back before /var/opt is writable for the supplicant.
+		return
+	}
+	if p.auto.tick() || p.sleeping {
+		p.sleeping = false
 		p.woke()
 	}
 	switch {
@@ -1002,9 +1037,16 @@ func (p *wifiProvider) release(why error, toCar bool) {
 	p.mu.Unlock()
 	if l != nil {
 		l.end(why)
+		wait := 3 * time.Second
+		if p.sleeping {
+			// Leave time in the helper's deadline for the supplicant
+			// and link down even if DHCP is still stopping.
+			wait = 150 * time.Millisecond
+		}
 		select {
 		case <-l.stop:
-		case <-time.After(3 * time.Second):
+		case <-time.After(wait):
+			logf("wifi: %s: still waiting for the uplink to close %s after %s", why, p.iface, wait)
 		}
 	}
 	if !owned {
