@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allowed apps can reach the uplink’s DNS servers when wired diagnostics use the same subnet, on kernels that support port-specific routing. Other ports at the same address stay on the diagnostic network.
+
 ## 0.7.27
 
 - When an iPhone disconnects, ending USB tethering leaves the next device plugged into that port alone.

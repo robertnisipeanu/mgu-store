@@ -166,7 +166,7 @@ func TestNftRuleset(t *testing.T) {
 
 func TestWantRules(t *testing.T) {
 	c := defaults()
-	want := wantRules(c, []int{12205, 12990}, nil)
+	want := wantRules(c, []int{12205, 12990}, nil, nil)
 	if len(want) != 4 {
 		t.Fatalf("%d rules, want 4 (2 per uid)", len(want))
 	}

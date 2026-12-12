@@ -63,7 +63,7 @@ func status(c config) {
 	uids := []uint32{0}
 	for _, r := range ownRules(c) {
 		fmt.Printf("  %s\n", ruleString(r))
-		if r.UIDRange != nil && r.Table == c.Table {
+		if r.UIDRange != nil && r.Table == c.Table && r.Dst == nil {
 			uids = append(uids, r.UIDRange.Start)
 		}
 	}
@@ -96,6 +96,12 @@ func ruleString(r netlink.Rule) string {
 	}
 	if r.Src != nil {
 		s += " from " + r.Src.IP.String()
+	}
+	if r.Dst != nil {
+		s += " to " + r.Dst.String()
+	}
+	if r.Dport != nil {
+		s += fmt.Sprintf(" ipproto %d dport %d", r.IPProto, r.Dport.Start)
 	}
 	table := fmt.Sprint(r.Table)
 	if r.Table == mainTable {
