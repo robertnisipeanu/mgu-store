@@ -382,7 +382,11 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   "first_this_month": true, "first_ever": false, "new_install": false,
   "mainapp": { "release": "8.3.2", "fingerprint": "2e27c95456f542e6", "app_privacy": "1.7.7", "state": "patched",
     "edits": { "crash-gate": "applied", "package-source": "applied", "update-availability-sweep": "skipped" } },
-  "uids": { "size": 100, "free": 12, "held": 3, "held_ours": 2 } }
+  "uids": { "size": 100, "free": 12, "held": 3, "held_ours": 2 },
+  "patches": [ { "tool": "waze-on-cluster", "v": "0.16.2", "src": "robertnisipeanu/idrive-apps", "target": "carplay",
+    "target_v": "22.28.3", "build": "5de62156575d7373", "patchable": true,
+    "edits": { "variant": "applied", "sink": "applied", "selfstart": "applied", "res": "applied", "mapurl": "applied", "showui": "skipped" },
+    "reasons": { "showui": "ShowUI URL: not applicable (the build adds carplay.conf's SHOW_UI_OPTIONS to it)" } } ] }
 ```
 
 - `first_ever`: no ping has got through before. `new_install`: also, the
@@ -425,6 +429,23 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   `held_ours` by homes of the Store's apps. Left out when the deploy
   tool does not give them (a deploy tool before 0.8.24, or one that
   cannot read MainApp's uid range or the quota report).
+- `patches`: what the tools that patch a head-unit program in memory say
+  of the builds they read, one entry per program, at most 8. A tool from
+  a public source (the same as `apps`) keeps a report of its own version
+  in `/run/mgu-patches/<id>.json` (`patch_reports`, tmpfs):
+  `{"tool": <id>, "v": <its version>, "targets": [...]}`, each target
+  `{target, target_v, build, patchable, edits, reasons}`. Each entry: the
+  tool, its version and source, `target`, the program, `target_v`, its
+  version (left out when the tool cannot tell it), `build`, a fingerprint
+  of its build (16 hex digits of its build-id or SHA-256, the same on
+  every head unit with that build), `patchable`, whether the patch applies
+  to it, and `edits`, a fixed code per edit: `applied`, `skipped` (an
+  optional edit the build lacks), `refused` or `other`, with `reasons`,
+  the reason for each edit not applied, printable ASCII, at most 160
+  bytes, cleaned like a failure's. A report of another version, or from
+  any other source, is not read; a target with any field off its schema is
+  left out, the rest of the report sent. Left out without a report: a
+  tool that keeps none sends nothing.
 - `storage`: the eMMC's wear, left out when it has none of its fields.
   - `life_a`, `life_b`, `pre_eol`: the life-time estimates the eMMC
     reports (`/sys/block/mmcblk0/device/life_time` and `pre_eol_info`:
@@ -458,8 +479,9 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
     counts are kept in `state/stats.json` every 5 minutes; off drops
     them.
 - At most 8 KB: a longer body counts the smallest of `storage.writes`
-  in `other_mb`, then leaves out `mainapp.edits`, then `mainapp`, then
-  `uids`; one still longer is not sent.
+  in `other_mb`, then leaves out the entries of `patches` (the last
+  first), `mainapp.edits`, then `mainapp`, then `uids`; one still longer
+  is not sent.
 - No id of the car or the install is sent. The ping goes through the
   proxy when one is set.
 
