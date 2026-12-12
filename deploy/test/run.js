@@ -8607,6 +8607,8 @@ function testUpdaterStateRestore() {
 
 const MGU_INSTALL = path.join(DEPLOY, 'mgu-install.js');
 const STORE_REPO = 'robertnisipeanu/mgu-store';
+// the installer's run logs (MGU_INSTALL_LOG_DIR)
+const INSTALL_LOGS = path.join(T, 'install-logs');
 
 function sleepSync(ms) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -8742,30 +8744,164 @@ function mguInstallTerminal(args, opts, answer, file) {
     const log = path.join(fs.mkdtempSync(path.join(T, 'ssh-')), 'log');
     fs.writeFileSync(log, '');
     const env = Object.assign({}, process.env, { PATH: `${opts.bin.bin}:${process.env.PATH}`, FAKE_SSH_LOG: log,
-        FAKE_SSH_ENV: opts.bin.envFile, MGU_INSTALL_GITHUB_API: opts.api, FAKE_GH_TOKEN: '' }, opts.env || {});
+        FAKE_SSH_ENV: opts.bin.envFile, MGU_INSTALL_GITHUB_API: opts.api, FAKE_GH_TOKEN: '', MGU_INSTALL_LOG_DIR: INSTALL_LOGS }, opts.env || {});
     if (!(opts.env && 'CI' in opts.env)) {
         delete env.CI;
     }
     // opts.command: the whole command line instead of mgu-install with args
     const argv = opts.command || (process.env.MGU_TEST_INSTALL_EXE ? [process.env.MGU_TEST_INSTALL_EXE] : [process.execPath, MGU_INSTALL]).concat(args);
     const r = cp.spawnSync('python3', ['-c', IN_TERMINAL, JSON.stringify(argv), JSON.stringify(answer), JSON.stringify(file || null)], { encoding: 'utf8', env });
-    r.out = String(r.stdout).replace(/\r\n/g, '\n');
+    r.out = withoutLogLines(r, String(r.stdout).replace(/\r\n/g, '\n'));
     r.calls = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((a) => a[0] !== '-V');
     return r;
+}
+
+/* The run's own lines about its log, set aside: r.log the path "Log:"
+ * names, r.logHint the path "Send this log ..." names; out without them. */
+const LOG_LINE = /^Log: (.*)\n/m;
+const LOG_HINT = /^Send this log when you report the problem: (.*)\n/m;
+function withoutLogLines(r, out) {
+    const log = LOG_LINE.exec(out), hint = LOG_HINT.exec(out);
+    r.log = log ? log[1] : null;
+    r.logHint = hint ? hint[1] : null;
+    return out.replace(LOG_LINE, '').replace(LOG_HINT, '');
 }
 
 function mguInstall(args, opts) {
     const log = path.join(fs.mkdtempSync(path.join(T, 'ssh-')), 'log');
     fs.writeFileSync(log, '');
     const env = Object.assign({}, process.env, { PATH: `${opts.bin.bin}:${process.env.PATH}`, FAKE_SSH_LOG: log,
-        FAKE_SSH_ENV: opts.bin.envFile, MGU_INSTALL_GITHUB_API: opts.api, FAKE_GH_TOKEN: '' }, opts.env || {});
+        FAKE_SSH_ENV: opts.bin.envFile, MGU_INSTALL_GITHUB_API: opts.api, FAKE_GH_TOKEN: '', MGU_INSTALL_LOG_DIR: INSTALL_LOGS }, opts.env || {});
     // stdin: the script itself on stdin (node -), with no terminal; MGU_TEST_INSTALL_EXE: a standalone executable of it
     const r = opts.stdin ? cp.spawnSync(process.execPath, ['-'].concat(args), { encoding: 'utf8', env, input: fs.readFileSync(MGU_INSTALL), detached: true }) :
         process.env.MGU_TEST_INSTALL_EXE ? cp.spawnSync(process.env.MGU_TEST_INSTALL_EXE, args, { encoding: 'utf8', env, input: opts.input || '' }) :
         cp.spawnSync(process.execPath, [MGU_INSTALL].concat(args), { encoding: 'utf8', env, input: opts.input || '' });
-    r.out = `${r.stdout}${r.stderr}`;
+    r.out = withoutLogLines(r, `${r.stdout}${r.stderr}`);
     r.calls = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((a) => a[0] !== '-V');
     return r;
+}
+
+/* Each run's log on this computer; first-install against a unit that
+ * stops answering, restarts, or is still busy with an earlier install;
+ * downloads that fail or stall. */
+function testMguInstallRobust() {
+    const gh = fakeGithub({ files: [], repos: {} });
+    try {
+        const rel = fakeRelease(gh.api);
+        const config = { files: rel.files, repos: { [STORE_REPO]: { catalog: rel.catalogIndex } } };
+        gh.set(config);
+        const unit = () => {
+            const root = donorRoot();
+            writeCoding(root, 0x09);
+            return { root, opts: { bin: installBin(root), api: gh.api } };
+        };
+        const args = ['first-install', '--host', '10.0.0.9', '--no-uplink', '--no-renderer'];
+        const quick = { MGU_INSTALL_POLL_MS: '100', MGU_INSTALL_ANSWER_AGAIN_MS: '600', MGU_INSTALL_GET_RETRY_MS: '50' };
+
+        // the log: what the run printed, under its command's name; a token never in it
+        let u = unit();
+        let r = mguInstall(args.concat(['--token']), Object.assign({ input: `${TOKEN}\n` }, u.opts));
+        let text = r.log && fs.existsSync(r.log) ? fs.readFileSync(r.log, 'utf8') : '';
+        check('mgu-install log: a run names its log first, in the logs folder, under its command',
+            r.status === 0 && r.log && path.dirname(r.log) === INSTALL_LOGS && /^mgu-install-\d{8}-\d{6}-first-install\.log$/.test(path.basename(r.log)) &&
+            r.stderr.startsWith(`Log: ${r.log}\n`), r.out.slice(-1500));
+        check('mgu-install log: holds the command, what the run printed and how each step on the unit ended; no token',
+            text.startsWith(`mgu-install ${args.concat(['--token']).join(' ')}\n`) && text.includes('installing on 10.0.0.9:22') &&
+            text.includes('built robertn_store') && /\[ssh: .*: exit 0\]/.test(text) && !text.includes(TOKEN), text.slice(0, 2000));
+        check('mgu-install log: a run that succeeds does not point at it again', r.logHint === null, r.out.slice(-500));
+        const old = fs.mkdtempSync(path.join(T, 'logs-'));
+        for (let i = 0; i < 25; i += 1) {
+            fs.writeFileSync(path.join(old, `mgu-install-20200101-0000${String(i).padStart(2, '0')}-status.log`), 'old\n');
+        }
+        fs.writeFileSync(path.join(old, 'notes.txt'), 'kept\n');
+        r = mguInstall(['status', '--host', '10.0.0.9'], Object.assign({}, u.opts, { env: { MGU_INSTALL_LOG_DIR: old } }));
+        const left = fs.readdirSync(old);
+        check('mgu-install log: the newest 20 logs are kept, other files left alone',
+            left.filter((n) => n.endsWith('.log')).length === 20 && left.includes(path.basename(r.log || '')) &&
+            !left.includes('mgu-install-20200101-000005-status.log') && left.includes('mgu-install-20200101-000006-status.log') &&
+            left.includes('notes.txt'), left.join(' '));
+
+        // the connection lost during the install: ssh ends 255 for the kit; after it the lock and boot id read
+        // answer FAKE_AFTER (none: no answer)
+        const lostSsh = (bin) => fs.writeFileSync(path.join(bin.bin, 'ssh'), `#!/bin/sh
+for a; do last=$a; done
+case "$last" in
+*mgu-deploy-kit-*) cat > /dev/null; touch "$FAKE_LOST"; exit 255;;
+*/var/opt/mgu-deploy/lock*) if [ -e "$FAKE_LOST" ]; then [ "$FAKE_AFTER" = none ] && exit 255; printf '%s\\n' "$FAKE_AFTER"; exit 0; fi;;
+esac
+exec '${process.execPath}' '${path.join(HERE, 'fake_ssh_exec.js')}' "$@"
+`, { mode: 0o755 });
+        [['the head unit restarted', () => 'other-boot', 'The head unit restarted during the install. Check that it starts normally, then run the same command again to finish.'],
+            ['a deploy tool run holds the lock', (b) => `4242\n${b}`, 'The install continues on the head unit by itself. Run the same command again to finish setup; it waits for that install first.'],
+            ['no deploy tool run', (b) => b, 'The install on the head unit may not have finished. Run the same command again to finish setup.'],
+            ['no answer', () => 'none', 'The head unit has not answered for 0 s. Check that it starts normally and is still connected, then run the same command again.']]
+            .forEach(([what, after, line]) => {
+                u = unit();
+                lostSsh(u.opts.bin);
+                const b = fs.readFileSync(u.root.p('proc/boot_id'), 'utf8').trim();
+                r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ FAKE_AFTER: after(b), FAKE_LOST: path.join(u.opts.bin.bin, 'lost') }, quick) }));
+                check(`mgu-install first-install, connection lost during the install, then ${what}: says so, exit 1, points at the log`,
+                    r.status === 1 && r.stdout.includes('The connection to the head unit was lost during the install.\n') &&
+                    r.stdout.endsWith(`\n${line}\n`) && r.logHint === r.log && r.log, r.out.slice(-800));
+            });
+
+        // an earlier install holds the deploy tool's lock: first-install waits for it, saying so
+        u = unit();
+        const boot = fs.readFileSync(u.root.p('proc/boot_id'), 'utf8').trim();
+        const lock = u.root.p('var/opt/mgu-deploy/lock');
+        fs.mkdirSync(path.dirname(lock), { recursive: true });
+        // the earlier run: this process, until a helper of its own removes the lock 1.5 s in (this one blocks meanwhile)
+        fs.writeFileSync(lock, `${process.pid} ${boot}\n`);
+        cp.spawn(process.execPath, ['-e', 'setTimeout(() => require(`fs`).unlinkSync(process.argv[1]), 1500)', lock],
+            { detached: true, stdio: 'ignore' }).unref();
+        r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ MGU_INSTALL_EARLIER_RUN_MS: '20000' }, quick) }));
+        check('mgu-install first-install while an earlier install runs: waits for it, saying so, then installs',
+            r.status === 0 && r.out.includes('An earlier install is still running on the head unit; waiting for it to finish.\n') &&
+            r.out.indexOf('waiting for it to finish') < r.out.indexOf('installing on 10.0.0.9') && u.root.status().components.some((c) => c.id === 'robertn_store'),
+            r.out.slice(-1500));
+        // another first-install's kit holds its slot in /run (between deploy tool runs, no lock held): waited for the same way
+        u = unit();
+        // the unit's /run/mgu-first-install, as fake_ssh_exec.js maps it
+        const slot = path.join(u.root.env.MGU_DEPLOY_RUN, 'first-install');
+        fs.mkdirSync(slot, { recursive: true });
+        cp.spawn(process.execPath, ['-e', 'setTimeout(() => require(`fs`).rmdirSync(process.argv[1]), 1500)', slot],
+            { detached: true, stdio: 'ignore' }).unref();
+        r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ MGU_INSTALL_EARLIER_RUN_MS: '20000' }, quick) }));
+        check('mgu-install first-install while another first-install holds its slot: waits for it, saying so, then installs',
+            r.status === 0 && r.out.includes('An earlier install is still running on the head unit; waiting for it to finish.\n') &&
+            !fs.existsSync(slot) && u.root.status().components.some((c) => c.id === 'robertn_store'), r.out.slice(-1500));
+        u = unit();
+        fs.mkdirSync(path.dirname(u.root.p('var/opt/mgu-deploy/lock')), { recursive: true });
+        fs.writeFileSync(u.root.p('var/opt/mgu-deploy/lock'), `${process.pid} ${fs.readFileSync(u.root.p('proc/boot_id'), 'utf8').trim()}\n`);
+        r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ MGU_INSTALL_EARLIER_RUN_MS: '800' }, quick) }));
+        check('mgu-install first-install while an earlier install runs too long: stops saying so, exit 1, nothing sent',
+            r.status === 1 && r.stdout.endsWith('\nAn earlier install has been running on the head unit for over 0 s. Restart the head unit, then run the same command again.\n') &&
+            !r.calls.some((a) => a[a.length - 1].includes('mgu-deploy-kit-')) && r.logHint === r.log, r.out.slice(-800));
+
+        // downloads: one that fails or gets no answer is tried again; one that keeps failing stops after three tries
+        u = unit();
+        gh.set(Object.assign({}, config, { fail: { '/blob/': 1 } }));
+        r = mguInstall(args, Object.assign({}, u.opts, { env: quick }));
+        check('mgu-install first-install: a download the server fails is tried again',
+            r.status === 0 && /\/blob\/\d+: HTTP 503; trying again \(2 of 3\)\n/.test(r.out), r.out.slice(0, 1500));
+        u = unit();
+        gh.set(Object.assign({}, config, { stall: { '/blob/': 1 } }));
+        r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ MGU_INSTALL_GET_IDLE_MS: '700' }, quick) }));
+        check('mgu-install first-install: a download that gets no answer is given up and tried again',
+            r.status === 0 && /\/blob\/\d+: no answer for 1 s; trying again \(2 of 3\)\n/.test(r.out), r.out.slice(0, 1500));
+        u = unit();
+        gh.set(Object.assign({}, config, { fail: { '/blob/': 99 } }));
+        r = mguInstall(args, Object.assign({}, u.opts, { env: quick }));
+        check('mgu-install first-install: a download that keeps failing stops the run after three tries, nothing sent, the log named',
+            r.status === 1 && (r.out.match(/trying again/g) || []).length === 2 && /mgu-install: .*\/blob\/\d+: HTTP 503\n/.test(r.out) &&
+            !r.calls.some((a) => a[a.length - 1].includes('mgu-deploy-kit-')) && r.logHint === r.log, r.out.slice(-800));
+        gh.set(Object.assign({}, config, { fail: { '/repos/': 99 } }));
+        r = mguInstall(args, Object.assign({}, unit().opts, { env: quick }));
+        check('mgu-install first-install: GitHub answering 503 is tried three times',
+            r.status === 1 && (r.out.match(/HTTP 503; trying again/g) || []).length === 2, r.out.slice(-800));
+    } finally {
+        gh.stop();
+    }
 }
 
 /* first-install on a unit whose coding keeps MainApp from starting: it
@@ -9614,7 +9750,7 @@ c.on('close', (code, signal) => process.stdout.write(JSON.stringify({ code, sign
     const argv = installArgv();
     ['SIGINT', 'SIGTERM'].forEach((signal) => {
         const x = cp.spawnSync(process.execPath, ['-e', SIGNAL_AFTER, argv[0], JSON.stringify(argv.slice(1).concat(['status', '--host', '10.0.0.9'])), signal],
-            { encoding: 'utf8', env: Object.assign({}, process.env, { PATH: `${bin.bin}:${process.env.PATH}` }), timeout: 30000 });
+            { encoding: 'utf8', env: Object.assign({}, process.env, { PATH: `${bin.bin}:${process.env.PATH}`, MGU_INSTALL_LOG_DIR: INSTALL_LOGS }), timeout: 30000 });
         let r = {};
         try {
             r = JSON.parse(x.stdout);
@@ -13168,6 +13304,7 @@ const SUITES = [
     testMguInstall,
     testMguInstallTiles,
     testMguInstallCoding,
+    testMguInstallRobust,
     testMguInstallUsb,
     testMguInstallFrom,
     testConnect,
