@@ -462,6 +462,10 @@ func keepIcon(file string, b []byte) error {
 	if err := mkdirp(filepath.Dir(file), 0o755); err != nil {
 		return err
 	}
+	if err := checkSpace(filepath.Dir(file), int64(len(b)), 1); err != nil {
+		return err
+	}
+	defer os.Remove(file + ".tmp")
 	if err := os.WriteFile(file+".tmp", b, 0o644); err != nil {
 		return err
 	}

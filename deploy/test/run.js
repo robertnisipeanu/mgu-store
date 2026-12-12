@@ -681,6 +681,50 @@ function testStatusInputs() {
 
 /* ---- scratch in RAM, linked backups --------------------------------------------------------- */
 
+function testStorage() {
+    const root = fakeRoot();
+    const { bin } = installBin(root);
+    const mi = require(MGU_INSTALL);
+    const env = { PATH: `${bin}:${root.env.PATH}`, MGU_DEPLOY_RAM_STAGE_MAX: '1' };
+    const setSpace = (stat) => write(path.join(bin, 'stat'), `#!/bin/sh\necho '${stat}'\n`, 0o755);
+    const entries = [{ name: 'run.sh', data: Buffer.from('exit 7\n'), mode: 0o755 }];
+    const upload = (input) => cp.spawnSync('sh', ['-c', mi.kitUpload(entries, mi.kitPath(), true)
+        .split('/var/opt').join(root.p('var/opt')).split('/proc/mounts').join(root.p('proc/mounts'))
+        .split('/run/mgu-first-install').join(root.p('run/first-install'))],
+    { input, env, encoding: 'utf8' });
+    const clean = () => !fs.existsSync(root.p('run/first-install')) &&
+        !fs.readdirSync(root.p('var/opt')).some((n) => /^mgu-deploy-kit-/.test(n));
+    const kit = mi.tgz(entries, 0);
+    const tool = ['install', '--artifact', toolArtifact('0.2.0'), '--yes'];
+    const app = ['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes'];
+    for (const [stat, msg] of [['0 4096 3000', 'MiB'], ['300000 4096 4', 'inodes'], ['unknown', 'measure']]) {
+        setSpace(stat);
+        const first = upload(kit);
+        check(`first install: refuses ${stat} before unpacking`, first.status === 2 && first.stderr.includes(msg) && clean(), first.stderr);
+        for (const args of [tool, app]) {
+            const r = root.run(args, env);
+            check(`deploy: refuses ${args[2]} with ${stat}`, r.status !== 0 && r.out.includes(msg) &&
+                !fs.existsSync(root.entry('fixture_app')) && !fs.existsSync(root.tool('fixture-tool')), r.out);
+        }
+    }
+    setSpace('131072 4096 5000');
+    const exact = root.run(tool, env);
+    check('storage: the unpacked copy must fit above the reserve', exact.status !== 0 && exact.out.includes('MiB'), exact.out);
+    setSpace('400000 4096 5000');
+    const lock = root.p('run/first-install');
+    fs.mkdirSync(lock);
+    check('first install: a second upload leaves the first install alone', upload(kit).status === 2 && fs.existsSync(lock));
+    fs.rmdirSync(lock);
+    write(root.p('var/opt/mgu-deploy-kit-12/.install-boot'), 'past-boot\n');
+    const broken = upload(kit.subarray(0, kit.length - 10));
+    check('first install: a power cut and a truncated tar leave no kit or lock after a retry',
+        broken.status === 1 && clean(), broken.stderr);
+    const failed = upload(kit);
+    check('first install: run.sh failure survives cleanup', failed.status === 7 && clean(), failed.stderr);
+    write(root.p('proc/mounts'), 'rootfs / ext4 rw,relatime 0 0\n');
+    check('first install: never stages on the root filesystem under a missing mount', upload(kit).status === 2 && clean());
+}
+
 function testScratch() {
     const root = fakeRoot();
     const left = () => ['run/mgu-deploy', 'var/opt/mgu-deploy'].map((d) => root.p(d))
@@ -837,6 +881,9 @@ function testAppUids() {
     const blocked = JSON.parse(root.run(['status', '--json', '--read-only'], env).stdout).app_uids;
     check('app uids: while a registry entry cannot be read, no home is reclaimable',
         blocked && blocked.held.length === 9 && !blocked.held.some((h) => h.reclaimable), JSON.stringify(blocked));
+    const full = root.run(['install', '--artifact', appArtifact('blocked_app', '1.0.0', true), '--yes'], env);
+    check('app uids: with no free or safely reclaimable uid no app is added',
+        full.status !== 0 && full.out.includes('no free app uid') && !fs.existsSync(root.entry('blocked_app')), full.out);
     fs.unlinkSync(root.entry('half_app'));
     let st = JSON.parse(root.run(['status', '--json', '--read-only'], env).stdout).app_uids;
     check('app uids: status counts the range, no free uid, the held ones and whose; only the Store app\'s old homes are reclaimable',
@@ -2996,6 +3043,7 @@ function testCodeCache() {
     check('code cache: no data folder, no cache, nothing said', first.status === 0 && !fs.existsSync(cache) &&
         !first.out.includes('code cache'), first.out);
     fs.mkdirSync(data);
+    write(cache + '.mgu-deploy-999998-abcdefabcdef', 'partial');
     const BODY = 'function add(a, b) { return a + b; }\nvar total = add(1, 2);\n';
     const r = root.run(['install', '--artifact', art('1.1.0', BODY), '--yes']);
     check('code cache: an update makes it, the app\'s to read and write (0660)', r.status === 0 && fs.existsSync(cache) &&
@@ -5804,6 +5852,7 @@ function testStaleFiles() {
     const gone = Number(cp.spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim());
     const dd = root.p('var/opt/mgu-deploy');
     ['stage-', 'window-', 'main.fallback-'].forEach((p, i) => fs.mkdirSync(path.join(dd, `${p}${gone}${['', '.sh', '.js'][i]}`)));
+    write(path.join(dd, `snapshot.tmp-${gone}/files/0`), 'partial');
     fs.writeFileSync(path.join(dd, `write-${gone}-0`), 'x');
     fs.writeFileSync(path.join(dd, `state.json.tmp-${gone}`), 'x');
     fs.mkdirSync(path.join(root.tool('fixture-tool'), 'versions', `0.3.0.partial-${gone}`));
@@ -5812,6 +5861,14 @@ function testStaleFiles() {
     fs.writeFileSync(path.join(dd, `write-${process.pid}-0`), 'live');
     const oldKit = root.p('var/opt/mgu-deploy-kit-11'), newKit = root.p('var/opt/mgu-deploy-kit-12');
     fs.mkdirSync(oldKit); fs.mkdirSync(newKit);
+    const kept = path.join(dd, 'kept/fixture_app/fixture_app@1.2.3.tgz');
+    const temp = `${kept}.tmp-${gone}`;
+    const queued = path.join(dd, `id8/queue/fixture_app@1.2.3.tgz.tmp-${gone}`);
+    const partial = path.join(dd, `kept/fixture-tool/0.1.0.partial-${gone}`);
+    for (const f of [kept, temp, queued, path.join(partial, 'component.json')]) write(f, 'data');
+    const foreign = root.p(`private/1.2.3.partial-${gone}`);
+    write(foreign, 'data');
+    fs.symlinkSync(root.p('private'), path.join(dd, 'kept/other'));
     fs.utimesSync(oldKit, Date.now() / 1000 - 2 * 86400, Date.now() / 1000 - 2 * 86400);
     const r = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
     const left = fs.readdirSync(dd).filter((n) => n.includes(String(gone)))
@@ -5820,6 +5877,8 @@ function testStaleFiles() {
         .concat(fs.readdirSync(root.p('var/opt')).filter((n) => n.includes(String(gone))));
     check('stale: a killed run\'s staging, window, write, temp, probe and partial files go (a never-finished tool\'s too); a live run\'s stay',
         r.status === 0 && left.length === 0 && fs.existsSync(path.join(dd, `write-${process.pid}-0`)), `${r.out}\n${left.join(' ')}`);
+    check('stale: a killed package copy goes, finished copies and symlink targets stay',
+        [temp, queued, partial].every((p) => !fs.existsSync(p)) && fs.existsSync(kept) && fs.existsSync(foreign));
     check('stale: a day-old deploy/hu kit folder goes, a fresh one stays', !fs.existsSync(oldKit) && fs.existsSync(newKit));
     // an install of a version already on disk, cut short between moving that version's folder aside and putting the new one in
     const versions = path.join(root.tool('fixture-tool'), 'versions');
@@ -7087,6 +7146,20 @@ function testSafeMode() {
     const endAt = (s) => { up(s); guard('mark'); };
     const next = () => { start(); return guard('boot'); };
 
+    start();
+    up(360);
+    const reserve = gp('var/opt/mgu-deploy/boot-reserve');
+    const room = (blocks) => write(gp('bin/stat'), `#!/bin/sh\nif [ "$2" = -c ]; then echo "${blocks} 4096 6000"; else exec /usr/bin/stat "$@"; fi\n`, 0o755);
+    room(400000);
+    guard('up');
+    check('safe mode: a healthy start sets aside real blocks', fs.existsSync(reserve) && fs.statSync(reserve).blocks * 512 >= 64 * 1048576);
+    room(0);
+    start();
+    guard('start');
+    up(360);
+    guard('up');
+    check('safe mode: the next start releases blocks at zero available and avoids refilling', !fs.existsSync(reserve) && count() === '0');
+    fs.unlinkSync(countFile);
     start();
     let r = guard('boot');
     check('safe mode: the boot step records recmgr\'s crash key, and counts this start as failed until it shows otherwise',
@@ -8593,6 +8666,7 @@ function installBin(root) {
     fs.writeFileSync(path.join(bin, 'nsm_control'), `#!/bin/sh\necho "$*" >> '${bin}/nsm.log'\ncat '${bin}/nsm.out' 2>/dev/null\nexit 0\n`, { mode: 0o755 });
     const envFile = path.join(bin, 'env.json');
     if (root) {
+        fs.appendFileSync(root.p('proc/mounts'), 'data ' + root.p('var/opt') + ' ext4 rw,relatime 0 0\n');
         fs.writeFileSync(envFile, JSON.stringify(Object.assign({}, root.env, { PATH: `${bin}:${root.env.PATH}` })));
     }
     return { bin, envFile };
@@ -8767,7 +8841,7 @@ function testMguInstall() {
             r.calls.every((a) => (a[a.length - 1].match(/mgu-deploy\.sh status\b/g) || []).length <= 1),
             r.calls.map((a) => a[a.length - 1]).join('\n'));
         check('mgu-install first-install: the kit runs under umask 022, in a folder made root\'s alone by its mode',
-            r.calls.some((a) => /^rm -rf '\/var\/opt\/mgu-deploy-kit-\d+' && umask 022 && mkdir -m 700 -p '\/var\/opt\/mgu-deploy-kit-\d+' && tar /.test(a[a.length - 1])),
+            r.calls.some((a) => /umask 022; mkdir -m 700 .*trap .*tar -xzf/.test(a[a.length - 1])),
             r.calls.map((a) => a[a.length - 1]).join('\n'));
         // again, the updater running since the next start, the manager on the fallback copy, the token from the GitHub CLI
         fs.writeFileSync(root.unitFile('mgu-updater.service.active'), 'active\n');
@@ -9439,7 +9513,7 @@ function testMguInstallUninstall() {
             r.status === 0 && !r.out.includes('[y/N]') && gh.requests().some((x) => x.path.startsWith('/blob/')) &&
             JSON.stringify(fs.readdirSync(root.p('var/opt'))) === '["public"]', r.out.slice(-3000));
         check('mgu-install uninstall: the published deploy tool runs under umask 022, in a folder made root\'s alone by its mode',
-            r.calls.some((a) => /^rm -rf '\/var\/opt\/mgu-deploy-kit-\d+' && umask 022 && mkdir -m 700 -p '\/var\/opt\/mgu-deploy-kit-\d+' && tar .* remove-all /.test(a[a.length - 1])),
+            r.calls.some((a) => /K='\/var\/opt\/mgu-deploy-kit-\d+'; umask 022; mkdir -m 700 \$K .*tar .* remove-all /.test(a[a.length - 1])),
             r.calls.map((a) => a[a.length - 1]).join('\n'));
         check('mgu-install uninstall: uploads and unpacks the fallback deploy tool kit once',
             r.calls.filter((a) => a[a.length - 1].includes('tar -xzf -')).length === 1,
@@ -9450,6 +9524,11 @@ function testMguInstallUninstall() {
         r = mguInstall(['uninstall', '--host', '10.0.0.9'], opts);
         check('mgu-install uninstall: an aborted fallback uninstall removes the staged kit folder',
             r.status === 2 && !fs.readdirSync(root.p('var/opt')).some((n) => /^mgu-deploy-kit-/.test(n)), r.out);
+        write(path.join(bin.bin, 'stat'), '#!/bin/sh\necho "0 4096 5000"\n', 0o755);
+        r = mguInstall(['uninstall', '--host', '10.0.0.9', '--yes'], opts);
+        check('mgu-install uninstall: a refused upload reports storage pressure and leaves the setup',
+            r.status === 2 && r.out.includes('MiB required') && !r.out.includes('has no uninstall') &&
+            fs.existsSync(root.p('var/opt/mgu-deploy/current')), r.out);
     } finally {
         gh.stop();
     }
@@ -9490,7 +9569,8 @@ function testMguInstallStatus() {
         fs.rmSync(root.p('var/opt/mgu-deploy'), { recursive: true });
         r = mguInstall(['status', '--host', '10.0.0.9'], opts);
         check('mgu-install status: without a deploy tool, says the Store is not installed', r.status === 1 &&
-            r.stdout === 'The Store is not installed on this head unit: it has no deploy tool.\n', r.out);
+            r.stdout.includes('The Store is not installed on this head unit: it has no deploy tool.') &&
+            r.calls.some((a) => a[a.length - 1] === 'df -Pk /var/opt'), r.out);
     } finally {
         gh.stop();
     }
@@ -11773,6 +11853,24 @@ function testKeepApps() {
         fs.copyFileSync(x.status().lost_apps[0].package, x.copy);
         return x;
     };
+    const short = lostRoot();
+    const repair = ['install', '--artifact', short.copy, '--yes', '--repair'];
+    const bin = installBin(short).bin;
+    write(path.join(bin, 'stat'), '#!/bin/sh\necho "131072 4096 6000"\n', 0o755);
+    const low = short.run(repair, { PATH: `${bin}:${short.env.PATH}` });
+    const waiting = short.status();
+    check('keep apps: no room for an expanded repair leaves it eligible for another start',
+        low.status === 1 && low.out.includes('MiB') && waiting.lost_apps.length === 1 && !waiting.lost_held.length, low.out);
+    write(short.p('proc/boot_id'), 'boot-2\n');
+    const retried = short.run(repair);
+    check('keep apps: the repair installs once storage is available', retried.status === 0 && fs.existsSync(short.entry('fixture_app')), retried.out);
+    const noUid = lostRoot();
+    for (let uid = 13001; uid <= 13010; uid++) fs.mkdirSync(noUid.home(uid), { recursive: true });
+    const denied = noUid.run(['install', '--artifact', noUid.copy, '--yes', '--repair'],
+        { MGU_DEPLOY_REPQUOTA: path.join(HERE, 'fake_repquota.sh') });
+    const laterBoot = noUid.status();
+    check('keep apps: no uid for a repair leaves it eligible after rollback',
+        denied.status === 1 && denied.out.includes('no free app uid') && laterBoot.lost_apps.length === 1 && !laterBoot.lost_held.length, denied.out);
     const safe = lostRoot();
     write(safe.p('var/opt/mgu-deploy/safe-mode'), JSON.stringify({ at: 'now', reason: 'test' }));
     const ss = safe.status();
@@ -12968,6 +13066,7 @@ const SUITES = [
     testPendingReboot,
     testStatusInputs,
     testApps,
+    testStorage,
     testScratch,
     testAppUids,
     testAppHomes,

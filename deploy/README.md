@@ -96,6 +96,12 @@ curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/depl
 Before installing, the car is parked, on stable power (engine running or a
 charger connected), and stays awake until the command finishes.
 
+The installer accepts one first install at a time. Its waiting message
+reports the same running command. Before unpacking, it checks that
+`/var/opt` is mounted writable and has room for the kit, the expanded
+packages and working space. It removes its kit on exit. After a power
+cut the next first install also removes marked kits from earlier boots.
+
 It installs the newest `catalog` release of `robertnisipeanu/mgu-store`
 (release/README.md): the deploy tool, app-privacy, the updater, Python, the
 Store, the renderer `mgu-render` and the internet uplink `mgu-uplink`
@@ -156,7 +162,8 @@ curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/depl
 
 ### status
 
-Prints the deploy tool's report from the head unit: each tool and app,
+Shows the available space on `/var/opt` even without a deploy tool.
+The deploy tool's report includes each tool and app,
 each app's tile (`tile=provisioned`, `fallback` or `hidden`) and what waits
 for a restart. It changes nothing on the unit. Paste the output when asking
 for help:
@@ -324,6 +331,22 @@ installed from the artifact with its data carried over. Each artifact is its own
 changes are undone, and the ones installed before it stay. One changing
 command runs at a time; another waits for it, up to an hour.
 
+Install and update checks leave 512 MiB and 2,048 free inodes on
+`/var/opt` for other services. They use space available to ordinary
+users and account for unpacking, temporary copies and backups. The
+root filesystem has a separate 5 MiB and 64 inode margin. These checks
+are estimates. Other processes can still consume storage during a run.
+
+The safe mode service sets aside 64 MiB after five minutes of uptime
+when at least 1,088 MiB and more than 4,096 inodes are available.
+At a start with less than 128 MiB or fewer than 256 free inodes it
+releases this file before recording the start. This can give the unit
+room to start if the service still runs. It cannot restore overwritten
+data or clear an exhausted app quota.
+
+`status --json` reports `storage.available` in bytes and `storage.inodes`
+for `/var/opt`, or `null` for `storage` if it cannot be measured.
+
 `status --json` also gives `inputs`: each file the run read, with its stamp
 as it read it (`size:mtime:ctime:inode` as `lstat` gives them, times in
 ms; for a link `>` and its target's, `>-` when it leads nowhere; `-` when
@@ -332,7 +355,7 @@ run left it; `/proc/mounts` as the first 16 hex digits of the sha256 of
 its text, nothing else of `/proc`, `/sys` or `/dev`. While every stamp
 holds, and the head unit and its app manager process are the same, the
 answer holds too, up to `inputs_until` (epoch ms) when it gives one; the
-units' states and journals, `running` and `app_uids` are live and not
+units' states and journals, `running`, `storage` and `app_uids` are live and not
 covered. A run gives no `inputs` when its answer rests on more: a repair
 it made, left pending or that failed, another run holding the lock, an HMI
 it could not read, the head unit told by its running HMI, or a file it read
@@ -342,7 +365,9 @@ answer by them.
 `--repair` (the updater's) installs again an app `status` lists under
 `lost_apps`, from its kept package, once: after that, or when it fails,
 the app is listed under `lost_held` with the reason until it is installed
-from the Store. While safe mode is on, every lost app but the Store
+from the Store. A capacity check that stops a repair before the app
+manager takes it leaves it eligible for another start. While safe mode
+is on, every lost app but the Store
 (which has **Leave safe mode**) is held; the Store too under an updater before
 0.8.47.
 

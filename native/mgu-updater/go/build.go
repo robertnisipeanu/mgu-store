@@ -302,6 +302,7 @@ func runBuild(o buildOpts) (*got, error) {
 		}
 	}
 	killAll(uid, gid)
+	defer retire()
 	res, err := func() (*got, error) {
 		scriptPath := str(script, "node")
 		if python {
@@ -483,6 +484,12 @@ func runBuild(o buildOpts) (*got, error) {
 				case <-done:
 					return
 				case <-t.C:
+					if room == 0 {
+						if err := checkSpace(base, 0, 0); err != nil {
+							stop(err.Error())
+							return
+						}
+					}
 					if duBytes(dir) > maxBytes {
 						stopMu.Lock()
 						already := stopped != ""
@@ -524,6 +531,11 @@ func runBuild(o buildOpts) (*got, error) {
 			return nil, &buildErr{msg: fmt.Sprintf("the build failed (%s)", what), overRoom: over}
 		}
 		if outRel := str(script, "output"); outRel != "" {
+			if room == 0 {
+				if err := checkSpace(base, maxBytes, 1); err != nil {
+					return nil, err
+				}
+			}
 			self, _ := selfBinary()
 			c := exec.Command(self, "copy-output", filepath.Join(repo, outRel), filepath.Join(out, name), strconv.FormatInt(maxBytes, 10))
 			c.Env = []string{}
@@ -571,7 +583,6 @@ func runBuild(o buildOpts) (*got, error) {
 		log(fmt.Sprintf("build %s@%s: %s, %d bytes", str(entry, "id"), str(entry, "version"), name, len(b)))
 		return &got{data: b, inMemory: true}, nil
 	}()
-	retire()
 	return res, err
 }
 

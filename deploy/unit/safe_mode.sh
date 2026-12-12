@@ -166,11 +166,33 @@ last_base() {
   if [ -n "$id" ] && [ "$LINE" = "$id" ]; then base=0; fi
 }
 
+# Make room before even the first counter write. A steady start can
+# replenish the reserve with real blocks, once, well above the install
+# floor. A short write or a power cut still leaves usable blocks.
+storage_reserve() {
+  reserve=$DIR/boot-reserve
+  [ "$1" != start ] || [ -f "$reserve" ] || return 0
+  [ ! -L "$reserve" ] || return 0
+  step=$1
+  # shellcheck disable=SC2046 # three numeric fields
+  set -- $(stat -f -c '%a %s %d' "$VAR_OPT" 2>/dev/null)
+  [ "$#" = 3 ] && is_number "$1" && is_number "$2" && is_number "$3" || return 0
+  mib=$(($1 * $2 / 1048576))
+  if [ "$step" = start ]; then
+    if [ "$mib" -lt 128 ] || [ "$3" -lt 256 ]; then
+      rm -f "$reserve" && say "released the boot reserve ($mib MiB and $3 inodes available at start)"
+    fi
+  elif [ "$mib" -ge 1088 ] && [ "$3" -gt 4096 ] && [ ! -e "$reserve" ]; then
+    (umask 077; set -C; dd if=/dev/zero bs=1048576 count=64 > "$reserve" 2>/dev/null) || say "could not fill the boot reserve"
+  fi
+}
+
 # This start counted as failed until it shows otherwise, once per start:
 # the failed starts before it are what the last start's count says it ended
 # with; at the threshold the flag. On disk before it returns, so a start that
 # ends with no mark (a power cut, a reset) still counts.
 start() {
+  storage_reserve start
   read_count
   [ "$id" = "$boot" ] && [ -n "$b" ] && return 0
   last_base
@@ -320,6 +342,7 @@ stop)
   ;;
 up)
   wait_up "$UP_S"
+  storage_reserve up
   read_first "$COUNT"
   if [ "$LINE" != "0 $boot 0" ]; then
     put "$COUNT" "0 $boot 0"

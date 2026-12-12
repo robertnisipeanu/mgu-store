@@ -1172,10 +1172,15 @@ func (u *updater) buildIn(made *madeOver, donor *donorInfo, to func(int64) (stri
 		repo += int64(len(f.data))
 	}
 	need := 3 * repo
-	if maxB, err := strconv.ParseInt(u.conf["build_max_bytes"], 10, 64); err == nil && maxB > 0 && maxB < need {
-		need = maxB
+	limit := u.ctx.maxBuildBytes
+	if need > limit {
+		need = limit
 	}
-	rm := u.scratch.take(need)
+	files := int64(len(made.files)) + 8
+	rm, err := u.scratch.take(need, limit, files)
+	if err != nil {
+		return nil, err
+	}
 	defer rm.release()
 	conf := cloneConf(u.conf)
 	l := readLease(u.conf)
@@ -1198,7 +1203,12 @@ func (u *updater) buildIn(made *madeOver, donor *donorInfo, to func(int64) (stri
 		var be *buildErr
 		if errors.As(err, &be) && be.overRoom {
 			u.log(fmt.Sprintf("build %s: %s in RAM; again in %s", str(made.entry, "id"), err.Error(), u.conf["state_dir"]))
-			return run(u.conf["state_dir"], false)
+			disk, err := u.scratch.take(0, limit, files)
+			if err != nil {
+				return nil, err
+			}
+			defer disk.release()
+			return run(disk.dir, false)
 		}
 		return nil, err
 	}
@@ -1211,6 +1221,20 @@ func cloneConf(c map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// Repo blobs can be downloaded again. Packages kept for repair and
+// rollback stay in place.
+func (u *updater) installRoom(bytes int64) error {
+	dir := u.conf["state_dir"]
+	if err := mkdirp(dir, 0o755); err != nil {
+		return err
+	}
+	if err := checkSpace(dir, bytes, 1); err != nil {
+		u.ctx.batch.trim()
+		return checkSpace(dir, bytes, 1)
+	}
+	return nil
 }
 
 // install: downloads (or builds), verifies and installs one component;
@@ -1286,7 +1310,10 @@ func (u *updater) install(item O) bool {
 		vmu.Lock()
 		defer vmu.Unlock()
 		releaseVerified()
-		r := u.scratch.take(sz)
+		r, err := u.scratch.take(sz, sz, 2)
+		if err != nil {
+			return "", err
+		}
 		rm = &r
 		verified = filepath.Join(r.dir, "verified", str(a, "name"))
 		return verified, mkdirp(filepath.Dir(verified), 0o700)
@@ -1319,6 +1346,9 @@ func (u *updater) install(item O) bool {
 				return errors.New(u.installedWhy(id, &lead))
 			}
 		}
+		if err := u.installRoom(int64(size)); err != nil {
+			return err
+		}
 		g, err := u.artifact(rt, entry, own, artOpts{to: allocVerified})
 		if err != nil {
 			return err
@@ -1347,6 +1377,9 @@ func (u *updater) install(item O) bool {
 			}
 		} else {
 			verified = g.file
+		}
+		if err := checkSpace(u.conf["state_dir"], g.length(), 1); err != nil {
+			return err
 		}
 		if !exists(u.conf["deploy"]) {
 			return fmt.Errorf("deploy tool missing (%s)", u.conf["deploy"])
@@ -1652,11 +1685,21 @@ func (u *updater) restore(item O) bool {
 			u.saveBoot()
 			return nil
 		}
+		stateDir := u.conf["state_dir"]
+		if err := u.installRoom(0); err != nil {
+			return err
+		}
 		var cerr error
 		pkg := str(item, "package")
 		u.unlocked(func() {
 			_, cerr = copyFileHashed(pkg, func(size int64) (string, error) {
-				r := u.scratch.take(size)
+				if err := checkSpace(stateDir, size, 1); err != nil {
+					return "", err
+				}
+				r, err := u.scratch.take(size, size, 2)
+				if err != nil {
+					return "", err
+				}
 				rm = &r
 				verified = filepath.Join(r.dir, "verified", filepath.Base(pkg))
 				return verified, mkdirp(filepath.Dir(verified), 0o700)

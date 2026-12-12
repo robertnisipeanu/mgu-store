@@ -1,0 +1,74 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+)
+
+func TestDiskFallback(t *testing.T) {
+	dir := t.TempDir()
+	conf := map[string]string{"state_dir": dir}
+	s := new(scratch)
+	s.confV.Store(&conf)
+	free := freeBytes(dir)
+	if free < 4*diskReserve+(64<<20) {
+		t.Skip("too little room for a successful disk reservation")
+	}
+	if _, err := s.take(0, free, 1); err == nil {
+		t.Fatal("reserved all available blocks")
+	}
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(dir, &stat); err != nil {
+		t.Fatal(err)
+	}
+	if stat.Files > 0 {
+		if _, err := s.take(0, 1, int64(stat.Ffree)); err == nil {
+			t.Fatal("reserved all free inodes")
+		}
+	}
+	first, err := s.take(0, free*3/4, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.take(0, free/2, 1); err == nil {
+		t.Fatal("concurrent reservations exceeded the available space")
+	}
+	first.release()
+	first.release()
+	next, err := s.take(0, free/2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.release()
+	if s.diskBytes != 0 || s.diskFiles != 0 {
+		t.Fatal("retiring a download left a reservation")
+	}
+}
+
+func TestStorageCleanup(t *testing.T) {
+	dir := t.TempDir()
+	data := []byte("cache")
+	id := gitBlobID(data)
+	cache := newBatchCache(dir)
+	for _, name := range []string{id, id + ".tmp", "other.tmp"} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u := &updater{conf: map[string]string{"state_dir": dir}, ctx: &sourceCtx{batch: cache}}
+	if err := u.installRoom(freeBytes(dir) + (1 << 30)); err == nil {
+		t.Fatal("a request larger than the disk must fail even after trimming")
+	}
+	if left := listDir(dir); len(left) != 1 || left[0] != "other.tmp" {
+		t.Fatalf("files left after recovering storage: %v", left)
+	}
+	target := filepath.Join(dir, "dir")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivate(target, data, false); err == nil || exists(target+".tmp") || !exists(target) {
+		t.Fatal("a failed cache replacement must clean up its own partial file")
+	}
+}

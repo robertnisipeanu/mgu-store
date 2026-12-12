@@ -989,11 +989,46 @@ function fromFolder(dir) {
     return d;
 }
 
-/* The start of a remote command that unpacks the kit on stdin into the
- * fresh folder q, root's alone by its mode. umask 022: the hooks the deploy
- * tool runs write stock files their own users run. */
-function unpackKit(q) {
-    return `rm -rf ${q} && umask 022 && mkdir -m 700 -p ${q} && tar -xzf - -C ${q} && `;
+/* Staging precedes the deploy lock. The installer holds a separate slot
+ * in /run through extraction and installation. The slot expires on reboot
+ * even if power goes off. Neither cleanup relies on the PC staying up. */
+function kitUpload(entries, stage, install, listingMarker) {
+    const bytes = entries.reduce((sum, e) => sum + e.data.length + 4096, 0);
+    // Allow for the extracted packages in staging and in their final locations.
+    const expanded = install ? entries.filter((e) => e.name.endsWith('.tgz')).reduce((n, e) =>
+        n + zlib.gunzipSync(e.data, { maxOutputLength: MAX_ARTIFACT }).length, 0) : 0;
+    const mib = Math.ceil((bytes + 2 * expanded) / 1048576) + (install ? 512 : 8);
+    const mounted = 'stop() { echo $* >&2; exit 2; }; ' +
+        'grep -q \' /var/opt [^ ]* rw[, ]\' /proc/mounts || stop /var/opt is not mounted writable; ';
+    const guard = 'set -f; ' +
+        'set -- $(stat -f -c \'%a %s %d\' /var/opt); ' +
+        'case $1$2$3 in *[!0-9]*) stop Cannot measure /var/opt;; esac; ' +
+        '[ $# = 3 ] && [ $2 -gt 0 ] || stop Cannot measure /var/opt; ' +
+        'M=$(($1 * $2 / 1048576)); ' +
+        `[ $M -ge ${mib} ] || stop /var/opt has $M MiB available, ${mib} MiB required including reserve; ` +
+        '[ $3 -ge 2048 ] || stop /var/opt has only $3 free inodes; ';
+    const lock = 'B=; read B _ < /proc/sys/kernel/random/boot_id || stop Cannot read boot id; ' +
+        'P=; I=; { read P I _ < /var/opt/mgu-deploy/lock; } 2>/dev/null || :; ' +
+        'case $P in \'\'|*[!0-9]*) ;; *) if [ x$I = x$B ] && kill -0 $P 2>/dev/null; then stop Another deployment is running; fi;; esac; ' +
+        'mkdir -m 700 /run/mgu-first-install || stop Another installation may still be running; ' +
+        'trap \'rmdir /run/mgu-first-install\' EXIT; ' +
+        'for D in /var/opt/mgu-deploy-kit-[0-9]*; do ' +
+        'case ${D#/var/opt/mgu-deploy-kit-} in *[!0-9]*) continue;; esac; ' +
+        '[ -d $D ] && [ ! -L $D ] && [ -f $D/.install-boot ] && [ ! -L $D/.install-boot ] || continue; ' +
+        'read I < $D/.install-boot && [ x$I != x$B ] && rm -rf $D; done; ';
+    const release = install ? '; rmdir /run/mgu-first-install' : '';
+    return mounted + (install ? lock : '') + guard +
+        `K=${shQuote(stage)}; umask 022; mkdir -m 700 $K || exit 1; ` +
+        `trap 'rm -rf $K${release}' EXIT; trap 'exit 1' HUP INT TERM; ` +
+        (install ? 'echo $B > $K/.install-boot || exit 1; ' : '') +
+        (listingMarker ? `touch $K/${listingMarker} || exit 1; ` : '') +
+        'tar -xzf - -C $K || exit 1; ' +
+        (listingMarker ? 'sh $K/mgu-deploy.sh remove-all --json 2>/dev/null || exit 1; ' : '') +
+        (install ? 'sh $K/run.sh' : 'trap - EXIT');
+}
+
+function kitPath() {
+    return `/var/opt/mgu-deploy-kit-${crypto.randomInt(1000000000, 1000000000000)}`;
 }
 
 async function mapLimit(items, limit, fn) {
@@ -1038,13 +1073,9 @@ async function firstInstall(o) {
             data: a.data, mode: 0o644 })))
         .concat([{ name: 'run.sh', data: Buffer.from(RUN_SH), mode: 0o755 },
             { name: 'sources.json', data: Buffer.from(`${JSON.stringify(SOURCES, null, 2)}\n`), mode: 0o644 }]);
-    // named so the deploy tool removes it a day later if this run is cut short
-    const stage = `/var/opt/mgu-deploy-kit-${process.pid}`;
-    const q = shQuote(stage);
     say(`installing on ${o.host}:${o.port}`);
-    const run = await ssh(o, unpackKit(q) +
-        `{ sh ${q}/run.sh; st=$?; rm -rf ${q}; exit $st; }`,
-    { input: tgz(entries, Math.floor(Date.now() / 1000)), wait: 'the head unit is still installing' });
+    const run = await ssh(o, kitUpload(entries, kitPath(), true),
+        { input: tgz(entries, Math.floor(Date.now() / 1000)), wait: 'the head unit is still installing' });
     if (run.status !== 0) {
         say(`first-install: the install on the unit ended with status ${run.status}`);
         return run.status === 2 ? 2 : 1;
@@ -1161,17 +1192,18 @@ const DEPLOY_HAS = `if [ ! -e ${DEPLOY} ]; then echo absent; elif sh ${DEPLOY} h
 /* Runs the deploy tool's remove-all with args: the unit's own, or kit (the
  * published deploy tool's files) unpacked into q on the first call and
  * removed after --yes (or in uninstall's cleanup). */
-function removeAllRun(o, kit, args, q) {
+function removeAllRun(o, kit, args, stage, marker) {
+    const q = stage && shQuote(stage);
     const wait = args === '--yes' ? 'the head unit is still removing the setup' : undefined;
     if (!kit) {
         return ssh(o, `sh ${DEPLOY} remove-all ${args}`, { input: Buffer.alloc(0), capture: true, wait });
     }
     if (args === '--json') {
         // a published deploy tool without remove-all answers the listing with its whole usage
-        return ssh(o, `${unpackKit(q)}sh ${q}/mgu-deploy.sh remove-all --json 2>/dev/null`,
+        return ssh(o, kitUpload(kit, stage, false, marker),
             { input: tgz(kit, Math.floor(Date.now() / 1000)), capture: true, wait });
     }
-    return ssh(o, `{ sh ${q}/mgu-deploy.sh remove-all ${args}; st=$?; rm -rf ${q}; exit $st; }`,
+    return ssh(o, `K=${q}; [ ! -L $K ] && [ -f $K/${marker} ] || exit 1; trap 'rm -rf $K' EXIT; trap 'exit 1' HUP INT TERM; sh $K/mgu-deploy.sh remove-all ${args}`,
         { input: Buffer.alloc(0), capture: true, wait });
 }
 
@@ -1230,22 +1262,32 @@ async function uninstall(o) {
         }
         kit = deployToolFiles(await c.fetch());
     }
-    const q = kit ? shQuote(`/var/opt/mgu-deploy-kit-${process.pid}`) : null;
-    let kitStaged = false;
+    const stage = kit && kitPath();
+    const q = stage && shQuote(stage);
+    // During the listing the PC may be interrupted before it learns
+    // whether the remote mkdir succeeded. Only this upload owns the marker.
+    const marker = kit && '.listing-' + crypto.randomBytes(12).toString('hex');
+    const cleanup = q && `if [ ! -L ${q} ] && [ -f ${q}/${marker} ]; then rm -rf ${q}; fi`;
+    let kitStaged = !!q;
     let run;
-    const onSigint = () => {
+    const cleanListing = () => {
         if (!kitStaged) {
             return;
         }
         kitStaged = false;
-        cp.spawnSync('ssh', sshArgs(o, `rm -rf ${q}`), { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+        cp.spawnSync('ssh', sshArgs(o, cleanup), { windowsHide: true, stdio: 'ignore', timeout: 5000 });
     };
     if (q) {
-        process.prependOnceListener('SIGINT', onSigint);
+        process.prependOnceListener('SIGINT', cleanListing);
+        process.prependOnceListener('SIGTERM', cleanListing);
     }
     try {
-        kitStaged = !!q;
-        const plan = lastJson((await removeAllRun(o, kit, '--json', q)).stdout);
+        const listing = await removeAllRun(o, kit, '--json', stage, marker);
+        if (listing.status !== 0) {
+            say(`Could not list the installed setup (exit ${listing.status}). Nothing was removed.`);
+            return listing.status === 2 ? 2 : 1;
+        }
+        const plan = lastJson(listing.stdout);
         if (!plan || !Array.isArray(plan.apps) || !Array.isArray(plan.tools)) {
             say(kit ? 'The published deploy tool has no uninstall yet; nothing was removed.' :
                 'The deploy tool on the head unit did not say what is installed; nothing was removed.');
@@ -1263,13 +1305,15 @@ async function uninstall(o) {
                 return 0;
             }
         }
-        process.removeListener('SIGINT', onSigint);
-        run = await removeAllRun(o, kit, '--yes', q);
+        process.removeListener('SIGINT', cleanListing);
+        process.removeListener('SIGTERM', cleanListing);
+        run = await removeAllRun(o, kit, '--yes', stage, marker);
         kitStaged = false;
     } finally {
-        process.removeListener('SIGINT', onSigint);
+        process.removeListener('SIGINT', cleanListing);
+        process.removeListener('SIGTERM', cleanListing);
         if (kitStaged) {
-            await ssh(o, `rm -rf ${q}`, { input: Buffer.alloc(0), capture: true }).catch(() => {});
+            await ssh(o, cleanup, { input: Buffer.alloc(0), capture: true }).catch(() => {});
         }
     }
     const result = lastJson(run.stdout);
@@ -1320,6 +1364,8 @@ async function statusCommand(o) {
     const which = has.status === 0 ? has.stdout.trim() : '';
     if (which === 'absent') {
         say('The Store is not installed on this head unit: it has no deploy tool.');
+        const disk = await ssh(o, 'df -Pk /var/opt', { input: Buffer.alloc(0), capture: true });
+        if (disk.status === 0) process.stdout.write(plainText(disk.stdout));
         return 1;
     }
     if (which !== 'read-only' && which !== 'plain') {
@@ -1844,5 +1890,5 @@ if (require.main === module || FROM_STDIN) {
     });
 }
 
-module.exports = { tgz, untgz, sshArgs, folderName, plainName, parse, SOURCES, sshBanner, enetInterfaces, hsfzFrame, hsfzFrames,
+module.exports = { kitPath, kitUpload, tgz, untgz, sshArgs, folderName, plainName, parse, SOURCES, sshBanner, enetInterfaces, hsfzFrame, hsfzFrames,
     didAddress, linkLocalHost, hsfzGateway, hsfzHuAddress, findUnit, reach, tilesShow, STATUS_HAS };
