@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.44
+
 - First installs check available storage, prevent overlapping uploads and clean up interrupted transfers. App and tool installs check room for unpacking, backups and installation.
 - Storage status includes available bytes and free inodes. The boot guard can release 64 MiB of reserved space when storage is critically low.
 

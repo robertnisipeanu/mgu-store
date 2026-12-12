@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.80
+
 - Installs, updates and repairs check storage before writing packages. Downloads and builds share a disk budget when RAM is short. The updater can discard cached Git blobs to make room.
 
 ## 0.8.79
