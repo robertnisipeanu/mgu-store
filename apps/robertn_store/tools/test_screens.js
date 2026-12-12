@@ -86,10 +86,12 @@ ok(repositoryMenu.values.grid.hidden, 'app tiles cannot take input through the d
 Object.keys(UNITS).forEach((unit) => {
     const { layout } = UNITS[unit];
     const components = (layout || SCREENS).screens.find((s) => s.name === 'store').components;
-    const [title, selector, menu, grid] = ['title', 'repository', 'repositories', 'grid']
+    const [tabs, selector, menu, grid] = ['filter', 'repository', 'repositories', 'grid']
         .map((name) => components.find((c) => c.name === name));
-    eq([selector.x, menu.x, menu.w, menu.y], [title.x, title.x, selector.w, grid.y],
-        `${unit}: left-aligned selector with the dropdown starting where the grid starts`);
+    eq([selector.x, menu.x, menu.w, menu.y], [tabs.x, tabs.x, selector.w, grid.y],
+        `${unit}: selector under the filter tabs, the dropdown starting where the grid starts`);
+    eq(selector.x + selector.w, grid.x + grid.w, `${unit}: selector as wide as the content, to the grid's right edge`);
+    ok(tabs.y + tabs.h < selector.y, `${unit}: selector below the filter tabs`);
     ok(selector.y + selector.h < grid.y, `${unit}: selector sits above the app tiles`);
 });
 const selectedRepo = { repository: 'idrive7-apps' };

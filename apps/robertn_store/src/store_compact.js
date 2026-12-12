@@ -69,9 +69,9 @@ function compact(W, H) {
             { vicon: 'unlock', color: BLUE, hidden: true, shift: { subtitle: [0, -SAFE_W - 16] } }),
         el('filter', 'tabs', filterX, M + 2, FILTER_W, 60, { items: 'All,Apps,Tools', sel: 0, style: 'joined', size: 24 }),
         el('online', 'chips', R - ONLINE_W, M + 8, ONLINE_W, 48, { items: '', align: 'right' }),
-        button('repository', X, GRID_Y, FILTER_W, 52, '', 'outline', 24, { hidden: true }),
-        text('repositoryNote', X + FILTER_W + 16, GRID_Y, R - X - FILTER_W - 16, 52, '', 22, 'label', DIM),
-        list('repositories', X, GRID_Y + 64, FILTER_W, B - GRID_Y - 64, { hidden: true, rowH: 64 }),
+        button('repository', filterX, GRID_Y, R - filterX, 52, '', 'outline', 24, { hidden: true }),
+        text('repositoryNote', X, GRID_Y, filterX - X - 16, 52, '', 22, 'label', DIM, { align: 'right' }),
+        list('repositories', filterX, GRID_Y + 64, R - filterX, B - GRID_Y - 64, { hidden: true, rowH: 64 }),
         grid(GRID_Y + 64)
     ]);
     const usb = screen('usb', 2, [title('USB'), after('subtitle', X + 130, CW - 130), grid()]);

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The repository selector sits under the All / Apps / Tools filters and spans the content's width, so a repository's name shows whole.
 - Apps has a repository selector: **All repositories** or one configured source filters All, Apps and Head-unit tools. The drawn chooser keeps 46 repository choices and says how many more are not shown.
 
 ## 0.9.53

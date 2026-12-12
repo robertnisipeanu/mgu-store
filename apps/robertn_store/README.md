@@ -215,8 +215,10 @@ are hidden with an updater that reports no `sources` or `web`. The status
 line, like a source's error on its page, wraps over up to four rows on
 iDrive 7 (`LT_Label_4Row_1TextDyn`).
 
-On the screens the renderer draws, **Apps** has a repository selector above
-the app tiles: **All repositories** or one configured source. It filters
+On the screens the renderer draws, **Apps** has a repository selector under
+the **All**, **Apps** and **Head-unit tools** filters, as wide as the content
+below it, so a repository's name shows whole: **All repositories** or one
+configured source. It filters
 **All**, **Apps** and **Head-unit tools** together with the selected
 repository. The drawn chooser keeps 46 repository choices for the Store
 session; a removed source's choice is reused by the next new source. When
