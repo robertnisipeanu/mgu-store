@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Allowed apps can reach the uplink’s DNS servers when wired diagnostics use the same subnet, on kernels that support port-specific routing. Other ports at the same address stay on the diagnostic network.
+- When wired diagnostics share the uplink's subnet, DNS queries from allowed apps use the uplink on kernels with port-specific routing. On other kernels the lease tells clients which source address to bind for DNS. Other ports at the same address keep the diagnostic route.
 
 ## 0.7.27
 

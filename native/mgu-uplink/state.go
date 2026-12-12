@@ -33,6 +33,7 @@ type Lease struct {
 	Prefix    int      `json:"prefix"`
 	Router    string   `json:"router"`
 	DNS       []string `json:"dns"`
+	DNSSource string   `json:"dnsSource,omitempty"`
 	LeaseSec  int      `json:"leaseSeconds"`
 	Updated   string   `json:"updated"`
 }
@@ -173,7 +174,7 @@ func sameLeaseCore(a, b *Lease) bool {
 		return a == b
 	}
 	return a.Interface == b.Interface && a.IP == b.IP && a.Prefix == b.Prefix &&
-		a.Router == b.Router && a.LeaseSec == b.LeaseSec && slices.Equal(a.DNS, b.DNS)
+		a.Router == b.Router && a.DNSSource == b.DNSSource && a.LeaseSec == b.LeaseSec && slices.Equal(a.DNS, b.DNS)
 }
 
 func sameLeaseValue(a, b *Lease) bool {

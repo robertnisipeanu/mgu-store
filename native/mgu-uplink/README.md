@@ -20,11 +20,15 @@ The unit's default route, main table and resolver are not touched. The unit's
 resolver does not reach the internet: allowed processes resolve names through
 the lease's `dns` servers. While the uplink is down they get `EHOSTUNREACH`.
 
-When diagnostics and the uplink share a subnet, unbound TCP and UDP queries
-to port 53 of the lease's IPv4 DNS servers take the uplink for allowed uids.
-Other ports at the same address keep the car route. Sockets bound to the
-lease address use the uplink. On kernels without protocol and port selectors,
-overlapping DNS servers keep the car route.
+When diagnostics and the uplink share a subnet, sockets bound to the lease
+address use the uplink. On kernels with port-specific routing, unbound TCP
+and UDP queries to port 53 of the lease's IPv4 DNS servers also take the
+uplink for allowed uids. Other ports at the same address keep the car route.
+
+On kernels without protocol and port selectors, the lease includes an
+optional `dnsSource` (the lease's IPv4 address). Clients such as the updater
+bind their DNS sockets to it. Unbound queries on these kernels follow the
+car route when the networks overlap.
 
 A stop removes everything above and leaves the unit as before the start.
 `mgu-uplink clean` does the same removal by hand while the service is stopped;

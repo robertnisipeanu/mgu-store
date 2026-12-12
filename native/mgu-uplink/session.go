@@ -101,7 +101,7 @@ func runService(c config, up Uplink) error {
 	s := &service{cfg: c, up: up, self: self, kick: make(chan struct{}, 1)}
 	s.dnsRules = supportsDNSRules(c)
 	if !s.dnsRules {
-		logf("port-specific routing unavailable; keeping car routes for overlapping DNS servers")
+		logf("port-specific routing unavailable; advertising the DNS source address in the lease")
 	}
 	statusInit(c.statusFile())
 	setStatus(nil, stateSearching, "")
@@ -242,7 +242,7 @@ func (s *service) onHook(e hookEvent) {
 	}
 	switch e.Event {
 	case "bound", "renew":
-		l, err := e.lease(s.link.Ifname())
+		l, err := e.lease(s.link.Ifname(), s.dnsRules)
 		if err != nil {
 			logf("udhcpc %s: %v", e.Event, err)
 			s.setLease(nil)

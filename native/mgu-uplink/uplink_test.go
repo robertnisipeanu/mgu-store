@@ -124,16 +124,19 @@ func TestHookLease(t *testing.T) {
 	env := map[string]string{"ip": "192.168.8.100", "subnet": "255.255.255.0", "router": "192.168.8.1 192.168.8.2",
 		"dns": "192.168.8.1 fe80::1", "lease": "43200"}
 	e := eventFromEnv("bound", func(k string) string { return env[k] })
-	l, err := e.lease("vethuplink")
+	l, err := e.lease("vethuplink", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.IP != "192.168.8.100" || l.Prefix != 24 || l.Router != "192.168.8.1" ||
+	if l.IP != "192.168.8.100" || l.DNSSource != "" || l.Prefix != 24 || l.Router != "192.168.8.1" ||
 		!reflect.DeepEqual(l.DNS, []string{"192.168.8.1"}) || l.LeaseSec != 43200 || l.Interface != "vethuplink" {
 		t.Fatalf("lease %+v", l)
 	}
+	if l, err := e.lease("vethuplink", false); err != nil || l.DNSSource != "192.168.8.100" {
+		t.Fatalf("lease without port selectors: %+v, %v", l, err)
+	}
 	env["router"] = ""
-	if _, err := eventFromEnv("bound", func(k string) string { return env[k] }).lease("vethuplink"); err == nil {
+	if _, err := eventFromEnv("bound", func(k string) string { return env[k] }).lease("vethuplink", true); err == nil {
 		t.Fatal("lease without a router accepted")
 	}
 }
