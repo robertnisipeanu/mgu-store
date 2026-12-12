@@ -407,6 +407,7 @@ const diagnostics = screen('storage');
 eq(['available', 'used', 'reserved', 'files', 'ids', 'held'].map((k) => text(diagnostics, k)),
     ['700 MiB', '9.0 GiB', '256 MiB', '91302', '0 / 248', '220']);
 eq(text(screen('storage', { connected: false }), 'available'), '–', 'no stale counts on disconnect');
+eq(screen('storage', {}, { capacity: {} }).values.available.color, 'dim', 'a failed reading carries no health signal');
 eq(text(screen('storage', {}, { capacity: { available: 0 } }), 'available'), '0 MiB');
 eq(text(screen('storage', {}, { capacity: { available: 0 } }), 'ids'), '–', 'missing ID counts are unknown');
 ok(!screen('settings').labels.includes('Storage'), 'older updater without capacity information');

@@ -363,7 +363,7 @@ function storageView(m) {
     const c = (m.connected && m.st && m.st.capacity) || {};
     const u = c.uids || {};
     return {
-        available: { text: storageSize(c.available), color: c.lowSpace ? AMBER : GREEN },
+        available: { text: storageSize(c.available), color: c.lowSpace ? AMBER : Number.isFinite(c.available) ? GREEN : DIM },
         used: { text: storageSize(c.used) },
         reserved: { text: storageSize(c.reserved) },
         files: { text: Number.isFinite(c.filesFree) ? String(c.filesFree) : '–', color: c.lowFiles ? AMBER : 'text' },
