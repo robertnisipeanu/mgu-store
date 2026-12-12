@@ -2176,6 +2176,7 @@ function writeSnapshot(dir, command, paths) {
     // An interrupted stock snapshot must not stand in for the first
     // complete one. cleanStale also knows this temporary name.
     var tmp = path.join(DEPLOY_DIR, 'snapshot.tmp-' + process.pid);
+    rmrf(tmp); // cleanStale skips our pid, even when reused after a reboot.
     fs.mkdirSync(tmp, 0o700);
     try {
         fillSnapshot(tmp, command, paths);
@@ -5231,13 +5232,6 @@ function removeHomeCopies(uid) {
     });
     if (!FAKE) run(CFG.setquota, ['-u', String(uid), '0', '0', '0', '0', CFG.varOpt], { allowFail: true });
 }
-/* beside the homes, in the same encrypted storage */
-var HOME_BACKUPS = path.join(path.dirname(CFG.oap), 'mgu-deploy-home-backups');
-/* The data of superseded home h (dataFolders), archived before it goes:
- * <public>/mgu-deploy-home-backups/<time>-<app>-<uid>.tar.gz, as root,
- * the newest within homeBackupMax in all. True when there is nothing to
- * keep or the archive holds it; a home whose data is larger than that,
- * cannot be read or cannot be archived stays. */
 function folderSpace(parts) {
     var bytes = 0, files = 0;
     function count(p, st) { files++; if (st.isFile()) bytes += st.size; }
@@ -5255,6 +5249,13 @@ function folderSpace(parts) {
     });
     return { bytes: bytes, files: files };
 }
+/* beside the homes, in the same encrypted storage */
+var HOME_BACKUPS = path.join(path.dirname(CFG.oap), 'mgu-deploy-home-backups');
+/* The data of superseded home h (dataFolders), archived before it goes:
+ * <public>/mgu-deploy-home-backups/<time>-<app>-<uid>.tar.gz, as root,
+ * the newest within homeBackupMax in all. True when there is nothing to
+ * keep or the archive holds it; a home whose data is larger than that,
+ * cannot be read or cannot be archived stays. */
 function backUpHome(h) {
     var parts = dataFolders(h.uid).filter(function (p) { return lstatOrNull(p); }), size, space;
     if (!parts.length) return true;

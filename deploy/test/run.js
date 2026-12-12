@@ -5880,6 +5880,11 @@ function testStaleFiles() {
     check('stale: a killed package copy goes, finished copies and symlink targets stay',
         [temp, queued, partial].every((p) => !fs.existsSync(p)) && fs.existsSync(kept) && fs.existsSync(foreign));
     check('stale: a day-old deploy/hu kit folder goes, a fresh one stays', !fs.existsSync(oldKit) && fs.existsSync(newKit));
+    // exec keeps the pid, as if the next boot assigned the interrupted snapshot's pid again.
+    const reused = cp.spawnSync('sh', ['-c', 'mkdir "$MGU_DEPLOY_VAR_OPT/mgu-deploy/snapshot.tmp-$$" && exec "$@"',
+        'sh', UNIT_NODE, UNIT_JS, 'install', '--artifact', toolArtifact('0.2.0'), '--yes'], { env: root.env, encoding: 'utf8' });
+    check('stale: a snapshot interrupted under the same pid does not block installation',
+        reused.status === 0 && !fs.readdirSync(dd).some((n) => n.startsWith('snapshot.tmp-')), reused.stdout + reused.stderr);
     // an install of a version already on disk, cut short between moving that version's folder aside and putting the new one in
     const versions = path.join(root.tool('fixture-tool'), 'versions');
     fs.renameSync(path.join(versions, '0.2.0'), path.join(versions, `0.2.0.old-${gone}`));
