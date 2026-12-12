@@ -441,3 +441,48 @@ func TestPatchReportFile(t *testing.T) {
 		t.Fatal("a link read")
 	}
 }
+
+// The ping's patches come from the reports of installed tools that a public
+// source lists, at their installed version: not from a tool of a private
+// source, one an installer put there, or a report of another version.
+func TestStatsInfoPatches(t *testing.T) {
+	dir := t.TempDir()
+	u := testUpdater(t, map[string]string{"tool_root": filepath.Join(dir, "opt"), "patch_reports": filepath.Join(dir, "run")})
+	u.stored = []O{{"id": "pub", "type": "github", "repo": "o/pub"}, {"id": "priv", "type": "github", "repo": "me/secret"}}
+	u.src["pub"] = &runtime{public: true, components: []O{{"id": "waze-on-cluster"}, {"id": "old-tool"}}}
+	u.src["priv"] = &runtime{components: []O{{"id": "priv-tool"}}}
+	u.origins["waze-on-cluster"] = O{"source": "pub"}
+	u.origins["old-tool"] = O{"source": "pub"}
+	u.origins["priv-tool"] = O{"source": "priv"}
+	report := func(id, v string) string {
+		return strings.Replace(strings.Replace(patchReportJSON, `"tool":"waze-on-cluster"`, `"tool":"`+id+`"`, 1), `"v":"0.16.2"`, `"v":"`+v+`"`, 1)
+	}
+	for _, x := range [][3]string{{"waze-on-cluster", "0.16.2", "0.16.2"}, {"old-tool", "2.0.0", "1.9.9"}, {"priv-tool", "1.0.0", "1.0.0"},
+		{"mgu-uplink", "0.7.25", "0.7.25"}} {
+		home := filepath.Join(dir, "opt", x[0], "current")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "component.json"), []byte(`{"id":"`+x[0]+`","version":"`+x[1]+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "run"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "run", x[0]+".json"), []byte(report(x[0], x[2])), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u.mu.Lock()
+	b := u.stats.body(u.statsInfo(), 1.8e12)
+	u.mu.Unlock()
+	p := arr(b["patches"])
+	if len(p) != 2 {
+		t.Fatalf("patches: %s", toJSON(b["patches"]))
+	}
+	for _, x := range p {
+		if e := obj(x); e["tool"] != "waze-on-cluster" || e["v"] != "0.16.2" || e["src"] != "o/pub" {
+			t.Fatalf("patch entry: %s", toJSON(e))
+		}
+	}
+}

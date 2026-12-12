@@ -239,6 +239,12 @@ is deleted.
   MAC and IP addresses, anything shaped like a VIN and a stick's name
 - whether it is the car's first report ever and its first this month,
   and whether the Store was installed within the last day
+- for a tool from a public source that patches a head-unit program (such
+  as Maps on cluster with CarPlay and Android Auto): the program, its
+  version, a fingerprint of its build (the same on every car with that
+  build), whether the patch applies to it, and for each of the patch's
+  edits whether it applies, with the reason when it doesn't. The reason
+  comes from the tool and is cleaned like an error
 
 **What it never contains**
 
