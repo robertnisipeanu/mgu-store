@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-var privileged = []string{"reboot", "safe-mode-off", "uninstall", "rollback", "setup", "cancel", "source-add", "source-probe", "source-remove", "login-start",
+var privileged = []string{"home-list", "home-preview", "home-queue", "home-cancel", "reboot", "safe-mode-off", "uninstall", "rollback", "setup", "cancel", "source-add", "source-probe", "source-remove", "login-start",
 	"login-cancel", "token-add", "token-remove", "web", "logs", "code-add", "code-remove", "uplink-prefer", "usb-phone", "wifi-enable", "wifi-5ghz",
 	"wifi-scan", "wifi-connect", "wifi-forget", "proxy-set", "stats"}
 
@@ -153,6 +153,8 @@ func (u *updater) handle(req O, reply replyFn, c *client) any {
 		return u.setProxy(req["url"])
 	case "stats":
 		return u.setStats(req)
+	case "home-list", "home-preview", "home-queue", "home-cancel":
+		return u.homes(req, reply)
 	case "logs":
 		return u.logs(req, reply)
 	case "uplink-prefer", "wifi-enable", "wifi-5ghz", "usb-phone", "wifi-scan", "wifi-connect", "wifi-forget":

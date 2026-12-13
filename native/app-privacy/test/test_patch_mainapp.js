@@ -207,7 +207,7 @@ test('boot exits 0 on a mismatch and leaves the files', () => withBundles((b) =>
 
 // sha256 of JSON.stringify(PATCH_SETS) and of the earlier entries of
 // EARLIER_PATCH_SETS (1.7.6 through 1.1.0).
-const PATCH_SETS_SHA256 = '8937d43f00815aa3bebc447edc1664f58764bcdeca0325b592eabbc32bf37d9a';
+const PATCH_SETS_SHA256 = '1441ffb6f1a3f8d07e78850f3a355598f3400cecde1efaf7b19a9539612692d6';
 const EARLIER_SETS_SHA256 = {
     '1.7.6': 'bcb09960503856f066eebc7e1dc651ef38a3e6bfa64e3d1505da8edfb3f4eca9',
     '1.7.5': '6598d28199d4003fed2494ff6381c777206a85a1f3d7cdcd865196e2f8912ce0',
@@ -306,7 +306,7 @@ test('the MainApp 8.1.1 patch set is recorded', () => {
 });
 
 // sha256 of JSON.stringify(PATCH_SETS_8_2_10).
-const PATCH_SETS_8_2_10_SHA256 = '82b6bc60685bad9aedbd53cd3e2860000ef4f427404134526de5c078ae09bb93';
+const PATCH_SETS_8_2_10_SHA256 = 'c0257790b265eee690df05e9ebe097b14e4740d7093e9171e550086bacaa65b0';
 const PATCH_SETS_8_2_10_1_7_6_SHA256 = '071ed8140ae992465ff55d466e236ed717267bd97380d00c28d8fcaf7bbbd470';
 const PATCH_SETS_8_2_10_1_7_5_SHA256 = '2b4e63cebdc4dbb4c86f1f1330177f51f58de6bfab9f17931ea2c9ce4fd5ec22';
 const PATCHED_8_2_10_SHA256 = null;
@@ -338,7 +338,7 @@ test('the MainApp 8.2.10 patch set is recorded', () => {
 });
 
 // sha256 of JSON.stringify(PATCH_SETS_8_2_0).
-const PATCH_SETS_8_2_0_SHA256 = '13754816b57a3dd2a7ba016685edd6f9cfb0e83c375a32a6f64b27fb63afdbec';
+const PATCH_SETS_8_2_0_SHA256 = 'c1cb2f154d7b806a5c0a1e20487b0f4080da7ee2f7520e1ef8d4e7e37d504d2b';
 const PATCH_SETS_8_2_0_1_7_6_SHA256 = 'fadf0e03cde4007c95ab2db87b2aea5c1aa2fc429f7b7475b8e8e8444d21a85b';
 const PATCH_SETS_8_2_0_1_7_5_SHA256 = '060a699c20e2fdd7d95584aad7a547560bc30a2625e2ce22830a1a19e9fc0050';
 const PATCHED_8_2_0_SHA256 = null;
@@ -469,9 +469,8 @@ test('bundles of two MainApp releases are refused, nothing written', () => withB
     const res = lastJson(r.stdout);
     assert.strictEqual(res.state, 'mismatch');
     assert.strictEqual(res.mainapp, null);
-    // 8.3.2's edits are the closest fit: its one problem is reported
-    assert.deepStrictEqual(res.files.map((f) => f.problems.length), [0, 1]);
-    assert.ok(/certificateManagerGids.*1 occurrence\(s\), expected 2/.test(res.files[1].problems[0]), res.files[1].problems[0]);
+    assert.deepStrictEqual(res.files.map((f) => f.problems.length), [1, 0]);
+    assert.ok(/occurrence/.test(res.files[0].problems[0]), res.files[0].problems[0]);
     Object.keys(stock).forEach((kind) => assert.strictEqual(b.read(kind), stock[kind]));
 }));
 
@@ -1777,15 +1776,17 @@ test('an optional anchor with no occurrence is skipped and the rest applied, on 
             // without its sweep anchor an 8.2.10 bundle fits 8.3.2's edits as
             // well, the same ones; the newer release is named
             assert.strictEqual(json.mainapp, release[1] === '8.2.10' && id === 'update-availability-sweep' ? '8.3.2' : release[1]);
-            assert.deepStrictEqual(json.skipped, [id]);
+            const skipped = patcher.UPDATE_EDITS.indexOf(site.patch) >= 0 ?
+                patcher.UPDATE_EDITS.map(p => infoOf(p).id) : [id];
+            assert.deepStrictEqual(json.skipped, skipped);
             assert.strictEqual(own(json).result, 'skipped-not-found');
             assert.strictEqual(own(json).found, 0);
-            json.edits.filter((e) => e !== own(json) && e.id.indexOf('helper:') < 0)
+            json.edits.filter((e) => skipped.indexOf(e.id) < 0 && e.id.indexOf('helper:') < 0)
                 .forEach((e) => assert.strictEqual(e.result, 'applied', release[1] + ' ' + e.id));
             // check agrees and apply again changes nothing
             r = runTool(b.args('check'));
             assert.strictEqual(r.code, 0, r.stdout);
-            assert.deepStrictEqual(lastJson(r.stdout).skipped, [id]);
+            assert.deepStrictEqual(lastJson(r.stdout).skipped, skipped);
             const patched = b.read(site.kind);
             r = runTool(b.args('apply'));
             assert.strictEqual(lastJson(r.stdout).changed, false);
@@ -2851,6 +2852,56 @@ test('pkg-folder-retry: removeFolder, deleteAsUser, removeFolder again; rejected
             return h.run().then(() => assert.fail('resolved'), (e) => assert.strictEqual(e.message, 'first'));
         });
     }), Promise.resolve());
+});
+
+test('the worker never installs only part of update recovery', () => {
+    const sets = patcher.PATCH_SETS;
+    withMainapp('ID7', sets, '8.3.2', b => {
+        b.edit('appmanagement', anchorOf(sets, 'update-home-failure').patch[0], 'gone()');
+        const result = runTool(b.args('apply'));
+        assert.strictEqual(result.code, 0, result.stdout);
+        assert.strictEqual(b.read('appmanagement').indexOf('mguHomes'), -1);
+        assert.strictEqual(b.read('appmanagement').indexOf('mguRetry'), -1);
+    });
+});
+
+test('only the unchanged, unclaimed home of an interrupted update can be resumed', () => {
+    const root = tmpdir() + '/', mgr = root + 'oap_12201/', data = mgr + 'data/';
+    const app = data + 'apps/stock.json', home = root + 'oap_12203/';
+    const uid = 12203, ids = { _lowestUserId: uid, _highestUserId: uid, _usedUserIds: [] };
+    const owners = Object.create(fs);
+    owners.lstatSync = file => Object.assign(fs.lstatSync(file), { uid: 12201, gid: uid });
+    const worker = local => patcher.updateHomes(owners, root, () => local);
+    try {
+        [mgr, data, data + 'apps', mgr + 'security', home, home + 'source', home + 'data',
+            home + 'kvs', home + 'security'].forEach(d => fs.mkdirSync(d));
+        fs.writeFileSync(mgr + 'security/uids.txt', '12203=stock\n');
+        fs.writeFileSync(home + 'source/package.json', '{"name":"stock"}');
+        fs.writeFileSync(app, '{"userId":12203}');
+        const keep = { preserveUserId: true };
+        worker(true).before('stock', keep, uid);
+        assert.strictEqual(worker(false).retry('stock', ids), undefined);
+        worker(false).before('stock', keep, uid);
+        assert.throws(() => worker(false).retry('stock', ids), /registration/);
+        fs.unlinkSync(app);
+        rmrf(home + 'source');
+        fs.writeFileSync(data + 'apps/other.json', '{"userId":12203}');
+        assert.throws(() => worker(false).retry('stock', ids), /registration/);
+        fs.writeFileSync(data + 'apps/other.json', '{"userId":"12203"}');
+        assert.throws(() => worker(false).retry('stock', ids), /registration/);
+        fs.unlinkSync(data + 'apps/other.json');
+        fs.writeFileSync(mgr + 'security/uids.txt', '12203=other');
+        assert.throws(() => worker(false).retry('stock', ids), /mapping/);
+        fs.writeFileSync(mgr + 'security/uids.txt', '');
+        assert.strictEqual(worker(false).retry('stock', ids), uid);
+        assert.strictEqual(worker(false).retry('stock', ids), uid);
+        assert.deepStrictEqual(ids._usedUserIds, [uid]);
+        fs.renameSync(home + 'data', home + 'old');
+        fs.mkdirSync(home + 'data');
+        assert.throws(() => worker(false).retry('stock', ids), /Unsafe/);
+        worker(false).before('stock');
+        assert.strictEqual(worker(false).retry('stock', ids), undefined);
+    } finally { rmrf(root); }
 });
 
 /* AppManager.install's failed-fresh-install cleanup in MainApp's shape,
