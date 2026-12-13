@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.55
+
 - The Store clears the error from a refused Wi-Fi request when the Wi-Fi link changes.
 
 ## 0.9.54
