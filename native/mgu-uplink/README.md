@@ -19,6 +19,9 @@ the configured uids through it:
 The unit's default route, main table and resolver are not touched. The unit's
 resolver does not reach the internet: allowed processes resolve names through
 the lease's `dns` servers. While the uplink is down they get `EHOSTUNREACH`.
+The lease lists the servers of the `dns` setting first (8.8.8.8, 8.8.4.4,
+1.1.1.1 and 9.9.9.9 unless set otherwise; `network` for none), then the
+network's own, so a network whose server blocks GitHub doesn't stop updates.
 
 When diagnostics and the uplink share a subnet, sockets bound to the lease
 address use the uplink. On kernels with port-specific routing, unbound TCP

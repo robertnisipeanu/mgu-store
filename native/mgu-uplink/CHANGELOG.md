@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Apps resolve names through Google's DNS first, then Cloudflare's and Quad9's, and the network's own server last, so a hotspot or carrier whose DNS blocks GitHub no longer stops updates. The `dns` setting changes the list (`network` uses the network's own only).
+
 ## 0.7.28
 
 - When wired diagnostics share the uplink's subnet, DNS queries from allowed apps use the uplink on kernels with port-specific routing. On other kernels the lease tells clients which source address to bind for DNS. Other ports at the same address keep the diagnostic route.

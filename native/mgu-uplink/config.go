@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -36,6 +37,7 @@ type config struct {
 	WiFi5     bool     // Wi-Fi joins use 5 GHz too (wifiband.go)
 	USBPhone  bool     // phones over USB (rndis, ncm, iphone) are taken (scan.go)
 	WiFiIf    string   // the Wi-Fi interface
+	DNS       []string // IPv4 DNS servers the lease lists before the network's own (publicDNS)
 }
 
 func defaults() config {
@@ -48,8 +50,14 @@ func defaults() config {
 		StateDir: "/var/opt/mgu-uplink",
 		WiFiIf:   wifiIfname,
 		USBPhone: true,
+		DNS:      publicDNS,
 	}
 }
+
+// publicDNS: Google's resolvers, then Cloudflare's and Quad9's, none of which
+// blocks GitHub. A network's own server may not answer for it (a carrier or
+// country that blocks it), so these come first and the network's last.
+var publicDNS = []string{"8.8.8.8", "8.8.4.4", "1.1.1.1", "9.9.9.9"}
 
 func validAppName(s string) bool {
 	if len(s) == 0 {
@@ -224,6 +232,17 @@ func (c *config) set(key, val string) error {
 			return fmt.Errorf("usb_phone: on or off, not %q", val)
 		}
 		c.USBPhone = val == "on"
+	case "dns":
+		c.DNS = nil
+		if val == "network" {
+			break
+		}
+		for _, s := range splitList(val) {
+			if ip := net.ParseIP(s).To4(); ip == nil || !ip.IsGlobalUnicast() {
+				return fmt.Errorf("dns: %q is not a public IPv4 address", s)
+			}
+			c.DNS = append(c.DNS, s)
+		}
 	default:
 		return fmt.Errorf("unknown key %q", key)
 	}

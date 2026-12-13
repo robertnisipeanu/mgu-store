@@ -242,7 +242,7 @@ func (s *service) onHook(e hookEvent) {
 	}
 	switch e.Event {
 	case "bound", "renew":
-		l, err := e.lease(s.link.Ifname(), s.dnsRules)
+		l, err := e.lease(s.link.Ifname(), s.dnsRules, s.cfg.DNS)
 		if err != nil {
 			logf("udhcpc %s: %v", e.Event, err)
 			s.setLease(nil)
