@@ -59,7 +59,7 @@ function compact(W, H) {
     const SAFE_W = 470;
     const FILTER_W = 420;
     const ONLINE_W = 190;
-    const filterX = R - ONLINE_W - 20 - FILTER_W;
+    const filterX = R - ONLINE_W - 58 - FILTER_W;
     const store = screen('store', 0, [
         title('Store'),
         after('subtitle', X + 160, filterX - X - 180),
@@ -68,7 +68,8 @@ function compact(W, H) {
         button('safeModeOff', filterX - 16 - SAFE_W, M, SAFE_W, HB_H, 'Leave safe mode', 'primary', 25,
             { vicon: 'unlock', color: BLUE, hidden: true, shift: { subtitle: [0, -SAFE_W - 16] } }),
         el('filter', 'tabs', filterX, M + 2, FILTER_W, 60, { items: 'All,Apps,Tools', sel: 0, style: 'joined', size: 24 }),
-        el('online', 'chips', R - ONLINE_W, M + 8, ONLINE_W, 48, { items: '', align: 'right' }),
+        button('sourceFilter', filterX + FILTER_W + 14, 7, 88, 78, '', 'funnel', 41),
+        el('online', 'chips', R - 146, M + 8, 146, 48, { items: '', align: 'right', fit: true }),
         grid()
     ]);
     const usb = screen('usb', 2, [title('USB'), after('subtitle', X + 130, CW - 130), grid()]);

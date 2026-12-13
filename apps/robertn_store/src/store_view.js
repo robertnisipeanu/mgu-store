@@ -351,6 +351,17 @@ function statusLine(st, connected, secret) {
 
 const SOURCE_STATE = { checking: 'Checking', error: 'Error', 'auth-needed': 'Sign in', offline: 'Offline' };
 
+function repositories(sources) {
+    const seen = new Set();
+    return (Array.isArray(sources) ? sources : []).filter((s) => {
+        if (!s || s.usb || s.type === 'usb' || typeof s.id !== 'string' || !s.id || seen.has(s.id)) {
+            return false;
+        }
+        seen.add(s.id);
+        return true;
+    });
+}
+
 function sourceLabel(src) {
     return src.label || src.id;
 }
@@ -587,6 +598,6 @@ function sourcesMessage(m) {
     }
 }
 
-module.exports = { offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, removeRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, capacityWarning, statusLine, sourceLabel, sourceState,
+module.exports = { offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, removeRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, capacityWarning, statusLine, repositories, sourceLabel, sourceState,
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode,
     phoneState, phoneAddress };

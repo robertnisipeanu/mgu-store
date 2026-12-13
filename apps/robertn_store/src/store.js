@@ -126,7 +126,7 @@ const HMI_CONTEXTS = [['de.bmw.infotainment.hmi.hmicontext.HMIContext', 'HMI_CID
 const UPLINK_OPS = ['uplink-prefer', 'usb-phone', 'wifi-enable', 'wifi-5ghz', 'wifi-scan', 'wifi-connect', 'wifi-forget'];
 
 /* The drawn screens' host states and their proxies (tools/gen_rhmi.js). */
-const PROXIES = [48, 24, 12];
+const PROXIES = [50, 48, 12];
 const HOST_NAMES = { layer: 'Layer', embed: 'Embed' };
 const hostName = (mode, depth) => `ST_OnlineApps_Store${HOST_NAMES[mode]}${depth}`;
 const proxyName = (mode, depth, i) => `store${HOST_NAMES[mode]}${depth}P${i}`;
@@ -416,6 +416,7 @@ class Store extends OnlineApp {
                 }
                 this._stRaw = st;
                 this._st = localized(st);
+                this._drawn.setSources(st.sources);
             }
             this._tokenAdded(st);
             this._codeAdded(st);
@@ -438,6 +439,7 @@ class Store extends OnlineApp {
             const away = () => {
                 this._awayTimer = null;
                 this._connected = false;
+                this._drawn.setSources([]);
                 this._render();
             };
             this._probeFailed('updater not running');

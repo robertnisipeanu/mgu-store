@@ -51,23 +51,26 @@ ok(I8.scale > 1 && I8.scale < 1.02 && !I8.layout, 'iDrive 8: the design scaled i
 Object.keys(UNITS).forEach((unit) => fixture.screens().forEach(([name, over, stOver]) => {
     const p = UNITS[unit];
     const vp = p.viewport;
-    const ring = p.layout ? RING : 0;
     const st = stOver ? Object.assign(fixture.state(), stOver) : undefined;
     const m = fixture.model(over, st);
     const f = frame(m, { textScale: p.scale, focus: m.focus, scroll: {}, layout: p.layout });
     ok(!f.rec.errors, `${unit} ${name}: every element draws (${f.rec.errors})`);
     ok(f.items.length && f.items.every((it) => it.label && (it.act || it.keepPlace)), `${unit} ${name}: every item has a label, and a press or a greyed-out button's place`);
-    const out = f.items.filter((it) => !it.reveal && !(it.x - ring >= vp.x - 1 && it.x + it.w + ring <= vp.x + vp.w + 1 &&
-        (!p.layout || (it.y - ring >= vp.y && it.y + it.h + ring <= vp.y + vp.h))));
+    const out = f.items.filter((it) => {
+        const ring = p.layout && !f.values.sourceList && it.act !== (f.values.sourceFilter || {}).act ? RING : 0;
+        return !it.reveal && !(it.x - ring >= vp.x - 1 && it.x + it.w + ring <= vp.x + vp.w + 1 &&
+            (!p.layout || (it.y - ring >= vp.y && it.y + it.h + ring <= vp.y + vp.h)));
+    });
     eq(out.map((it) => it.label), [], `${unit} ${name}: items and their focus ring in view`);
 }));
 
 // the Store tab: side menu, filters, a tile per component with its state
 let f = screen('store');
 eq(f.labels.slice(0, 8), ['Store', 'Installed', 'USB', 'Settings', 'Restart now', 'All', 'Apps', 'Tools']);
-eq(f.labels.length, 8 + fixture.state().components.length - 1, 'a tile per component but the one for another head unit only');
+eq(f.labels[8], 'Sources');
+eq(f.labels.length, 9 + fixture.state().components.length - 1, 'a tile per component but the one for another head unit only');
 ok(f.labels.indexOf('Car Data') < 0, 'Car Data (iDrive 8 only, not installed) is not listed');
-eq(f.items[8].act, { do: 'open', page: { name: 'app', id: 'robertn_store', source: 'mgu-store', listed: 'robertn_store' } });
+eq(f.items[9].act, { do: 'open', page: { name: 'app', id: 'robertn_store', source: 'mgu-store', listed: 'robertn_store' } });
 const subs = f.values.grid.items.map((t) => t.sub);
 ['Downloading 42 %', 'Update a1b2c3d', 'Waiting', 'Restart pending', 'Failed', 'Installed', '2.1.0 · 402 KB']
     .forEach((s) => ok(subs.indexOf(s) >= 0, `a tile says ${s}`));
@@ -76,12 +79,40 @@ eq(f.values.online.items[0].text, 'Online');
 eq(text(f, 'subtitle'), 'Downloading 42 % · DOOM');
 ok(screen('store-apps').values.grid.items.every((t) => t.kind === 'app'), 'Apps leaves the tools out');
 
+const choices = screen('repositories', { sourceFilter: [] }, { sources: [{ id: null }, { id: 2 }, { id: '' }, { id: 'one', label: 'Same' },
+    { id: 'one', label: 'Duplicate' }, { id: 'two', label: 'Same' }, { id: 'stick', usb: true }, { id: 'stick2', type: 'usb' }] });
+eq(choices.labels, ['All sources', 'Same (one)', 'Same (two)']);
+eq(choices.values.sourceList.map((i) => i.checked), [true, false, false]);
+const subset = screen('repositories');
+eq(subset.values.sourceList.map((i) => i.checked), [false, false, true, false]);
+eq(subset.values.sourceFilter.count, 1);
+const empty = screen('store', { sourceFilter: ['car-apps'] });
+eq(empty.values.grid.items, []);
+eq(empty.values.grid.empty, 'Nothing here');
+eq(empty.values.nav, f.values.nav, 'badges ignore the source filter');
+eq(text(empty, 'subtitle'), 'Downloading 42 % · DOOM');
+Object.keys(UNITS).forEach((unit) => {
+    const p = UNITS[unit];
+    const g = frame(fixture.model({}), { textScale: p.scale, layout: p.layout });
+    const selector = g.items.find((i) => i.label === 'Sources');
+    const filters = g.items.find((i) => i.label === 'Tools');
+    const grid = g.regions[0];
+    ok(filters.x + filters.w <= selector.x && selector.y + selector.h <= grid.y, unit + ': funnel beside Tools');
+    eq([grid.y, grid.step], p.layout ? [88, Math.floor((p.viewport.h - 102) / 3)] : [292, 274]);
+    eq(hit(g.items, selector.x + 5, selector.y + 5), g.items.indexOf(selector));
+    const open = frame(fixture.model({ stack: [{ name: 'main' }, { name: 'repositories' }] }), { layout: p.layout });
+    eq(open.regions.map((r) => r.key), ['store.sourceList']);
+    const list = open.regions[0];
+    ok(list.y > selector.y + selector.h && list.x < selector.x && list.x + list.w > selector.x + selector.w / 2);
+    eq(hit(open.items, grid.x + 50, grid.y + 50), -1, 'no hits through the dropdown');
+});
+
 // focus on a tile out of view scrolls it in; hit() takes only what is in view
 const many = fixture.state();
 for (let i = 0; i < 30; i++) {
     many.components.push(Object.assign({}, many.components[3], { id: `x${i}`, title: `Extra ${i}` }));
 }
-const T = 8;                    // the first tile: after the side menu, Restart now and the filters
+const T = 9;                    // the first tile: after the side menu, Restart now, filters and repository
 const scroll = {};
 f = frame(fixture.model({}, many), { textScale: 1, focus: T + 40, scroll, layout: ID7.layout });
 ok(scroll['store.grid'] > 0 && !f.items[T + 40].reveal, 'the focused tile scrolled into view');

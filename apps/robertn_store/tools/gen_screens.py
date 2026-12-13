@@ -42,6 +42,11 @@ restart_now(st, 'filter', 936, 134, 84, {})
 i = next(k for k, c in enumerate(st['components']) if c['name'] == 'filter')
 st['components'].insert(i, comp('safeModeOff', 'vbutton', 936, 134, 540, 84, {'text': 'Leave safe mode', 'vicon': 'unlock', 'style': 'primary',
     'size': 34, 'color': '#3d9bff', 'hidden': True}, 'event:safeModeOff'))
+i = st['components'].index(get(st, 'online'))
+st['components'].insert(i, comp('sourceFilter', 'vbutton', 2293, 130, 126, 111,
+    {'text': '', 'style': 'funnel', 'size': 56}, 'event:sourceFilter'))
+get(st, 'online').update({'x': 2430, 'w': 410})
+get(st, 'online')['opts']['fit'] = True
 screens.append(st)
 # app: his, and under the description what an installed tool says is wrong
 st = copy.deepcopy(S['app']); get(st, 'desc')['h'] = 250

@@ -91,7 +91,10 @@ function screens() {
     low.components.forEach((c) => { c.error = null; });
     return [
         ['store', { tab: 'store', stack: main }],
-        ['store-apps', { tab: 'store', filter: 'app', stack: main, focus: 9 }],
+        ['store-apps', { tab: 'store', filter: 'app', stack: main, focus: 10 }],
+        ['store-tools', { tab: 'store', filter: 'tool', stack: main }],
+        ['repositories', { stack: main.concat([{ name: 'repositories' }]), sourceFilter: ['idrive7-apps'], focus: 2 }],
+        ['store-repository', { sourceFilter: ['mgu-store'], stack: main, focus: 8 }],
         ['app-update', { stack: main.concat([{ name: 'app', id: 'gauges' }]) }],
         ['app-downloading', { stack: main.concat([{ name: 'app', id: 'doom' }]) }],
         ['app-queued', { stack: main.concat([{ name: 'app', id: 'extended_dashboard' }]) }],

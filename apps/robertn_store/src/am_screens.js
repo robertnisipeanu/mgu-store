@@ -121,16 +121,32 @@ module.exports = {
      }
     },
     {
+     "name": "sourceFilter",
+     "rtype": "gpu",
+     "gpu": "vbutton",
+     "x": 2293,
+     "y": 130,
+     "w": 126,
+     "h": 111,
+     "opts": {
+      "text": "",
+      "style": "funnel",
+      "size": 56
+     },
+     "onTap": "event:sourceFilter"
+    },
+    {
      "name": "online",
      "rtype": "gpu",
      "gpu": "chips",
-     "x": 1980,
+     "x": 2430,
      "y": 146,
-     "w": 860,
+     "w": 410,
      "h": 84,
      "opts": {
       "items": "",
-      "align": "right"
+      "align": "right",
+      "fit": true
      }
     },
     {

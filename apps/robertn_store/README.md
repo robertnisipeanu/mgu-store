@@ -40,6 +40,13 @@ USB, Settings) beside:
   head unit only (the updater's `compat: "no"`) is listed only while
   installed, so it can be removed (on the widget screens too). A version
   not for this head unit is not counted as an update.
+  With two or more non-USB sources, the funnel next to Tools opens a
+  list of sources. Check any combination to filter the tiles and offers
+  across All, Apps and Tools. The grid updates with each choice. Back
+  or a tap outside closes the list. **All sources**, checking every
+  source or clearing the last check shows everything. The badge counts
+  selected sources. Installed, USB, progress and updates are independent
+  of the filter.
 - **A component's page**: picture, name, author and source, Version, Commit, size, `Id
   <id>` (an app installed under another id than its source's), App
   or Tool, its head units and capability, the description; Installed and
