@@ -440,6 +440,7 @@ function systemView(m) {
 
 function settingsView(m) {
     const st = m.connected && m.st;
+    const checking = !!(st && st.catalog && st.catalog.checking);
     const setting = (name, title, vicon, sub, subColor) => button(title, { do: 'open', page: { name } },
         { style: 'setting', vicon, sub, subColor });
     const c = st && st.capacity;
@@ -464,8 +465,8 @@ function settingsView(m) {
         stats: usage ? setting('stats', tr("Share usage statistics"), 'stats', usage.on ? tr("On") : tr("Off")) : hidden,
         system: setting('system', tr("System information"), 'info',
             [unit && hmiNames([unit.hmi]), m.version && tr("Store {0}", m.version)].filter(Boolean).join(' · ')),
-        checkNow: st ? button(st.catalog && st.catalog.checking ? tr("Checking") : tr("Check now"), { do: 'check' },
-            { vicon: 'refresh', style: 'tinted' }) : hidden,
+        checkNow: st ? button(checking ? tr("Checking") : tr("Check now"), { do: 'check' },
+            { vicon: 'refresh', style: 'tinted', disabled: checking, keepPlace: true }) : hidden,
         restart: restartShown(m) ? button(tr("Restart head unit"), { do: 'open', page: { name: 'confirm', kind: 'restart' } },
             { vicon: 'power', style: 'outline', disabled: !canRestart(m) }) : hidden
     };

@@ -1,7 +1,7 @@
 {
   "id": "mgu-updater",
   "kind": "tool",
-  "version": "0.8.84",
+  "version": "0.8.85",
   "title": "Updater",
   "description": "Installs, updates and removes apps and head-unit tools from its sources",
   "requires": { "mgu-deploy": "0.8.42", "mgu-python": "1.0.2" },
@@ -15,8 +15,10 @@
     { "path": "py/sitecustomize.py", "from": "js/py/sitecustomize.py", "mode": "0644" },
     { "path": "updater.conf", "from": "updater.conf", "mode": "0644" }
   ],
-  "units": [{ "name": "mgu-updater.service", "from": "systemd/mgu-updater.service", "runsInSafeMode": true }],
-  "enable": [{ "unit": "mgu-updater.service", "target": "multi-user.target" }],
+  "units": [{ "name": "mgu-updater.service", "from": "systemd/mgu-updater.service", "runsInSafeMode": true },
+    { "name": "mgu-uid-recovery.service", "from": "systemd/mgu-uid-recovery.service" }],
+  "enable": [{ "unit": "mgu-updater.service", "target": "multi-user.target" },
+    { "unit": "mgu-uid-recovery.service", "target": "multi-user.target" }],
   "recmgr": ["mgu-updater"],
   "restart": []
 }

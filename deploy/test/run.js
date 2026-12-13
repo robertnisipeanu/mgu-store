@@ -889,11 +889,28 @@ function testAppUids() {
     check('app uids: with no free or safely reclaimable uid no app is added',
         full.status !== 0 && full.out.includes('no free app uid') && !fs.existsSync(root.entry('blocked_app')), full.out);
     fs.unlinkSync(root.entry('half_app'));
+    for (const claim of [13010, '13010', null, 0, 13005.5]) {
+        write(root.entry('other_app'), JSON.stringify({ userId: claim }));
+        const invalid = JSON.parse(root.run(['status', '--json'], env).stdout).app_uids;
+        check('app uids: an ambiguous or malformed claim blocks automatic cleanup: ' + JSON.stringify(claim),
+            invalid.registry_valid === false && !invalid.held.some((h) => h.reclaimable) &&
+            fs.existsSync(path.join(root.home(13001), 'data/app.log')), JSON.stringify(invalid));
+        if (claim === 13010) check('app uids: both claims visible',
+            invalid.registered[13010].join(',') === 'other_app,ours_app', JSON.stringify(invalid));
+    }
+    fs.unlinkSync(root.entry('other_app'));
+    // Two unrelated registrations share the stock app's uid, as in #387.
+    write(root.entry('unrelated_app'), JSON.stringify({ userId: 13000 }));
     let st = JSON.parse(root.run(['status', '--json', '--read-only'], env).stdout).app_uids;
     check('app uids: status counts the range, no free uid, the held ones and whose; only the Store app\'s old homes are reclaimable',
         st && st.min === 13000 && st.max === 13010 && st.free === 0 && st.held.length === 9 &&
         JSON.stringify(st.held.filter((h) => h.reclaimable).map((h) => h.uid)) === '[13001,13002,13003,13004,13005]' &&
         st.held.find((h) => h.uid === 13007).ours === false, JSON.stringify(st));
+    const temp = st.held.find((h) => h.uid === 13002);
+    check('app uids: inventory links old BMW and unfinished Store homes to their registrations without removing either',
+        st.registry_valid === false && Date.parse(st.sampled_at) > 0 && st.registered[13000].join(',') === 'stock_app,unrelated_app' &&
+        st.held.some((h) => h.uid === 13007 && h.id === 'stock_app' && !h.temporary && !h.reclaimable) &&
+        temp.id === 'ours_app' && temp.temporary && fs.existsSync(root.home(13002)), JSON.stringify(st));
     const r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes'], env);
     const entry = readJsonOrNull(root.entry('fixture_app')) || {};
     check('app uids: the install frees the Store app\'s old homes and the app gets the lowest uid',
@@ -1136,6 +1153,21 @@ function testRecoverUpdate() {
 
     // the head unit went off while MainApp wrote the entry again: half of it
     write(root.entry('fixture_app'), '{"userId":', 0o660);
+    // A tool install sweeps dead pids and prunes snapshots. Even with the clock
+    // set back, this update still needs its own snapshot and saved folders.
+    for (let i = 0; i < 10; i++) fs.mkdirSync(path.join(backups, '99999999-install-' + i));
+    const maintenance = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    check('recover: tool maintenance preserves both halves of a pending app rollback',
+        maintenance.status === 0 && fs.existsSync(saved) && fs.existsSync(backup) && root.state().inflight?.uid === uid, maintenance.out);
+    write(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`), JSON.stringify({ other_app: { keep: true } }));
+    write(root.entry('another_app'), JSON.stringify({ userId: String(uid) }));
+    const ambiguous = root.run(['recover-update']);
+    check('recover: an ambiguous claim on the old uid blocks restoring the entry or replacing source',
+        ambiguous.status === 0 && !readJsonOrNull(root.entry('fixture_app')) && fs.existsSync(saved) &&
+        readJson(path.join(root.home(uid), 'source/package.json')).version === '1.1.0', ambiguous.out);
+    fs.unlinkSync(root.entry('another_app'));
+    // Keep an unrelated duplicate through rollback and the later move to a new uid.
+    write(root.entry('unrelated_app'), JSON.stringify({ userId: 13000 }));
     const r = root.run(['recover-update']);
     const entry = readJsonOrNull(root.entry('fixture_app')) || {};
     check('recover: the app is registered again under its uid, its half-written entry as before the update',
@@ -1146,7 +1178,7 @@ function testRecoverUpdate() {
         fs.readFileSync(path.join(root.home(uid), 'data/note.txt'), 'utf8') === 'saved\n');
     check("recover: the update's package goes, the one before it is listed again",
         fs.existsSync(root.preinstalled('fixture_app', '1.0.0')) && !fs.existsSync(root.preinstalled('fixture_app', '1.1.0')) &&
-        'fixture_app' in custom(), JSON.stringify(custom()));
+        'fixture_app' in custom() && custom().other_app?.keep === true, JSON.stringify(custom()));
     check('recover: the record of the update and its copy go',
         !('inflight' in root.state()) && !fs.existsSync(saved), JSON.stringify(root.state()));
 
@@ -1176,6 +1208,12 @@ function testRecoverUpdate() {
         write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s3, null, 2) + '\n');
     };
     moving();
+    write(root.entry('other_app'), JSON.stringify({ userId: v }));
+    const conflict = root.run(['recover-update']);
+    check('recover: a duplicate destination uid leaves both data folders intact and the move pending',
+        conflict.status === 0 && root.state().homes_moving?.[uid] === 'fixture_app' &&
+        fs.existsSync(path.join(root.home(uid), 'data/note.txt')) && fs.existsSync(path.join(root.home(v), 'data/fresh.txt')), conflict.out);
+    fs.unlinkSync(root.entry('other_app'));
     // a new home the move refuses (a link, not a folder), root or not
     fs.renameSync(root.home(v), `${root.home(v)}.real`);
     fs.symlinkSync(`${root.home(v)}.real`, root.home(v));
@@ -1608,6 +1646,7 @@ function testUninstallUidReused() {
     // MainApp installing into the uid, its entry not written yet
     fs.unlinkSync(root.entry('bmw_app'));
     fs.renameSync(path.join(root.home(uid), 'source'), path.join(root.home(uid), 'source_tmp'));
+    write(path.join(root.home(uid), 'source/package.json'), JSON.stringify({ name: 'fixture_app' }));
     const rs = root.run(['restore', update, '--yes']);
     check("uid reuse: a restore does not put back an entry whose uid another app holds, and succeeds",
         rs.status === 0 && !fs.existsSync(root.entry('fixture_app')) &&
@@ -8713,14 +8752,16 @@ function nsmCalls(bin) {
 
 /* mgu-install in a terminal (a pseudo-terminal from python3's pty): answer
  * typed once "[y/N]" shows ('' for Enter, null for nothing; the run then
- * ends without input), after writing file.text to file.path when given.
- * { status, out, calls } */
+ * ends without input), after writing file.text to file.path when given;
+ * an array: one answer each time the prompt shows, prompt (or "[y/N]")
+ * marking it. { status, out, calls } */
 const IN_TERMINAL = `import json, os, pty, select, sys
-argv, answer, file = json.loads(sys.argv[1]), json.loads(sys.argv[2]), json.loads(sys.argv[3])
+argv, answer, file, prompt = json.loads(sys.argv[1]), json.loads(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4].encode()
+answers = answer if isinstance(answer, list) else [] if answer is None else [answer]
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(argv[0], argv)
-out, sent = b'', False
+out, sent = b'', 0
 while True:
     if not select.select([fd], [], [], 120)[0]:
         break
@@ -8731,16 +8772,16 @@ while True:
     if not d:
         break
     out += d
-    if not sent and answer is not None and b'[y/N]' in out:
-        if file:
+    if sent < len(answers) and out.count(prompt) > sent:
+        if file and not sent:
             open(file['path'], 'w').write(file['text'])
-        os.write(fd, answer.encode() + b'\\r')
-        sent = True
+        os.write(fd, answers[sent].encode() + b'\\r')
+        sent += 1
 st = os.waitpid(pid, 0)[1]
 sys.stdout.buffer.write(out)
 sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128)
 `;
-function mguInstallTerminal(args, opts, answer, file) {
+function mguInstallTerminal(args, opts, answer, file, prompt = '[y/N]') {
     const log = path.join(fs.mkdtempSync(path.join(T, 'ssh-')), 'log');
     fs.writeFileSync(log, '');
     const env = Object.assign({}, process.env, { PATH: `${opts.bin.bin}:${process.env.PATH}`, FAKE_SSH_LOG: log,
@@ -8750,7 +8791,7 @@ function mguInstallTerminal(args, opts, answer, file) {
     }
     // opts.command: the whole command line instead of mgu-install with args
     const argv = opts.command || (process.env.MGU_TEST_INSTALL_EXE ? [process.env.MGU_TEST_INSTALL_EXE] : [process.execPath, MGU_INSTALL]).concat(args);
-    const r = cp.spawnSync('python3', ['-c', IN_TERMINAL, JSON.stringify(argv), JSON.stringify(answer), JSON.stringify(file || null)], { encoding: 'utf8', env });
+    const r = cp.spawnSync('python3', ['-c', IN_TERMINAL, JSON.stringify(argv), JSON.stringify(answer), JSON.stringify(file || null), prompt], { encoding: 'utf8', env });
     r.out = withoutLogLines(r, String(r.stdout).replace(/\r\n/g, '\n'));
     r.calls = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((a) => a[0] !== '-V');
     return r;
@@ -9775,6 +9816,61 @@ function testMguInstallClosed() {
             r.stderr.includes(`found the head unit at 127.0.0.1:${port}, but its SSH is closed: enable root SSH first, then run this again`) &&
             !r.stderr.includes('no head unit answered') && !r.calls.length, r.out);
     });
+}
+
+/* root's key, asked for at a terminal when the unit refuses this
+ * computer's own keys or --identity names no file: the SSH root tool's
+ * folder (or a file in it, or the key) dragged onto the prompt. */
+function testMguInstallKey() {
+    const root = donorRoot();
+    writeCoding(root, 0x09);
+    const bin = installBin(root);
+    const tool = path.join(fs.mkdtempSync(path.join(T, 'key-')), 'SSH root tool');
+    const key = path.join(tool, 'data', 'enrollments', 'WBS1234ABCDX12345', 'id_rsa');
+    fs.mkdirSync(path.dirname(key), { recursive: true });
+    fs.writeFileSync(key, '-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(tool, 'MGU-SSH'), 'the tool\n');
+    const empty = fs.mkdtempSync(path.join(T, 'nokey-'));
+    const opts = { bin, env: { FAKE_SSH_KEY: key } };
+    const PROMPT = 'press Enter: ';
+    // the head unit answers (status: no deploy tool) only through ssh signed in with the key
+    const signedIn = (r) => r.out.includes('The Store is not installed on this head unit') &&
+        r.calls.filter((a) => !a.includes('PreferredAuthentications=publickey')).every((a) => a[a.indexOf('-i') + 1] === key);
+    [['the folder, in quotes', `'${tool}' `], ['the folder, backslash-escaped', tool.replace(/ /g, '\\ ')],
+        ['a file in it', `"${path.join(tool, 'MGU-SSH')}"`], ['the key itself', `'${key}'`]].forEach(([what, answer]) => {
+        const r = mguInstallTerminal(['status', '--host', '10.0.0.9'], opts, [answer], null, PROMPT);
+        check(`mgu-install: a refused key asks for the SSH root tool; ${what} signs in with the key in it`, r.status === 1 && signedIn(r) &&
+            r.out.includes(`signing in with ${key}; next time add --identity "${key}"`), r.out);
+    });
+    let r = mguInstallTerminal(['status', '--host', '10.0.0.9'], opts, [empty, `'${tool}'`], null, PROMPT);
+    check('mgu-install: a folder without a key says so and asks again', signedIn(r) &&
+        r.out.includes(`no SSH key at ${empty}: run Flash + Enable in the SSH root tool first, then select it again.`) &&
+        r.out.split(PROMPT).length === 3, r.out);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9'], opts, [''], null, PROMPT);
+    check('mgu-install: nothing selected stops, naming --identity, exit 1', r.status === 1 &&
+        r.out.includes('no SSH key selected; give root\'s key with --identity <key file>') && r.calls.length === 1, r.out);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9', '--identity', path.join(empty, 'mgu_root_key')], opts, [`'${tool}'`], null, PROMPT);
+    check('mgu-install: --identity naming no file says so and asks', signedIn(r) &&
+        r.out.includes(`no file at ${path.join(empty, 'mgu_root_key')}`) && !r.calls.some((a) => a.includes('PreferredAuthentications=publickey') && !a.includes('-i')), r.out);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9'], { bin, env: { FAKE_SSH_KEY: '' } }, null, null, PROMPT);
+    check('mgu-install: keys ssh finds itself that sign in: nothing asked', r.status === 1 && !r.out.includes(PROMPT) &&
+        r.out.includes('The Store is not installed on this head unit'), r.out);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9', '--identity', key], opts, null, null, PROMPT);
+    check('mgu-install: --identity naming a file: used as given, nothing asked', signedIn(r) && !r.out.includes(PROMPT) &&
+        !r.calls.some((a) => a.includes('PreferredAuthentications=publickey')), r.out);
+    fs.chmodSync(key, 0o644);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9'], opts, [`'${tool}'`, ''], null, PROMPT);
+    check('mgu-install: a key ssh will not use is refused with what ssh said about it, and asked again', r.status === 1 &&
+        r.out.includes(`the head unit refused ${key}:\nPermissions 0644 for '${key}' are too open.`) && r.out.split(PROMPT).length === 3, r.out);
+    fs.chmodSync(key, 0o600);
+    const home = path.dirname(path.dirname(tool));
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9', '--identity', `~/${path.relative(home, key)}`], { bin, env: { HOME: home, FAKE_SSH_KEY: `~/${path.relative(home, key)}` } },
+        null, null, PROMPT);
+    check('mgu-install: --identity ~/<file> naming a file: used as given, nothing asked', r.status === 1 && !r.out.includes(PROMPT) &&
+        r.out.includes('The Store is not installed on this head unit'), r.out);
+    r = mguInstall(['status', '--host', '10.0.0.9'], Object.assign({ api: 'http://127.0.0.1:9' }, opts));
+    check('mgu-install: without a terminal a refused key fails as ssh does, nothing asked', r.status === 1 &&
+        r.out.includes('Permission denied (publickey)') && !r.out.includes(PROMPT) && !r.calls.some((a) => a.includes('PreferredAuthentications=publickey')), r.out);
 }
 
 /* usb-repo copies each listed icon beside the stick's catalog.json,
@@ -13357,6 +13453,7 @@ const SUITES = [
     testReadOnlyOnlyStatus,
     testMguInstallStop,
     testMguInstallClosed,
+    testMguInstallKey,
     testMguInstallUsbIcons,
     testKeepApps,
     testDeactivatedReset,

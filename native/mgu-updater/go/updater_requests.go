@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-var privileged = []string{"reboot", "safe-mode-off", "uninstall", "rollback", "setup", "cancel", "source-add", "source-probe", "source-remove", "login-start",
+var privileged = []string{"home-list", "home-preview", "home-queue", "home-cancel", "reboot", "safe-mode-off", "uninstall", "rollback", "setup", "cancel", "source-add", "source-probe", "source-remove", "login-start",
 	"login-cancel", "token-add", "token-remove", "web", "logs", "code-add", "code-remove", "uplink-prefer", "usb-phone", "wifi-enable", "wifi-5ghz",
 	"wifi-scan", "wifi-connect", "wifi-forget", "proxy-set", "dns-set", "dns-test", "stats"}
 
@@ -161,6 +161,8 @@ func (u *updater) handle(req O, reply replyFn, c *client) any {
 		return u.setProxy(req["url"])
 	case "stats":
 		return u.setStats(req)
+	case "home-list", "home-preview", "home-queue", "home-cancel":
+		return u.homes(req, reply)
 	case "logs":
 		return u.logs(req, reply)
 	case "dns-set", "dns-test", "uplink-prefer", "wifi-enable", "wifi-5ghz", "usb-phone", "wifi-scan", "wifi-connect", "wifi-forget":
@@ -857,7 +859,7 @@ func (u *updater) logs(req O, reply replyFn) any {
 		reply(O{"type": "logs", "unit": unit, "text": text})
 		return answeredLater
 	}
-	uplinkStatus, registry := u.conf["uplink_status"], registryDir(u.conf)
+	uplinkStatus, registry, uids := u.conf["uplink_status"], registryDir(u.conf), u.appUIDs
 	go func() {
 		defer logPanic("logs")
 		var text string
@@ -869,7 +871,7 @@ func (u *updater) logs(req O, reply replyFn) any {
 			}
 			switch unit {
 			case sysReportUnit:
-				text = systemReport(uplinkStatus, registry)
+				text = systemReport(uplinkStatus, registry, uids)
 			case bootJournalUnit:
 				text, err = bootJournal()
 			default:

@@ -554,7 +554,7 @@ pages.settings = {
       add(slot, el('h2', null, 'Privacy'), list([switchRow('stats', 'stats', 'Share anonymous usage statistics', '', st.stats.on,
         function (on) { return { op: 'stats', on: on }; })]));
     }
-    add(slot, el('h2', null, 'Troubleshooting'), list([navRow('logs', 'Logs', '', 'logs')]));
+    add(slot, el('h2', null, 'Troubleshooting'), list([navRow('installed', 'App slots', '', 'homes'), navRow('logs', 'Logs', '', 'logs')]));
     slot.appendChild(el('p', 'foot', 'Updater ' + ((st.updater && st.updater.version) || '?')));
   }
 };
@@ -1042,6 +1042,50 @@ pages.proxy = {
   }
 };
 
+pages.homes = {
+  title: 'App slots',
+  build: function (root) {
+    function refresh() {
+      root.textContent = '';
+      var note = el('p', 'foot', 'Checking app slots…');
+      add(root, note);
+      return op({ op: 'home-list' }).then(function (j) {
+        if (!j) { note.textContent = 'App slots unavailable.'; return; }
+        note.textContent = j.pending || j.result || '';
+        note.hidden = !note.textContent;
+        if (j.pending) {
+          if (j.key) {
+            add(root, button('Cancel recovery', function () {
+              op({ op: 'home-cancel', key: j.key }).then(refresh);
+            }, 'btn wide quiet'));
+          }
+          return;
+        }
+        var rows = (j.held || []).map(function (h) {
+          var check = button('Preview', function () {
+            check.disabled = true;
+            op({ op: 'home-preview', uid: String(h.uid) }).then(function (r) {
+              check.disabled = false;
+              if (!r || !r.preview || page !== pages.homes) { return; }
+              ask({ title: 'Recover at next restart?', text: r.preview, buttons: [
+                { label: 'Schedule recovery', run: function () {
+                  return op({ op: 'home-queue', uid: String(h.uid), key: r.key }).then(function (a) {
+                    if (a) { refresh(); return true; }
+                  });
+                } }
+              ] });
+            });
+          }, 'pill');
+          return add(el('div', 'row'), add(el('span', 'txt'), el('span', 't', h.name), el('span', 's', 'UID ' + h.uid)), check);
+        });
+        add(root, el('h2', null, 'Homes without a registration'), list(rows, j.available ? 'No unregistered BMW app homes found.' : 'App inventory unavailable.'));
+      });
+    }
+    refresh();
+  },
+  update: function () {}
+};
+
 /* ---- logs ---- */
 
 function logName(src) { return src === 'updater' ? 'mgu-updater.log' : src + '.log'; }
@@ -1117,7 +1161,7 @@ pages.logs = {
 /* ---- navigation: tabs, pages pushed on them, the phone's Back ---- */
 
 var TABS = ['store', 'installed', 'settings'];
-var PARENT = { sources: 'settings', accounts: 'settings', wifi: 'settings', connection: 'settings', dns: 'settings', proxy: 'settings', logs: 'settings' };
+var PARENT = { sources: 'settings', accounts: 'settings', wifi: 'settings', connection: 'settings', dns: 'settings', proxy: 'settings', homes: 'settings', logs: 'settings' };
 var pushed = 0;
 function hashOf(r) { return '#/' + r.name + (r.id ? '/' + encodeURIComponent(r.id) : ''); }
 function fromHash() {

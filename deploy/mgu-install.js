@@ -76,7 +76,10 @@
  *
  * SSH options: --host <address>, --port <n> (22), --user <name> (root),
  * --identity <key file>, and --ssh-opt <option> (repeatable, passed as
- * ssh -o <option>).
+ * ssh -o <option>). At a terminal, when the head unit refuses the keys
+ * ssh offers by itself (or --identity names no file), it asks for the SSH
+ * root tool (idrive7-8-ssh-root) or root's key: Windows' file dialog,
+ * elsewhere a path dragged onto the terminal.
  *
  * It also runs from stdin: curl -fsSL <url> | node - first-install ...
  *
@@ -964,6 +967,175 @@ async function reach(o, d = NET) {
     process.stderr.write(`connecting over ${u.via}\n`);
 }
 
+/* ---- root's SSH key -------------------------------------------------------------------- */
+
+/* Whether the unit lets this computer in with key (ssh's own keys when
+ * null), by key only (a key's passphrase and a jump host's password are
+ * still asked): { ok: true }; ok false when it refuses the key, null when
+ * ssh fails otherwise; said: what ssh printed. */
+function signsIn(o, key) {
+    return new Promise((resolve) => {
+        const child = cp.spawn('ssh', sshArgs(Object.assign({}, o, { identity: key, sshOpts: o.sshOpts.concat('PreferredAuthentications=publickey') }), 'true'),
+            { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+        sshRunning.add(child);
+        const err = [];
+        const end = (code) => {
+            sshRunning.delete(child);
+            const said = Buffer.concat(err).toString().trim();
+            logLine(`[ssh sign-in${key ? ` with ${key}` : ''}: exit ${code}]\n${said ? `${said}\n` : ''}`);
+            resolve({ ok: code === 0 ? true : /Permission denied/.test(said) ? false : null, said });
+        };
+        child.stderr.on('data', (d) => err.push(d));
+        child.on('error', () => end(null));
+        child.on('close', end);
+    });
+}
+
+function isPrivateKey(file) {
+    let fd = null;
+    try {
+        fd = fs.openSync(file, 'r');
+        const head = Buffer.alloc(100);
+        return /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(head.toString('latin1', 0, fs.readSync(fd, head, 0, head.length, 0)));
+    } catch (e) {
+        return false;
+    } finally {
+        if (fd !== null) {
+            fs.closeSync(fd);
+        }
+    }
+}
+
+function subfolders(dir) {
+    try {
+        return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(dir, e.name));
+    } catch (e) {
+        return [];
+    }
+}
+
+/* The private keys at picked: picked itself when it is one; else the key
+ * the SSH root tool (idrive7-8-ssh-root) keeps for each car,
+ * data/enrollments/<VIN>/id_rsa in its folder, looked for in the folder
+ * picked (or holding the file picked), the folders in it, and the four
+ * folders above it. */
+function keysAt(picked) {
+    let stat;
+    try {
+        stat = fs.statSync(picked);
+    } catch (e) {
+        return [];
+    }
+    if (stat.isFile() && isPrivateKey(picked)) {
+        return [picked];
+    }
+    const dir = stat.isDirectory() ? picked : path.dirname(picked);
+    const dirs = [dir].concat(subfolders(dir));
+    for (let d = dir, i = 0; i < 4 && path.dirname(d) !== d; i += 1) {
+        d = path.dirname(d);
+        dirs.push(d);
+    }
+    const keys = [];
+    dirs.forEach((d) => subfolders(path.join(d, 'data', 'enrollments')).forEach((car) => {
+        const key = path.join(car, 'id_rsa');
+        if (!keys.includes(key) && isPrivateKey(key)) {
+            keys.push(key);
+        }
+    }));
+    return keys;
+}
+
+/* A path as a terminal pastes a file dragged onto it: in quotes, with
+ * backslash-escaped characters (macOS), or as a file:// URL. */
+function droppedPath(text) {
+    let p = text.trim();
+    if (/^file:\/\//.test(p)) {
+        try {
+            return require('url').fileURLToPath(p);
+        } catch (e) {
+            return p;
+        }
+    }
+    if (/^(['"]).*\1$/.test(p)) {
+        p = p.slice(1, -1);
+    } else if (process.platform !== 'win32') {
+        p = p.replace(/\\(.)/g, '$1');
+    }
+    return p === '~' || p.startsWith('~/') ? path.join(os.homedir(), p.slice(1)) : p;
+}
+
+/* Windows' file dialog, in front of the console window, opening in Downloads. */
+const PICK_FILE = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; " +
+    '$d = New-Object System.Windows.Forms.OpenFileDialog; ' +
+    "$d.Title = 'Select the SSH root tool (MGU-SSH.exe) or its id_rsa key'; " +
+    "$d.InitialDirectory = Join-Path $HOME 'Downloads'; " +
+    '$w = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }; ' +
+    "if ($d.ShowDialog($w) -eq 'OK') { [Console]::Out.Write($d.FileName) }";
+
+/* The file or folder the owner picks: Windows' file dialog, else a path
+ * dragged onto the terminal. '' when they pick nothing. */
+async function pickKey() {
+    if (process.platform === 'win32') {
+        // no windowsHide: a hidden start hides the first window shown, the dialog;
+        // stdin ended, as PowerShell can wait for its end before it exits
+        const picked = await new Promise((resolve) => cp.execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', PICK_FILE],
+            { encoding: 'utf8' }, (e, out) => resolve(e ? null : out.trim())).stdin.end());
+        if (picked !== null) {
+            return picked;
+        }
+    }
+    const term = terminal();
+    return term ? droppedPath(await promptLine('Drag the SSH root tool\'s folder or its id_rsa key here and press Enter: ', term)) : '';
+}
+
+/* Without a key that works, at a terminal: when the unit refuses this
+ * computer's own keys (or --identity names no file), asks for the SSH root
+ * tool or root's key and signs in with the key found there. */
+async function chooseKey(o) {
+    // ~ as ssh reads it in -i
+    if (o.identity && fs.existsSync(o.identity.replace(/^~(?=$|[\\/])/, os.homedir()))) {
+        return;
+    }
+    const term = terminal();
+    if (!term) {
+        return;
+    }
+    if (term !== process.stdin) {
+        term.destroy();
+    }
+    // stdout may be token --list --json
+    const tell = (line) => process.stderr.write(`${line}\n`);
+    if (o.identity) {
+        tell(`no file at ${o.identity}`);
+        o.identity = null;
+    } else if ((await signsIn(o, null)).ok !== false) {
+        return;
+    }
+    tell('The head unit needs root\'s SSH key. Select the SSH root tool (idrive7-8-ssh-root) or the id_rsa key it saved.');
+    for (;;) {
+        const picked = await pickKey();
+        if (!picked) {
+            throw new Error('no SSH key selected; give root\'s key with --identity <key file>');
+        }
+        const keys = keysAt(picked);
+        if (!keys.length) {
+            tell(`no SSH key at ${picked}: run Flash + Enable in the SSH root tool first, then select it again.`);
+            continue;
+        }
+        for (const key of keys) {
+            const r = await signsIn(o, key);
+            if (r.ok) {
+                o.identity = key;
+                tell(`signing in with ${key}; next time add --identity "${key}"`);
+                return;
+            }
+            // what ssh said beside the refusal names a key it would not use (its file's permissions)
+            const why = r.said.split('\n').filter((l) => l.trim() && !/Permission denied/.test(l)).join('\n');
+            tell(r.ok === false ? `the head unit refused ${key}${why ? `:\n${why}` : ''}` : `could not sign in with ${key}: ${r.said}`);
+        }
+    }
+}
+
 /* ---- first-install ---------------------------------------------------------------------- */
 
 /* On the unit, the deploy tool's lock ("<pid> <boot id>") read into $P and
@@ -1273,6 +1445,7 @@ async function firstInstall(o) {
     const label = from || STORE_REPO;
     const token = o.token ? await readToken('GitHub token for the updater (input hidden): ') : null;
     await reach(o);
+    await chooseKey(o);
     if (!(await checkCoding(o))) {
         return 2;
     }
@@ -1401,6 +1574,7 @@ async function tokenCommand(o) {
     }
     const token = o.list || o.remove !== null ? null : await readToken('GitHub token for the updater (input hidden): ');
     await reach(o);
+    await chooseKey(o);
     if (o.list) {
         return (await ssh(o, `${TOKENS_DEPLOY}sh ${DEPLOY} updater-token --list${o.json ? ' --json' : ''}`, { input: Buffer.alloc(0) })).status;
     }
@@ -1475,6 +1649,7 @@ const AFTER_UNINSTALL = 'restart the head unit later';
 async function uninstall(o) {
     const from = o.from ? fromFolder(o.from) : null;
     await reach(o);
+    await chooseKey(o);
     const has = await ssh(o, DEPLOY_HAS, { input: Buffer.alloc(0), capture: true });
     const which = has.status === 0 ? has.stdout.trim() : '';
     if (which === 'absent') {
@@ -1589,6 +1764,7 @@ function plainText(s) {
  * its exit status. */
 async function statusCommand(o) {
     await reach(o);
+    await chooseKey(o);
     const has = await ssh(o, STATUS_HAS, { input: Buffer.alloc(0), capture: true });
     const which = has.status === 0 ? has.stdout.trim() : '';
     if (which === 'absent') {

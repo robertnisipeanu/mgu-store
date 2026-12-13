@@ -3,7 +3,7 @@
 # release's SHA256SUMS, and runs it with the arguments given here
 # (deploy/README.md, "mgu-install"). Windows PowerShell 5.1 or PowerShell 7:
 #
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) first-install --identity $HOME\.ssh\mgu_root_key
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) first-install
 #
 # $env:MGU_INSTALL_DOWNLOAD names another folder of the same files (a URL).
 # mgu-install's exit status is left in $LASTEXITCODE (the script's exit

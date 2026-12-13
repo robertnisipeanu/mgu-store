@@ -61,13 +61,24 @@ with several link-local interfaces, to unplug the others or give `--host`.
 
 | Option | What it does |
 |---|---|
-| `--identity <key file>` | root's private SSH key |
+| `--identity <key file>` | root's private SSH key, instead of being asked for it |
 | `--host <address>`, `--port <n>` | reach the head unit there and skip the search (port 22; `--host` defaults to the hotspot's address) |
 | `--user <name>` | SSH user (default `root`) |
 | `--ssh-opt <option>` | an extra `ssh -o` option, e.g. `ConnectTimeout=30`; repeatable. Through a jump host give `--host` too: `--host <head unit> --ssh-opt ProxyJump=<jump host>` |
 
 The unit's host key is neither asked about nor kept: every car's hotspot
 has the same address, and a unit's key can change.
+
+**Root's key.** At a terminal, when the head unit refuses the keys ssh
+offers by itself, or `--identity` names no file, it asks for the SSH root
+tool ([idrive7-8-ssh-root](https://github.com/cauliflowermossgrape/idrive7-8-ssh-root))
+or root's key: Windows' file dialog, elsewhere a path dragged onto the
+terminal. A private key is used as it is; for a folder, or a file in one,
+it takes the key the tool saved for each car,
+`data/enrollments/<VIN>/id_rsa`, from that folder, the folders in it or
+the four above it, and signs in with the first the head unit accepts,
+printing its path for `--identity` next time. Nothing selected stops the
+run. Without a terminal, ssh's own failure stands.
 
 While a step takes longer than 30 s it prints a line about every 30 s.
 Stopped with Ctrl+C, it prints `stopped; run the same command again to
@@ -112,7 +123,7 @@ curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/depl
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) token --identity $HOME\.ssh\mgu_root_key --list
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) token --list
 ```
 
 ### first-install
@@ -177,11 +188,11 @@ nothing unless given `--yes` (exit 2). It ends with one line:
   `… Restart the head unit, then run uninstall again to finish.`
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- uninstall --identity ~/.ssh/mgu_root_key
+curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- uninstall
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) uninstall --identity $HOME\.ssh\mgu_root_key
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) uninstall
 ```
 
 ### status
@@ -193,11 +204,11 @@ for a restart. It changes nothing on the unit. Paste the output when asking
 for help:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- status --identity ~/.ssh/mgu_root_key
+curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- status
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) status --identity $HOME\.ssh\mgu_root_key
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) status
 ```
 
 ### token
@@ -401,12 +412,23 @@ go, with their copies in the driver profiles' folders, their data archived
 first; not those changed in the last 10 minutes or that a process runs
 from. `status` shows the free app uids and those held by no app.
 
+In `status --json`, `app_uids` includes the UTC sample time (`sampled_at`)
+and all app IDs claiming each uid (`registered`). An empty registry, an
+unreadable entry, a missing or invalid uid or two claims on one uid make
+`registry_valid` false. The counts then describe only the readable claims.
+A held uid with `temporary: true` has only an unfinished install's package
+in `source_tmp`. A package name alone cannot establish that a home is
+safe to remove. `status --read-only` skips all upkeep.
+
 The app manager's update of an app deletes its registry entry and folders
 and writes them again. When the head unit goes off in between, the app
 manager finds no entry at its next start and installs the app again under
 a new uid, leaving the app's data in the old home and its uid held. On
 iDrive 7 an app update keeps a copy of those folders while it runs and
-marks the old home as one whose data follows the app. At the next start,
+marks the old home as one whose data follows the app. Tool maintenance
+keeps the copy and the snapshot while that app update is pending. Recovery
+restores only that app's listing, preserving changes to other listings.
+At the next start,
 before the app manager, the provisioning fallback's unit runs
 `recover-update`: an update cut short whose app has no readable registry
 entry is put back as it was before (the folders, the app's packages, the
@@ -433,8 +455,9 @@ the profile copies) is archived first, as root, in
 (32 MB in all, the newest kept); a home whose data is larger or cannot be
 archived stays. Not a home whose data waits to move or was kept, one
 changed in the last 10 minutes or one a process runs from, and none while
-a registry entry cannot be read, the registry or a driver profiles'
-storage is not there, or the app manager is installing; a `status` stops
+a uid claim is unreadable, the registry or driver profile storage is
+unavailable, or the app manager is installing. Duplicate claims block
+cleanup and data moves for the apps sharing that uid. A `status` stops
 after 20 seconds of this and the next one goes on. A uid can stay held
 after its home went, for a folder the driver profiles' encrypted storage
 keeps until its cache entry goes; it is free from the next start, and at

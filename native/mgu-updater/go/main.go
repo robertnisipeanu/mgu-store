@@ -32,6 +32,8 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "recover-home":
+		os.Exit(recoverHomeMain())
 	case "daemon":
 		// the daemon's heap stays small: memory is given back soon after a large download or build
 		debug.SetGCPercent(50)

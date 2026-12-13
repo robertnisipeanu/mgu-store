@@ -353,6 +353,43 @@ same summed per unit; free space on `/`, `/var`, `/var/opt`, `/tmp` and
 `/proc/net/wireless`, `iw dev` where the unit has `iw`, and the uplink's
 `status.json`; and the kernel's out-of-memory lines of the last 2 days.
 
+The app UID section uses the last available deploy status, which may be
+older than the process samples. With a deploy tool that reports the sample
+time, compare timestamps before comparing two inventories. Each registered
+uid names its app or lists every claimant as a duplicate. Held uids have
+quota usage without a corresponding registry entry. The name comes from
+the home's package, with `source_tmp` for an unfinished install and `?`
+when the name is unknown. A held uid can still be in use. Reading the
+log triggers no cleanup. Usage statistics receive only the pool counts.
+
+#### App slots
+
+On the phone page, **Settings → App slots** lists unregistered homes
+from the inventory. **Preview** reads the current files and quotas.
+It can refuse a home even when it appears in the list. **Schedule recovery**
+confirms the exact preview for one home. The owner can cancel a pending
+request, including one deferred by safe mode. If an interruption or an
+error leaves a partial archive, the service checks the saved plan again
+at the next normal start. Canceling stops retries and keeps archived files
+in place.
+
+Recovery supports iDrive 7's 12203–12450 pool on encrypted public and
+personal storage. The active installation must have its own UID, a
+provisioning record and a matching UID map. Both package sources must
+identify the same app. The updater skips Store apps, unfinished installs,
+recent files, unknown owners, pending updates, conflicting registrations,
+open files and unexplained quota use. It never rewrites the registry.
+
+At the next boot, `mgu-uid-recovery.service` checks the selection again
+before MainApp starts. Each driver copy and the public home move into a
+private `.mgu-archive-<uid>-<key>` directory beside the original. Each
+archive keeps the original tree and an `owners.json` manifest identifying
+the files and directories whose owner changes to root to release the UID.
+The files stay on their encrypted volumes. Recovery frees an app slot,
+not disk space. There is no automatic archive expiry or restore action.
+The service clears quota only after the UID owns no more files and checks
+that the quota entry is gone. The phone page shows the last result.
+
 The process and thread tables include app IDs where MainApp's registry
 identifies the uid. The thread table shows up to 60 threads in order of time
 spent ready to run but waiting for a CPU. It samples Linux `schedstat`
@@ -685,6 +722,10 @@ sends it the state again.
 | `{"op":"uplink-prefer","kind"}` | the uplink's preferred connection: `wifi`, `usb`, `phone` (`""` for none) ("The uplink") |
 | `{"op":"wifi-enable","on":true\|false}`, `{"op":"wifi-5ghz","on":true\|false}`, `{"op":"wifi-scan"}`, `{"op":"wifi-connect","ssid","psk"?}`, `{"op":"wifi-forget","ssid"}` | the uplink's Wi-Fi ("The uplink") |
 | `{"op":"usb-phone","on":true\|false}` | phones over USB used by the uplink or left alone ("The uplink") |
+
+The authenticated phone page uses `home-list`, `home-preview` (uid),
+`home-queue` (uid and preview key) and `home-cancel` (pending key).
+These requests return a `homes` reply or an error.
 
 A refused request gets `{"type":"error","op",…,"error"}`; one without the
 right secret, `"error":"forbidden"`. The direct answer to a request
