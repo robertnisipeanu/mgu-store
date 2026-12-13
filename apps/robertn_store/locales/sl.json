@@ -223,6 +223,12 @@
     "Reserved": "Rezervirano",
     "Free file slots": "Prosta mesta za datoteke",
     "Free app IDs": "Prosti ID-ji aplikacij",
-    "Unregistered IDs": "Neregistrirani ID-ji"
+    "Unregistered IDs": "Neregistrirani ID-ji",
+    "DNS": "DNS",
+    "Network (recommended)": "Omrežje (priporočeno)",
+    "Custom": "Po meri",
+    "Test connection": "Preizkusi povezavo",
+    "Enter a valid IPv4 address": "Vnesite veljaven naslov IPv4",
+    "Cannot connect to GitHub": "Povezava z GitHubom ni mogoča"
   }
 }

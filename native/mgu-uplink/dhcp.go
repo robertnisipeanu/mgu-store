@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -58,9 +57,8 @@ func eventFromEnv(event string, getenv func(string) string) hookEvent {
 	return e
 }
 
-// lease turns a bound/renew event into a lease, or explains why it can't. Its
-// dns lists first (config dns), then the network's own servers not among them.
-func (e hookEvent) lease(ifname string, dnsRules bool, first []string) (*Lease, error) {
+// lease turns a bound/renew event into a lease, or explains why it can't.
+func (e hookEvent) lease(ifname string, dnsRules bool) (*Lease, error) {
 	ip := net.ParseIP(e.IP).To4()
 	if ip == nil || e.Prefix < 1 || e.Prefix > 30 {
 		return nil, fmt.Errorf("lease without a usable address (%q/%d)", e.IP, e.Prefix)
@@ -69,14 +67,14 @@ func (e hookEvent) lease(ifname string, dnsRules bool, first []string) (*Lease, 
 	if gw == nil {
 		return nil, fmt.Errorf("lease %s without a router", e.IP)
 	}
-	dns := slices.Clone(first)
+	var dns []string
 	for _, d := range e.DNS {
-		if net.ParseIP(d).To4() != nil && !slices.Contains(dns, d) {
+		if net.ParseIP(d).To4() != nil {
 			dns = append(dns, d)
 		}
 	}
 	l := &Lease{Interface: ifname, IP: ip.String(), Prefix: e.Prefix, Router: gw.String(),
-		DNS: dns, LeaseSec: e.Lease, Updated: time.Now().UTC().Format(time.RFC3339)}
+		DNS: dns, LeaseSec: e.Lease, Updated: time.Now().UTC().Format(time.RFC3339Nano)}
 	if !dnsRules {
 		l.DNSSource = l.IP
 	}

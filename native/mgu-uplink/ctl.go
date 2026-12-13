@@ -5,6 +5,7 @@ package main
 // only to the updater, which relays its requests here; status.json shows
 // the results.
 //
+//  {"op": "dns-set", "server":"network" | "<IPv4>", "lease":"…"}   lease timestamp required for a tested override
 //	{"op": "prefer", "kind": "phone"}                  the group tried first: wifi, usb, phone ("": none), kept in settings_conf
 //	{"op": "wifi-enable", "on": true}                  Wi-Fi on or off, kept in settings_conf; on also scans once
 //	{"op": "wifi-5ghz", "on": true}                    joins use 5 GHz too, kept in settings_conf
@@ -32,11 +33,13 @@ import (
 const ctlMaxRequest = 4096
 
 type ctlRequest struct {
-	Op   string  `json:"op"`
-	Kind *string `json:"kind"`
-	On   *bool   `json:"on"`
-	SSID string  `json:"ssid"`
-	PSK  string  `json:"psk"`
+	Op     string  `json:"op"`
+	Kind   *string `json:"kind"`
+	On     *bool   `json:"on"`
+	SSID   string  `json:"ssid"`
+	PSK    string  `json:"psk"`
+	Server string  `json:"server"`
+	Lease  string  `json:"lease"`
 }
 
 type ctlReply struct {
@@ -123,6 +126,14 @@ func (s *service) request(r ctlRequest) error {
 			w.pauseForSleep(w.initialStatus())
 		}
 		return nil
+	case "dns-set":
+		change := dnsChange{r, make(chan error, 1)}
+		select {
+		case s.dnsChanges <- change:
+			return <-change.done
+		case <-time.After(2 * time.Second):
+			return errors.New("uplink busy")
+		}
 	case "prefer":
 		su, ok := s.up.(*scanUplink)
 		switch {

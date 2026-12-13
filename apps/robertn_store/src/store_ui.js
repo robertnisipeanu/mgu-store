@@ -437,6 +437,11 @@ function settingsView(m) {
     if (prefer) {
         access.push(prefer);
     }
+    const dns = dnsOf(m);
+    if (dns) {
+        access.push({ id: 'dns', title: 'DNS', sub: dnsLabel(dns), plain: true, vicon: 'route', iconColor: 'text',
+            right: 'chevron', act: { do: 'open', page: { name: 'dns' } } });
+    }
     const px = proxyOf(m);
     if (px) {
         access.push({ id: 'proxy', title: tr("Proxy"), sub: !px.on ? tr("Off") : px.error ? tr("Error") : px.address,
@@ -767,6 +772,35 @@ function proxyOf(m) {
     return p && typeof p === 'object' ? p : null;
 }
 
+function dnsOf(m) {
+    return m.connected && m.st && m.st.uplink && m.st.uplink.dns;
+}
+
+function dnsLabel(server) {
+    return { network: tr("Network (recommended)"), google: 'Google', cloudflare: 'Cloudflare', quad9: 'Quad9',
+        custom: tr("Custom") }[server] || server;
+}
+
+function dnsView(m) {
+    const current = dnsOf(m);
+    const test = current && m.st.dnsTest;
+    const busy = test === 'checking';
+    const custom = current && /^[0-9]/.test(current);
+    const status = !current ? tr("Waiting") : busy ? tr("Checking") : m.dnsNote || (test === 'connected' ? tr("Connected") : '');
+    const items = current ? ['network', 'google', 'cloudflare', 'quad9', 'custom'].map((server) => {
+        const selected = server === current || (server === 'custom' && custom);
+        return { id: server, title: dnsLabel(server), sub: server === 'custom' && custom ? current : '', plain: true,
+            vicon: server === 'custom' ? 'wrench' : 'route', iconColor: 'text',
+            right: selected ? 'chip:' + tr("In use") : server === 'custom' ? 'chevron' : '', chipColor: GREEN,
+            act: busy || server === current ? null : { do: 'dns-set', server } };
+    }) : [];
+    if (current) {
+        items.push({ id: 'test', title: tr("Test connection"), sub: '', plain: true, vicon: 'refresh', iconColor: 'text',
+            act: busy ? null : { do: 'dns-test' } });
+    }
+    return { rows: { items, empty: '' }, status: { text: status, color: m.dnsNote ? AMBER : test === 'connected' ? GREEN : DIM } };
+}
+
 function proxyView(m) {
     const p = proxyOf(m) || { on: false };
     return {
@@ -990,6 +1024,7 @@ function view(m) {
     case 'type': values = typeView(m, page); break;
     case 'wifi': values = wifiView(m); break;
     case 'prefer': values = preferView(m); break;
+    case 'dns': values = dnsView(m); break;
     case 'proxy': values = proxyView(m); break;
     case 'storage': values = storageView(m); break;
     case 'stats': values = statsView(m); break;
@@ -1042,5 +1077,5 @@ function icons(v, st) {
     return out;
 }
 
-module.exports = { view, icons, typeKey, offerTag, wifiOf, proxyOf, statsOf, TABS, FILTERS, restartShown, canRestart,
+module.exports = { view, icons, typeKey, offerTag, wifiOf, dnsOf, dnsLabel, dnsView, proxyOf, statsOf, TABS, FILTERS, restartShown, canRestart,
     wifiLine, wifiNets, netLine, bandNote, scanningOf, GROUPS, groupLabel, groupInUse, preferStatus };

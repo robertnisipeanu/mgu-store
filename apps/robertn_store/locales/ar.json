@@ -223,6 +223,12 @@
     "Reserved": "محجوز",
     "Free file slots": "خانات الملفات المتاحة",
     "Free app IDs": "معرّفات التطبيقات المتاحة",
-    "Unregistered IDs": "معرّفات غير مسجلة"
+    "Unregistered IDs": "معرّفات غير مسجلة",
+    "DNS": "DNS",
+    "Network (recommended)": "الشبكة (موصى بها)",
+    "Custom": "مخصص",
+    "Test connection": "اختبار الاتصال",
+    "Enter a valid IPv4 address": "أدخل عنوان IPv4 صالحًا",
+    "Cannot connect to GitHub": "تعذر الاتصال بـ GitHub"
   }
 }

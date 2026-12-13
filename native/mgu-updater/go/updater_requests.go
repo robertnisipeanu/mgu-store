@@ -23,7 +23,7 @@ import (
 
 var privileged = []string{"reboot", "safe-mode-off", "uninstall", "rollback", "setup", "cancel", "source-add", "source-probe", "source-remove", "login-start",
 	"login-cancel", "token-add", "token-remove", "web", "logs", "code-add", "code-remove", "uplink-prefer", "usb-phone", "wifi-enable", "wifi-5ghz",
-	"wifi-scan", "wifi-connect", "wifi-forget", "proxy-set", "stats"}
+	"wifi-scan", "wifi-connect", "wifi-forget", "proxy-set", "dns-set", "dns-test", "stats"}
 
 var changes = []string{"install", "uninstall", "rollback", "setup"}
 
@@ -41,6 +41,14 @@ func ssidOK(v any) bool {
 // uplinkOp: a request's ctl.sock request, built from the Store's fields only, or why it is refused.
 func uplinkOp(r O) (O, string) {
 	switch r["op"] {
+	case "dns-test":
+		return O{"op": "dns-test"}, ""
+	case "dns-set":
+		server := dnsAddress(str(r, "server"))
+		if server == "" {
+			return nil, "Enter a valid IPv4 address"
+		}
+		return O{"op": "dns-set", "server": server}, ""
 	case "uplink-prefer":
 		if k, ok := r["kind"].(string); ok && kindRe.MatchString(k) {
 			return O{"op": "prefer", "kind": k}, ""
@@ -155,7 +163,7 @@ func (u *updater) handle(req O, reply replyFn, c *client) any {
 		return u.setStats(req)
 	case "logs":
 		return u.logs(req, reply)
-	case "uplink-prefer", "wifi-enable", "wifi-5ghz", "usb-phone", "wifi-scan", "wifi-connect", "wifi-forget":
+	case "dns-set", "dns-test", "uplink-prefer", "wifi-enable", "wifi-5ghz", "usb-phone", "wifi-scan", "wifi-connect", "wifi-forget":
 		return u.uplinkRequest(req, reply)
 	}
 	return "unknown op " + jsStr(req["op"])
@@ -913,6 +921,9 @@ func (u *updater) readUplink() bool {
 		pref = ""
 	}
 	up := O{"device": orNull(st["device"]), "state": orNull(st["state"]), "error": orNull(st["error"]), "preferred": pref, "wifi": wifi}
+	if server := str(st, "dns"); server != "" {
+		up["dns"] = dnsName(server)
+	}
 	if b, ok := st["usbPhone"].(bool); ok {
 		up["usbPhone"] = b
 	}
@@ -936,6 +947,18 @@ func (u *updater) uplinkRequest(req O, reply replyFn) any {
 	u.log(fmt.Sprintf("uplink: %s%s", jsStr(req["op"]), extra))
 	path := confOr(u.conf, "uplink_ctl", "/run/mgu-uplink/ctl.sock")
 	op := req["op"]
+	dns := op == "dns-set" || op == "dns-test"
+	lease := u.conf["lease"]
+	if dns {
+		if str(obj(u.uplink), "dns") == "" {
+			return "DNS settings unavailable"
+		}
+		if u.dnsTest == "checking" {
+			return "Check in progress"
+		}
+		u.dnsTest = "checking"
+		u.changed()
+	}
 	go func() {
 		defer logPanic("uplink request")
 		e := func() (e string) {
@@ -945,6 +968,17 @@ func (u *updater) uplinkRequest(req O, reply replyFn) any {
 					e = internalError
 				}
 			}()
+			if dns && msg["server"] != "network" {
+				stamp, err := u.fetcher.testDNS(lease, str(msg, "server"))
+				if err != nil {
+					u.log(fmt.Sprintf("DNS check: %v", err))
+					return "Cannot connect to GitHub"
+				}
+				if op == "dns-test" {
+					return ""
+				}
+				msg["lease"] = stamp
+			}
 			c, err := net.DialTimeout("unix", path, time.Duration(uplinkWaitMs)*time.Millisecond)
 			if err != nil {
 				if os.IsNotExist(err) || errorsIs(err, syscall.ENOENT) || errorsIs(err, syscall.ECONNREFUSED) {
@@ -980,6 +1014,19 @@ func (u *updater) uplinkRequest(req O, reply replyFn) any {
 			}
 		}()
 		u.locked(func() {
+			if dns {
+				u.dnsTest = ""
+				if op == "dns-test" && e == "" {
+					u.dnsTest = "connected"
+					u.after(5*time.Second, func() {
+						if u.dnsTest == "connected" {
+							u.dnsTest = ""
+							u.changed()
+						}
+					})
+				}
+				u.changed()
+			}
 			if e != "" {
 				u.log(fmt.Sprintf("uplink: %s refused: %s", jsStr(op), e))
 				reply(O{"type": "error", "op": op, "error": e})
@@ -987,6 +1034,9 @@ func (u *updater) uplinkRequest(req O, reply replyFn) any {
 			}
 			if u.readUplink() {
 				u.changed()
+			}
+			if op == "dns-set" {
+				u.check(false, false, false)
 			}
 			reply(u.state())
 		})

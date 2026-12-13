@@ -223,6 +223,12 @@
     "Reserved": "Vyhradené",
     "Free file slots": "Voľné miesta pre súbory",
     "Free app IDs": "Voľné ID aplikácií",
-    "Unregistered IDs": "Neregistrované ID"
+    "Unregistered IDs": "Neregistrované ID",
+    "DNS": "DNS",
+    "Network (recommended)": "Sieť (odporúčané)",
+    "Custom": "Vlastný",
+    "Test connection": "Otestovať pripojenie",
+    "Enter a valid IPv4 address": "Zadajte platnú adresu IPv4",
+    "Cannot connect to GitHub": "Nedá sa pripojiť k službe GitHub"
   }
 }

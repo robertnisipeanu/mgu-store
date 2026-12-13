@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Choose DNS in the Store or on the phone page. The updater checks that a new server can resolve GitHub and that GitHub accepts a secure connection before saving the choice.
+
 ## 0.8.82
 
 - Downloads and network builds use the uplink's DNS source address when the lease provides one, so wired diagnostics on the same subnet no longer intercept those queries.

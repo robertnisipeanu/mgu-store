@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Apps resolve names through Google's DNS first, then Cloudflare's and Quad9's, and the network's own server last, so a hotspot or carrier whose DNS blocks GitHub no longer stops updates. The `dns` setting changes the list (`network` uses the network's own only).
+- The Store and phone page can select a DNS server for apps without restarting. The default uses the servers supplied by the network.
 
 ## 0.7.28
 

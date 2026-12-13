@@ -189,6 +189,13 @@ st['components'] += [copy.deepcopy(BACK),
     comp('usbPhone', 'appList', 610, 732, 1500, 108, {'items': [], 'rowH': 108, 'empty': ''}),
 ]
 screens.append(st)
+st = base('dns')
+st['components'] += [copy.deepcopy(BACK),
+    text('title', 610, 138, 1600, 90, 'DNS', 72, 'bold'),
+    text('status', 940, 170, 1700, 48, '', 34, 'label', 'dim'),
+    comp('rows', 'appList', 610, 244, 1500, 600, {'items': [], 'rowH': 100, 'empty': ''}),
+]
+screens.append(st)
 # the proxy downloads go through: on or off, and its address
 st = base('proxy')
 st['components'] += [copy.deepcopy(BACK),

@@ -124,7 +124,7 @@ func TestHookLease(t *testing.T) {
 	env := map[string]string{"ip": "192.168.8.100", "subnet": "255.255.255.0", "router": "192.168.8.1 192.168.8.2",
 		"dns": "192.168.8.1 fe80::1", "lease": "43200"}
 	e := eventFromEnv("bound", func(k string) string { return env[k] })
-	l, err := e.lease("vethuplink", true, nil)
+	l, err := e.lease("vethuplink", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,21 +132,11 @@ func TestHookLease(t *testing.T) {
 		!reflect.DeepEqual(l.DNS, []string{"192.168.8.1"}) || l.LeaseSec != 43200 || l.Interface != "vethuplink" {
 		t.Fatalf("lease %+v", l)
 	}
-	if l, err := e.lease("vethuplink", false, nil); err != nil || l.DNSSource != "192.168.8.100" {
+	if l, err := e.lease("vethuplink", false); err != nil || l.DNSSource != "192.168.8.100" {
 		t.Fatalf("lease without port selectors: %+v, %v", l, err)
 	}
-	// the configured servers first, then the network's own not among them
-	env["dns"] = "192.168.8.1 8.8.8.8"
-	e = eventFromEnv("bound", func(k string) string { return env[k] })
-	if l, err := e.lease("vethuplink", true, publicDNS); err != nil ||
-		!reflect.DeepEqual(l.DNS, []string{"8.8.8.8", "8.8.4.4", "1.1.1.1", "9.9.9.9", "192.168.8.1"}) {
-		t.Fatalf("lease dns with public servers first: %+v, %v", l, err)
-	}
-	if l, _ := e.lease("vethuplink", true, publicDNS); &l.DNS[0] == &publicDNS[0] {
-		t.Fatal("lease dns shares the configured list")
-	}
 	env["router"] = ""
-	if _, err := eventFromEnv("bound", func(k string) string { return env[k] }).lease("vethuplink", true, nil); err == nil {
+	if _, err := eventFromEnv("bound", func(k string) string { return env[k] }).lease("vethuplink", true); err == nil {
 		t.Fatal("lease without a router accepted")
 	}
 }
@@ -569,23 +559,5 @@ func TestFramerTXBufReuse(t *testing.T) {
 	rbuf = rndisPacketInto(rbuf, make([]byte, 468), 512)
 	if len(rbuf) != 513 || rbuf[512] != 0 {
 		t.Fatalf("rndis reuse pad byte: len=%d pad=%x", len(rbuf), rbuf[512])
-	}
-}
-
-func TestDNSSetting(t *testing.T) {
-	if c := defaults(); !reflect.DeepEqual(c.DNS, []string{"8.8.8.8", "8.8.4.4", "1.1.1.1", "9.9.9.9"}) {
-		t.Fatalf("default dns %v", c.DNS)
-	}
-	c := defaults()
-	if err := c.set("dns", "1.1.1.1, 9.9.9.9"); err != nil || !reflect.DeepEqual(c.DNS, []string{"1.1.1.1", "9.9.9.9"}) {
-		t.Fatalf("dns list: %v %v", c.DNS, err)
-	}
-	if err := c.set("dns", "network"); err != nil || len(c.DNS) != 0 {
-		t.Fatalf("dns network: %v %v", c.DNS, err)
-	}
-	for _, bad := range []string{"8.8.8", "192.168.0.300", "::1", "0.0.0.0", "127.0.0.1"} {
-		if err := c.set("dns", bad); err == nil {
-			t.Fatalf("dns %q accepted", bad)
-		}
 	}
 }

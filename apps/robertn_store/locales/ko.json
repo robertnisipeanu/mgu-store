@@ -223,6 +223,12 @@
     "Reserved": "예약됨",
     "Free file slots": "사용 가능한 파일 슬롯",
     "Free app IDs": "사용 가능한 앱 ID",
-    "Unregistered IDs": "미등록 ID"
+    "Unregistered IDs": "미등록 ID",
+    "DNS": "DNS",
+    "Network (recommended)": "네트워크(권장)",
+    "Custom": "사용자 지정",
+    "Test connection": "연결 테스트",
+    "Enter a valid IPv4 address": "올바른 IPv4 주소를 입력하세요",
+    "Cannot connect to GitHub": "GitHub에 연결할 수 없습니다"
   }
 }

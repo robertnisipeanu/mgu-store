@@ -3,7 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
-	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -36,8 +36,8 @@ type config struct {
 	WiFi      bool     // the Wi-Fi provider is switched on
 	WiFi5     bool     // Wi-Fi joins use 5 GHz too (wifiband.go)
 	USBPhone  bool     // phones over USB (rndis, ncm, iphone) are taken (scan.go)
-	WiFiIf    string   // the Wi-Fi interface
-	DNS       []string // IPv4 DNS servers the lease lists before the network's own (publicDNS)
+	DNS       string
+	WiFiIf    string // the Wi-Fi interface
 }
 
 func defaults() config {
@@ -50,14 +50,9 @@ func defaults() config {
 		StateDir: "/var/opt/mgu-uplink",
 		WiFiIf:   wifiIfname,
 		USBPhone: true,
-		DNS:      publicDNS,
+		DNS:      "network",
 	}
 }
-
-// publicDNS: Google's resolvers, then Cloudflare's and Quad9's, none of which
-// blocks GitHub. A network's own server may not answer for it (a carrier or
-// country that blocks it), so these come first and the network's last.
-var publicDNS = []string{"8.8.8.8", "8.8.4.4", "1.1.1.1", "9.9.9.9"}
 
 func validAppName(s string) bool {
 	if len(s) == 0 {
@@ -121,7 +116,7 @@ func (c *config) read(path string, top, lenient bool) error {
 			return fmt.Errorf("%s:%d: expected key = value", path, n)
 		}
 		key, val := strings.TrimSpace(kv[0]), strings.TrimSpace(kv[1])
-		if lenient && key != "preferred" && key != "wifi" && key != "wifi_5ghz" && key != "usb_phone" {
+		if lenient && key != "preferred" && key != "wifi" && key != "wifi_5ghz" && key != "usb_phone" && key != "dns" {
 			c.Skipped = append(c.Skipped, fmt.Sprintf("%s:%d: unknown key %q", path, n, key))
 			continue
 		}
@@ -227,22 +222,19 @@ func (c *config) set(key, val string) error {
 			return fmt.Errorf("wifi_5ghz: on or off, not %q", val)
 		}
 		c.WiFi5 = val == "on"
+	case "dns":
+		if val != "network" {
+			ip, err := netip.ParseAddr(val)
+			if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.As4()[0] == 0 || ip.As4()[0] >= 224 {
+				return fmt.Errorf("invalid DNS address")
+			}
+		}
+		c.DNS = val
 	case "usb_phone":
 		if val != "on" && val != "off" {
 			return fmt.Errorf("usb_phone: on or off, not %q", val)
 		}
 		c.USBPhone = val == "on"
-	case "dns":
-		c.DNS = nil
-		if val == "network" {
-			break
-		}
-		for _, s := range splitList(val) {
-			if ip := net.ParseIP(s).To4(); ip == nil || !ip.IsGlobalUnicast() {
-				return fmt.Errorf("dns: %q is not a public IPv4 address", s)
-			}
-			c.DNS = append(c.DNS, s)
-		}
 	default:
 		return fmt.Errorf("unknown key %q", key)
 	}

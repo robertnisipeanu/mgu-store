@@ -225,6 +225,12 @@
     "Reserved": "Gereserveerd",
     "Free file slots": "Vrije bestandsplaatsen",
     "Free app IDs": "Vrije app-ID’s",
-    "Unregistered IDs": "Niet-geregistreerde ID’s"
+    "Unregistered IDs": "Niet-geregistreerde ID’s",
+    "DNS": "DNS",
+    "Network (recommended)": "Netwerk (aanbevolen)",
+    "Custom": "Aangepast",
+    "Test connection": "Verbinding testen",
+    "Enter a valid IPv4 address": "Voer een geldig IPv4-adres in",
+    "Cannot connect to GitHub": "Geen verbinding met GitHub"
   }
 }

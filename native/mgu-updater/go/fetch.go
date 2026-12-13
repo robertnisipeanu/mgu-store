@@ -112,25 +112,26 @@ type fileSpec struct {
 }
 
 type fetchJob struct {
-	URL       string            `json:"url"`
-	Headers   map[string]string `json:"headers"`
-	Dest      string            `json:"dest"`
-	MaxBytes  float64           `json:"maxBytes"`
-	DNS       []string          `json:"dns"`
-	Lease     string            `json:"lease"`
-	CA        string            `json:"ca"`
-	Method    string            `json:"method"`
-	Body      *string           `json:"body"`
-	Keep      []string          `json:"keep"`
-	ConnectMs float64           `json:"connectMs"`
-	IdleMs    float64           `json:"idleMs"`
-	RetryMs   float64           `json:"retryMs"`
-	Proxy     string            `json:"proxy"`
-	Immutable bool              `json:"immutable"`
-	Fresh     bool              `json:"fresh"`
-	Gunzip    bool              `json:"gunzip"`
-	Files     []fileSpec        `json:"files"`
-	Parallel  float64           `json:"parallel"`
+	URL         string            `json:"url"`
+	Headers     map[string]string `json:"headers"`
+	Dest        string            `json:"dest"`
+	MaxBytes    float64           `json:"maxBytes"`
+	DNS         []string          `json:"dns"`
+	ProbeSource string            `json:"probeSource"`
+	Lease       string            `json:"lease"`
+	CA          string            `json:"ca"`
+	Method      string            `json:"method"`
+	Body        *string           `json:"body"`
+	Keep        []string          `json:"keep"`
+	ConnectMs   float64           `json:"connectMs"`
+	IdleMs      float64           `json:"idleMs"`
+	RetryMs     float64           `json:"retryMs"`
+	Proxy       string            `json:"proxy"`
+	Immutable   bool              `json:"immutable"`
+	Fresh       bool              `json:"fresh"`
+	Gunzip      bool              `json:"gunzip"`
+	Files       []fileSpec        `json:"files"`
+	Parallel    float64           `json:"parallel"`
 
 	hasDNS bool
 	file   int // -1: not part of a set
@@ -249,6 +250,7 @@ func errCode(err error) string {
 }
 
 type connSettings struct {
+	probe     bool
 	proxy     string
 	dns       dnsConfig
 	ca        string
@@ -459,6 +461,25 @@ func (s *connSettings) dial(ctx context.Context, addr string) (net.Conn, error) 
 	}
 	timeout := fmt.Sprintf("no connection in %d s", (connectMs+500)/1000)
 	lookup := lookupVia(s.dns)
+	if s.probe {
+		lookup = func(ctx context.Context, host string) (string, error) {
+			// A cached hit or an already open TLS connection proves nothing about the candidate.
+			const budget = 4 * time.Second
+			ctx, cancel := context.WithTimeout(ctx, budget)
+			defer cancel()
+			dns := s.dns
+			// Give each DHCP server a turn if the first drops queries.
+			dns.tryWait = budget / time.Duration(max(1, len(dns.Servers)))
+			ips, err := resolve4(ctx, dns, host)
+			if err != nil {
+				return "", err
+			}
+			if !isPublic(ips[0]) {
+				return "", errors.New("no public address")
+			}
+			return ips[0], nil
+		}
+	}
 	var raw net.Conn
 	var proxy *proxySpec
 	if s.proxy != "" {
@@ -1196,6 +1217,15 @@ func downloadAll(j *fetchJob) map[string]any {
 }
 
 func runJob(j *fetchJob) map[string]any {
+	if j.ProbeSource != "" {
+		s := connSettings{probe: true, dns: dnsConfig{Servers: j.DNS, Source: j.ProbeSource}, ca: j.CA, connectMs: 8000}
+		c, err := s.dial(context.Background(), "github.com:443")
+		if err != nil {
+			return map[string]any{"error": err.Error()}
+		}
+		c.Close()
+		return map[string]any{"done": true}
+	}
 	if j.Files != nil {
 		return downloadAll(j)
 	}

@@ -44,6 +44,7 @@ type uplinkStatus struct {
 	Preferred string        `json:"preferred,omitempty"`
 	USBPhone  *bool         `json:"usbPhone,omitempty"`
 	WiFi      *wifiStatus   `json:"wifi,omitempty"`
+	DNS       string        `json:"dns,omitempty"`
 	PagePort  int           `json:"pagePort"`
 }
 
@@ -92,6 +93,13 @@ func setStatusPreferred(kind string) {
 	ustat.Lock()
 	defer ustat.Unlock()
 	ustat.cur.Preferred = kind
+	writeStatus()
+}
+
+func setStatusDNS(dns string) {
+	ustat.Lock()
+	defer ustat.Unlock()
+	ustat.cur.DNS = dns
 	writeStatus()
 }
 

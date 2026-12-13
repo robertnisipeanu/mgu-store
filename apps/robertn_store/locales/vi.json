@@ -223,6 +223,12 @@
     "Reserved": "Dành riêng",
     "Free file slots": "Chỗ trống cho tệp",
     "Free app IDs": "ID ứng dụng trống",
-    "Unregistered IDs": "ID chưa đăng ký"
+    "Unregistered IDs": "ID chưa đăng ký",
+    "DNS": "DNS",
+    "Network (recommended)": "Mạng (khuyên dùng)",
+    "Custom": "Tùy chỉnh",
+    "Test connection": "Kiểm tra kết nối",
+    "Enter a valid IPv4 address": "Nhập địa chỉ IPv4 hợp lệ",
+    "Cannot connect to GitHub": "Không thể kết nối với GitHub"
   }
 }

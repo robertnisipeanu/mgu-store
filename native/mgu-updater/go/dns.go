@@ -30,6 +30,7 @@ const (
 type dnsConfig struct {
 	Servers []string
 	Source  string
+	tryWait time.Duration
 }
 
 type lookupFunc func(ctx context.Context, host string) (string, error)
@@ -119,12 +120,16 @@ func resolve4(ctx context.Context, dns dnsConfig, host string) ([]string, error)
 	}
 	q = append(q, 0, 0, 1, 0, 1)
 	var last error = &dnsError{code: "ETIMEOUT", host: host}
+	wait := dns.tryWait
+	if wait == 0 {
+		wait = dnsTryWait
+	}
 	for try := 0; try < dnsTries; try++ {
 		for _, s := range dns.Servers {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			ips, err, final := askServer(ctx, serverAddr(s), dns.Source, q, id, host)
+			ips, err, final := askServer(ctx, serverAddr(s), dns.Source, q, id, host, wait)
 			if final {
 				return ips, err
 			}
@@ -135,7 +140,7 @@ func resolve4(ctx context.Context, dns dnsConfig, host string) ([]string, error)
 }
 
 // askServer: one server's answer; final when it settles the lookup.
-func askServer(ctx context.Context, addr, source string, q []byte, id uint16, host string) ([]string, error, bool) {
+func askServer(ctx context.Context, addr, source string, q []byte, id uint16, host string, wait time.Duration) ([]string, error, bool) {
 	var d net.Dialer
 	if ip := net.ParseIP(source).To4(); ip != nil {
 		d.LocalAddr = &net.UDPAddr{IP: ip}
@@ -145,7 +150,7 @@ func askServer(ctx context.Context, addr, source string, q []byte, id uint16, ho
 		return nil, &dnsError{code: "ECONNREFUSED", host: host}, false
 	}
 	defer conn.Close()
-	deadline := time.Now().Add(dnsTryWait)
+	deadline := time.Now().Add(wait)
 	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
 		deadline = dl
 	}
