@@ -223,6 +223,12 @@
     "Reserved": "Reservado",
     "Free file slots": "Vagas para ficheiros",
     "Free app IDs": "ID de apps livres",
-    "Unregistered IDs": "ID não registados"
+    "Unregistered IDs": "ID não registados",
+    "DNS": "DNS",
+    "Network (recommended)": "Rede (recomendado)",
+    "Custom": "Personalizado",
+    "Test connection": "Testar ligação",
+    "Enter a valid IPv4 address": "Introduza um endereço IPv4 válido",
+    "Cannot connect to GitHub": "Não é possível ligar ao GitHub"
   }
 }

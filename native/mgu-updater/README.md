@@ -230,6 +230,16 @@ of this installs unasked: an app goes back through the deploy tool's
 `install --older` (its data kept) only when asked from the Store or the
 phone page, for the listing being installed; a tool as any install.
 
+### DNS
+
+Settings → DNS in the Store and on the phone page is available when the
+uplink reports `dns`. Network (recommended) uses only the network's servers.
+Choosing Google, Cloudflare, Quad9 or a custom IPv4 address sends app lookups
+to that resolver across connections. Test connection checks the current DNS.
+Both the test and a provider selection make a fresh lookup and direct TLS
+connection to `github.com` as the download user, without credentials or a
+proxy. A failed check leaves the setting unchanged. Network needs no check.
+
 ### Through a proxy
 
 Downloads can go through a proxy, for networks where GitHub is slow or
@@ -666,6 +676,8 @@ sends it the state again.
 | `{"op":"code-add","source","code"}` | adds a code to an https source ("Codes"); refused with the source's status when it does not take it |
 | `{"op":"code-remove","source","id"}` | removes an https source's code and reads the source again |
 | `{"op":"login-start"}`, `{"op":"login-cancel"}` | GitHub sign-in, which adds a token |
+| `{"op":"dns-set","server"}` | `network`, `google`, `cloudflare`, `quad9` or an IPv4 address, reported as `uplink.dns` |
+| `{"op":"dns-test"}` | test the current resolver (`dnsTest` is `checking` while busy, briefly `connected` on success) |
 | `{"op":"proxy-set","url"}` | the proxy downloads go through (`""`: none), kept in `updater.local.conf`; the sources are read again |
 | `{"op":"web","enable":true\|false}` | the phone page on or off, kept across restarts |
 | `{"op":"stats","on":true\|false}` | usage statistics on or off (off drops what waits to be sent). The state's `stats`: `{ "on" }`, `null` without a `stats_url` |

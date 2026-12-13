@@ -223,6 +223,12 @@
     "Reserved": "สำรองไว้",
     "Free file slots": "ช่องไฟล์ว่าง",
     "Free app IDs": "ID แอปว่าง",
-    "Unregistered IDs": "ID ที่ไม่ได้ลงทะเบียน"
+    "Unregistered IDs": "ID ที่ไม่ได้ลงทะเบียน",
+    "DNS": "DNS",
+    "Network (recommended)": "เครือข่าย (แนะนำ)",
+    "Custom": "กำหนดเอง",
+    "Test connection": "ทดสอบการเชื่อมต่อ",
+    "Enter a valid IPv4 address": "ป้อนที่อยู่ IPv4 ที่ถูกต้อง",
+    "Cannot connect to GitHub": "ไม่สามารถเชื่อมต่อกับ GitHub ได้"
   }
 }

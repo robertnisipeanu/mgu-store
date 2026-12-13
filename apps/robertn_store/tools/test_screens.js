@@ -825,6 +825,18 @@ f = screen('wifi', {}, { uplink: Object.assign({}, fixture.state().uplink, { wif
 eq([text(f, 'state'), text(f, 'note'), f.values.networks.empty, f.values.scan.disabled, text(f, 'subtitle')],
     ['Unavailable', 'wlan1 is in access point mode', 'Unavailable', true, '']);
 
+ok(screen('settings').labels.indexOf('DNS') < 0, 'older uplinks do not offer DNS');
+eq(screen('settings-dns').items.find((i) => i.label === 'DNS').act, { do: 'open', page: { name: 'dns' } });
+f = screen('dns');
+eq(f.values.rows.items.map((row) => row.title), ['Network (recommended)', 'Google', 'Cloudflare', 'Quad9', 'Custom', 'Test connection']);
+eq(f.values.rows.items[0].right, 'chip:In use');
+eq(f.values.rows.items[2].act, { do: 'dns-set', server: 'cloudflare' });
+eq(f.values.rows.items[5].act, { do: 'dns-test' });
+eq(screen('dns', {}, { uplink: { dns: 'google' }, online: false }).values.rows.items[0].act, { do: 'dns-set', server: 'network' });
+ok(screen('dns', {}, { dnsTest: 'checking', uplink: { dns: 'network' } }).values.rows.items.every((r) => !r.act), 'check in progress');
+eq(screen('dns-error').values.rows.items[4].sub, '192.168.10.1');
+eq(text(screen('dns-error'), 'status'), 'Cannot connect to GitHub');
+
 // the proxy (an updater from 0.8.27): a row in Settings' access card; its page turns it on or off and sets its address
 f = screen('settings');
 eq(f.values.access.items.map((i) => [i.title, i.sub]), [['Wi-Fi', 'Online · Mario iPhone'], ['Accounts', '2 accounts'], ['Preferred connection', 'Wi-Fi'], ['Proxy', 'Off'],

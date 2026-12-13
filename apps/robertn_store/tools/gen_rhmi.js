@@ -163,6 +163,7 @@ const MAIN = {
         row(24, 'storeNavTools', 'Head-unit tools'),
         row(184, 'storeNavWifi', 'Wi-Fi'),
         row(185, 'storeNavPrefer', 'Preferred connection'),
+        row(195, 'storeNavDNS', 'DNS'),
         row(26, 'storeNavSources', 'Sources'),
         row(27, 'storeNavPhone', 'Phone access'),
         button(25, 'storeRestart', 'Restart head unit')
@@ -269,6 +270,10 @@ const WIDGET_STATES = [
         row(189, 'storeWifi5', 'Allow 5 GHz'),
         button(190, 'storeWifiScan', 'Scan'),
         list(191, 'storeWifiList')
+    ]),
+    state(49, 'ST_OnlineApps_StoreDNS', 48, 'DNS', MAIN.id, [
+        text(196, 'storeDNSStatus'),
+        list(197, 'storeDNSList')
     ]),
     state(38, 'ST_OnlineApps_StorePrefer', 47, 'Preferred connection', MAIN.id, [
         text(192, 'storePreferStatus'),

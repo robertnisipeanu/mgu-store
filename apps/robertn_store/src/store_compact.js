@@ -264,6 +264,12 @@ function compact(W, H) {
         list('usbPhone', X, HEAD + 14 + 4 * LIST.rowH + 8, Math.min(1100, CW), LIST.rowH, { empty: '' })
     ]);
     const proxyW = Math.min(1100, CW);
+    const dns = screen('dns', 3, [
+        back(),
+        title('DNS', titleX),
+        status('status', titleX + 200, CW - 300),
+        list('rows', X, HEAD + 14, proxyW, B - HEAD - 14, { empty: '', rowH: Math.floor((B - HEAD - 14) / 6) })
+    ]);
     const proxy = screen('proxy', 3, [
         back(),
         title('Proxy', titleX),
@@ -288,7 +294,7 @@ function compact(W, H) {
             text(name, x, y + 48, col - 20, 82, '', 56, 'bold'));
     });
     return { design: { w: W, h: H }, screens: [store, app, confirm, installed, usb, settings, source, offer, accounts, pick, login, phone, type,
-        wifi, prefer, proxy, stats, storage] };
+        wifi, prefer, dns, proxy, stats, storage] };
 }
 
 module.exports = { compact };

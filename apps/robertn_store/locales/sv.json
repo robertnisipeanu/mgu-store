@@ -223,6 +223,12 @@
     "Reserved": "Reserverat",
     "Free file slots": "Lediga filplatser",
     "Free app IDs": "Lediga app-ID:n",
-    "Unregistered IDs": "Oregistrerade ID:n"
+    "Unregistered IDs": "Oregistrerade ID:n",
+    "DNS": "DNS",
+    "Network (recommended)": "Nätverk (rekommenderas)",
+    "Custom": "Anpassad",
+    "Test connection": "Testa anslutning",
+    "Enter a valid IPv4 address": "Ange en giltig IPv4-adress",
+    "Cannot connect to GitHub": "Kan inte ansluta till GitHub"
   }
 }

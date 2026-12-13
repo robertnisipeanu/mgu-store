@@ -137,6 +137,8 @@ var webOps = map[string]func(b O) O{
 		return o
 	},
 	"token-remove": idField("id", 64),
+	"dns-set":      idField("server", 15),
+	"dns-test":     noFields,
 	"proxy-set": func(b O) O {
 		if s, ok := b["url"].(string); ok && jsLen(s) <= 2048 {
 			return O{"url": strings.TrimSpace(s)}

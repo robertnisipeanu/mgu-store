@@ -7,7 +7,7 @@ It is the screen of [mgu-updater](../../native/mgu-updater/README.md),
 which does all the work; the app shows the state the updater streams over
 its socket and sends it requests: check, install and reboot, and the
 privileged ones (uninstall, source-add, source-probe, source-remove, token-add, token-remove,
-login-start, login-cancel, code-add, code-remove, web, proxy-set, and uplink-prefer, wifi-enable, wifi-5ghz, wifi-scan, wifi-connect,
+login-start, login-cancel, code-add, code-remove, web, dns-set, dns-test, proxy-set, and uplink-prefer, wifi-enable, wifi-5ghz, wifi-scan, wifi-connect,
 wifi-forget, which the updater relays to [mgu-uplink](../../native/mgu-uplink/README.md)),
 which carry the secret the updater leaves in the app's data folder
 (`data/updater-secret`, read again for every request). It is for iDrive 7
@@ -85,7 +85,7 @@ USB, Settings) beside:
   components, error, Remove with a confirm step, and while a sign-in does
   not reach a private one the GitHub App's install page as a QR code and
   its address), Add source, Wi-Fi (below), Accounts (each one's Remove with a confirm
-  step; Sign in with GitHub while `state.signin` is true; Add token), Proxy
+  step; Sign in with GitHub while `state.signin` is true; Add token), DNS (with a compatible uplink, test the connection or choose a resolver), Proxy
   (Off or its address, with an updater that reports `state.proxy`: its page
   turns it on or off and sets its address, `http://` or `socks5://`, checked
   before it is sent), Phone access, Share usage statistics (On or Off,

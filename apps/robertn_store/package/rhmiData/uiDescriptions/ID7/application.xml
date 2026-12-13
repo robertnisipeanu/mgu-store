@@ -40,6 +40,10 @@
                 <property id="2" value="1"/>
                 <property id="3" value="3"/>
             </component>
+            <component id="195" type="button" widget="LT_Button_1Row_2Col7030_2Text">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
             <component id="26" type="button" widget="LT_Button_1Row_2Col7030_2Text">
                 <property id="2" value="1"/>
                 <property id="3" value="3"/>
@@ -474,6 +478,25 @@
                 <property id="3" value="3"/>
             </component>
             <component id="191" type="button" widget="LT_Button_1Row_2Col7030_2Text">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+        </layoutGroup>
+    </container>
+    <container id="49" type="state" widget="LT_State_Wide">
+        <property id="9" value="1"/>
+        <layoutGroup id="198" name="Titlebar">
+            <component id="48" type="title">
+                <property id="2" value="1"/>
+            </component>
+        </layoutGroup>
+        <layoutGroup id="199" name="List">
+            <property id="3" value="1"/>
+            <component id="196" type="label" widget="LT_Label_4Row_1TextDyn">
+                <property id="2" value="1"/>
+                <property id="3" value="0"/>
+            </component>
+            <component id="197" type="button" widget="LT_Button_1Row_2Col7030_2Text">
                 <property id="2" value="1"/>
                 <property id="3" value="3"/>
             </component>

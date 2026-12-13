@@ -1149,6 +1149,17 @@ function runWidgetsUplink() {
         return tick();
     }).then(() => {
         eq(last(/storeNavWifi\.Visible/), 'storeNavWifi.Visible=0', 'nor with an uplink that has no Wi-Fi');
+        eq(last(/storeNavDNS\.Visible/), 'storeNavDNS.Visible=0');
+        uplink({ dns: 'cloudflare', state: 'searching' });
+        return tick();
+    }).then(() => {
+        eq(last(/storeNavDNS\.Visible/), 'storeNavDNS.Visible=1');
+        reset();
+        press('storeNavDNS');
+        press('storeDNSList', 0);
+        press('storeDNSList', 5);
+        eq(sent.map(secretless), [{ op: 'dns-set', server: 'network' }, { op: 'dns-test' }]);
+        eq(sent.every((r) => !!r.secret), true);
         reset();
         uplink(UPLINK);
         return tick();
@@ -1976,6 +1987,26 @@ function runDrawn() {
         drawn.pop();
         app._states[host(2)].emit('visible', { visible: false });
         app._states[host(1)].emit('focus', { focus: true });
+    }).then(() => {
+        app._client.emit('state', Object.assign({}, st, { uplink: { dns: 'network' } }));
+        reset();
+        tap('DNS');
+        tap('Google');
+        eq(sent.map(secretless), [{ op: 'dns-set', server: 'google' }]);
+        app._client.emit('reply-error', 'Cannot connect to GitHub', 'dns-set');
+        eq(app._drawnModel().dnsNote, 'Cannot connect to GitHub');
+        tap('Custom');
+        if (HMI === 'ID7') spellerAnswers.push('192.168.1.1');
+        return tick().then(() => {
+            if (HMI === 'ID8') {
+                drawn.top().text = '192.168.1.1';
+                app._act({ do: 'key', key: 'OK' });
+            }
+            return tick();
+        }).then(() => {
+            eq(sent.map(secretless)[1], { op: 'dns-set', server: '192.168.1.1' });
+            drawn.pop();
+        });
     }).then(() => {
         // the proxy: its address typed (iDrive 7: the speller; iDrive 8: the keyboard page), checked here, sent to the updater
         const proxied = (p) => app._client.emit('state', Object.assign({}, st, { proxy: Object.assign({ on: false, kind: null, address: null,

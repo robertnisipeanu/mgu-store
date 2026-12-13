@@ -165,6 +165,10 @@ function screens() {
             label: 'Password', layout: 'text', symbols: true, go: 'Connect', min: 8, max: 63, secret: 'password' }]) }],
         ['confirm-wifi-forget', { tab: 'settings', stack: main.concat([{ name: 'wifi' }, { name: 'confirm', kind: 'wifi-forget', ssid: 'Home' }]),
             focus: 0 }],
+        ['settings-dns', { tab: 'settings', stack: main }, { uplink: Object.assign({}, st.uplink, { dns: 'network' }) }],
+        ['dns', { tab: 'settings', stack: main.concat([{ name: 'dns' }]) }, { uplink: Object.assign({}, st.uplink, { dns: 'network' }) }],
+        ['dns-error', { tab: 'settings', stack: main.concat([{ name: 'dns' }]), dnsNote: 'Cannot connect to GitHub' },
+            { uplink: Object.assign({}, st.uplink, { dns: '192.168.10.1' }) }],
         ['prefer', { tab: 'settings', stack: main.concat([{ name: 'prefer' }]) }],
         // the proxy: off, on, failing; its address typed
         ['proxy', { tab: 'settings', stack: main.concat([{ name: 'proxy' }]) }],
