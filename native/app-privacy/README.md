@@ -232,9 +232,11 @@ share and driver profiles while MainApp installs and registers the package.
 A conflicting registration or UID mapping stops the retry.
 
 If the home is incomplete or has changed, MainApp can install into an
-unused slot. It also tries a fresh install once if resuming fails, except
-for network and package size errors. After two interrupted attempts it
-prefers a fresh slot but can still resume an intact home when none is free.
+unused slot. If staging fails in the original home, MainApp tries a fresh
+slot once. Network and package size errors reset the attempt count. Other
+errors allow one immediate retry, giving a matching home a second chance.
+After two failed or interrupted attempts MainApp prefers a fresh slot
+but can still resume an intact home when none is free.
 A fresh install leaves the old data in place and starts with default
 settings. With an unusable home and no free slot, the app cannot install.
 

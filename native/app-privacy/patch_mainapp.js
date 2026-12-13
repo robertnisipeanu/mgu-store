@@ -552,11 +552,12 @@ function updateHomes(fs, root, local) {
         fs.renameSync(tmp, file(id));
         sync(data);
     }
-    // The marker is private to this process. A fallback must go through
-    // normal allocation even when there is no other free UID.
-    const fresh = Symbol();
-    function reinstall(manager, id, options) {
-        return manager.install(id, Object.assign({}, options, { [fresh]: true, ignoreCurrentlyInstalled: false }));
+    // A worker-local marker bounds the extra install even if the attempt
+    // counter could not be saved. Only staging proves the home unusable.
+    const retry = Symbol();
+    function reinstall(manager, id, options, stageFailed, error) {
+        if (retry in options) throw error;
+        return manager.install(id, Object.assign({}, options, { [retry]: stageFailed, ignoreCurrentlyInstalled: false }));
     }
     // A home can exist without any files charged to its UID. The fresh
     // installer clears its destination, so skip such homes too.
@@ -576,8 +577,8 @@ function updateHomes(fs, root, local) {
             }
         } finally { skipped.forEach(uid => ids.releaseUserId(uid)); }
     }
-    // Only unfinished attempts count toward the limit. A known network or
-    // package size error says nothing about the home.
+    // Count before staging so a power cut counts too. Network and package
+    // size errors give no reason to switch homes and reset the count.
     function attempts(record, tries) {
         try { save(record.id, Object.assign({}, record, { tries })); }
         catch (e) { /* the original record still allows a safe retry */ }
@@ -605,13 +606,13 @@ function updateHomes(fs, root, local) {
         let safe = false;
         try { safe = JSON.stringify(identity(id, uid, false)) === JSON.stringify(record); }
         catch (e) { /* an incomplete home must stay untouched */ }
-        if (!safe || options[fresh] || tries >= 2) {
+        if (!safe || options[retry] || tries >= 2) {
             // A second interruption may be another power cut. Prefer a new
             // slot, but a full pool still allows an intact home to resume.
             try {
                 return { uid: await vacant(ids, uid) };
             } catch (e) {
-                if (!safe || options[fresh]) throw e;
+                if (!safe || options[retry]) throw e;
             }
         } else {
             attempts(record, tries + 1);
@@ -628,11 +629,11 @@ const UPDATE_EDITS = [
         JSON.stringify(OAP_ROOT) + ',' + CALL_EXPR + ');', 'module.exports=AppManager;', 1)],
     ['save', ins('uninstall(appId,uninstallOptions,appUserId){',
         'mguHomes.before(appId,uninstallOptions,appUserId);', 'uninstallOptions=', 1)],
-    ['attempt', ins('install(appId,options){', 'let mguRetry,mguRegistered;', 'options=', 1)],
+    ['attempt', ins('install(appId,options){', 'let mguRetry,mguRegistered,mguStageFailed;', 'options=', 1)],
     ['reserve', ['updatedApp?updatedApp.getUserId():this._userIdManager.getFreeUserId()',
         'updatedApp?updatedApp.getUserId():mguHomes.choose(appId,this._userIdManager,options)' +
         '.then(r=>(mguRetry=r.resetAttempts,r.uid))', 1]],
-    ['stage', ins('', '(()=>{if(updatedApp||mguRetry)throw err})(),', 'updatedApp=void 0,this.uninstall', 1)],
+    ['stage', ins('', '(()=>{if(updatedApp||mguRetry){mguStageFailed=true;throw err}})(),', 'updatedApp=void 0,this.uninstall', 1)],
     ['preserve', ins('this._cleanUpAppFolders(userId,', 'mguRetry?mguHomes.keep:', '{preservePackageFolder:!0})', 1)],
     ['data', ins('updatedApp||', 'mguRetry||', 'this._appFolderControl.createApp', 3)],
     ['registered', ['.then(()=>updatedApp||this._appRegistry.getByIdAsync(appId))',
@@ -641,7 +642,7 @@ const UPDATE_EDITS = [
         'if(mguRegistered)throw err;if(userId&&!updatedApp&&!mguRetry)', 1]],
     ['fallback', ins('this._appDiskSpaceManager.free(allocatedDiskSpace)}).then(()=>{',
         'if(mguRetry){if(err.code===ERROR_CODES.NETWORK_ERROR||err.code==="E_APP_MANAGER_MAX_DISK_USAGE_EXCEEDED")' +
-        'mguRetry();else return mguHomes.reinstall(this,appId,options)}', 'const e=new OAPError(', 1)],
+        'mguRetry();else return mguHomes.reinstall(this,appId,options,mguStageFailed,err)}', 'const e=new OAPError(', 1)],
     ['complete', ins('this._appRegistry.register(appId)', '.then(r=>(mguHomes.complete(appId),r))', ').then(', 2)]
 ].map(([id, patch]) => edit('update-home-' + id, 'helper:AppManager', patch));
 UPDATE_EDITS.forEach(p => { EDIT_TITLES[EDIT_INFO.get(p).id] = 'interrupted app update'; });
