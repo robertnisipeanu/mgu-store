@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.58
+
 - Check now in Settings and Check for updates on the widget screen are disabled while the Store checks for updates.
 
 ## 0.9.57
