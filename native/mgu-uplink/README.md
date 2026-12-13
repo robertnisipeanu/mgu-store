@@ -11,7 +11,7 @@ the configured uids through it:
 |---|---|
 | Address | on `vethuplink`, without a prefix route in the main table |
 | Routes | table 110: the lease's subnet and a default via its router, MTU 1280 (the link's when smaller); `unreachable default` while offline |
-| Rules | pref 1100 `uidrange U lookup main suppress_prefixlength 0` (car networks), 1101 `uidrange U lookup 110`, 1102 `from <lease address> lookup 110` |
+| Rules | pref 1100 `from <lease address> lookup 110` and per-uid DNS rules, 1101 `uidrange U lookup main suppress_prefixlength 0` (car networks), 1102 `uidrange U lookup 110` |
 | Firewall | `table inet mgu_uplink`: only the allowed uids leave through `vethuplink` (and the Wi-Fi interface while Wi-Fi is on), nothing connects in but the lease's router to port 8470 of the lease address (mgu-updater's phone page: on a phone's hotspot or USB tethering the router is the phone), nothing is forwarded; plus one `oifname "<interface>" accept comment "mgu-uplink"` per interface at the top of the unit's `ip filter output` chain |
 | Lease for apps | `/var/opt/public/oap/oap_<uid>/data/uplink.json` per allowed app, `/run/mgu-uplink/lease.json` for everyone: `{interface, ip, prefix, router, dns[], leaseSeconds, updated}`, present only while online; an app's file is rewritten when the lease changes, so its `updated` is when it last changed |
 | Device state | `/run/mgu-uplink/status.json`, below |
@@ -19,6 +19,16 @@ the configured uids through it:
 The unit's default route, main table and resolver are not touched. The unit's
 resolver does not reach the internet: allowed processes resolve names through
 the lease's `dns` servers. While the uplink is down they get `EHOSTUNREACH`.
+
+When diagnostics and the uplink share a subnet, sockets bound to the lease
+address use the uplink. On kernels with port-specific routing, unbound TCP
+and UDP queries to port 53 of the lease's IPv4 DNS servers also take the
+uplink for allowed uids. Other ports at the same address keep the car route.
+
+On kernels without protocol and port selectors, the lease includes an
+optional `dnsSource` (the lease's IPv4 address). Clients such as the updater
+bind their DNS sockets to it. Unbound queries on these kernels follow the
+car route when the networks overlap.
 
 A stop removes everything above and leaves the unit as before the start.
 `mgu-uplink clean` does the same removal by hand while the service is stopped;

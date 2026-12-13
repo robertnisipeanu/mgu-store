@@ -27,6 +27,11 @@ const (
 	leaseCacheMax = 16
 )
 
+type dnsConfig struct {
+	Servers []string
+	Source  string
+}
+
 type lookupFunc func(ctx context.Context, host string) (string, error)
 
 type dnsError struct {
@@ -48,12 +53,12 @@ type dnsHit struct {
 
 // lookupVia: a lookup through servers ("1.2.3.4" or "1.2.3.4:5300"); the
 // system resolver when there are none.
-func lookupVia(servers []string) lookupFunc {
+func lookupVia(dns dnsConfig) lookupFunc {
 	return func(ctx context.Context, host string) (string, error) {
 		if ip := net.ParseIP(host); ip != nil {
 			return host, nil
 		}
-		if len(servers) == 0 {
+		if len(dns.Servers) == 0 {
 			addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 			if err != nil {
 				return "", err
@@ -68,14 +73,14 @@ func lookupVia(servers []string) lookupFunc {
 			}
 			return addrs[0].IP.String(), nil
 		}
-		key := strings.Join(servers, ",") + "\x00" + host
+		key := dns.Source + "\x00" + strings.Join(dns.Servers, ",") + "\x00" + host
 		dnsCache.Lock()
 		hit, ok := dnsCache.m[key]
 		dnsCache.Unlock()
 		if ok && time.Since(hit.at) < dnsTTL && time.Since(hit.at) >= 0 {
 			return hit.ip, nil
 		}
-		ips, err := resolve4(ctx, servers, host)
+		ips, err := resolve4(ctx, dns, host)
 		if err != nil {
 			return "", err
 		}
@@ -98,7 +103,7 @@ func serverAddr(s string) string {
 }
 
 // resolve4: host's A records from servers, each asked in turn.
-func resolve4(ctx context.Context, servers []string, host string) ([]string, error) {
+func resolve4(ctx context.Context, dns dnsConfig, host string) ([]string, error) {
 	name := strings.TrimSuffix(host, ".")
 	q := make([]byte, 12, 512)
 	id := uint16(rand.Uint32())
@@ -115,11 +120,11 @@ func resolve4(ctx context.Context, servers []string, host string) ([]string, err
 	q = append(q, 0, 0, 1, 0, 1)
 	var last error = &dnsError{code: "ETIMEOUT", host: host}
 	for try := 0; try < dnsTries; try++ {
-		for _, s := range servers {
+		for _, s := range dns.Servers {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			ips, err, final := askServer(ctx, serverAddr(s), q, id, host)
+			ips, err, final := askServer(ctx, serverAddr(s), dns.Source, q, id, host)
 			if final {
 				return ips, err
 			}
@@ -130,8 +135,11 @@ func resolve4(ctx context.Context, servers []string, host string) ([]string, err
 }
 
 // askServer: one server's answer; final when it settles the lookup.
-func askServer(ctx context.Context, addr string, q []byte, id uint16, host string) ([]string, error, bool) {
+func askServer(ctx context.Context, addr, source string, q []byte, id uint16, host string) ([]string, error, bool) {
 	var d net.Dialer
+	if ip := net.ParseIP(source).To4(); ip != nil {
+		d.LocalAddr = &net.UDPAddr{IP: ip}
+	}
 	conn, err := d.DialContext(ctx, "udp", addr)
 	if err != nil {
 		return nil, &dnsError{code: "ECONNREFUSED", host: host}, false
@@ -231,17 +239,17 @@ var leaseCache = struct {
 
 type leaseHit struct {
 	stamp string
-	dns   []string
+	dns   dnsConfig
 }
 
-// leaseDNS: the dns servers of the lease file; nil without a lease.
-func leaseDNS(file string) []string {
+// A nil server list means the uplink is down. An empty list selects the system resolver.
+func leaseDNS(file string) dnsConfig {
 	st, err := os.Stat(file)
 	leaseCache.Lock()
 	defer leaseCache.Unlock()
 	if err != nil {
 		delete(leaseCache.m, file)
-		return nil
+		return dnsConfig{}
 	}
 	stamp := fmt.Sprintf("%d:%d:%v", st.Size(), st.ModTime().UnixNano(), statStamp(st))
 	if hit, ok := leaseCache.m[file]; ok && hit.stamp == stamp {
@@ -249,25 +257,26 @@ func leaseDNS(file string) []string {
 	}
 	b, err := os.ReadFile(file)
 	var lease struct {
-		DNS any `json:"dns"`
+		DNS    any    `json:"dns"`
+		Source string `json:"dnsSource"`
 	}
 	if err != nil || json.Unmarshal(b, &lease) != nil {
 		delete(leaseCache.m, file)
-		return nil
+		return dnsConfig{}
 	}
-	servers := []string{}
+	dns := dnsConfig{Servers: []string{}, Source: lease.Source}
 	if list, ok := lease.DNS.([]any); ok {
 		for _, s := range list {
 			if t, ok := s.(string); ok {
-				servers = append(servers, t)
+				dns.Servers = append(dns.Servers, t)
 			}
 		}
 	}
 	if len(leaseCache.m) >= leaseCacheMax {
 		leaseCache.m = map[string]leaseHit{}
 	}
-	leaseCache.m[file] = leaseHit{stamp: stamp, dns: servers}
-	return servers
+	leaseCache.m[file] = leaseHit{stamp: stamp, dns: dns}
+	return dns
 }
 
 func statStamp(st os.FileInfo) string {

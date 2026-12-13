@@ -107,23 +107,23 @@ func (p *buildProxy) count(n int) bool {
 // lookup: host's first public IPv4 address through the lease's servers as
 // they are now, else job.dns; the servers used. A *refusal: host is not to
 // be reached at all.
-func (p *buildProxy) lookup(ctx context.Context, host string) (string, []string, error) {
+func (p *buildProxy) lookup(ctx context.Context, host string) (string, dnsConfig, error) {
 	if len(host) > 253 || !hostRe.MatchString(host) {
-		return "", nil, &refusal{host + ": not a host name"}
+		return "", dnsConfig{}, &refusal{host + ": not a host name"}
 	}
-	servers := p.job.DNS
+	dns := dnsConfig{Servers: p.job.DNS}
 	if p.job.Lease != "" {
-		servers = leaseDNS(p.job.Lease)
-	} else if servers == nil {
-		servers = []string{}
+		dns = leaseDNS(p.job.Lease)
+	} else if dns.Servers == nil {
+		dns.Servers = []string{}
 	}
-	if servers == nil {
-		return "", nil, &refusal{"no internet (the uplink is down)"}
+	if dns.Servers == nil {
+		return "", dns, &refusal{"no internet (the uplink is down)"}
 	}
 	var addrs []string
 	var err error
-	if len(servers) > 0 {
-		addrs, err = resolve4(ctx, servers, host)
+	if len(dns.Servers) > 0 {
+		addrs, err = resolve4(ctx, dns, host)
 	} else {
 		var ips []net.IP
 		ips, err = net.DefaultResolver.LookupIP(ctx, "ip4", host)
@@ -135,14 +135,14 @@ func (p *buildProxy) lookup(ctx context.Context, host string) (string, []string,
 		}
 	}
 	if err != nil {
-		return "", servers, err
+		return "", dns, err
 	}
 	for _, a := range addrs {
 		if p.job.Open || isPublic(a) {
-			return a, servers, nil
+			return a, dns, nil
 		}
 	}
-	return "", servers, &refusal{host + ": no public address"}
+	return "", dns, &refusal{host + ": no public address"}
 }
 
 // connectTo: a connection to host:port within connectMs, through the
@@ -156,7 +156,7 @@ func (p *buildProxy) connectTo(host string, port int) (net.Conn, error) {
 	// past the deadline, whether or not the context has said so yet (a dial checks the time itself)
 	late := func() bool { return ctx.Err() != nil || !time.Now().Before(deadline) }
 	why := fmt.Sprintf("no connection in %d s", (p.connectMs+500)/1000)
-	ip, servers, err := p.lookup(ctx, host)
+	ip, dns, err := p.lookup(ctx, host)
 	if late() {
 		return nil, fmt.Errorf("%s: %s", host, why)
 	}
@@ -183,7 +183,7 @@ func (p *buildProxy) connectTo(host string, port int) (net.Conn, error) {
 	if perr != nil {
 		return nil, fmt.Errorf("proxy setting: %s", perr.Error())
 	}
-	c, err := openTunnel(ctx, spec, host, port, lookupVia(servers))
+	c, err := openTunnel(ctx, spec, host, port, lookupVia(dns))
 	if err != nil {
 		if late() {
 			return nil, proxyFailure(spec, why, false)

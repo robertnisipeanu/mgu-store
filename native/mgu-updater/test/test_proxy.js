@@ -379,6 +379,7 @@ function testBuildProxy() {
             return new Promise((resolve) => {
                 const dns = dgram.createSocket('udp4');
                 dns.on('message', (q, rinfo) => {
+                    ok('build proxy: DNS uses the lease source address', rinfo.address === '127.0.0.2', rinfo.address);
                     let i = 12;
                     while (q[i]) {
                         i += q[i] + 1;
@@ -391,7 +392,7 @@ function testBuildProxy() {
             });
         })
         .then((dns) => {
-            fs.writeFileSync(lease, JSON.stringify({ dns: [`127.0.0.1:${dns.address().port}`] }));
+            fs.writeFileSync(lease, JSON.stringify({ dnsSource: '127.0.0.2', dns: [`127.0.0.1:${dns.address().port}`] }));
             socks.log.length = 0;
             return start(`socks5://u:pw@127.0.0.1:${socks.address().port}`, { open: false })
                 .then((c) => connect(c, 'router.test:443').then((r) => {
