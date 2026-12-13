@@ -343,6 +343,15 @@ same summed per unit; free space on `/`, `/var`, `/var/opt`, `/tmp` and
 `/proc/net/wireless`, `iw dev` where the unit has `iw`, and the uplink's
 `status.json`; and the kernel's out-of-memory lines of the last 2 days.
 
+The app UID section uses the last available deploy status, which may be
+older than the process samples. With a deploy tool that reports the sample
+time, compare timestamps before comparing two inventories. Each registered
+uid names its app or lists every claimant as a duplicate. Held uids have
+quota usage without a corresponding registry entry. The name comes from
+the home's package, with `source_tmp` for an unfinished install and `?`
+when the name is unknown. A held uid can still be in use. Reading the
+log triggers no cleanup. Usage statistics receive only the pool counts.
+
 The process and thread tables include app IDs where MainApp's registry
 identifies the uid. The thread table shows up to 60 threads in order of time
 spent ready to run but waiting for a CPU. It samples Linux `schedstat`

@@ -71,7 +71,7 @@ type procSample struct {
 }
 
 // systemReport: the snapshot as text; a part that cannot be read says why.
-func systemReport(uplinkStatus, registry string) string {
+func systemReport(uplinkStatus, registry string, uids any) string {
 	ctx, cancel := context.WithTimeout(context.Background(), sysTime)
 	defer cancel()
 	var b strings.Builder
@@ -117,6 +117,8 @@ func systemReport(uplinkStatus, registry string) string {
 
 	b.WriteString("\n==== disks ====\n")
 	b.WriteString(diskTable(sysDisks))
+	b.WriteString("\n==== app UIDs (last deploy status) ====\n")
+	b.WriteString(uidReport(uids))
 
 	b.WriteString("\n==== network ====\n")
 	b.WriteString(netTable())
@@ -141,6 +143,57 @@ func systemReport(uplinkStatus, registry string) string {
 
 	b.WriteString("\n==== out-of-memory kills (kernel log, last 2 days) ====\n")
 	b.WriteString(oomLines(ctx))
+	return b.String()
+}
+
+// Use one deploy snapshot for the registry and quota. A live registry
+// read could pair an old home with a registration from another install.
+func uidReport(v any) string {
+	pool := obj(v)
+	counts := uidsOf(v)
+	if counts["held"] == nil {
+		return "(unavailable)\n"
+	}
+	var b strings.Builder
+	if at, err := time.Parse(time.RFC3339, str(pool, "sampled_at")); err == nil {
+		fmt.Fprintf(&b, "sampled %s\n", at.UTC().Format(time.RFC3339))
+	}
+	fmt.Fprintf(&b, "%v free of %v, %v held without a registration\n", counts["free"], counts["size"], counts["held"])
+	if pool["registry_valid"] == false {
+		b.WriteString("Registry empty, invalid or ambiguous. Counts may be incomplete.\n")
+	}
+	appID := func(v any) string {
+		if id, ok := v.(string); ok && registryID.MatchString(id) {
+			return id
+		}
+		return "?"
+	}
+	claims := obj(pool["registered"])
+	for _, uid := range sortedKeys(claims) {
+		if !digitsRe.MatchString(uid) {
+			continue
+		}
+		ids := arr(claims[uid])
+		label := "registered"
+		if len(ids) > 1 {
+			label = "duplicate"
+		}
+		for _, id := range ids {
+			fmt.Fprintf(&b, "%s %s %s\n", uid, label, appID(id))
+		}
+	}
+	for _, row := range arr(pool["held"]) {
+		h := obj(row)
+		uid, ok := num(h, "uid")
+		if !ok || !isIDNum(uid) {
+			continue
+		}
+		label := "held"
+		if h["temporary"] == true {
+			label = "held (source_tmp)"
+		}
+		fmt.Fprintf(&b, "%d %s %s\n", int64(uid), label, appID(h["id"]))
+	}
 	return b.String()
 }
 

@@ -889,11 +889,28 @@ function testAppUids() {
     check('app uids: with no free or safely reclaimable uid no app is added',
         full.status !== 0 && full.out.includes('no free app uid') && !fs.existsSync(root.entry('blocked_app')), full.out);
     fs.unlinkSync(root.entry('half_app'));
+    for (const claim of [13010, '13010', null, 0, 13005.5]) {
+        write(root.entry('other_app'), JSON.stringify({ userId: claim }));
+        const invalid = JSON.parse(root.run(['status', '--json'], env).stdout).app_uids;
+        check('app uids: an ambiguous or malformed claim blocks automatic cleanup: ' + JSON.stringify(claim),
+            invalid.registry_valid === false && !invalid.held.some((h) => h.reclaimable) &&
+            fs.existsSync(path.join(root.home(13001), 'data/app.log')), JSON.stringify(invalid));
+        if (claim === 13010) check('app uids: both claims visible',
+            invalid.registered[13010].join(',') === 'other_app,ours_app', JSON.stringify(invalid));
+    }
+    fs.unlinkSync(root.entry('other_app'));
+    // Two unrelated registrations share the stock app's uid, as in #387.
+    write(root.entry('unrelated_app'), JSON.stringify({ userId: 13000 }));
     let st = JSON.parse(root.run(['status', '--json', '--read-only'], env).stdout).app_uids;
     check('app uids: status counts the range, no free uid, the held ones and whose; only the Store app\'s old homes are reclaimable',
         st && st.min === 13000 && st.max === 13010 && st.free === 0 && st.held.length === 9 &&
         JSON.stringify(st.held.filter((h) => h.reclaimable).map((h) => h.uid)) === '[13001,13002,13003,13004,13005]' &&
         st.held.find((h) => h.uid === 13007).ours === false, JSON.stringify(st));
+    const temp = st.held.find((h) => h.uid === 13002);
+    check('app uids: inventory links old BMW and unfinished Store homes to their registrations without removing either',
+        st.registry_valid === false && Date.parse(st.sampled_at) > 0 && st.registered[13000].join(',') === 'stock_app,unrelated_app' &&
+        st.held.some((h) => h.uid === 13007 && h.id === 'stock_app' && !h.temporary && !h.reclaimable) &&
+        temp.id === 'ours_app' && temp.temporary && fs.existsSync(root.home(13002)), JSON.stringify(st));
     const r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes'], env);
     const entry = readJsonOrNull(root.entry('fixture_app')) || {};
     check('app uids: the install frees the Store app\'s old homes and the app gets the lowest uid',
@@ -1136,6 +1153,21 @@ function testRecoverUpdate() {
 
     // the head unit went off while MainApp wrote the entry again: half of it
     write(root.entry('fixture_app'), '{"userId":', 0o660);
+    // A tool install sweeps dead pids and prunes snapshots. Even with the clock
+    // set back, this update still needs its own snapshot and saved folders.
+    for (let i = 0; i < 10; i++) fs.mkdirSync(path.join(backups, '99999999-install-' + i));
+    const maintenance = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    check('recover: tool maintenance preserves both halves of a pending app rollback',
+        maintenance.status === 0 && fs.existsSync(saved) && fs.existsSync(backup) && root.state().inflight?.uid === uid, maintenance.out);
+    write(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`), JSON.stringify({ other_app: { keep: true } }));
+    write(root.entry('another_app'), JSON.stringify({ userId: String(uid) }));
+    const ambiguous = root.run(['recover-update']);
+    check('recover: an ambiguous claim on the old uid blocks restoring the entry or replacing source',
+        ambiguous.status === 0 && !readJsonOrNull(root.entry('fixture_app')) && fs.existsSync(saved) &&
+        readJson(path.join(root.home(uid), 'source/package.json')).version === '1.1.0', ambiguous.out);
+    fs.unlinkSync(root.entry('another_app'));
+    // Keep an unrelated duplicate through rollback and the later move to a new uid.
+    write(root.entry('unrelated_app'), JSON.stringify({ userId: 13000 }));
     const r = root.run(['recover-update']);
     const entry = readJsonOrNull(root.entry('fixture_app')) || {};
     check('recover: the app is registered again under its uid, its half-written entry as before the update',
@@ -1146,7 +1178,7 @@ function testRecoverUpdate() {
         fs.readFileSync(path.join(root.home(uid), 'data/note.txt'), 'utf8') === 'saved\n');
     check("recover: the update's package goes, the one before it is listed again",
         fs.existsSync(root.preinstalled('fixture_app', '1.0.0')) && !fs.existsSync(root.preinstalled('fixture_app', '1.1.0')) &&
-        'fixture_app' in custom(), JSON.stringify(custom()));
+        'fixture_app' in custom() && custom().other_app?.keep === true, JSON.stringify(custom()));
     check('recover: the record of the update and its copy go',
         !('inflight' in root.state()) && !fs.existsSync(saved), JSON.stringify(root.state()));
 
@@ -1176,6 +1208,12 @@ function testRecoverUpdate() {
         write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s3, null, 2) + '\n');
     };
     moving();
+    write(root.entry('other_app'), JSON.stringify({ userId: v }));
+    const conflict = root.run(['recover-update']);
+    check('recover: a duplicate destination uid leaves both data folders intact and the move pending',
+        conflict.status === 0 && root.state().homes_moving?.[uid] === 'fixture_app' &&
+        fs.existsSync(path.join(root.home(uid), 'data/note.txt')) && fs.existsSync(path.join(root.home(v), 'data/fresh.txt')), conflict.out);
+    fs.unlinkSync(root.entry('other_app'));
     // a new home the move refuses (a link, not a folder), root or not
     fs.renameSync(root.home(v), `${root.home(v)}.real`);
     fs.symlinkSync(`${root.home(v)}.real`, root.home(v));
@@ -1608,6 +1646,7 @@ function testUninstallUidReused() {
     // MainApp installing into the uid, its entry not written yet
     fs.unlinkSync(root.entry('bmw_app'));
     fs.renameSync(path.join(root.home(uid), 'source'), path.join(root.home(uid), 'source_tmp'));
+    write(path.join(root.home(uid), 'source/package.json'), JSON.stringify({ name: 'fixture_app' }));
     const rs = root.run(['restore', update, '--yes']);
     check("uid reuse: a restore does not put back an entry whose uid another app holds, and succeeds",
         rs.status === 0 && !fs.existsSync(root.entry('fixture_app')) &&
