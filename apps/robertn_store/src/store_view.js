@@ -521,18 +521,18 @@ function parseSource(text) {
     return HTTPS.test(url) && url.length <= 2048 ? { type: 'https', url } : null;
 }
 
-/* What a GitHub repo can be added on, from the updater's source-probe
- * answer, in the order offered: Releases, Tags (each only when the repo has
- * them), then its branches as the updater orders them (main, master, the
- * default branch, the rest). Each: { label, sub, channel }. */
-function pickOptions(probe) {
+/* The updater orders the branches (main, master, default, the rest). */
+function pickOptions(probe, showBranches) {
     if (!probe || probe.status !== 'ok') {
         return [];
     }
+    const branches = (Array.isArray(probe.branches) ? probe.branches : []).filter((b) => branchName(b) === b);
+    if (showBranches) {
+        return branches.map((b) => ({ label: b, sub: b === probe.defaultBranch ? tr("Default branch") : tr("Branch"), channel: `branch:${b}` }));
+    }
     return (probe.releases ? [{ label: tr("Releases"), sub: '', channel: 'releases' }] : [])
         .concat(probe.tags ? [{ label: tr("Tags"), sub: '', channel: 'tags' }] : [])
-        .concat((Array.isArray(probe.branches) ? probe.branches : []).filter((b) => branchName(b) === b)
-            .map((b) => ({ label: b, sub: b === probe.defaultBranch ? tr("Default branch") : tr("Branch"), channel: `branch:${b}` })));
+        .concat(branches.length ? [{ label: tr("Branch"), sub: '', channel: 'branch' }] : []);
 }
 
 /* The repo picker's status: '' once there is something to pick. */

@@ -437,6 +437,7 @@ class Drawn extends EventEmitter {
             this.focus = -1;
         }
         this.storeHeader = null;
+        if (tab === 'sources' && this.tab !== tab) delete this.scroll['sources.repos'];
         this.tab = tab;
         this._page();
         this.render();
@@ -467,7 +468,7 @@ class Drawn extends EventEmitter {
     }
 
     _press(act, index = 0) {
-        if (act && act.do === 'repository-page') {
+        if (act && (act.do === 'repository-page' || act.do === 'branch-page')) {
             // The HMI keeps focus on the pressed button while its host stays open.
             this.top().start = act.start;
             this.focus = index;
@@ -715,7 +716,8 @@ class Drawn extends EventEmitter {
     }
 
     _model() {
-        return Object.assign(this.host.model(), { stack: this.stack, tab: this.tab, filter: this.filter, sourceFilter: this.sourceFilter, held: this._held() });
+        return Object.assign(this.host.model(), { stack: this.stack, tab: this.tab, filter: this.filter, sourceFilter: this.sourceFilter,
+            held: this._held() });
     }
 
     /* The Installed lists' rows and its Restart now as drawn while the focus

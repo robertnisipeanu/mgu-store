@@ -31,9 +31,9 @@ Installed: the apps and tools on the head unit.
 
 ![The Installed page, listing the installed apps and head-unit tools with their versions](docs/screenshots/installed.png)
 
-Settings: sources, Wi-Fi, accounts and phone access.
+Settings puts Wi-Fi, accounts and phone access within reach.
 
-![Settings, with the default sources, Wi-Fi, Accounts and Check now](docs/screenshots/settings.png)
+![Settings with Wi-Fi, Accounts and Check now](docs/screenshots/settings.png)
 
 Adding a GitHub repository: pick its releases, tags or a branch.
 
@@ -130,8 +130,8 @@ The side menu has four pages:
 - **Store**: apps and tools from your sources, with their state (installed,
   update available, restart pending, …).
 - **Installed**: what is installed, with **Update** and **Update all**.
-- **USB**: what a plugged-in USB stick offers.
-- **Settings**: sources, Wi-Fi, accounts, proxy, phone access, **Check now** and
+- **Sources** lists your repositories, web catalogs and connected USB sticks.
+- **Settings** includes Wi-Fi, accounts, network options, phone access, **Check now** and
   **Restart head unit**.
 
 Open an app or tool to install, update or remove it. Updates never install
@@ -150,10 +150,10 @@ tools, most of them for iDrive 8 only, at its newest x.y.z tag) and
 [idrive7-system-monitor](https://github.com/hexlay/idrive7-system-monitor)
 (System Monitor, iDrive 7 only).
 
-To add one: Settings → **Add source**, then type `owner/repo`, a GitHub
+To add one, open **Sources → Add source**, then type `owner/repo`, a GitHub
 link, or the address of a `catalog.json` (`https://` may be left out). For a GitHub
-repository, pick what to follow from what it has: **Releases**, **Tags** or
-one of its branches.
+repository, choose **Releases**, **Tags** or **Branch** when available.
+**Branch** opens a list of branches. **Find branch** filters it by name.
 
 On iDrive 8, Add source and Add token open the Store's on-screen keyboard
 while mgu-render draws the Store. On the Store's widget screens (no
@@ -213,7 +213,7 @@ The Store shows `Online` once connected.
 
 Where GitHub is slow or blocked, the updater can download through a proxy
 on the same network, such as Clash on a computer or a router: Settings →
-**Proxy**, turn it on and type its address, `http://192.168.8.1:7890` or
+**Network options → Proxy**, turn it on and type its address, `http://192.168.8.1:7890` or
 `socks5://192.168.8.1:7891`. A proxy that wants a password takes it as
 `socks5://user:password@192.168.8.1:7891`. Everything the updater
 downloads goes through it, and builds on the unit too. Turn it off to
@@ -285,7 +285,9 @@ node mgu-install.js usb-repo <stick> [github:owner/repo | <catalog URL> | <folde
 ```
 
 Without inputs it copies this repository's newest release. Plug the stick
-into the car and use the **USB** page.
+into the car. **Sources** shows the stick automatically when it detects a
+supported catalog or package. Install its apps and tools from **Store**.
+If a repository filter is active, select **All sources** to include the stick.
 
 A car without the Store yet installs it from the same folder, with no
 internet at the car:
