@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.45
+
 - On iDrive 7, tool maintenance keeps the files needed to restore an interrupted Store app update at boot. Duplicate UID claims block cleanup and data moves for the affected apps. Status lists UID claims and identifies unfinished installs.
 
 - `mgu-install.js` keeps a log of every run on the computer (`%LOCALAPPDATA%\mgu-store\logs` on Windows, `~/.cache/mgu-store/logs` elsewhere, the newest 20), names it on its first line and again when the run fails.
