@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.82
+
 - Downloads and network builds use the uplink's DNS source address when the lease provides one, so wired diagnostics on the same subnet no longer intercept those queries.
 
 ## 0.8.81
