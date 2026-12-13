@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Settings has larger touch targets. Wi-Fi controls sit above the network list. Preferred connection, DNS and Proxy are under Network options.
+- Sources brings repositories, web catalogs and USB together. The USB card stays visible between drives. Browse and install apps and tools in Store.
+- Add source shows the channels available for a GitHub repository. Choose Branch to browse or search its branches.
+
 ## 0.9.58
 
 - Check now in Settings and Check for updates on the widget screen are disabled while the Store checks for updates.
