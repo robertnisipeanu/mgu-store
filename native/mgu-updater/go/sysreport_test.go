@@ -40,9 +40,9 @@ func TestCgroupService(t *testing.T) {
 }
 
 // procStatLine: a /proc/<pid>/stat with the given CPU ticks (utime), 4
-// threads and 2560 pages of RSS.
+// threads and 10 MiB of RSS.
 func procStatLine(pid int, comm string, ticks int) string {
-	return fmt.Sprintf("%d (%s) S 1 1 1 0 -1 0 0 0 0 0 %d 0 0 0 20 0 4 0 100 1000 2560 0\n", pid, comm, ticks)
+	return fmt.Sprintf("%d (%s) S 1 1 1 0 -1 0 0 0 0 0 %d 0 0 0 20 0 4 0 100 1000 %d 0\n", pid, comm, ticks, 10*mib/os.Getpagesize())
 }
 
 func cpuStat(user, system, idle int) string {
@@ -62,31 +62,33 @@ func TestSystemReport(t *testing.T) {
 	root := t.TempDir()
 	proc, sys := filepath.Join(root, "proc"), filepath.Join(root, "sys")
 	writeFiles(t, proc, map[string]string{
-		"stat":         cpuStat(100, 50, 1000),
-		"uptime":       "125.50 200.00\n",
-		"loadavg":      "3.10 2.00 1.00 2/300 999\n",
-		"version":      "Linux version 4.14.0-test\n",
-		"meminfo":      "MemTotal: 4000000 kB\nMemAvailable: 1000000 kB\n",
-		"10/stat":      procStatLine(10, "Main App (x)", 100),
-		"10/cmdline":   "/opt/mainapp\x00--flag\x00",
-		"10/status":    "Name:\tMainApp\nUid:\t1000\t1000\t1000\t1000\nVmSwap:\t2048 kB\n",
-		"10/cgroup":    "1:name=systemd:/system.slice/mainapp.service\n",
-		"11/stat":      procStatLine(11, "helper", 5),
-		"11/cmdline":   "helper\x00",
-		"11/status":    "Uid:\t0\t0\t0\t0\n",
-		"11/cgroup":    "1:name=systemd:/system.slice/mainapp.service\n",
-		"2/stat":       procStatLine(2, "kthreadd", 0),
-		"2/cmdline":    "",
-		"2/status":     "Uid:\t0\n",
-		"2/cgroup":     "1:name=systemd:/\n",
-		"3/stat":       procStatLine(3, "ksoftirqd/0", 0),
-		"3/cmdline":    "",
-		"3/cgroup":     "1:name=systemd:/\n",
-		"net/wireless": "Inter-| sta-|   Quality\n wlan1: 0000   60.  -50.  -256\n",
+		"stat":                 cpuStat(100, 50, 1000),
+		"uptime":               "125.50 200.00\n",
+		"loadavg":              "3.10 2.00 1.00 2/300 999\n",
+		"version":              "Linux version 4.14.0-test\n",
+		"meminfo":              "MemTotal: 4000000 kB\nMemAvailable: 1000000 kB\n",
+		"10/stat":              procStatLine(10, "Main App (x)", 100),
+		"10/task/12/stat":      procStatLine(12, "render ) loop", 1),
+		"10/task/12/schedstat": "1000000 45000000 2",
+		"10/cmdline":           "/opt/mainapp\x00--flag\x00",
+		"10/status":            "Name:\tMainApp\nUid:\t1000\t1000\t1000\t1000\nVmSwap:\t2048 kB\n",
+		"10/cgroup":            "1:name=systemd:/system.slice/mainapp.service\n",
+		"11/stat":              procStatLine(11, "helper", 5),
+		"11/cmdline":           "helper\x00",
+		"11/status":            "Uid:\t0\t0\t0\t0\n",
+		"11/cgroup":            "1:name=systemd:/system.slice/mainapp.service\n",
+		"2/stat":               procStatLine(2, "kthreadd", 0),
+		"2/cmdline":            "",
+		"2/status":             "Uid:\t0\n",
+		"2/cgroup":             "1:name=systemd:/\n",
+		"3/stat":               procStatLine(3, "ksoftirqd/0", 0),
+		"3/cmdline":            "",
+		"3/cgroup":             "1:name=systemd:/\n",
+		"net/wireless":         "Inter-| sta-|   Quality\n wlan1: 0000   60.  -50.  -256\n",
 	})
 	writeFiles(t, sys, map[string]string{"class/net/lo/operstate": "unknown\n"})
 	uplink := filepath.Join(root, "status.json")
-	writeFiles(t, root, map[string]string{"status.json": `{"wifi":{"state":"joined"}}`})
+	writeFiles(t, root, map[string]string{"com.BMW.app.json": `{"userId":1000}`, "status.json": `{"wifi":{"state":"joined"}}`})
 
 	oldProc, oldSys, oldWait := procRoot, sysRoot, sysWait
 	defer func() { procRoot, sysRoot, sysWait = oldProc, oldSys, oldWait }()
@@ -95,10 +97,10 @@ func TestSystemReport(t *testing.T) {
 	// user, 10 system, 60 idle
 	sysWait = func() {
 		writeFiles(t, proc, map[string]string{"stat": cpuStat(130, 60, 1060),
-			"10/stat": procStatLine(10, "Main App (x)", 120), "3/stat": procStatLine(3, "ksoftirqd/0", 3)})
+			"10/task/12/schedstat": "6500000 180000000 3", "10/stat": procStatLine(10, "Main App (x)", 120), "3/stat": procStatLine(3, "ksoftirqd/0", 3)})
 		time.Sleep(200 * time.Millisecond)
 	}
-	out := systemReport(uplink)
+	out := systemReport(uplink, root)
 
 	for _, want := range []string{
 		"up 2m5s\n", "load 3.10 2.00 1.00", "kernel Linux version 4.14.0-test", "CPUs 2\n",
@@ -110,13 +112,16 @@ func TestSystemReport(t *testing.T) {
 			t.Errorf("report lacks %q:\n%s", want, out)
 		}
 	}
+	if row := rowOf(out, "mainapp.service [com.BMW.app]"); strings.Join(row, " ") != "10 12 5.5 135.0 render ) loop mainapp.service [com.BMW.app]" {
+		t.Errorf("thread row: %q", row)
+	}
 	if strings.Contains(out, "[kthreadd]") || !strings.Contains(out, "[ksoftirqd/0]") {
 		t.Errorf("kernel threads: only those that used CPU:\n%s", out)
 	}
 
 	// PID CPU% RSS SWAP THR S UID SERVICE COMMAND...
 	m := rowOf(out, "/opt/mainapp --flag")
-	if len(m) != 10 || m[0] != "10" || m[2] != "10.0" || m[3] != "2.0" || m[4] != "4" || m[5] != "S" || m[6] != "1000" || m[7] != "mainapp.service" {
+	if len(m) != 11 || m[8] != "[com.BMW.app]" || m[0] != "10" || m[2] != "10.0" || m[3] != "2.0" || m[4] != "4" || m[5] != "S" || m[6] != "1000" || m[7] != "mainapp.service" {
 		t.Errorf("MainApp's row: %q", m)
 	} else if cpu, _ := strconv.ParseFloat(m[1], 64); cpu < 50 || cpu > 100 {
 		t.Errorf("MainApp's CPU over ~0.2 s with 20 ticks: %q", m[1])
