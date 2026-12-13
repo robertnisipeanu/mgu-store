@@ -225,6 +225,12 @@
     "Reserved": "已预留",
     "Free file slots": "可用文件数",
     "Free app IDs": "可用应用ID",
-    "Unregistered IDs": "未注册ID"
+    "Unregistered IDs": "未注册ID",
+    "DNS": "DNS",
+    "Network (recommended)": "网络（推荐）",
+    "Custom": "自定义",
+    "Test connection": "测试连接",
+    "Enter a valid IPv4 address": "请输入有效的IPv4地址",
+    "Cannot connect to GitHub": "无法连接到GitHub"
   }
 }

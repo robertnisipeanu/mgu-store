@@ -74,7 +74,7 @@ func (e hookEvent) lease(ifname string, dnsRules bool) (*Lease, error) {
 		}
 	}
 	l := &Lease{Interface: ifname, IP: ip.String(), Prefix: e.Prefix, Router: gw.String(),
-		DNS: dns, LeaseSec: e.Lease, Updated: time.Now().UTC().Format(time.RFC3339)}
+		DNS: dns, LeaseSec: e.Lease, Updated: time.Now().UTC().Format(time.RFC3339Nano)}
 	if !dnsRules {
 		l.DNSSource = l.IP
 	}

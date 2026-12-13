@@ -537,7 +537,7 @@ pages.settings = {
     var u = st.uplink;
     var w = wifiOf();
     var px = st.proxy;
-    if (!changed('settings', [(st.sources || []).length, (st.tokens || []).length, u ? [u.device, u.state, w && w.link, w && w.ssid] : null,
+    if (!changed('settings', [(st.sources || []).length, (st.tokens || []).length, u ? [u.device, u.state, u.dns, w && w.link, w && w.ssid] : null,
       px || null, st.stats || null, st.updater || null, asked.stats || null])) { return; }
     var slot = root.children[1];
     slot.textContent = '';
@@ -547,6 +547,7 @@ pages.settings = {
     var net = [];
     if (w) { net.push(navRow('wifi', 'Wi-Fi', wifiState(w)[0], 'wifi')); }
     if (u) { net.push(navRow('route', 'Connection', u.device ? groupOf(u.device.kind) : 'Offline', 'connection')); }
+    if (u && u.dns) { net.push(navRow('globe', 'DNS', dnsLabel(u.dns), 'dns')); }
     if (px) { net.push(navRow('proxy', 'Proxy', px.on ? px.kind || 'On' : 'Off', 'proxy')); }
     if (net.length) { add(slot, el('h2', null, 'Internet'), list(net)); }
     if (st.stats && typeof st.stats.on === 'boolean') {
@@ -964,6 +965,52 @@ pages.connection = {
     }
   }
 };
+function dnsLabel(server) {
+  return { network: 'Network (recommended)', google: 'Google', cloudflare: 'Cloudflare', quad9: 'Quad9' }[server] || server;
+}
+pages.dns = {
+  title: 'DNS',
+  build: function (root) {
+    var form = el('form', 'addbox');
+    var input = el('input', 'field');
+    input.id = 'dnsValue';
+    input.placeholder = 'IPv4';
+    input.setAttribute('aria-label', 'Custom DNS address');
+    input.setAttribute('maxlength', '15');
+    input.setAttribute('inputmode', 'decimal');
+    add(form, input, el('button', 'btn primary', 'Save'));
+    form.onsubmit = function (ev) {
+      ev.preventDefault();
+      var v = input.value.trim();
+      if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(v)) { showError('Enter a valid IPv4 address'); return; }
+      op({ op: 'dns-set', server: v }).then(function (j) { if (j) { input.value = ''; } });
+    };
+    add(root, el('div', 'slot'), el('h2', null, 'Custom'), form);
+  },
+  update: function (root) {
+    var current = st.uplink && st.uplink.dns;
+    if (!changed('dns', [current, st.dnsTest])) { return; }
+    var slot = root.firstChild;
+    slot.textContent = '';
+    var busy = st.dnsTest === 'checking';
+    root.children[1].hidden = root.children[2].hidden = !current;
+    root.children[2].lastChild.disabled = busy;
+    if (!current) { slot.appendChild(el('div', 'empty', 'DNS settings unavailable')); return; }
+    var choices = ['network', 'google', 'cloudflare', 'quad9'];
+    if (choices.indexOf(current) < 0) { choices.push(current); }
+    var rows = choices.map(function (server) {
+      var row = button('', function () { op({ op: 'dns-set', server: server }); }, 'row link');
+      row.disabled = busy;
+      row.setAttribute('aria-pressed', String(current === server));
+      return add(row, add(el('span', 'glyph'), svg('globe')), add(el('span', 'txt'), el('span', 't', dnsLabel(server))),
+        server === current ? svg('check', 'chev on') : null);
+    });
+    var test = button(busy ? 'Checking…' : 'Test connection', function () { op({ op: 'dns-test' }); }, 'pill');
+    test.disabled = busy;
+    add(slot, list(rows), add(el('div', 'card state'), add(el('div', 'txt'),
+      el('span', 't', 'GitHub'), st.dnsTest === 'connected' ? el('span', 's green', 'Connected') : null), test));
+  }
+};
 pages.proxy = {
   title: 'Proxy',
   build: function (root) {
@@ -1114,7 +1161,7 @@ pages.logs = {
 /* ---- navigation: tabs, pages pushed on them, the phone's Back ---- */
 
 var TABS = ['store', 'installed', 'settings'];
-var PARENT = { sources: 'settings', accounts: 'settings', wifi: 'settings', connection: 'settings', proxy: 'settings', homes: 'settings', logs: 'settings' };
+var PARENT = { sources: 'settings', accounts: 'settings', wifi: 'settings', connection: 'settings', dns: 'settings', proxy: 'settings', homes: 'settings', logs: 'settings' };
 var pushed = 0;
 function hashOf(r) { return '#/' + r.name + (r.id ? '/' + encodeURIComponent(r.id) : ''); }
 function fromHash() {

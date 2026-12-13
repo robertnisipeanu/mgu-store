@@ -223,6 +223,12 @@
     "Reserved": "Dicadangkan",
     "Free file slots": "Slot berkas tersedia",
     "Free app IDs": "ID aplikasi tersedia",
-    "Unregistered IDs": "ID tidak terdaftar"
+    "Unregistered IDs": "ID tidak terdaftar",
+    "DNS": "DNS",
+    "Network (recommended)": "Jaringan (disarankan)",
+    "Custom": "Kustom",
+    "Test connection": "Uji koneksi",
+    "Enter a valid IPv4 address": "Masukkan alamat IPv4 yang valid",
+    "Cannot connect to GitHub": "Tidak dapat terhubung ke GitHub"
   }
 }

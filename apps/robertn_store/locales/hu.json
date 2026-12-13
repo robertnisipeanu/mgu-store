@@ -223,6 +223,12 @@
     "Reserved": "Fenntartott",
     "Free file slots": "Szabad fájlhelyek",
     "Free app IDs": "Szabad appazonosítók",
-    "Unregistered IDs": "Nem regisztrált azonosítók"
+    "Unregistered IDs": "Nem regisztrált azonosítók",
+    "DNS": "DNS",
+    "Network (recommended)": "Hálózat (ajánlott)",
+    "Custom": "Egyéni",
+    "Test connection": "Kapcsolat tesztelése",
+    "Enter a valid IPv4 address": "Adjon meg érvényes IPv4-címet",
+    "Cannot connect to GitHub": "Nem lehet csatlakozni a GitHubhoz"
   }
 }

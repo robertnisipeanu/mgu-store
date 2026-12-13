@@ -20,6 +20,11 @@ The unit's default route, main table and resolver are not touched. The unit's
 resolver does not reach the internet: allowed processes resolve names through
 the lease's `dns` servers. While the uplink is down they get `EHOSTUNREACH`.
 
+The default uses the DNS servers supplied by the current network. Settings →
+DNS in the Store or on the phone page can select one IPv4 resolver for all
+uplink apps and connections. Network restores the current DHCP servers even
+when internet access has failed. The unit's system resolver stays untouched.
+
 When diagnostics and the uplink share a subnet, sockets bound to the lease
 address use the uplink. On kernels with port-specific routing, unbound TCP
 and UDP queries to port 53 of the lease's IPv4 DNS servers also take the
@@ -284,6 +289,8 @@ updater only, which relays these; `status.json` shows the results.
 | Request | |
 |---|---|
 | `{"op": "prefer", "kind": "phone"}` | the group tried first (`wifi`, `usb`, `phone`; `""` for none); takes effect within 5 s |
+| `{"op": "dns-set", "server": "network"}` | restore DHCP DNS, also while offline |
+| `{"op": "dns-set", "server": "<IPv4>", "lease": "<updated>"}` | select a resolver tested on this lease |
 | `{"op": "wifi-enable", "on": true}` | Wi-Fi on or off; on also scans at once, as `wifi-scan` does |
 | `{"op": "wifi-5ghz", "on": true}` | Allow 5 GHz: joins on either band (The band, above) |
 | `{"op": "usb-phone", "on": false}` | phones over USB taken or left alone (Phones over USB switched off, above) |
@@ -303,7 +310,7 @@ replaced by every update. The unit's own settings go in
 replaces the shipped value, except `uids`, which adds to it), which updates keep.
 What the Store sets through requests goes in
 `/var/opt/mgu-uplink/mgu-uplink.settings.conf`, read after the local conf
-and kept by updates; only `preferred`, `wifi`, `wifi_5ghz` and `usb_phone`
+and kept by updates; only `preferred`, `wifi`, `wifi_5ghz`, `dns` and `usb_phone`
 are read from it.
 
 | Key | Value |
@@ -314,6 +321,7 @@ are read from it.
 | `preferred` | `wifi`, `usb` or `phone`, tried first; empty (shipped) for the order above; any other value is logged and ignored |
 | `wifi` | `on` or `off` (shipped) |
 | `wifi_5ghz` | `on`: Wi-Fi joins on either band; `off` (shipped): on 2.4 GHz only where a network is seen there |
+| `dns` | `network` (default) or one IPv4 address selected through the Store |
 | `usb_phone` | `on` (shipped): phones over USB are used; `off`: left alone |
 | `table`, `rule_pref` | routing table (110) and first rule priority (1100) |
 
@@ -325,7 +333,7 @@ on uninstall (deploy/README.md, "Internet for selected components"). An
 install or removal takes effect within seconds.
 
 `uplink`, `table` and the other keys take effect at the next service
-restart; `preferred`, `wifi`, `wifi_5ghz` and `usb_phone` set by a request take effect at once.
+restart; `dns`, `preferred`, `wifi`, `wifi_5ghz` and `usb_phone` set by a request take effect at once.
 
 ## Build, install, update
 

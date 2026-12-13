@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.9.57
+
+- Settings → DNS lets you test your connection, choose a provider or enter an IPv4 address with a compatible Internet uplink. Network (recommended) restores the network’s own servers even while offline.
+
 ## 0.9.56
 
 - The funnel beside Tools filters All, Apps and Tools by one or more sources. Update counts and Update all cover every source.

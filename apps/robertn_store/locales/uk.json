@@ -223,6 +223,12 @@
     "Reserved": "Зарезервовано",
     "Free file slots": "Вільні місця для файлів",
     "Free app IDs": "Вільні ID програм",
-    "Unregistered IDs": "Незареєстровані ID"
+    "Unregistered IDs": "Незареєстровані ID",
+    "DNS": "DNS",
+    "Network (recommended)": "Мережа (рекомендовано)",
+    "Custom": "Власний",
+    "Test connection": "Перевірити підключення",
+    "Enter a valid IPv4 address": "Введіть дійсну адресу IPv4",
+    "Cannot connect to GitHub": "Не вдалося підключитися до GitHub"
   }
 }

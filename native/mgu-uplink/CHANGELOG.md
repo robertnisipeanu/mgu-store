@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.29
+
+- The Store and phone page can select a DNS server for apps without restarting. The default uses the servers supplied by the network.
+
 ## 0.7.28
 
 - When wired diagnostics share the uplink's subnet, DNS queries from allowed apps use the uplink on kernels with port-specific routing. On other kernels the lease tells clients which source address to bind for DNS. Other ports at the same address keep the diagnostic route.

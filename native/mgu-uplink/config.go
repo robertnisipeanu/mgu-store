@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -35,7 +36,8 @@ type config struct {
 	WiFi      bool     // the Wi-Fi provider is switched on
 	WiFi5     bool     // Wi-Fi joins use 5 GHz too (wifiband.go)
 	USBPhone  bool     // phones over USB (rndis, ncm, iphone) are taken (scan.go)
-	WiFiIf    string   // the Wi-Fi interface
+	DNS       string
+	WiFiIf    string // the Wi-Fi interface
 }
 
 func defaults() config {
@@ -48,6 +50,7 @@ func defaults() config {
 		StateDir: "/var/opt/mgu-uplink",
 		WiFiIf:   wifiIfname,
 		USBPhone: true,
+		DNS:      "network",
 	}
 }
 
@@ -113,7 +116,7 @@ func (c *config) read(path string, top, lenient bool) error {
 			return fmt.Errorf("%s:%d: expected key = value", path, n)
 		}
 		key, val := strings.TrimSpace(kv[0]), strings.TrimSpace(kv[1])
-		if lenient && key != "preferred" && key != "wifi" && key != "wifi_5ghz" && key != "usb_phone" {
+		if lenient && key != "preferred" && key != "wifi" && key != "wifi_5ghz" && key != "usb_phone" && key != "dns" {
 			c.Skipped = append(c.Skipped, fmt.Sprintf("%s:%d: unknown key %q", path, n, key))
 			continue
 		}
@@ -219,6 +222,14 @@ func (c *config) set(key, val string) error {
 			return fmt.Errorf("wifi_5ghz: on or off, not %q", val)
 		}
 		c.WiFi5 = val == "on"
+	case "dns":
+		if val != "network" {
+			ip, err := netip.ParseAddr(val)
+			if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.As4()[0] == 0 || ip.As4()[0] >= 224 {
+				return fmt.Errorf("invalid DNS address")
+			}
+		}
+		c.DNS = val
 	case "usb_phone":
 		if val != "on" && val != "off" {
 			return fmt.Errorf("usb_phone: on or off, not %q", val)
