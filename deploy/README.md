@@ -61,13 +61,24 @@ with several link-local interfaces, to unplug the others or give `--host`.
 
 | Option | What it does |
 |---|---|
-| `--identity <key file>` | root's private SSH key |
+| `--identity <key file>` | root's private SSH key, instead of being asked for it |
 | `--host <address>`, `--port <n>` | reach the head unit there and skip the search (port 22; `--host` defaults to the hotspot's address) |
 | `--user <name>` | SSH user (default `root`) |
 | `--ssh-opt <option>` | an extra `ssh -o` option, e.g. `ConnectTimeout=30`; repeatable. Through a jump host give `--host` too: `--host <head unit> --ssh-opt ProxyJump=<jump host>` |
 
 The unit's host key is neither asked about nor kept: every car's hotspot
 has the same address, and a unit's key can change.
+
+**Root's key.** At a terminal, when the head unit refuses the keys ssh
+offers by itself, or `--identity` names no file, it asks for the SSH root
+tool ([idrive7-8-ssh-root](https://github.com/cauliflowermossgrape/idrive7-8-ssh-root))
+or root's key: Windows' file dialog, elsewhere a path dragged onto the
+terminal. A private key is used as it is; for a folder, or a file in one,
+it takes the key the tool saved for each car,
+`data/enrollments/<VIN>/id_rsa`, from that folder, the folders in it or
+the four above it, and signs in with the first the head unit accepts,
+printing its path for `--identity` next time. Nothing selected stops the
+run. Without a terminal, ssh's own failure stands.
 
 While a step takes longer than 30 s it prints a line about every 30 s.
 Stopped with Ctrl+C, it prints `stopped; run the same command again to
@@ -112,7 +123,7 @@ curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/depl
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) token --identity $HOME\.ssh\mgu_root_key --list
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) token --list
 ```
 
 ### first-install
@@ -177,11 +188,11 @@ nothing unless given `--yes` (exit 2). It ends with one line:
   `… Restart the head unit, then run uninstall again to finish.`
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- uninstall --identity ~/.ssh/mgu_root_key
+curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- uninstall
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) uninstall --identity $HOME\.ssh\mgu_root_key
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) uninstall
 ```
 
 ### status
@@ -193,11 +204,11 @@ for a restart. It changes nothing on the unit. Paste the output when asking
 for help:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- status --identity ~/.ssh/mgu_root_key
+curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- status
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) status --identity $HOME\.ssh\mgu_root_key
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) status
 ```
 
 ### token
