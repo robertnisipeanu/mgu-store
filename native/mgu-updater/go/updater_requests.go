@@ -857,7 +857,7 @@ func (u *updater) logs(req O, reply replyFn) any {
 		reply(O{"type": "logs", "unit": unit, "text": text})
 		return answeredLater
 	}
-	uplinkStatus := u.conf["uplink_status"]
+	uplinkStatus, registry := u.conf["uplink_status"], registryDir(u.conf)
 	go func() {
 		defer logPanic("logs")
 		var text string
@@ -869,7 +869,7 @@ func (u *updater) logs(req O, reply replyFn) any {
 			}
 			switch unit {
 			case sysReportUnit:
-				text = systemReport(uplinkStatus)
+				text = systemReport(uplinkStatus, registry)
 			case bootJournalUnit:
 				text, err = bootJournal()
 			default:
