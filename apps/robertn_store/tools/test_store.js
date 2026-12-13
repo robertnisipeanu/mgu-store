@@ -319,6 +319,15 @@ function run() {
         eq(last(/storeNavSources\.Visible/), 'storeNavSources.Visible=0', 'Sources hidden');
         eq(last(/storeNavPhone\.Visible/), 'storeNavPhone.Visible=0', 'Phone access hidden');
         eq(last(/storeSourceAccounts\.Visible/), 'storeSourceAccounts.Visible=0', 'Accounts hidden');
+        app._client.emit('state', Object.assign({}, ST, { catalog: { checking: true } }));
+        eq(last(/storeCheck\.Enabled/), 'storeCheck.Enabled=0');
+        byName.storeCheck.emit('action', {});
+        eq(sent.filter((r) => r.op === 'check'), [], 'a late press during a check is ignored');
+        app._client.emit('state', ST);
+        eq(last(/storeCheck\.Enabled/), 'storeCheck.Enabled=1');
+        app._lastPress = {};
+        byName.storeCheck.emit('action', {});
+        eq(sent.filter((r) => r.op === 'check'), [{ op: 'check' }]);
         // the updater restarting with an install queued (its own update): the last list stays up until it is back
         app._client.emit('state', Object.assign({}, ST, { components: [comp({}), comp({ id: 'quake', title: 'Quake', status: 'update', queued: true })] }));
         return tick();
@@ -1768,6 +1777,15 @@ function runDrawn() {
         // a drag scrolls without pressing
         reset();
         app._act({ do: 'tab', tab: 'settings' });
+        const checkIndex = drawn.items.findIndex((i) => i.label === 'Check now');
+        app._client.emit('state', Object.assign({}, st, { catalog: { checking: true } }));
+        const checking = drawn.items[checkIndex];
+        eq([checking.label, checking.act], ['Checking', null], 'the controller keeps its place while checking');
+        tap('Checking');
+        eq(sent, []);
+        app._client.emit('state', st);
+        tap('Check now');
+        eq(sent, [{ op: 'check' }], 'Check now is available again');
         const row = drawn.items.find((i) => i.label === 'Accounts');
         app._act(row.act);
         return tick();
