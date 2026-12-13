@@ -207,7 +207,7 @@ test('boot exits 0 on a mismatch and leaves the files', () => withBundles((b) =>
 
 // sha256 of JSON.stringify(PATCH_SETS) and of the earlier entries of
 // EARLIER_PATCH_SETS (1.7.6 through 1.1.0).
-const PATCH_SETS_SHA256 = '9c7240b0553dcb62edb62b3d29038366d224b015523271b966be0050b1879dc8';
+const PATCH_SETS_SHA256 = '36d1feb18cea21c0c3dfb781c01070ed1af0e46faa59e7ffa56a18927082a6fb';
 const EARLIER_SETS_SHA256 = {
     '1.7.6': 'bcb09960503856f066eebc7e1dc651ef38a3e6bfa64e3d1505da8edfb3f4eca9',
     '1.7.5': '6598d28199d4003fed2494ff6381c777206a85a1f3d7cdcd865196e2f8912ce0',
@@ -306,7 +306,7 @@ test('the MainApp 8.1.1 patch set is recorded', () => {
 });
 
 // sha256 of JSON.stringify(PATCH_SETS_8_2_10).
-const PATCH_SETS_8_2_10_SHA256 = 'c0740b4336a69314e93c6dbe477743428efce3d138906a4ef5b3688d80809243';
+const PATCH_SETS_8_2_10_SHA256 = 'a597fc001a636c6045a28c1f6d412e29a59b54b19b2f879b53227871c382859d';
 const PATCH_SETS_8_2_10_1_7_6_SHA256 = '071ed8140ae992465ff55d466e236ed717267bd97380d00c28d8fcaf7bbbd470';
 const PATCH_SETS_8_2_10_1_7_5_SHA256 = '2b4e63cebdc4dbb4c86f1f1330177f51f58de6bfab9f17931ea2c9ce4fd5ec22';
 const PATCHED_8_2_10_SHA256 = null;
@@ -338,7 +338,7 @@ test('the MainApp 8.2.10 patch set is recorded', () => {
 });
 
 // sha256 of JSON.stringify(PATCH_SETS_8_2_0).
-const PATCH_SETS_8_2_0_SHA256 = 'b5a889c62c6c2b73612c9e7256691b804f918033c510ffc05107f3a85c5df31d';
+const PATCH_SETS_8_2_0_SHA256 = 'c55b8fa563c9f88eab3b4ee1a220b47dd1f52c2b838eb98d1a9d0e4fa0af7821';
 const PATCH_SETS_8_2_0_1_7_6_SHA256 = 'fadf0e03cde4007c95ab2db87b2aea5c1aa2fc429f7b7475b8e8e8444d21a85b';
 const PATCH_SETS_8_2_0_1_7_5_SHA256 = '060a699c20e2fdd7d95584aad7a547560bc30a2625e2ce22830a1a19e9fc0050';
 const PATCHED_8_2_0_SHA256 = null;
@@ -2865,6 +2865,25 @@ test('the worker never installs only part of update recovery', () => {
     });
 });
 
+test('a paused download or network error stays with MainApp and resets the home attempts', async () => {
+    const patch = anchorOf(patcher.PATCH_SETS, 'update-home-fallback').patch;
+    const body = 'const allocatedDiskSpace=1,appId="stock",options={},mguStageFailed=false;' +
+        'return Promise.resolve().then(()=>{' + patch[0] + 'err.code);throw e})';
+    const run = new Function('err', 'mguRetry', 'ERROR_CODES', 'mguHomes', 'OAPError', patcher.applyPatches(body, [patch]));
+    const network = { NETWORK_ERROR: 'NETWORK_ERROR', DOWNLOAD_PAUSE: 'DOWNLOAD_PAUSE', EAI_AGAIN: 'EAI_AGAIN' };
+    const manager = { _appDiskSpaceManager: { free() {} } };
+    const homes = { reinstall: () => Promise.resolve('retry') };
+    let resets = 0;
+    const fail = code => run.call(manager, { code }, () => resets++, network, homes, Error).catch(e => e.message);
+    for (const code of ['DOWNLOAD_PAUSE', 'EAI_AGAIN', 'NETWORK_ERROR', 'E_APP_MANAGER_MAX_DISK_USAGE_EXCEEDED']) {
+        assert.strictEqual(await fail(code), code);
+    }
+    assert.strictEqual(await fail('ETIMEDOUT'), 'retry');
+    homes.reinstall = () => undefined;
+    assert.strictEqual(await fail('EACCES'), 'EACCES');
+    assert.strictEqual(resets, 4);
+});
+
 test('only the unchanged, unclaimed home of an interrupted update can be resumed', async () => {
     const root = tmpdir() + '/', mgr = root + 'oap_12201/', data = mgr + 'data/';
     const app = data + 'apps/stock.json', home = root + 'oap_12203/';
@@ -2928,12 +2947,11 @@ test('only the unchanged, unclaimed home of an interrupted update can be resumed
             retry.resetAttempts();
         }
         assert.strictEqual((await choose()).uid, uid);
-        const timeout = Error('timeout');
         const transient = { install(id, options) {
-            assert.throws(() => workerForRetry.reinstall(fresh, id, options, true, timeout), e => e === timeout);
+            assert.strictEqual(workerForRetry.reinstall(fresh, id, options, true), undefined);
             return workerForRetry.choose(id, ids, options);
         } };
-        const again = await workerForRetry.reinstall(transient, 'stock', {}, false, timeout);
+        const again = await workerForRetry.reinstall(transient, 'stock', {}, false);
         assert.strictEqual(again.uid, uid);
         ids._highestUserId = uid;
         assert.strictEqual((await choose()).uid, uid);

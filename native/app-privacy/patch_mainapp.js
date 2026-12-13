@@ -555,8 +555,8 @@ function updateHomes(fs, root, local) {
     // A worker-local marker bounds the extra install even if the attempt
     // counter could not be saved. Only staging proves the home unusable.
     const retry = Symbol();
-    function reinstall(manager, id, options, stageFailed, error) {
-        if (retry in options) throw error;
+    function reinstall(manager, id, options, stageFailed) {
+        if (retry in options) return;
         return manager.install(id, Object.assign({}, options, { [retry]: stageFailed, ignoreCurrentlyInstalled: false }));
     }
     // A home can exist without any files charged to its UID. The fresh
@@ -641,8 +641,9 @@ const UPDATE_EDITS = [
     ['failure', ['if(userId&&!updatedApp&&"E_APP_MANAGER_MAX_DISK_USAGE_EXCEEDED"!==err.code)',
         'if(mguRegistered)throw err;if(userId&&!updatedApp&&!mguRetry)', 1]],
     ['fallback', ins('this._appDiskSpaceManager.free(allocatedDiskSpace)}).then(()=>{',
-        'if(mguRetry){if(err.code===ERROR_CODES.NETWORK_ERROR||err.code==="E_APP_MANAGER_MAX_DISK_USAGE_EXCEEDED")' +
-        'mguRetry();else return mguHomes.reinstall(this,appId,options,mguStageFailed,err)}', 'const e=new OAPError(', 1)],
+        'if(mguRetry){if(Object.values(ERROR_CODES).includes(err.code)||err.code==="E_APP_MANAGER_MAX_DISK_USAGE_EXCEEDED")' +
+        'mguRetry();else{const next=mguHomes.reinstall(this,appId,options,mguStageFailed);if(next)return next}}',
+        'const e=new OAPError(', 1)],
     ['complete', ins('this._appRegistry.register(appId)', '.then(r=>(mguHomes.complete(appId),r))', ').then(', 2)]
 ].map(([id, patch]) => edit('update-home-' + id, 'helper:AppManager', patch));
 UPDATE_EDITS.forEach(p => { EDIT_TITLES[EDIT_INFO.get(p).id] = 'interrupted app update'; });
