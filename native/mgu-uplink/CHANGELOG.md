@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.29
+
 - The Store and phone page can select a DNS server for apps without restarting. The default uses the servers supplied by the network.
 
 ## 0.7.28
