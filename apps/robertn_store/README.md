@@ -40,11 +40,13 @@ USB, Settings) beside:
   head unit only (the updater's `compat: "no"`) is listed only while
   installed, so it can be removed (on the widget screens too). A version
   not for this head unit is not counted as an update.
-  **All repositories** below the filters opens a list of configured sources
-  except USB sticks. Choosing one narrows the tiles and offers across All,
-  Apps and Tools. Back keeps the current choice. Removing the selected
-  source restores **All repositories**. Installed, USB, progress, update
-  counts and Update all always cover the same components regardless of this choice.
+  With two or more non-USB sources, the funnel next to Tools opens a
+  list of sources. Check any combination to filter the tiles and offers
+  across All, Apps and Tools. The grid updates with each choice. Back
+  or a tap outside closes the list. **All sources**, checking every
+  source or clearing the last check shows everything. The badge counts
+  selected sources. Installed, USB, progress and updates are independent
+  of the filter.
 - **A component's page**: picture, name, author and source, Version, Commit, size, `Id
   <id>` (an app installed under another id than its source's), App
   or Tool, its head units and capability, the description; Installed and
@@ -209,13 +211,13 @@ keeps our tools off, the updater's `safeMode`), **Leave safe mode** in safe
 mode (the start screen opens with the focus on it; hidden while an install runs; it asks
 the updater to leave it, and the tools start at the next start of the head
 unit), a **Check for updates** button, a progress bar for the running
-install (hidden when none runs), the rows **All**, **Apps** and **Head-unit tools**,
+install (hidden when none runs), the rows **Apps** and **Head-unit tools**,
 each showing its running install, `Failed` or its number of updates,
 **Wi-Fi** and **Preferred connection** (while the uplink reports its Wi-Fi;
 "Wi-Fi", below), **Sources** (`Sign in` or `Error` when a source needs it), **Phone access**
-(`On` / `Off`), and **Restart head unit**. Each category opens its own list with the
-same repository selector as the drawn Store. The selector opens a list
-of sources. Choosing one or pressing Back returns to the category. Opening the Store also asks for a check. Sources and Phone access
+(`On` / `Off`), and **Restart head unit**. Apps and Head-unit tools each
+open their own list of the rows above, one row per component the updater
+lists. Opening the Store also asks for a check. Sources and Phone access
 are hidden with an updater that reports no `sources` or `web`. The status
 line, like a source's error on its page, wraps over up to four rows on
 iDrive 7 (`LT_Label_4Row_1TextDyn`).

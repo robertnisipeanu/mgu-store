@@ -44,7 +44,7 @@ function compact(W, H) {
     const back = () => el('back', 'vbutton', X, M, 64, 64, { text: '', vicon: 'back', style: 'round', color: '#f4f7fb' }, 'event:back');
     const BTN_H = 76;
     const GRID_Y = HEAD + 10;
-    const grid = (y = GRID_Y) => el('grid', 'appGrid', X - 8, y, CW + 8, B - y, { items: '', cols: 5, tileH: Math.floor((B - y) / 3),
+    const grid = () => el('grid', 'appGrid', X - 8, GRID_Y, CW + 8, B - GRID_Y, { items: '', cols: 5, tileH: Math.floor((B - GRID_Y) / 3),
         iconK: 0.46, titleSize: 28, subSize: 22, empty: '' });
     const LIST = { rowH: 92, titleSize: 28, subSize: 22, ctlK: 0.85 };
     const list = (name, x, y, w, h, extra) => el(name, 'appList', x, y, w, h, Object.assign({ items: '' }, LIST, extra || {}));
@@ -59,7 +59,7 @@ function compact(W, H) {
     const SAFE_W = 470;
     const FILTER_W = 420;
     const ONLINE_W = 190;
-    const filterX = R - ONLINE_W - 20 - FILTER_W;
+    const filterX = R - ONLINE_W - 58 - FILTER_W;
     const store = screen('store', 0, [
         title('Store'),
         after('subtitle', X + 160, filterX - X - 180),
@@ -68,9 +68,9 @@ function compact(W, H) {
         button('safeModeOff', filterX - 16 - SAFE_W, M, SAFE_W, HB_H, 'Leave safe mode', 'primary', 25,
             { vicon: 'unlock', color: BLUE, hidden: true, shift: { subtitle: [0, -SAFE_W - 16] } }),
         el('filter', 'tabs', filterX, M + 2, FILTER_W, 60, { items: 'All,Apps,Tools', sel: 0, style: 'joined', size: 24 }),
-        el('online', 'chips', R - ONLINE_W, M + 8, ONLINE_W, 48, { items: '', align: 'right' }),
-        button('repository', X, GRID_Y + 2, CW, 52, '', 'outline', 24),
-        grid(GRID_Y + 66)
+        button('sourceFilter', filterX + FILTER_W + 14, 7, 88, 78, '', 'funnel', 41),
+        el('online', 'chips', R - 146, M + 8, 146, 48, { items: '', align: 'right', fit: true }),
+        grid()
     ]);
     const usb = screen('usb', 2, [title('USB'), after('subtitle', X + 130, CW - 130), grid()]);
 
@@ -193,10 +193,6 @@ function compact(W, H) {
     ]);
 
     const titleX = X + 84;
-    const repositories = screen('repositories', 0, [
-        back(), title('Sources', titleX),
-        list('list', X, HEAD + 14, CW, B - HEAD - 14)
-    ]);
     const accounts = screen('accounts', 3, [
         back(),
         title('Accounts', titleX),
@@ -291,7 +287,7 @@ function compact(W, H) {
         storage.components.push(text(name + 'Label', x, y, col - 20, 46, caption, 30, 'label', DIM),
             text(name, x, y + 48, col - 20, 82, '', 56, 'bold'));
     });
-    return { design: { w: W, h: H }, screens: [store, repositories, app, confirm, installed, usb, settings, source, offer, accounts, pick, login, phone, type,
+    return { design: { w: W, h: H }, screens: [store, app, confirm, installed, usb, settings, source, offer, accounts, pick, login, phone, type,
         wifi, prefer, proxy, stats, storage] };
 }
 

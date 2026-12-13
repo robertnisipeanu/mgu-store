@@ -37,6 +37,7 @@ const png = require('./kit_png.js');
 const { setPicture, setPictureSource } = require('./am_widgets.js');
 const { frame, layoutOf, dragOf, dragFrame, hit, placement, toward } = require('./store_frame.js');
 
+const { repositories } = require('./store_view.js');
 const { TABS, FILTERS } = require('./store_ui.js');
 const SELECTOR = TABS.length + 1 + FILTERS.length;   // after the optional header button and filters
 const DEPTHS = 3;
@@ -214,7 +215,9 @@ class Drawn extends EventEmitter {
         this.scroll = {};
         this.items = [];
         this.proxyItems = [];
-        this.storeSelector = null;
+        this.sourceIds = [];
+        this.sourceFilter = [];
+        this.storeHeader = null;
         this.regions = [];
         this.lists = null;                  // the Installed lists' rows as drawn: { apps, services } (ids) and restart (Restart now shown), kept under its pages
         this.listsItems = [];               // and the Installed screen's items then
@@ -376,7 +379,11 @@ class Drawn extends EventEmitter {
             return null;
         }
         const top = this.top();
-        top.focus = page.name === 'repositories' ? this.storeSelector : this.focus;
+        top.focus = this.focus;
+        if (page.name === 'repositories') {
+            delete this.scroll['store.sourceList'];
+            top.focus = this.storeHeader.funnel;
+        }
         this.focus = 0;
         let replaced = null;
         if (this.stack.length >= DEPTHS) {
@@ -429,7 +436,7 @@ class Drawn extends EventEmitter {
         if (tab !== this.tab && this.focus >= TABS.length) {
             this.focus = -1;
         }
-        this.storeSelector = null;
+        this.storeHeader = null;
         this.tab = tab;
         this._page();
         this.render();
@@ -441,15 +448,38 @@ class Drawn extends EventEmitter {
         this.render();
     }
 
-    _press(act, proxyIndex = 0) {
-        if (!act || act.do !== 'repository-page') {
+    setSources(sources) {
+        const ids = repositories(sources).map((s) => s.id);
+        const moved = this.sourceIds.some((id, i) => ids[i] !== id);
+        this.sourceIds = ids;
+        if (moved) {
+            if (this.sourceFilter.length) {
+                this._filterSources(this.sourceFilter.filter((id) => ids.includes(id)));
+            }
+            // A press in flight must not select the successor of a removed row.
+            this.closePage((p) => p.name === 'repositories');
+        }
+    }
+
+    _filterSources(ids) {
+        this.sourceFilter = ids.length === this.sourceIds.length ? [] : ids;
+        delete this.scroll['store.grid'];
+    }
+
+    _press(act, index = 0) {
+        if (act && act.do === 'repository-page') {
+            // The HMI keeps focus on the pressed button while its host stays open.
+            this.top().start = act.start;
+            this.focus = index;
+            this._page();
+        } else if (act && act.do === 'repository') {
+            const ids = this.sourceFilter;
+            const next = ids.includes(act.id) ? ids.filter((id) => id !== act.id) : ids.concat(act.id);
+            this._filterSources(act.id ? next : []);
+        } else {
             this.host.act(act);
             return;
         }
-        // The HMI keeps focus on the pressed button while its host stays open.
-        this.top().start = act.start;
-        this.focus = proxyIndex;
-        this._page();
         this.render();
     }
 
@@ -576,24 +606,24 @@ class Drawn extends EventEmitter {
         this.drawnFocus = this.focus;
         const tm = t0 ? msNow() : 0;
         let r = frame(m, { textScale: this.scale, focus: this.focus, scroll: this.scroll, layout: this.layout });
-        // Restart now and Leave safe mode share an optional place before the filters.
-        if (r.screen === 'store') {
-            const selector = r.values.restartNow.hidden && r.values.safeModeOff.hidden ? SELECTOR - 1 : SELECTOR;
-            if (this.focus === this.storeSelector && this.focus !== selector) {
-                this.focus = selector;
+        // Optional header controls can appear while a tile or the funnel has focus.
+        if (r.screen === 'store' && !r.values.sourceList) {
+            const button = !r.values.restartNow.hidden || !r.values.safeModeOff.hidden;
+            const afterTabs = button ? SELECTOR : SELECTOR - 1;
+            const funnel = r.values.sourceFilter.hidden ? null : afterTabs;
+            const grid = funnel === null ? afterTabs : afterTabs + 1;
+            const old = this.storeHeader;
+            if (old && this.focus >= old.grid) {
+                this.focus += grid - old.grid;
+            } else if (old && this.focus === old.funnel) {
+                this.focus = grid - 1;
+            } else if (old && this.focus >= TABS.length && old.button !== button) {
+                this.focus = Math.max(TABS.length, this.focus + (button ? 1 : -1));
             }
-            this.storeSelector = selector;
+            this.storeHeader = { button, funnel, grid };
         }
-        if (r.screen === 'repositories' && this.proxyPage === this.top() && this.items[this.focus]) {
-            if (!this.items[this.focus].list) {
-                // Back and the tabs keep their buttons when a phone adds a source.
-                this.focus += r.items.length - this.items.length;
-            } else if (this.focus >= r.values.list.items.length) {
-                // A short final range can hide the focused row until the HMI refocuses.
-                this.focus = 0;
-            }
-        } else if (this.focus >= r.items.length && r.items.length) {
-            this.focus = r.items.length - 1;
+        if (this.focus >= r.items.length && r.items.length) {
+            this.focus = r.values.sourceList ? 0 : r.items.length - 1;
         }
         if (this.drawnFocus !== this.focus) {
             this.drawnFocus = this.focus;
@@ -685,7 +715,7 @@ class Drawn extends EventEmitter {
     }
 
     _model() {
-        return Object.assign(this.host.model(), { stack: this.stack, tab: this.tab, filter: this.filter, held: this._held() });
+        return Object.assign(this.host.model(), { stack: this.stack, tab: this.tab, filter: this.filter, sourceFilter: this.sourceFilter, held: this._held() });
     }
 
     /* The Installed lists' rows and its Restart now as drawn while the focus
@@ -844,17 +874,15 @@ class Drawn extends EventEmitter {
         if (depth === 2) {
             order = order.slice(0, n / 2);
             if (this.top().name === 'repositories') {
-                // A short range must not reuse a repository button for Back or a tab.
-                const menu = order.splice(-1 - TABS.length);
-                order.length = n / 2 - menu.length;
-                order = new Array(n / 2).concat(order, menu);
+                order = new Array(n / 2).concat(order);
             }
         } else if (depth === 1) {
-            // Reserve the selector's button after the menu, optional header and three filters.
-            if (this.tab !== 'store') {
-                order.splice(SELECTOR, 0, null);
-            } else if (this.storeSelector < SELECTOR) {
+            // Keep the funnel's button reserved even when it or the header button is hidden.
+            if (this.tab === 'store' && !this.storeHeader.button) {
                 order.splice(TABS.length, 0, null);
+            }
+            if (this.tab !== 'store' || this.storeHeader.funnel === null) {
+                order.splice(SELECTOR, 0, null);
             }
         }
         this.proxyPage = this.top();
@@ -919,6 +947,8 @@ class Drawn extends EventEmitter {
             this.touch = null;
             if (t.drag) {
                 this._settle(t);
+            } else if (!t.region && this.top().name === 'repositories') {
+                this.pop();
             } else if (t.item >= 0 && hit(this.items, x, y) === t.item) {
                 this._press(this.items[t.item].act);
             }

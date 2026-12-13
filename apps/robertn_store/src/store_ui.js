@@ -12,7 +12,7 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * model: { st (the updater's state or null), connected, secret (whether the
  * updater secret is there), version (this Store's), stack (pages; the first
  * { name: 'main' }), tab (store, installed, usb, settings), filter (all,
- * app, tool), repository (a source id or null), note (the Sources status line), login ({ waiting, refusal }),
+ * app, tool), sourceFilter (selected ids, empty for all), note (the Sources status line), login ({ waiting, refusal }),
  * webText (the web-url file), accountsNote ({ text, error }: the Accounts
  * status line), pick (the GitHub repo being added: { repo, probe (the
  * updater's answer, null while it looks), tokenNote (Add token's status
@@ -254,7 +254,7 @@ const button = (text, act, extra) => Object.assign({ hidden: false, disabled: fa
 
 /* ---- the tabs ---- */
 
-function storeView(m) {
+function storeView(m, page) {
     const busy = busyOf(m);
     const allComps = comps(m);
     const srcs = sources(m);
@@ -272,8 +272,8 @@ function storeView(m) {
     };
     const st = m.st && Object.assign({}, m.st, { components: m.st.components.map((c) => (listed(c) ? Object.assign({}, c, { title: nameOf(c) }) : c)) });
     const choices = repositories(srcs);
-    const selected = find(choices, m.repository);
-    const matches = (c) => (!selected || c.source === selected.id) &&
+    const selected = choices.length > 1 ? m.sourceFilter || [] : [];
+    const matches = (c) => (!selected.length || selected.includes(c.source)) &&
         (m.filter === 'all' || (m.filter === 'app' ? !isTool(c) : isTool(c)));
     const list = allComps.filter(matches);
     const name = sourceNames(list, srcs);
@@ -289,32 +289,38 @@ function storeView(m) {
             : online ? [{ text: tr("Online"), color: GREEN, dot: true }] : [{ text: tr("Offline"), color: AMBER, dot: true }] },
         safeModeOff: safeModeOff(m),
         restartNow: safeModeOff(m).hidden ? restartNow(m) : hidden,
-        repository: button(selected ? sourceLabel(selected) : tr("All repositories"), { do: 'open', page: { name: 'repositories' } },
-            { vicon: 'chevronDown', disabled: !choices.length, keepPlace: true }),
+        sourceFilter: choices.length > 1 ? button(tr("Sources"), { do: 'open', page: { name: 'repositories' } },
+            { count: selected.length }) : hidden,
+        sourceList: page.name === 'repositories' ? repositoryRows(choices, selected, page.start || 0) : null,
         grid: { items: list.map((c) => tile(m, c, busy, name)).concat(offers(m).filter(matches)
             .map((o) => offerTile(m, o))), empty: m.connected ? tr("Nothing here") : '' }
     };
 }
 
-/* The chooser has 24 native buttons including All, two page links, Back and the side menu. */
-function repositoriesView(m, page) {
-    const choices = repositories(sources(m));
-    const count = 16;
-    const selected = choices.findIndex((s) => s.id === m.repository);
-    const start = page.start === undefined ? Math.floor(Math.max(0, selected) / count) * count : page.start;
+/* The chooser's 24 host buttons include All sources and up to two range links. */
+function repositoryRows(choices, selected, start) {
+    const count = 21;
     const link = (at) => ({ title: `${at + 1}–${Math.min(at + count, choices.length)} / ${choices.length}`,
-        plain: true, vicon: at < start ? 'back' : '', right: at < start ? '' : 'chevron', act: { do: 'repository-page', start: at } });
-    const row = (id, title) => ({ title, plain: true, vicon: id === (m.repository || null) ? 'check' : '', iconColor: GREEN,
-        act: { do: 'repository', id } });
-    const items = [row(null, tr("All repositories"))];
+        direction: at < start ? 'left' : 'right', act: { do: 'repository-page', start: at } });
+    const items = [{ title: tr("All sources"), checked: !selected.length, all: true, act: { do: 'repository', id: null } }];
     if (start) {
         items.push(link(start - count));
     }
-    choices.slice(start, start + count).forEach((s) => items.push(row(s.id, sourceLabel(s))));
+    const counts = Object.create(null);
+    counts[items[0].title] = 1;
+    choices.forEach((s) => {
+        const name = sourceLabel(s);
+        counts[name] = (counts[name] || 0) + 1;
+    });
+    choices.slice(start, start + count).forEach((s) => {
+        const name = sourceLabel(s);
+        const title = counts[name] > 1 ? `${name} (${s.id})` : name;
+        items.push({ title, checked: selected.includes(s.id), act: { do: 'repository', id: s.id } });
+    });
     if (start + count < choices.length) {
         items.push(link(start + count));
     }
-    return { list: { items } };
+    return items;
 }
 
 /* An offer's tag on its tile and page: Pending while it has a status (shown in full on its page), else Not owned. */
@@ -955,8 +961,11 @@ function view(m) {
     let screen = page.name === 'main' ? m.tab : page.name;
     let values;
     switch (screen) {
-    case 'store': values = storeView(m); break;
-    case 'repositories': values = repositoriesView(m, page); break;
+    case 'repositories':
+    case 'store':
+        screen = 'store';
+        values = storeView(m, page);
+        break;
     case 'installed': values = installedView(m); break;
     case 'usb': values = usbView(m); break;
     case 'settings': values = settingsView(m); break;
@@ -984,7 +993,7 @@ function view(m) {
     case 'proxy': values = proxyView(m); break;
     case 'storage': values = storageView(m); break;
     case 'stats': values = statsView(m); break;
-    default: screen = 'store'; values = storeView(m);
+    default: screen = 'store'; values = storeView(m, page);
     }
     values.nav = nav(m, tabSel);
     if (values.back === undefined) {
