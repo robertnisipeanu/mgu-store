@@ -343,6 +343,20 @@ same summed per unit; free space on `/`, `/var`, `/var/opt`, `/tmp` and
 `/proc/net/wireless`, `iw dev` where the unit has `iw`, and the uplink's
 `status.json`; and the kernel's out-of-memory lines of the last 2 days.
 
+The process and thread tables include app IDs where MainApp's registry
+identifies the uid. The thread table shows up to 60 threads in order of time
+spent ready to run but waiting for a CPU. It samples Linux `schedstat`
+around the CPU measurement, only on request. A wait of zero can also mean
+that the kernel does not track it. Time blocked on I/O or locks is excluded.
+
+To keep the lead-up to a wireless reconnect when the journal rolls over,
+the updater keeps two histories in RAM, up to 512 entries each. It checks
+wireless interfaces every two seconds and records their names, interface
+indices, states, radios and system load on changes, after sleep and every
+30 seconds. A separate history follows selected connectivity and sleep
+services and relevant kernel messages. Restarting the updater clears both
+histories. It can recover some recent events from this boot's journal.
+
 Safe mode, the running install and GitHub sign-in show above them.
 Restart head unit and Phone access itself are only in the Store. Off by
 default; the Store turns it on and off and shows its QR code.

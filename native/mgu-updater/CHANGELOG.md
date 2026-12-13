@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Download all logs includes recent Wi-Fi changes, sleep and phone connection events, app IDs and the time individual threads waited for CPU. This helps diagnose slow menus and wireless reconnection after parking.
+
 ## 0.8.82
 
 - Downloads and network builds use the uplink's DNS source address when the lease provides one, so wired diagnostics on the same subnet no longer intercept those queries.

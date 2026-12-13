@@ -71,10 +71,11 @@ type procSample struct {
 }
 
 // systemReport: the snapshot as text; a part that cannot be read says why.
-func systemReport(uplinkStatus string) string {
+func systemReport(uplinkStatus, registry string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), sysTime)
 	defer cancel()
 	var b strings.Builder
+	threads0 := readThreads(ctx)
 	cpu0 := readCPU()
 	procs0 := readProcs()
 	start := time.Now()
@@ -82,6 +83,7 @@ func systemReport(uplinkStatus string) string {
 	cpu1 := readCPU()
 	procs1 := readProcs()
 	secs := time.Since(start).Seconds()
+	threads1 := readThreads(ctx)
 
 	b.WriteString("==== overview ====\n")
 	fmt.Fprintf(&b, "time %s\n", time.Now().UTC().Format(time.RFC3339))
@@ -107,15 +109,21 @@ func systemReport(uplinkStatus string) string {
 
 	procs := procCPU(procs0, procs1, secs)
 	fmt.Fprintf(&b, "\n==== processes (CPU over %.1f s, 100%% = one CPU) ====\n", secs)
-	b.WriteString(procTable(procs))
+	apps := registryApps(registry)
+	b.WriteString(procTable(procs, apps))
 	b.WriteString("\n==== services (their processes summed) ====\n")
 	b.WriteString(serviceTable(procs))
+	b.WriteString(threadReport(threads0, threads1, procs1, apps))
 
 	b.WriteString("\n==== disks ====\n")
 	b.WriteString(diskTable(sysDisks))
 
 	b.WriteString("\n==== network ====\n")
 	b.WriteString(netTable())
+	b.WriteString("\n==== wireless link changes and load (UTC) ====\n")
+	b.WriteString(linkHistory.text())
+	b.WriteString("\n==== sleep and connectivity journal ====\n")
+	b.WriteString(connectionHistory.text())
 	if t := sysFile(filepath.Join(procRoot, "net", "wireless")); t != "" {
 		b.WriteString("\n/proc/net/wireless\n" + t)
 	}
@@ -226,19 +234,23 @@ func readProcs() map[int]*procSample {
 	return out
 }
 
-func readProc(pid int) *procSample {
-	dir := filepath.Join(procRoot, strconv.Itoa(pid))
+func taskStat(dir string) (string, []string) {
 	stat := sysFile(filepath.Join(dir, "stat"))
 	open, end := strings.IndexByte(stat, '('), strings.LastIndexByte(stat, ')')
 	if open < 0 || end < open {
-		return nil
+		return "", nil
 	}
-	f := strings.Fields(stat[end+1:])
+	return stat[open+1 : end], strings.Fields(stat[end+1:])
+}
+
+func readProc(pid int) *procSample {
+	dir := filepath.Join(procRoot, strconv.Itoa(pid))
+	comm, f := taskStat(dir)
 	if len(f) < 22 {
 		return nil
 	}
 	num := func(i int) uint64 { n, _ := strconv.ParseUint(f[i], 10, 64); return n }
-	p := &procSample{pid: pid, comm: stat[open+1 : end], state: f[0], ticks: num(11) + num(12),
+	p := &procSample{pid: pid, comm: comm, state: f[0], ticks: num(11) + num(12),
 		rss: num(21) * uint64(os.Getpagesize()), threads: int(num(17))}
 	cmd := strings.TrimSpace(strings.ReplaceAll(sysFile(filepath.Join(dir, "cmdline")), "\x00", " "))
 	p.kernel = cmd == ""
@@ -324,11 +336,11 @@ func procCPU(a, b map[int]*procSample, secs float64) []*procSample {
 
 func megs(n uint64) string { return fmt.Sprintf("%.1f", float64(n)/mib) }
 
-func procTable(ps []*procSample) string {
+func procTable(ps []*procSample, apps map[string]string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%7s %6s %8s %8s %4s %1s %6s %-32s %s\n", "PID", "CPU%", "RSS MiB", "SWAP MiB", "THR", "S", "UID", "SERVICE", "COMMAND")
 	for _, p := range ps {
-		fmt.Fprintf(&b, "%7d %6.1f %8s %8s %4d %1s %6s %-32s %s\n", p.pid, p.cpu, megs(p.rss), megs(p.swap), p.threads, p.state, p.uid, p.service, p.cmd)
+		fmt.Fprintf(&b, "%7d %6.1f %8s %8s %4d %1s %6s %-32s %s\n", p.pid, p.cpu, megs(p.rss), megs(p.swap), p.threads, p.state, p.uid, p.service, apps[p.uid]+p.cmd)
 	}
 	return b.String()
 }
@@ -409,10 +421,7 @@ func netTable() string {
 		name := e.Name()
 		dir := filepath.Join(sysRoot, "class", "net", name)
 		state := strings.TrimSpace(sysFile(filepath.Join(dir, "operstate")))
-		radio := "-"
-		if p, err := filepath.EvalSymlinks(filepath.Join(dir, "phy80211")); err == nil {
-			radio = filepath.Base(p)
-		}
+		radio := radioName(dir)
 		var addrs []string
 		if ifc, err := net.InterfaceByName(name); err == nil {
 			if as, err := ifc.Addrs(); err == nil {
