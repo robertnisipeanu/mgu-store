@@ -250,7 +250,7 @@ func errCode(err error) string {
 
 type connSettings struct {
 	proxy     string
-	dns       []string
+	dns       dnsConfig
 	ca        string
 	connectMs int
 }
@@ -543,7 +543,7 @@ type transportPool struct {
 	entries []*poolEntry // oldest first
 }
 
-func (p *transportPool) acquire(j *fetchJob, dns []string) *poolEntry {
+func (p *transportPool) acquire(j *fetchJob, dns dnsConfig) *poolEntry {
 	nk, _ := json.Marshal([]any{j.Proxy, dns})
 	netKey := string(nk)
 	caKey := ""
@@ -1057,14 +1057,14 @@ func download(j *fetchJob) map[string]any {
 			}
 		}
 		// the network's servers now: a network joined since the job started has its own
-		dns := j.DNS
+		dns := dnsConfig{Servers: j.DNS}
 		var r *result
 		if j.Lease != "" {
 			dns = leaseDNS(j.Lease)
 		} else if !j.hasDNS {
-			dns = []string{}
+			dns.Servers = []string{}
 		}
-		if dns == nil {
+		if dns.Servers == nil {
 			r = &result{out: map[string]any{"error": "no internet (the uplink is down)"}, retry: true}
 		} else {
 			e := j.pool.acquire(j, dns)

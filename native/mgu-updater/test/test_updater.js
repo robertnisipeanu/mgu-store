@@ -159,9 +159,11 @@ function makeCerts() {
 }
 
 /* A DNS server that answers A queries for *.test and the GitHub names with 127.0.0.1. */
+let lastDnsSource;
 function startDns() {
     const s = dgram.createSocket('udp4');
     s.on('message', (q, rinfo) => {
+        lastDnsSource = rinfo.address;
         let i = 12;
         const labels = [];
         while (q[i]) {
@@ -1034,6 +1036,8 @@ function testFetch(certs, pubDir) {
     fs.chmodSync(dl, 0o700);
     fs.writeFileSync(path.join(pubDir, 'payload.bin'), crypto.randomBytes(300000));
     const base = { dns: [`127.0.0.1:${DNS_PORT}`], ca: certs.ca };
+    const lease = path.join(dl, 'lease.json');
+    fs.writeFileSync(lease, JSON.stringify({ dns: base.dns, dnsSource: '127.0.0.2' }));
     seen.length = 0;
     return runFetch(Object.assign({}, base, { url: `https://updates.test:${HTTPS_PORT}/payload.bin`,
         headers: { 'User-Agent': 't' }, dest: path.join(dl, 'a.bin'), maxBytes: 300000 }), FETCH_UID)
@@ -1044,12 +1048,13 @@ function testFetch(certs, pubDir) {
                 fs.statSync(path.join(dl, 'a.bin')).uid === FETCH_UID);
             ok('fetch: reports progress', r.events.some((e) => e.progress !== undefined));
             seen.length = 0;
-            return runFetch(Object.assign({}, base, { url: `https://updates.test:${HTTPS_PORT}/redirect`,
+            return runFetch(Object.assign({}, base, { lease, url: `https://updates.test:${HTTPS_PORT}/redirect`,
                 headers: { 'User-Agent': 't', Authorization: 'Bearer secret', 'MGU-Codes': 'ABCD-1234' }, dest: path.join(dl, 'b.bin') }), FETCH_UID);
         })
         .then((r) => {
             const first = seen.find((s) => s.url === '/redirect');
             const second = seen.find((s) => s.host.indexOf('other.test') === 0);
+            ok('fetch: DNS uses the lease source address', lastDnsSource === '127.0.0.2', lastDnsSource);
             ok('fetch: follows a redirect to another host', r.events.some((e) => e.done));
             ok('fetch: the token goes to the first host', first && first.auth === 'Bearer secret');
             ok('fetch: the token does not follow the redirect', second && second.auth === null, JSON.stringify(second));

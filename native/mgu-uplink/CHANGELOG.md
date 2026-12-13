@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When wired diagnostics share the uplink's subnet, DNS queries from allowed apps use the uplink on kernels with port-specific routing. On other kernels the lease tells clients which source address to bind for DNS. Other ports at the same address keep the diagnostic route.
+
 ## 0.7.27
 
 - When an iPhone disconnects, ending USB tethering leaves the next device plugged into that port alone.
