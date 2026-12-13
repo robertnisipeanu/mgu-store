@@ -1182,7 +1182,7 @@ function runWidgetsUplink() {
         eq([last(/storeNavWifi\.Visible/), stateOf('storeNavWifi', 'Wi-Fi', 'Not connected'), last(/storeNavPrefer\.Visible/),
             stateOf('storeNavPrefer', 'Preferred connection', 'Automatic')], ['storeNavWifi.Visible=1', true, 'storeNavPrefer.Visible=1', true],
         'the start screen: Wi-Fi and Preferred connection, each with its state');
-        app._uplinkNote = 'old refusal';
+        app._client.emit('reply-error', 'old refusal', 'wifi-scan');
         reset();
         app._forgetWritten();
         press('storeNavWifi');
@@ -1206,6 +1206,10 @@ function runWidgetsUplink() {
         press('storeWifiList', 0);
         return tick();
     }).then(() => {
+        uplink(Object.assign({}, UPLINK, { wifi: Object.assign({}, WIFI, { link: 'connecting' }) }));
+        return tick();
+    }).then(() => {
+        eq(last(/storeWifiNote\.Visible/), 'storeWifiNote.Visible=1', 'a link change keeps the local password error');
         eq([spellerTitles, sent, last(/storeWifiNote\.0\.Text/)], [['Home'], [], 'storeWifiNote.0.Text=A Wi-Fi password is 8 to 63 letters, digits and symbols']);
         reset();
         spellerAnswers.push(WIFI_PSK);
@@ -1226,6 +1230,7 @@ function runWidgetsUplink() {
             ssid: 'Home', freq: 2437, saved: ['Home'], scanning: true, networks: [Object.assign({}, WIFI.networks[0], { saved: true, current: true }), WIFI.networks[1]] }) }));
         return tick();
     }).then(() => {
+        eq(last(/storeWifiNote\.Visible/), 'storeWifiNote.Visible=0', 'joining clears the Wi-Fi refusal');
         eq([last(/storeWifiStatus\.0\.Text/), stateOf('storeWifiList', 'Home', 'Online · Strong'), stateOf('storeNavWifi', 'Wi-Fi', 'Online · Home'),
             last(/storeWifiScan\.0\.Text=/), last(/storeWifiScan\.Enabled/)],
         ['storeWifiStatus.0.Text=Online · Home · 2.4 GHz', true, true, 'storeWifiScan.0.Text=Scanning', 'storeWifiScan.Enabled=0'],
@@ -1271,6 +1276,7 @@ function runWidgetsUplink() {
         press('storePreferUsbPhone');
         eq(sent.map(secretless), [{ op: 'uplink-prefer', kind: 'usb' }, { op: 'usb-phone', on: true }], 'the preferred one takes no press');
         app._client.emit('reply-error', 'unknown op', 'usb-phone');
+        uplink(Object.assign({}, UPLINK, { wifi: Object.assign({}, WIFI, { link: 'off' }) }));
         return tick();
     }).then(() => {
         eq(last(/storePreferStatus\.0\.Text/), 'storePreferStatus.0.Text=unknown op', 'the refusal on the page');
@@ -1938,6 +1944,17 @@ function runDrawn() {
         // the uplink's refusal shows on the page
         app._client.emit('reply-error', 'Wi-Fi needs uplink = auto', 'wifi-scan');
         eq(app._drawnModel().uplinkNote, 'Wi-Fi needs uplink = auto');
+        const online = app._stRaw;
+        const connecting = Object.assign({}, online, { uplink: Object.assign({}, online.uplink,
+            { wifi: Object.assign({}, online.uplink.wifi, { link: 'connecting' }) }) });
+        app._client.emit('state', Object.assign({}, online));
+        eq(app._drawnModel().uplinkNote, 'Wi-Fi needs uplink = auto', 'the note stays on an unchanged link');
+        app._client.emit('state', Object.assign({}, online, { uplink: null }));
+        eq(app._drawnModel().uplinkNote, 'Wi-Fi needs uplink = auto', 'no link report during an uplink restart');
+        app._client.emit('state', connecting);
+        eq(app._drawnModel().uplinkNote, null, 'a stale refusal goes once the link changes');
+        app._client.emit('state', online);
+        app._client.emit('reply-error', 'scan failed', 'wifi-scan');
         // back to Settings; its Preferred connection row, the Access card's third, in view, opens that page
         drawn.pop();
         app._states[host(2)].emit('visible', { visible: false });
@@ -1954,6 +1971,9 @@ function runDrawn() {
         tap('USB');
         tap('Phone over USB');
         eq(sent.map(secretless), [{ op: 'uplink-prefer', kind: 'usb' }, { op: 'usb-phone', on: false }]);
+        app._client.emit('reply-error', 'could not save preference', 'uplink-prefer');
+        app._client.emit('state', connecting);
+        eq(app._drawnModel().uplinkNote, 'could not save preference', 'a Wi-Fi link change keeps the preference error');
         // back to Settings
         drawn.pop();
         app._states[host(2)].emit('visible', { visible: false });
