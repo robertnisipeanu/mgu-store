@@ -53,19 +53,23 @@ Adding a GitHub repository: pick its releases, tags or a branch.
 ## Install
 
 Connect the computer to the head unit (the car's Wi-Fi hotspot or an ENET
-cable), then run the installer with root's SSH key:
+cable), then run the installer:
 
 ```sh
 # macOS, Linux
-curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- first-install --identity ~/.ssh/mgu_root_key
+curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- first-install
 ```
 
 ```powershell
 # Windows PowerShell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) first-install --identity $HOME\.ssh\mgu_root_key
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) first-install
 ```
 
 It finds the head unit by itself and says which connection it used.
+When the head unit needs root's SSH key, the installer asks for the SSH
+root tool you enabled SSH with, or the key itself: on Windows in a file
+window (select the tool's `MGU-SSH.exe`), on macOS and Linux by dragging
+the tool's folder onto the terminal and pressing Enter.
 The other commands below (`token`, `usb-repo`, `first-install --from`) run
 the same way, in place of `first-install …` in the one-liner.
 When the installer asks `Restart the head unit now? [y/N]`, answer `y`
@@ -74,7 +78,7 @@ car's apps, and every later update comes through the Store.
 
 | Option | What it does |
 |---|---|
-| `--identity <file>` | root's private SSH key |
+| `--identity <file>` | root's private SSH key, instead of being asked for it |
 | `--host <address>`, `--port <n>` | reach the head unit at this SSH address instead (port 22 unless given); for an SSH config alias, give its port with `--port` |
 | `--user <name>` | SSH user (default `root`) |
 | `--ssh-opt <option>` | an extra `ssh -o` option, e.g. `ConnectTimeout=30`; repeatable. Through a jump host, give `--host` too: `--host <head unit> --ssh-opt ProxyJump=<jump host>` |
@@ -87,11 +91,11 @@ With [Node.js](https://nodejs.org) 18 or newer, the installer also runs as
 a script:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/mgu-install.js | node - first-install --identity ~/.ssh/mgu_root_key
+curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/mgu-install.js | node - first-install
 ```
 
 ```powershell
-irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/mgu-install.js -OutFile mgu-install.js; if ($?) { node mgu-install.js first-install --identity $HOME\.ssh\mgu_root_key }
+irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/mgu-install.js -OutFile mgu-install.js; if ($?) { node mgu-install.js first-install }
 ```
 
 ## Uninstall
@@ -101,12 +105,12 @@ in place of `first-install`:
 
 ```sh
 # macOS, Linux
-curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- uninstall --identity ~/.ssh/mgu_root_key
+curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- uninstall
 ```
 
 ```powershell
 # Windows PowerShell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) uninstall --identity $HOME\.ssh\mgu_root_key
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) uninstall
 ```
 
 It lists the apps and tools installed through the Store, including other
