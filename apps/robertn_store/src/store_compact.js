@@ -15,7 +15,7 @@
 
 const M = 14;                 // the box's margin: the focus ring's room
 const RAIL = 150;
-const NAV_ITEMS = 'Store, grid\nInstalled, check\nUSB, usb\nSettings, gear';
+const NAV_ITEMS = 'Store, grid\nInstalled, check\nSources, sources\nSettings, gear';
 const TEXT = 'text';
 const DIM = 'dim';
 const AMBER = '#ffb020';
@@ -72,8 +72,6 @@ function compact(W, H) {
         el('online', 'chips', R - 146, M + 8, 146, 48, { items: '', align: 'right', fit: true }),
         grid()
     ]);
-    const usb = screen('usb', 2, [title('USB'), after('subtitle', X + 130, CW - 130), grid()]);
-
     const colW = (CW - 24) / 2;
     const LIST_Y = HEAD + 38;
     const installed = screen('installed', 1, [
@@ -85,26 +83,6 @@ function compact(W, H) {
         list('apps', X, LIST_Y, colW, B - LIST_Y, { empty: 'No apps installed' }),
         label('svcLabel', X + colW + 24, HEAD + 8, 'HEAD-UNIT TOOLS'),
         list('services', X + colW + 24, LIST_Y, colW, B - LIST_Y)
-    ]);
-
-    const leftW = Math.round(CW * 0.56);
-    const rx = X + leftW + 24;
-    const rw = R - rx;
-    const SET_H = 72;
-    const settings = screen('settings', 3, [
-        title('Settings'),
-        after('note', X + 230, CW - 230, AMBER),
-        label('reposLabel', X, HEAD + 8, 'SOURCES'),
-        list('repos', X, LIST_Y, leftW, B - SET_H - 12 - LIST_Y),
-        button('addRepo', X, B - SET_H, leftW, SET_H, 'Add source', 'tinted', 25, { vicon: 'plus', color: BLUE }),
-        el('connPanel', 'rect', rx, HEAD + 4, rw, B - HEAD - 4, { color: 'panelTop', radius: 20 }),
-        label('connLabel', rx + 18, HEAD + 18, 'ACCESS'),
-        list('access', rx + 12, HEAD + 52, rw - 24, 3 * LIST.rowH, { fit: true }),
-        text('unit', rx + 18, HEAD + 60 + 3 * LIST.rowH, rw - 36, 34, '', 26, 'bold'),
-        text('versions', rx + 18, HEAD + 100 + 3 * LIST.rowH, rw - 36, 60, '', 22, 'label', DIM, { wrap: true }),
-        button('checkNow', rx + 16, B - SET_H - 14, (rw - 44) / 2, SET_H, 'Check now', 'outline', 25, { vicon: 'refresh' }),
-        button('restart', rx + 28 + (rw - 44) / 2, B - SET_H - 14, (rw - 44) / 2, SET_H, 'Restart head unit', 'outline', 25,
-            { vicon: 'refresh' })
     ]);
 
     // a component's page: what it is on the left, the versions and the buttons in the panel on the right
@@ -201,16 +179,6 @@ function compact(W, H) {
         button('signIn', X, B - BTN_H, 520, BTN_H, 'Sign in with GitHub', 'primary', 29, { vicon: 'plus', color: BLUE }),
         button('addToken', X + 544, B - BTN_H, 360, BTN_H, 'Add token', 'outline', 29, { vicon: 'plus' })
     ]);
-    const pick = screen('pick', 3, [
-        back(),
-        // a repo's name takes what the status leaves
-        text('title', titleX, M + 2, CW - 84 - 440, 60, '', 50, 'bold'),
-        status('status', R - 420, 420),
-        list('list', X, HEAD + 14, Math.min(1100, CW), B - BTN_H - 16 - HEAD - 14, { empty: '' }),
-        button('signIn', X, B - BTN_H, 520, BTN_H, 'Sign in with GitHub', 'primary', 29, { vicon: 'plus', color: BLUE }),
-        button('addToken', X + 544, B - BTN_H, 360, BTN_H, 'Add token', 'outline', 29, { vicon: 'plus' }),
-        button('retry', X, B - BTN_H, 360, BTN_H, 'Try again', 'outline', 29, { vicon: 'refresh' })
-    ]);
     const QR = Math.min(B - HEAD - 10, 520);
     const login = screen('login', 3, [
         back(),
@@ -239,22 +207,6 @@ function compact(W, H) {
         title('', titleX),
         el('field', 'field', X, HEAD + 14, CW, FIELD_H, { text: '', caret: true, focus: true, size: 30 }),
         el('keyboard', 'keyboard', X, keysY, CW, B - keysY, { shift: false })
-    ]);
-    // Wi-Fi: the networks on the left, the state and its buttons in the panel on the right
-    const wbY = (k) => B - 14 - (3 - k) * BTN_H - (2 - k) * 12;      // the panel's k-th button slot (0, 1, 2; 2 is empty)
-    const wifi = screen('wifi', 3, [
-        back(),
-        title('Wi-Fi', titleX),
-        after('subtitle', titleX + 170, px - titleX - 194),
-        list('allow5', X, HEAD + 14, px - X - 24, LIST.rowH),
-        list('networks', X, HEAD + 14 + LIST.rowH + 8, px - X - 24, B - HEAD - 22 - LIST.rowH, { empty: '' }),
-        el('panel', 'rect', px, M, PW, H - 2 * M, { color: 'panelTop', radius: 20 }),
-        el('icon', 'appIcon', px + 20, M + 20, 96, 96, { vicon: 'wifi', kind: 'service', colors: '#7a808a,#3a3f47' }),
-        text('state', px + 132, M + 30, PW - 152, 36, '', 28, 'bold'),
-        text('info', px + 132, M + 72, PW - 152, 30, '', 23, 'label', DIM),
-        text('note', px + 20, M + 132, PW - 40, wbY(0) - 12 - M - 132, '', 23, 'label', AMBER, { wrap: true }),
-        button('power', px + 20, wbY(0), PW - 40, BTN_H, '', 'outline', 28, { vicon: 'wifi' }),
-        button('scan', px + 20, wbY(1), PW - 40, BTN_H, 'Scan', 'outline', 28, { vicon: 'refresh' })
     ]);
     const prefer = screen('prefer', 3, [
         back(),
@@ -293,8 +245,92 @@ function compact(W, H) {
         storage.components.push(text(name + 'Label', x, y, col - 20, 46, caption, 30, 'label', DIM),
             text(name, x, y + 48, col - 20, 82, '', 56, 'bold'));
     });
-    return { design: { w: W, h: H }, screens: [store, app, confirm, installed, usb, settings, source, offer, accounts, pick, login, phone, type,
-        wifi, prefer, dns, proxy, stats, storage] };
+    return { design: { w: W, h: H }, screens: [store, app, confirm, installed, source, offer, accounts, login, phone, type,
+        prefer, dns, proxy, stats, storage].concat(management(X, M, CW, B - M, nav(0), false)) };
 }
 
-module.exports = { compact };
+/* The same controls in the short page box and the wide app area. */
+function management(x, y, w, h, nav, wide) {
+    const gap = wide ? 22 : 16;
+    const head = wide ? 96 : 78;
+    const size = wide ? 40 : 30;
+    const sub = wide ? 31 : 24;
+    const title = wide ? 64 : 48;
+    const top = y + head + gap;
+    const body = y + h - top;
+    const right = x + w;
+    const page = (name, sel, controls) => ({ kind: 'gpu', name, theme: 'm_tricolour', bg: 'theme',
+        components: [Object.assign({}, nav, { opts: Object.assign({}, nav.opts, { sel }) })].concat(controls) });
+    const heading = (label, back) => text('title', x + (back ? head + gap : 0), y + (head - title) / 2, w * 0.6, title + 10, label, title, 'bold');
+    const back = () => button('back', x, y, head, head, '', 'round', size, { vicon: 'back', color: '#f4f7fb' });
+    const list = (name, left, t, width, height, count) => el(name, 'appList', left, t, width, height,
+        { items: [], empty: '', rowH: Math.floor(height / count), titleSize: size, subSize: sub, ctlK: wide ? 1 : 0.85 });
+    const action = (name, width) => button(name, right - width, y, width, head, '', 'tinted', size - 2);
+    const note = (left, end) => text('note', left, y + (head - sub) / 2, end - left, sub + 8, '', sub, 'label', AMBER, { after: 'title' });
+    const left = Math.round(w * 0.54);
+    const rx = x + left + gap;
+    const rw = right - rx;
+    const sources = page('sources', 2, [
+        heading('Sources'), note(x + 4.5 * title, right - rw * 0.57 - gap),
+        action('addRepo', rw * 0.57),
+        el('repos', 'appGrid', x - 8, top, w + 16, body, { cards: true, cols: 2, tileH: Math.floor(body / 3), titleSize: size, subSize: sub })
+    ]);
+
+    const hero = Math.round((body - gap * 2) * 0.43);
+    const shortcuts = Math.round((body - gap * 2) * 0.32);
+    const half = (left - gap) / 2;
+    const row = Math.floor((body - gap * 3) / 4);
+    const setting = (name, leftEdge, t, width, height) => button(name, leftEdge, t, width, height, '', 'setting', size, { subSize: sub });
+    const settings = page('settings', 3, [
+        heading('Settings'), note(x + 4.5 * title, right - rw * 0.5 - gap),
+        setting('wifi', x, top, left, hero),
+        setting('accounts', x, top + hero + gap, half, shortcuts),
+        setting('phone', x + half + gap, top + hero + gap, half, shortcuts),
+        setting('network', x, top + hero + shortcuts + 2 * gap, left, body - hero - shortcuts - 2 * gap),
+        setting('storage', rx, top, rw, row),
+        setting('stats', rx, top + row + gap, rw, row),
+        setting('system', rx, top + 2 * (row + gap), rw, row),
+        action('checkNow', rw * 0.5),
+        button('restart', rx, top + 3 * (row + gap), rw, row, '', 'outline', size, { vicon: 'power' })
+    ]);
+    const system = page('system', 3, [
+        back(), heading('System information', true),
+        text('unit', x, top + gap, w, body * 0.35, '', size + 8, 'bold', TEXT, { wrap: true }),
+        text('versions', x, top + body * 0.4, w, body * 0.6, '', size, 'label', DIM, { wrap: true })
+    ]);
+    const network = page('network', 3, [
+        back(), heading('Network options', true), list('rows', x, top, w, body, 4)
+    ]);
+
+    const bar = Math.round(body * 0.23);
+    const wifi = page('wifi', 3, [
+        back(), heading('Wi-Fi', true),
+        text('subtitle', x + head + 3.4 * title, y + (head - sub) / 2, w * 0.35, sub + 8, '', sub, 'label', DIM, { after: 'title' }),
+        text('state', x + w * 0.55, y + 3, w * 0.45, size + 6, '', size, 'bold', TEXT, { align: 'right' }),
+        text('info', x + w * 0.5, y + head - sub - 4, w / 2, sub + 4, '', sub, 'label', DIM, { align: 'right' }),
+        button('power', x, top, w * 0.31, bar - gap, '', 'outline', size),
+        list('allow5', x + w * 0.31 + gap, top, w * 0.51 - 2 * gap, bar, 1),
+        button('scan', x + w * 0.82, top, w * 0.18, bar - gap, '', 'tinted', size),
+        text('note', x, top + bar, w, sub * 2.5, '', sub, 'label', AMBER, { wrap: true }),
+        list('networks', x, top + bar, w, body - bar, 4)
+    ]);
+    const pick = page('pick', 2, [
+        back(), text('title', x + head + gap, y + (head - size) / 2, w - head - gap, size + 8, '', size, 'bold'),
+        list('list', x, top, w, body, 3),
+        text('status', x, top, w, body / 2, '', size, 'label', AMBER, { wrap: true }),
+        button('signIn', x, y + h - head, left, head, 'Sign in with GitHub', 'primary', size),
+        button('addToken', rx, y + h - head, rw, head, 'Add token', 'outline', size),
+        button('retry', x, y + h - head, left, head, 'Try again', 'outline', size)
+    ]);
+    const branches = page('branches', 2, [
+        back(), text('title', x + head + gap, y + (head - size) / 2, w - head - rw * 0.75 - 2 * gap, size + 8, '', size, 'bold'),
+        action('search', rw * 0.75),
+        list('list', x, top, w, body - head - gap, 4),
+        button('prev', x, y + h - head, (w - gap) / 2, head, '', 'tinted', size),
+        button('next', x + (w + gap) / 2, y + h - head, (w - gap) / 2, head, '', 'tinted', size)
+    ]);
+    return [sources, settings, network, system, wifi, pick, branches];
+}
+
+
+module.exports = { compact, management };

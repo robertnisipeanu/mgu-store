@@ -48,8 +48,8 @@
  * screens the drawn keyboard's page, _type) for owner/repo, a
  * github.com address of a repo (.../tree/<branch>: that branch) or another
  * https address (a catalog), and adds it. A repo without a branch is first
- * asked about ("source-probe"): it is added on the one thing it has, else
- * its page lists what it has (Releases, Tags, its branches) to pick from,
+ * asked about ("source-probe"). Its page lists its channels (Releases, Tags, Branch)
+ * with branch names under Branch,
  * or, while no account reaches it, Sign in with GitHub and Add token. A USB
  * stick's sources the updater lists by itself. Accounts has a status line (a token being checked, added
  * or refused), lists the updater's tokens, each with the sources it reads; a
@@ -387,6 +387,12 @@ class Store extends OnlineApp {
         });
         this._drawn.on('mode', (mode) => this._useUi(mode || 'widgets'));
         this._drawn.on('page-focus', (page) => {
+            // The HMI accepts the picker's close only after the branch page has given back focus.
+            if (page.name === 'pick' && (!this._pick || this._pick.selected)) {
+                this._endPick();
+                this._drawn.pop();
+                return;
+            }
             this._focusedPage = `drawn:${page.name}`;
             this._render();
         });
@@ -1005,7 +1011,8 @@ class Store extends OnlineApp {
         return { st: this._connected ? this._st : null, connected: this._connected && !!this._st, secret: !!readSecret(),
             version: this._version(), note: this._sourcesNote, login: this._login,
             webText: web && web.enabled && onPhone ? readFile(WEB_URL_FILE) : '', accountsNote: this._accountsNote,
-            pick: this._pick && { repo: this._pick.repo, probe: this._pick.probe, tokenNote: !!this._pick.tokenNote },
+            pick: this._pick && { repo: this._pick.repo, probe: this._pick.probe, query: this._pick.query,
+                selected: this._pick.selected, searchError: this._pick.searchError, tokenNote: !!this._pick.tokenNote },
             uplinkNote: this._uplinkNote && this._uplinkNote.text, dnsNote: this._dnsNote, proxyNote: this._proxyNote, removeNote: this._removeNote,
             codeNote: this._codeNote, language: i18n.language() };
     }
@@ -1075,6 +1082,7 @@ class Store extends OnlineApp {
         case 'sign-in-cancel': this._cancelSignIn(); break;
         case 'phone': this._togglePhone(); break;
         case 'pick': this._pickChannel(act.channel); break;
+        case 'find-branch': this._findBranch(); break;
         case 'pick-retry': this._probe(); break;
         case 'pick-add-token': this._pickAddToken(); break;
         case 'key': this._key(act.key); break;
@@ -1678,6 +1686,28 @@ class Store extends OnlineApp {
         typing.resolve(text);
     }
 
+    _findBranch() {
+        const pick = this._pick;
+        if (!pick) {
+            return;
+        }
+        const page = this._drawn.top();
+        const filter = (query) => {
+            if (pick !== this._pick || page !== this._drawn.top() || query === undefined) return;
+            if (query !== null) {
+                pick.query = query.trim();
+                page.start = 0;
+            }
+            this._render();
+        };
+        if (pick.query) {
+            filter('');
+        } else {
+            pick.searchError = null;
+            this._spell(tr("Find branch"), (m) => { pick.searchError = sourcesMessage(m); }).then(filter);
+        }
+    }
+
     _addSource() {
         this._note(null);
         this._spell(tr("Add source")).then((text) => {
@@ -1844,22 +1874,16 @@ class Store extends OnlineApp {
         }
     }
 
-    /* Once the updater has answered, the focus is back and the drawn
-     * keyboard is not up (its page stays on top): a repo with one
-     * thing to add it on is added on it, one with none as typed; one no
-     * account reaches, or with more to pick from, gets its page; anything
-     * else goes on the status line. */
+    /* Wait for the keyboard to yield focus before opening another host. */
     _showPick() {
         const pick = this._pick;
         if (!pick || pick.open || !pick.probe || this._typing || !(pick.back || this._focusedPage !== null)) {
             return;
         }
         const options = pickOptions(pick.probe);
-        if (options.length === 1) {
-            this._pickChannel(options[0].channel);
-        } else if (!options.length && pick.probe.status === 'ok') {
+        if (!options.length && pick.probe.status === 'ok') {
             this._pickChannel(null);
-        } else if (options.length > 1 || pick.probe.status === 'auth-needed') {
+        } else if (options.length || pick.probe.status === 'auth-needed') {
             pick.open = true;
             clearTimeout(pick.timer);
             this._sourcesNote = '';
@@ -1873,14 +1897,24 @@ class Store extends OnlineApp {
     /* Adds the repo being added on channel (null: none, the updater picks). */
     _pickChannel(channel) {
         const pick = this._pick;
-        if (!pick) {
+        if (!pick || pick.selected || channel === undefined) {
             return;
         }
-        this._endPick();
-        this._note(null);
-        if (pick.open) {
-            this._closePage('pick', isPage('pick'));
+        if (channel === 'branch' || channel === 'cancel') {
+            pick.branches = channel === 'branch';
+            this._render();
+            return;
         }
+        if (this._drawnUi() && this._drawn.top().name === 'branches') {
+            pick.selected = channel.slice('branch:'.length);
+            this._drawn.pop();
+        } else {
+            this._endPick();
+            if (pick.open) {
+                this._closePage('pick', isPage('pick'));
+            }
+        }
+        this._note(null);
         // the repo as GitHub spells it (the speller types capitals first)
         this._sendSource(Object.assign({ type: 'github', repo: (pick.probe && pick.probe.name) || pick.repo }, channel ? { channel } : {}));
     }
@@ -2280,7 +2314,10 @@ class Store extends OnlineApp {
     _renderPick() {
         const pick = this._pick;
         const probe = pick ? pick.probe : null;
-        const options = pickOptions(probe);
+        const options = pickOptions(probe, pick && pick.branches);
+        if (pick && pick.branches) {
+            options.unshift({ label: tr("Cancel"), sub: '', channel: 'cancel' });
+        }
         const auth = !!probe && probe.status === 'auth-needed';
         const status = auth && pick.tokenNote && this._accountsNote.text ? this._accountsNote.text : probeStatus(probe);
         this._text(C.pickStatus, pick ? [(probe && probe.name) || pick.repo, status].filter(Boolean).join(': ') : '');

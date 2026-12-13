@@ -57,6 +57,7 @@ async function main() {
     for (const [key, m] of [
         ['store.grid', fixture.model({ tab: 'store' }, many)],
         ['installed.apps', fixture.model({ tab: 'installed' }, many)],
+        ['sources.repos', fixture.model({ tab: 'sources' }, Object.assign({}, many, { sources }))],
         ['store.sourceList', fixture.model({ stack: [{ name: 'main' }, { name: 'repositories' }] }, { sources })]
     ]) {
         for (const unit of UNITS) {

@@ -11,7 +11,7 @@ const { gridView, listView } = require('./am_store_widgets.js');
  *
  * model: { st (the updater's state or null), connected, secret (whether the
  * updater secret is there), version (this Store's), stack (pages; the first
- * { name: 'main' }), tab (store, installed, usb, settings), filter (all,
+ * { name: 'main' }), tab (store, installed, sources, settings), filter (all,
  * app, tool), sourceFilter (selected ids, empty for all), note (the Sources status line), login ({ waiting, refusal }),
  * webText (the web-url file), accountsNote ({ text, error }: the Accounts
  * status line), pick (the GitHub repo being added: { repo, probe (the
@@ -30,6 +30,7 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * { do: 'remove', id, tools? }, { do: 'restart' }, { do: 'safe-mode-off' },
  * { do: 'source-remove', id }, { do: 'account-remove', id }, { do: 'add-source' },
  * { do: 'add-token' }, { do: 'sign-in' }, { do: 'sign-in-cancel' }, { do: 'phone' },
+ * { do: 'branch-page', start }, { do: 'find-branch' },
  * { do: 'pick', channel }, { do: 'pick-retry' }, { do: 'pick-add-token' }, { do: 'key', key } (typeKey),
  * { do: 'wifi-power' }, { do: 'wifi-5ghz' }, { do: 'wifi-scan' }, { do: 'wifi-join', ssid }, { do: 'wifi-password', ssid },
  * { do: 'wifi-forget', ssid }, { do: 'uplink-prefer', kind }, { do: 'usb-phone' }, { do: 'proxy-toggle' }, { do: 'proxy-edit' },
@@ -56,7 +57,7 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * updater) and are there only with its Wi-Fi.
  *
  * The proxy (state.proxy: { on, kind, address, error }, an updater from
- * 0.8.27) is a row in Settings and its page (proxy): on or off, and its
+ * 0.8.27) is a row in Network options and its page (proxy): on or off, and its
  * address; model.proxyNote is the refusal of the last change.
  *
  * Usage statistics (state.stats: { on }, an updater that sends them) are
@@ -75,7 +76,7 @@ const TEAL = '#36e0c0';
 const DIM = 'dim';
 const PALETTE = [['#2d7fd6', '#16588e'], ['#ff4b55', '#a8101c'], ['#ffc24d', '#c77700'], ['#5fb4ff', '#1f5fd0'],
     ['#b48cff', '#6a3fd0'], ['#36e0c0', '#118c78'], ['#5be38e', '#1f9a52'], ['#ff8a4c', '#c4501a']];
-const TABS = ['store', 'installed', 'usb', 'settings'];
+const TABS = ['store', 'installed', 'sources', 'settings'];
 const FILTERS = ['all', 'app', 'tool'];
 
 const size = (b) => (!b ? '' : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
@@ -245,7 +246,7 @@ function nav(m, sel) {
     const usbIds = (sources(m) || []).filter((s) => s.usb).map((s) => s.id);
     const usbNew = comps(m).filter((c) => usbIds.indexOf(c.source) >= 0 && (c.status === 'available' || c.status === 'update') &&
         !notForUnit(c) && !c.blocked && !startPending(c)).length;
-    return { sel, items: [[tr("Store"), 'grid', ''], [tr("Installed"), 'check', updates || ''], ['USB', 'usb', usbNew || ''], [tr("Settings"), 'gear', '']]
+    return { sel, items: [[tr("Store"), 'grid', ''], [tr("Installed"), 'check', updates || ''], [tr("Sources"), 'sources', usbNew || ''], [tr("Settings"), 'gear', '']]
         .map(([label, vicon, badge], i) => ({ id: TABS[i], label, vicon, badge: String(badge), act: { do: 'tab', tab: TABS[i] } })) };
 }
 
@@ -363,16 +364,18 @@ function installedView(m) {
     };
 }
 
-function usbView(m) {
-    const busy = busyOf(m);
-    const usb = (sources(m) || []).filter((s) => s.usb);
-    const ids = usb.map((s) => s.id);
-    const list = comps(m).filter((c) => ids.indexOf(c.source) >= 0);
-    const name = sourceNames(list, sources(m));
+function sourcesView(m) {
+    const saved = sources(m);
+    const all = saved || [];
+    const usb = all.filter((s) => s.usb);
+    const rows = usb.concat(all.filter((s) => !s.usb)).map(sourceRow);
+    if (!usb.length) {
+        rows.unshift({ title: 'USB', vicon: 'usb', sub: tr("Not connected"), iconColor: DIM });
+    }
     return {
-        title: { text: 'USB' },
-        subtitle: { text: usb.length ? `${usb.map(sourceLabel).join(', ')} · ${plural(list.length, 'package')}` : '' },
-        grid: { items: list.map((c) => tile(m, c, busy, name)), empty: usb.length ? tr("Nothing here") : tr("No USB stick") }
+        note: { text: m.note || '' },
+        repos: { items: rows },
+        addRepo: saved ? button(tr("Add source"), { do: 'add-source' }, { vicon: 'plus', style: 'primary', color: BLUE }) : hidden
     };
 }
 
@@ -381,10 +384,10 @@ function sourceRow(s) {
     const bad = [tr("Sign in"), tr("Error"), tr("Offline")].indexOf(status) >= 0;
     const line = [sourceChannel(s), sourceAccount(s), typeof s.components === 'number' ? plural(s.components, 'component') : '']
         .filter(Boolean).join(' · ');
-    return { id: s.id, title: sourceLabel(s), sub: bad || status === tr("Checking") ? status : line || status,
-        subColor: bad ? AMBER : status === tr("Checking") ? BLUE : DIM, plain: true,
+    return { title: s.usb && !/^USB\b/i.test(sourceLabel(s)) ? 'USB · ' + sourceLabel(s) : sourceLabel(s), sub: bad || status === tr("Checking") ? status : line || status,
+        subColor: bad ? AMBER : status === tr("Checking") ? BLUE : DIM,
         vicon: bad ? 'warning' : s.usb ? 'usb' : s.auth ? 'lock' : 'unlock', iconColor: bad ? AMBER : GREEN,
-        right: 'chevron', act: { do: 'open', page: { name: 'source', id: s.id } } };
+        act: { do: 'open', page: { name: 'source', id: s.id } } };
 }
 
 function storageSize(bytes) {
@@ -406,72 +409,65 @@ function storageView(m) {
     };
 }
 
-function settingsView(m) {
-    const st = m.st;
-    const srcs = sources(m);
-    const toks = tokens(m);
-    const web = m.connected && st && st.web && typeof st.web === 'object' ? st.web : null;
-    const access = [];
-    const c = m.connected && st && st.capacity;
-    if (c) {
-        const warning = capacityWarning(c);
-        const sub = Number.isFinite(c.available) ? `${tr("Available")} · ${storageSize(c.available)}` : tr("Unavailable");
-        access.push({ id: 'storage', title: tr("Storage"), sub: warning || sub, subColor: warning ? AMBER : DIM, plain: true,
-            vicon: warning ? 'warning' : 'gauge', iconColor: warning ? AMBER : 'text',
-            right: 'chevron', act: { do: 'open', page: { name: 'storage' } } });
-    }
-    const w = wifiOf(m);
-    let prefer = null;
-    if (w) {
-        const s = wifiState(w);
-        const line = wifiLine(w);
-        access.push({ id: 'wifi', title: 'Wi-Fi', sub: line.text, subColor: line.color, plain: true, vicon: 'wifi', iconColor: s[1] === DIM ? 'text' : s[1],
-            right: 'chevron', act: { do: 'open', page: { name: 'wifi' } } });
-        prefer = { id: 'prefer', title: tr("Preferred connection"), sub: groupLabel(m.st.uplink.preferred || ''), plain: true, vicon: 'route',
-            iconColor: 'text', right: 'chevron', act: { do: 'open', page: { name: 'prefer' } } };
-    }
-    if (toks) {
-        access.push({ id: 'accounts', title: tr("Accounts"), sub: accountsState(toks), plain: true, vicon: 'lock', iconColor: 'text',
-            right: 'chevron', act: { do: 'open', page: { name: 'accounts' } } });
-    }
-    if (prefer) {
-        access.push(prefer);
+function networkRows(m) {
+    const rows = [];
+    const add = (id, title, sub, error) => rows.push({ id, title, sub, subColor: error ? AMBER : DIM, plain: true,
+        vicon: error ? 'warning' : 'route', iconColor: error ? AMBER : 'text', right: 'chevron', act: { do: 'open', page: { name: id } } });
+    if (wifiOf(m)) {
+        add('prefer', tr("Preferred connection"), groupLabel(m.st.uplink.preferred || ''));
     }
     const dns = dnsOf(m);
     if (dns) {
-        access.push({ id: 'dns', title: 'DNS', sub: dnsLabel(dns), plain: true, vicon: 'route', iconColor: 'text',
-            right: 'chevron', act: { do: 'open', page: { name: 'dns' } } });
+        add('dns', 'DNS', dnsLabel(dns));
     }
     const px = proxyOf(m);
     if (px) {
-        access.push({ id: 'proxy', title: tr("Proxy"), sub: !px.on ? tr("Off") : px.error ? tr("Error") : px.address,
-            subColor: px.error ? AMBER : DIM, plain: true, vicon: 'route', iconColor: px.error ? AMBER : 'text',
-            right: 'chevron', act: { do: 'open', page: { name: 'proxy' } } });
+        add('proxy', tr("Proxy"), !px.on ? tr("Off") : px.error ? tr("Error") : px.address, px.error);
     }
-    if (web) {
-        access.push({ id: 'phone', title: tr("Phone access"), sub: phoneState(web), plain: true, vicon: 'phone', iconColor: 'text',
-            right: 'chevron', act: { do: 'open', page: { name: 'phone' } } });
-    }
-    const usage = statsOf(m);
-    if (usage) {
-        access.push({ id: 'stats', title: tr("Share usage statistics"), sub: usage.on ? tr("On") : tr("Off"), plain: true, vicon: 'gauge',
-            iconColor: 'text', right: 'chevron', act: { do: 'open', page: { name: 'stats' } } });
-    }
+    return rows;
+}
+
+function systemView(m) {
+    const st = m.st;
     const unit = st && st.unit;
     const renderers = st && st.allProviders && Array.isArray(st.allProviders.renderer) ? st.allProviders.renderer : [];
     return {
-        note: { text: m.note || (restartFailed(m) || '') },
-        repos: srcs ? { items: srcs.map(sourceRow), empty: tr("None") } : { items: [], empty: '' },
-        addRepo: srcs ? button(tr("Add source"), { do: 'add-source' }, { vicon: 'plus', style: 'tinted', color: BLUE }) : hidden,
-        access: { items: access },
-        connLabel: { text: access.length ? tr("ACCESS") : tr("HEAD UNIT") },
         unit: { text: unit && unit.hmi ? [hmiNames([unit.hmi]), unit.firmware].filter(Boolean).join(' · ') : '' },
         versions: { text: [st && st.updater ? tr("Updater {0}", st.updater.version) : '', m.version ? tr("Store {0}", m.version) : '',
-            renderers.length ? tr("Renderer {0}", renderers.map((r) => `${r.id} ${r.version}`).join(', ')) : ''].filter(Boolean).join(' · ') },
-        checkNow: m.connected ? button(st.catalog && st.catalog.checking ? tr("Checking") : tr("Check now"), { do: 'check' },
-            { vicon: 'refresh', style: 'outline', size: 26 }) : hidden,
+            renderers.length ? tr("Renderer {0}", renderers.map((r) => `${r.id} ${r.version}`).join(', ')) : ''].filter(Boolean).join(' · ') }
+    };
+}
+
+function settingsView(m) {
+    const st = m.connected && m.st;
+    const setting = (name, title, vicon, sub, subColor) => button(title, { do: 'open', page: { name } },
+        { style: 'setting', vicon, sub, subColor });
+    const c = st && st.capacity;
+    const warning = c && capacityWarning(c);
+    const space = c && Number.isFinite(c.available) ? tr("Available") + ' · ' + storageSize(c.available) : tr("Unavailable");
+    const w = wifiOf(m);
+    const line = w && wifiLine(w);
+    const toks = tokens(m);
+    const usage = statsOf(m);
+    const rows = networkRows(m);
+    const unit = st && st.unit;
+    return {
+        note: { text: restartFailed(m) || '' },
+        wifi: w ? Object.assign(setting('wifi', 'Wi-Fi', 'wifi', line.text, line.color), {
+            ssid: !pausedLine(w) && ['online', 'connected', 'connecting'].includes(w.link) && w.ssid,
+            status: wifiLine(Object.assign({}, w, { ssid: '' })).text
+        }) : hidden,
+        accounts: toks ? setting('accounts', tr("Accounts"), 'accounts', accountsState(toks)) : hidden,
+        phone: st && st.web && typeof st.web === 'object' ? setting('phone', tr("Phone access"), 'phone', phoneState(st.web)) : hidden,
+        network: rows.length ? setting('network', tr("Network options"), 'network', rows.map((r) => r.title).join(' · ')) : hidden,
+        storage: c ? setting('storage', tr("Storage"), warning ? 'warning' : 'gauge', warning || space, warning ? AMBER : DIM) : hidden,
+        stats: usage ? setting('stats', tr("Share usage statistics"), 'stats', usage.on ? tr("On") : tr("Off")) : hidden,
+        system: setting('system', tr("System information"), 'info',
+            [unit && hmiNames([unit.hmi]), m.version && tr("Store {0}", m.version)].filter(Boolean).join(' · ')),
+        checkNow: st ? button(st.catalog && st.catalog.checking ? tr("Checking") : tr("Check now"), { do: 'check' },
+            { vicon: 'refresh', style: 'tinted' }) : hidden,
         restart: restartShown(m) ? button(tr("Restart head unit"), { do: 'open', page: { name: 'confirm', kind: 'restart' } },
-            { vicon: 'refresh', style: 'outline', size: 26, disabled: !canRestart(m) }) : hidden
+            { vicon: 'power', style: 'outline', disabled: !canRestart(m) }) : hidden
     };
 }
 
@@ -688,20 +684,53 @@ function accountsView(m) {
  * reaches it, Sign in with GitHub and Add token (whose status shows here). */
 function pickView(m) {
     const pick = m.pick || { repo: '', probe: null };
+    if (pick.selected) {
+        return { title: { text: pick.probe.name || pick.repo }, status: { text: pick.selected, color: DIM },
+            list: hidden, signIn: hidden, addToken: hidden, retry: hidden };
+    }
     const probe = pick.probe;
     const auth = !!probe && probe.status === 'auth-needed';
     const note = m.accountsNote || { text: '', error: false };
     const status = auth && pick.tokenNote && note.text ? note.text : probeStatus(probe);
+    const icons = { releases: 'arrowDown', tags: 'tag', branch: 'branch' };
+    const items = pickOptions(probe).map((o) => ({
+        title: o.label, plain: true, vicon: icons[o.channel], iconColor: BLUE, right: 'chevron',
+        act: o.channel === 'branch' ? { do: 'open', page: { name: 'branches' } } : { do: 'pick', channel: o.channel }
+    }));
     const failed = !!probe && probe.status !== 'ok' && !auth;
     return {
         title: { text: (probe && probe.name) || pick.repo },
         status: { text: status, color: !probe ? BLUE : probe.status === 'ok' && !status ? DIM : AMBER },
-        list: { items: pickOptions(probe).map((o) => ({ id: o.channel, title: o.label, sub: o.sub, plain: true,
-            vicon: o.channel === 'releases' ? 'arrowDown' : o.channel === 'tags' ? 'clock' : 'route', iconColor: 'text',
-            right: 'chevron', act: { do: 'pick', channel: o.channel } })), empty: '' },
+        list: { items },
         signIn: auth && m.st && m.st.signin === true ? button(tr("Sign in with GitHub"), { do: 'sign-in' }, { vicon: 'plus', style: 'primary', color: BLUE }) : hidden,
         addToken: auth && m.connected ? button(tr("Add token"), { do: 'pick-add-token' }, { vicon: 'plus', style: 'outline' }) : hidden,
         retry: failed ? button(tr("Try again"), { do: 'pick-retry' }, { vicon: 'refresh', style: 'outline' }) : hidden
+    };
+}
+
+function branchesView(m, page) {
+    const pick = m.pick || {};
+    const query = pick.query || '';
+    const branches = pickOptions(pick.probe, true);
+    const needle = query.toLowerCase();
+    const matches = branches.filter((o) => o.label.toLowerCase().includes(needle));
+    // Twelve host buttons at this depth include Search, two range links, Back and the four tabs.
+    const count = 4;
+    const start = page.start || 0;
+    const range = (at, vicon) => {
+        if (at < 0 || at >= matches.length) return hidden;
+        const end = Math.min(at + count, matches.length);
+        const label = end === at + 1 ? String(end) : `${at + 1}–${end}`;
+        return button(`${label} / ${matches.length}`, { do: 'branch-page', start: at }, { vicon });
+    };
+    return {
+        title: { text: tr("Branch") + ' · ' + ((pick.probe && pick.probe.name) || pick.repo || '') },
+        list: { items: matches.slice(start, start + count).map((o) => ({ title: o.label, sub: o.sub === tr("Default branch") ? o.sub : '', plain: true,
+            vicon: 'branch', iconColor: 'text', right: 'chevron', act: { do: 'pick', channel: o.channel } })), empty: tr("Nothing here") },
+        search: branches.length > 1 ? button(query || tr("Find branch"), { do: 'find-branch' },
+            { vicon: query ? 'close' : 'search', style: pick.searchError ? 'setting' : 'tinted', sub: pick.searchError, subColor: AMBER }) : hidden,
+        prev: range(start - count, 'back'),
+        next: range(start + count, 'forward')
     };
 }
 
@@ -927,9 +956,6 @@ function netRow(w, n) {
 const GROUPS = [['', 'Automatic', []], ['wifi', 'Wi-Fi', ['wifi']], ['usb', 'USB', ['usb', 'usbecm']], ['phone', 'Phone', ['rndis', 'ncm', 'iphone']]];
 const groupLabel = (g) => tr((GROUPS.find((x) => x[0] === g) || [g, g])[1]);
 const groupOf = (kind) => (GROUPS.find((x) => x[2].indexOf(kind) >= 0) || [kind])[0];
-// the Wi-Fi page's picture in its state's colour, grey otherwise
-const LIT = { [GREEN]: '#5be38e,#1f9a52', [BLUE]: '#5fb4ff,#1f5fd0', [AMBER]: '#ffc04d,#c98a12' };
-
 function wifiView(m) {
     // without the uplink's state (it restarts) the page waits, its controls off
     const waiting = !wifiOf(m);
@@ -943,7 +969,6 @@ function wifiView(m) {
             : pausedLine(w) || plural(nets.length, 'network') },
         networks: { items: nets.map((n) => netRow(w, n)),
             empty: waiting ? tr("Waiting") : !w.enabled ? tr("Not used") : w.link === 'unavailable' ? tr("Unavailable") : scanning ? tr("Scanning") : tr("No networks") },
-        icon: { vicon: 'wifi', kind: 'service', colors: LIT[s[1]] || '#7a808a,#3a3f47' },
         state: { text: s[0], color: s[1] },
         info: { text: [w.ip && `IP ${w.ip}`, dbm].filter(Boolean).join(' · ') },
         note: { text: String(m.uplinkNote || w.error || bandNote(w)).slice(0, 160) },
@@ -1001,7 +1026,9 @@ function view(m) {
         values = storeView(m, page);
         break;
     case 'installed': values = installedView(m); break;
-    case 'usb': values = usbView(m); break;
+    case 'sources': values = sourcesView(m); break;
+    case 'network': values = { rows: { items: networkRows(m) } }; break;
+    case 'system': values = systemView(m); break;
     case 'settings': values = settingsView(m); break;
     case 'app': values = appView(m, page); break;
     case 'confirm': values = confirmView(m, page); break;
@@ -1019,6 +1046,7 @@ function view(m) {
     }
     case 'accounts': values = accountsView(m); break;
     case 'pick': values = pickView(m); break;
+    case 'branches': values = branchesView(m, page); break;
     case 'login': values = loginView(m); break;
     case 'phone': values = phoneView(m); break;
     case 'type': values = typeView(m, page); break;

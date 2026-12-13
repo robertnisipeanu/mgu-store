@@ -30,12 +30,18 @@ const { theme: kitTheme } = require('./kit_themes.js');
 const { view, icons } = require('./store_ui.js');
 const { tabCells } = require('./am_widgets.js');
 const { gridView, listView, scrollBar, navItems, rightBoxes, keyBoxes, shown } = require('./am_store_widgets.js');
-const { compact } = require('./store_compact.js');
+const { compact, management } = require('./store_compact.js');
 const { t } = require('./i18n.js');
 
 let defaultScreens = null;
 function screensOf(layout) {
-    return layout || (defaultScreens || (defaultScreens = require('./am_screens.js')));
+    if (layout) return layout;
+    if (!defaultScreens) {
+        const design = require('./am_screens.js');
+        const nav = design.screens[0].components.find((c) => c.name === 'nav');
+        defaultScreens = { design: design.design, screens: design.screens.concat(management(480, 116, 2360, 710, nav, true)) };
+    }
+    return defaultScreens;
 }
 
 /* The part of the design the renderer's box shows: the screens' content
@@ -175,6 +181,30 @@ function screenOf(v, scroll, layout) {
         }
         return Object.assign({}, c, { opts });
     });
+    if (def.name === 'wifi' && v.values.note.text) {
+        const net = components.find((c) => c.name === 'networks');
+        net.y += net.opts.rowH;
+        net.h -= net.opts.rowH;
+    }
+    if (def.name === 'settings') {
+        const get = (name) => components.find((c) => c.name === name);
+        const wifi = get('wifi'), network = get('network'), storage = get('storage');
+        const shortcuts = [get('accounts'), get('phone')].filter((c) => !c.opts.hidden);
+        const gap = get('stats').y - storage.y - storage.h;
+        const bottom = network.y + network.h;
+        if (wifi.opts.hidden) {
+            network.y = wifi.y;
+            network.h = wifi.h;
+            shortcuts.forEach((c) => {
+                if (network.opts.hidden) c.y = wifi.y;
+                c.h = bottom - c.y;
+            });
+        }
+        if (shortcuts.length === 1) Object.assign(shortcuts[0], { x: wifi.x, w: wifi.w });
+        const rows = [storage, get('stats'), get('system'), get('restart')].filter((c) => !c.opts.hidden);
+        const step = (bottom - storage.y + gap) / rows.length;
+        rows.forEach((c, i) => { c.y = storage.y + i * step; c.h = step - gap; });
+    }
     if (v.values.sourceList) {
         const items = v.values.sourceList;
         const rowH = layout ? 82 : 108;
@@ -231,7 +261,7 @@ function dragOf(m, opts, key) {
         components: [Object.assign({}, c, { x: 0, y: 0, h: n * step, opts: Object.assign({}, c.opts, { top: from, bar: false }) })] },
     Object.assign({}, ro, { design: { w: b.w, h: n * step }, area: { x: 0, y: 0, w: b.w, h: n * step }, rec: rowsRec }));
     return { rec: record(without, ro), box: b, step, rows: grid ? g.rows : g.all.length, shown: grid ? g.shown : g.n, max: g.max,
-        bar: grid || c.opts.checkboxes ? withAlpha(kitTheme(st.theme).text, 0.25) : null, draw };
+        bar: withAlpha(kitTheme(st.theme).text, 0.25), draw };
 }
 
 /* A frame of a drag (dragOf's d): baseLayer, the layer of d.rec, and
@@ -330,4 +360,4 @@ function toward(items, i, dir) {
     return best;
 }
 
-module.exports = { frame, layoutOf, dragOf, dragFrame, hit, placement, toward };
+module.exports = { screensOf, frame, layoutOf, dragOf, dragFrame, hit, placement, toward };

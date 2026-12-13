@@ -475,9 +475,13 @@ function run() {
         eq(states, ['open ST_OnlineApps_StoreSourcePick'], 'then the picker');
         eq(last(/storeSourcesStatus\.Visible/), 'storeSourcesStatus.Visible=0', 'status cleared');
         eq(last(/storePickStatus\.0\.Text/), 'storePickStatus.0.Text=robertnisipeanu/new-repo');
+        eq(last(/storePickList\.rows/), 'storePickList.rows=2');
+        eq([0, 1].map((i) => listRow('storePickList', i).join('|')), ['Releases|', 'Branch|']);
+        app._components.storePickList.emit('action', { row: 1 });
+        return tick();
+    }).then(() => {
         eq(last(/storePickList\.rows/), 'storePickList.rows=4');
-        eq([0, 1, 2, 3].map((i) => listRow('storePickList', i).join('|')), ['Releases|', 'main|Branch', 'dev|Default branch', 'feature|Branch'],
-            'Releases (no Tags), then main, the default branch, the rest');
+        eq([0, 1, 2, 3].map((i) => listRow('storePickList', i).join('|')), ['Cancel|', 'main|Branch', 'dev|Default branch', 'feature|Branch']);
         eq(['storePickSignIn', 'storePickAddToken', 'storePickRetry'].map((n) => app._written[`${n}.visible`]), [false, false, false]);
         reset();
         app._components.storePickList.emit('action', { row: 2 });
@@ -500,7 +504,6 @@ function run() {
     }).then(() => {
         eq(sent.map(secretless), [{ op: 'source-add', type: 'github', repo: 'o/r', channel: 'branch:dev' }], '.../tree/<branch>: added at once');
 
-        // one thing to add it on: added on it, no page
         reset();
         spellerAnswers.push('o/one');
         app._addSource();
@@ -511,8 +514,27 @@ function run() {
             branches: ['trunk'], more: false });
         return tick();
     }).then(() => {
+        eq(listRow('storePickList', 0).join('|'), 'Branch|');
+        app._components.storePickList.emit('action', { row: 0 });
+        return tick();
+    }).then(() => {
+        eq(listRow('storePickList', 1).join('|'), 'trunk|Default branch');
+        app._lastPress = {};
+        app._components.storePickList.emit('action', { row: 0 });
+        return tick();
+    }).then(() => {
+        eq(listRow('storePickList', 0).join('|'), 'Branch|', 'Cancel returns to channels');
+        eq(sent.map((m) => m.op), ['source-probe']);
+        app._lastPress = {};
+        app._components.storePickList.emit('action', { row: 0 });
+        return tick();
+    }).then(() => {
+        app._lastPress = {};
+        app._components.storePickList.emit('action', { row: 1 });
+        return tick();
+    }).then(() => {
         eq(sent.map(secretless).slice(-1), [{ op: 'source-add', type: 'github', repo: 'o/one', channel: 'branch:trunk' }]);
-        eq(states, [], 'no page for one choice');
+        eq(states, ['open ST_OnlineApps_StoreSourcePick', 'close ST_OnlineApps_StoreSourcePick']);
 
         // offline: the status line says so; an answer for another repo is not this one's
         reset();
@@ -588,7 +610,7 @@ function run() {
             branches: ['main'], more: false });
         return tick();
     }).then(() => {
-        eq(last(/storePickList\.rows/), 'storePickList.rows=2', 'Tags and main');
+        eq(last(/storePickList\.rows/), 'storePickList.rows=2', 'Tags and Branch');
         eq(last(/storePickStatus\.0\.Text/), 'storePickStatus.0.Text=o/priv');
         reset();
         app._components.storePickList.emit('action', { row: 0 });
@@ -1286,7 +1308,7 @@ function runDrawn() {
     const lastText = (name) => (last(new RegExp(`^${name}\\.0\\.Text=`)) || '').split('=').slice(1).join('=');
     // a tap (down and up) on the drawn key showing label
     const tap = (label) => {
-        const k = drawn.items.find((i) => i.label === label);
+        const k = (label === 'Sources' ? drawn.items.slice(4) : drawn.items).find((i) => i.label === label);
         eq(!!k, true, `a key ${label}: ${drawn.items.map((i) => i.label)}`);
         gpu.emit('touch', 'down', k.x + 5, k.y + 5);
         gpu.emit('touch', 'up', k.x + 5, k.y + 5);
@@ -1417,7 +1439,7 @@ function runDrawn() {
         drawn.proxyPress(1, 8);
         eq([drawn.sourceFilter, label(), tiles()], [[], 'Tools', ['DOOM', 'Quake', 'Radar']], 'one source hides the filter and restores all tiles');
         app._client.emit('state', Object.assign({}, catalog, { sources: [] }));
-        eq(drawn.items.some((i) => i.label === 'Sources'), false);
+        eq(drawn.items.slice(4).some((i) => i.label === 'Sources'), false);
         focus(1, 9);
         eq(label(), 'DOOM');
         app._client.emit('state', catalog);
@@ -1777,16 +1799,16 @@ function runDrawn() {
         eq(drawn.items.find((i) => i.label === 'Add token').act, { do: 'add-token' });
         // Add source: iDrive 7 types in the HMI's speller, which hides the renderer's picture while it is up; iDrive 8
         // on the drawn keyboard's page, the next host state
-        drawn.setTab('settings');
+        drawn.setTab('sources');
         if (HMI === 'ID7') {
             spellerAnswers.push('o/r');
-            app._act({ do: 'add-source' });
+            tap('Add source');
             eq(gpu.visible, false, 'hidden under the speller');
             return tick();
         }
         reset();
-        app._act({ do: 'add-source' });
-        eq([states, drawn.top().title, gpu.visible], [[`open ${host(2)}`], 'Add source', true], 'the keyboard\'s page over Settings');
+        tap('Add source');
+        eq([states, drawn.top().title, gpu.visible], [[`open ${host(2)}`], 'Add source', true], 'the keyboard\'s page over Sources');
         app._states[host(1)].emit('focus', { focus: false });
         app._states[host(2)].emit('visible', { visible: true });
         app._states[host(2)].emit('focus', { focus: true });
@@ -1800,7 +1822,7 @@ function runDrawn() {
     }).then(() => {
         eq(gpu.visible, true, 'back after it');
         eq(sent.slice(-1).map(secretless), [{ op: 'source-probe', repo: 'o/r' }], 'owner/repo: what it has, asked');
-        // as the HMI reports it: the updater answers while the speller still closes; then the focus comes back to Settings
+        // as the HMI reports it: the updater answers while the speller still closes; then the focus comes back to Sources
         app._client.emit('probe', { type: 'probe', repo: 'o/r', status: 'auth-needed' });
         return tick();
     }).then(() => {
@@ -1849,18 +1871,62 @@ function runDrawn() {
         eq(drawn.top().name, 'pick', 'the picker survives the speller or keyboard page');
         eq(sent.map(secretless).slice(-1), [{ op: 'source-probe', repo: 'o/r' }], 'asked again with the new account');
         app._client.emit('probe', { type: 'probe', repo: 'o/r', name: 'Owner/R', status: 'ok', releases: true, tags: true, defaultBranch: 'main',
-            branches: ['main', 'dev'], more: false });
+            branches: ['main', 'dev', 'feature/a', 'feature/b', 'feature/c', 'release', 'qa', 'next', 'test'], more: false });
         return tick();
     }).then(() => {
         const labels = drawn.items.map((i) => i.label);
-        eq(['Releases', 'Tags', 'main', 'dev'].every((l) => labels.indexOf(l) >= 0), true, `the choices: ${labels}`);
+        eq(labels.slice(0, -4), ['Releases', 'Tags', 'Branch', 'Back']);
+        tap('Branch');
+        app._states[host(2)].emit('focus', { focus: false });
+        app._states[host(3)].emit('visible', { visible: true });
+        app._states[host(3)].emit('focus', { focus: true });
+        eq(drawn.top().name, 'branches');
+        tap('5–8 / 9');
+        eq(drawn.items.length, 12, 'all branches and paging actions fit the third host');
+        tap('9 / 9');
+        eq(drawn.items.some((i) => i.label === 'test'), true);
+        tap('5–8 / 9');
+        if (HMI === 'ID7') {
+            spellerAnswers.push(new Error('use case factory timed out'));
+            tap('Find branch');
+            return tick().then(() => {
+                eq(app._drawnModel().pick.searchError, 'Text entry failed: use case factory timed out');
+                spellerAnswers.push(null);
+                tap('Find branch');
+                return tick();
+            }).then(() => {
+                eq(app._drawnModel().pick.searchError, null, 'opening the keyboard again clears the old error even on Back');
+                spellerAnswers.push('DE');
+            });
+        }
+    }).then(() => {
+        tap('Find branch');
+        if (HMI === 'ID8') {
+            ['d', 'e', 'OK'].forEach(tap);
+        }
+        return tick();
+    }).then(() => {
+        const labels = drawn.items.map((i) => i.label);
+        eq(app._drawnModel().pick.searchError, null, 'a successful search clears keyboard errors');
+        eq(labels.includes('main'), false, 'search filters branches on the picker');
+        eq(labels.includes('dev'), true);
         reset();
-        app._components[proxy(2, labels.indexOf('dev'))].emit('action', {});
+        app._lastPress = {};
+        app._components[proxy(3, labels.indexOf('dev'))].emit('action', {});
         return tick();
     }).then(() => {
         eq(sent.map(secretless), [{ op: 'source-add', type: 'github', repo: 'Owner/R', channel: 'branch:dev' }],
             'the pick adds it, as GitHub spells it');
-        eq(states, [`close ${host(2)}`]);
+        eq(app._drawnModel().pick.selected, 'dev', 'the selected branch stays visible until the picker gets focus');
+        app._pickChannel('branch:dev');
+        eq(sent.length, 1, 'a repeated press cannot add it twice');
+        eq(states, [`close ${host(3)}`]);
+        app._states[host(3)].emit('visible', { visible: false });
+        app._states[host(2)].emit('focus', { focus: true });
+        return tick();
+    }).then(() => {
+        eq(states, [`close ${host(3)}`, `close ${host(2)}`]);
+        eq(app._pick, null);
         eq(drawn.stack.length, 1);
         // the drawn keyboard for any text (_type): Shift, the symbols page and back, Space, Delete; its Enter key
         // gives the text as typed
@@ -1964,29 +2030,34 @@ function runDrawn() {
         eq(app._drawnModel().uplinkNote, null, 'a stale refusal goes once the link changes');
         app._client.emit('state', online);
         app._client.emit('reply-error', 'scan failed', 'wifi-scan');
-        // back to Settings; its Preferred connection row, the Access card's third, in view, opens that page
+        // Back to Settings, then into Network options.
         drawn.pop();
         app._states[host(2)].emit('visible', { visible: false });
         app._states[host(1)].emit('focus', { focus: true });
         reset();
-        const row = drawn.items.find((i) => i.label === 'Preferred connection');
-        eq(!row.reveal, true, 'Preferred connection: in view');
-        tap('Preferred connection');
-        eq([states, drawn.top().name, app._drawnModel().uplinkNote], [[`open ${host(2)}`], 'prefer', null],
-            'the page opens without the Wi-Fi page\'s refusal');
+        tap('Network options');
         app._states[host(1)].emit('focus', { focus: false });
         app._states[host(2)].emit('visible', { visible: true });
         app._states[host(2)].emit('focus', { focus: true });
+        reset();
+        const row = drawn.items.find((i) => i.label === 'Preferred connection');
+        eq(!row.reveal, true, 'Preferred connection: in view');
+        tap('Preferred connection');
+        eq([states, drawn.top().name, app._drawnModel().uplinkNote], [[`open ${host(3)}`], 'prefer', null],
+            'the page opens without the Wi-Fi page\'s refusal');
+        app._states[host(2)].emit('focus', { focus: false });
+        app._states[host(3)].emit('visible', { visible: true });
+        app._states[host(3)].emit('focus', { focus: true });
         tap('USB');
         tap('Phone over USB');
         eq(sent.map(secretless), [{ op: 'uplink-prefer', kind: 'usb' }, { op: 'usb-phone', on: false }]);
         app._client.emit('reply-error', 'could not save preference', 'uplink-prefer');
         app._client.emit('state', connecting);
         eq(app._drawnModel().uplinkNote, 'could not save preference', 'a Wi-Fi link change keeps the preference error');
-        // back to Settings
+        // back to Network options
         drawn.pop();
-        app._states[host(2)].emit('visible', { visible: false });
-        app._states[host(1)].emit('focus', { focus: true });
+        app._states[host(3)].emit('visible', { visible: false });
+        app._states[host(2)].emit('focus', { focus: true });
     }).then(() => {
         app._client.emit('state', Object.assign({}, st, { uplink: { dns: 'network' } }));
         reset();
@@ -2005,6 +2076,7 @@ function runDrawn() {
             return tick();
         }).then(() => {
             eq(sent.map(secretless)[1], { op: 'dns-set', server: '192.168.1.1' });
+            drawn.pop();
             drawn.pop();
         });
     }).then(() => {
