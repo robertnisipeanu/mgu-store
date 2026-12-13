@@ -513,19 +513,25 @@ function updateHomes(fs, root, local) {
         try { fs.unlinkSync(file(id)); sync(data); }
         catch (e) { if (e.code !== 'ENOENT') throw e; }
     }
+    // A failure here must not send a registered app through failed-install cleanup.
+    function complete(id) {
+        try { forget(id); } catch (e) { /* the live registration takes precedence */ }
+    }
     function identity(id, uid, first) {
         const home = root + 'oap_' + uid;
+        // eCryptfs can get a different device number on each mount.
+        const device = fs.lstatSync(data).dev;
         const dirs = ['', '/data', '/kvs', '/security'].map(s => {
             const st = fs.lstatSync(home + s);
-            if (!st.isDirectory() || st.uid !== 12201 || st.gid !== uid) throw Error('App home ownership');
-            return [st.dev, st.ino];
+            if (!st.isDirectory() || st.dev !== device || st.uid !== 12201 || st.gid !== uid) throw Error('App home ownership');
+            return st.ino;
         });
         for (const dir of ['source', 'source_tmp']) {
             let st;
             try { st = fs.lstatSync(home + '/' + dir); }
             catch (e) { if (e.code === 'ENOENT' && !(first && dir === 'source')) continue; throw e; }
             const pkg = json(home + '/' + dir + '/package.json');
-            if (!st.isDirectory() || st.uid !== 12201 || st.gid !== uid ||
+            if (!st.isDirectory() || st.dev !== device || st.uid !== 12201 || st.gid !== uid ||
                 (pkg ? pkg.name !== id || pkg.mguLocalOnly : first && dir === 'source')) throw Error('App source identity');
         }
         return { id, uid, dirs };
@@ -565,7 +571,7 @@ function updateHomes(fs, root, local) {
         if (ids._usedUserIds.indexOf(uid) < 0) ids._usedUserIds.push(uid);
         return uid;
     }
-    return { before, retry, keep, forget };
+    return { before, retry, keep, complete };
 }
 
 // These edits form one operation. In particular a retry must never reach
@@ -583,7 +589,7 @@ const UPDATE_EDITS = [
     ['data', ins('updatedApp||', 'mguRetry||', 'this._appFolderControl.createApp', 3)],
     ['failure', ['if(userId&&!updatedApp&&"E_APP_MANAGER_MAX_DISK_USAGE_EXCEEDED"!==err.code)',
         'if(userId&&!updatedApp&&!mguRetry)', 1]],
-    ['complete', ins('this._appRegistry.register(appId)', '.then(r=>(mguHomes.forget(appId),r))', ').then(', 2)]
+    ['complete', ins('this._appRegistry.register(appId)', '.then(r=>(mguHomes.complete(appId),r))', ').then(', 2)]
 ].map(([id, patch]) => edit('update-home-' + id, 'helper:AppManager', patch));
 UPDATE_EDITS.forEach(p => { EDIT_TITLES[EDIT_INFO.get(p).id] = 'interrupted app update'; });
 

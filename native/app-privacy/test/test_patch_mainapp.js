@@ -207,7 +207,7 @@ test('boot exits 0 on a mismatch and leaves the files', () => withBundles((b) =>
 
 // sha256 of JSON.stringify(PATCH_SETS) and of the earlier entries of
 // EARLIER_PATCH_SETS (1.7.6 through 1.1.0).
-const PATCH_SETS_SHA256 = '1441ffb6f1a3f8d07e78850f3a355598f3400cecde1efaf7b19a9539612692d6';
+const PATCH_SETS_SHA256 = '16b1030fd554ebf814107a25f0fb625540b55cd967cd26fc7e5c7e3e11d9a7d0';
 const EARLIER_SETS_SHA256 = {
     '1.7.6': 'bcb09960503856f066eebc7e1dc651ef38a3e6bfa64e3d1505da8edfb3f4eca9',
     '1.7.5': '6598d28199d4003fed2494ff6381c777206a85a1f3d7cdcd865196e2f8912ce0',
@@ -306,7 +306,7 @@ test('the MainApp 8.1.1 patch set is recorded', () => {
 });
 
 // sha256 of JSON.stringify(PATCH_SETS_8_2_10).
-const PATCH_SETS_8_2_10_SHA256 = 'c0257790b265eee690df05e9ebe097b14e4740d7093e9171e550086bacaa65b0';
+const PATCH_SETS_8_2_10_SHA256 = 'c2dd2f19cd01e1319029db5368cc4f5e4069e81c42584aa55293d0dd806d5d81';
 const PATCH_SETS_8_2_10_1_7_6_SHA256 = '071ed8140ae992465ff55d466e236ed717267bd97380d00c28d8fcaf7bbbd470';
 const PATCH_SETS_8_2_10_1_7_5_SHA256 = '2b4e63cebdc4dbb4c86f1f1330177f51f58de6bfab9f17931ea2c9ce4fd5ec22';
 const PATCHED_8_2_10_SHA256 = null;
@@ -338,7 +338,7 @@ test('the MainApp 8.2.10 patch set is recorded', () => {
 });
 
 // sha256 of JSON.stringify(PATCH_SETS_8_2_0).
-const PATCH_SETS_8_2_0_SHA256 = 'c1cb2f154d7b806a5c0a1e20487b0f4080da7ee2f7520e1ef8d4e7e37d504d2b';
+const PATCH_SETS_8_2_0_SHA256 = '33c5f3118250bacae10062c63f3031f1ca3741a0bfaf9f6c6a0e8cf2acc7cc6c';
 const PATCH_SETS_8_2_0_1_7_6_SHA256 = 'fadf0e03cde4007c95ab2db87b2aea5c1aa2fc429f7b7475b8e8e8444d21a85b';
 const PATCH_SETS_8_2_0_1_7_5_SHA256 = '060a699c20e2fdd7d95584aad7a547560bc30a2625e2ce22830a1a19e9fc0050';
 const PATCHED_8_2_0_SHA256 = null;
@@ -2870,7 +2870,8 @@ test('only the unchanged, unclaimed home of an interrupted update can be resumed
     const app = data + 'apps/stock.json', home = root + 'oap_12203/';
     const uid = 12203, ids = { _lowestUserId: uid, _highestUserId: uid, _usedUserIds: [] };
     const owners = Object.create(fs);
-    owners.lstatSync = file => Object.assign(fs.lstatSync(file), { uid: 12201, gid: uid });
+    let device = 51;
+    owners.lstatSync = file => Object.assign(fs.lstatSync(file), { uid: 12201, gid: uid, dev: device });
     const worker = local => patcher.updateHomes(owners, root, () => local);
     try {
         [mgr, data, data + 'apps', mgr + 'security', home, home + 'source', home + 'data',
@@ -2893,9 +2894,18 @@ test('only the unchanged, unclaimed home of an interrupted update can be resumed
         fs.writeFileSync(mgr + 'security/uids.txt', '12203=other');
         assert.throws(() => worker(false).retry('stock', ids), /mapping/);
         fs.writeFileSync(mgr + 'security/uids.txt', '');
+        device = 77;
         assert.strictEqual(worker(false).retry('stock', ids), uid);
         assert.strictEqual(worker(false).retry('stock', ids), uid);
         assert.deepStrictEqual(ids._usedUserIds, [uid]);
+        const stat = owners.lstatSync;
+        owners.lstatSync = file => Object.assign(stat(file), { dev: file === home + 'kvs' ? 78 : device });
+        assert.throws(() => worker(false).retry('stock', ids), /ownership/);
+        owners.lstatSync = stat;
+        owners.unlinkSync = () => { throw Error('read only'); };
+        worker(false).complete('stock');
+        assert.throws(() => worker(false).before('stock'), /read only/);
+        delete owners.unlinkSync;
         fs.renameSync(home + 'data', home + 'old');
         fs.mkdirSync(home + 'data');
         assert.throws(() => worker(false).retry('stock', ids), /Unsafe/);

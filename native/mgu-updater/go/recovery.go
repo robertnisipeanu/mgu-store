@@ -223,7 +223,7 @@ func homePaths(uid int) ([]string, error) {
 
 // The archive is the original tree on the same encrypted volume. Only
 // ownership of the quota-bearing entries changes. The private manifest
-// records exactly which entries must regain the original owner on restore.
+// records the original owner of those entries.
 func scanHome(path string, uid int, now time.Time, archived bool) (homeTree, error) {
 	tree := homeTree{Path: path}
 	if !realDir(path) {
@@ -519,17 +519,65 @@ func recoverHomeMain() int {
 	if err != nil || json.Unmarshal(data, &p) != nil || bootID(nil) == "" || p.Boot == "" || p.Boot == bootID(nil) {
 		return 1
 	}
-	result := fmt.Sprintf("Archived %s and released UID %d.", p.App, p.UID)
-	if err = p.recover(); err != nil {
-		result = fmt.Sprintf("Could not release UID %d. %s", p.UID, err)
-	}
-	if err = writeDurable(recoveryDir+"/result", result); err != nil {
-		return 1
-	}
-	if err = os.Rename(pendingHome, recoveryDir+"/last.json"); err != nil {
+	if err = finishRecovery(recoveryDir, p, p.recover()); err != nil {
 		return 1
 	}
 	return 0
+}
+
+func (p homePlan) started() bool {
+	for _, t := range p.Trees {
+		if !missing(p.vault(t) + "/home") {
+			return true
+		}
+	}
+	return false
+}
+
+func finishRecovery(dir string, p homePlan, failure error) error {
+	result := fmt.Sprintf("Archived %s and released UID %d.", p.App, p.UID)
+	if failure != nil {
+		result = fmt.Sprintf("Could not release UID %d. %s", p.UID, failure)
+	}
+	if err := writeDurable(dir+"/result", result); err != nil {
+		return err
+	}
+	// After the first rename, only the saved plan can find every copy.
+	if failure != nil && p.started() {
+		return nil
+	}
+	if err := os.Rename(dir+"/pending.json", dir+"/last.json"); err != nil {
+		return err
+	}
+	return syncFolder(dir)
+}
+
+// The service finishes before the updater starts. Safe mode or a timeout
+// can leave a request from an earlier boot waiting for another start.
+func pendingRequest(file string, req O) (O, error) {
+	var p homePlan
+	b, err := os.ReadFile(file)
+	if err != nil || json.Unmarshal(b, &p) != nil {
+		return nil, errChangedHome
+	}
+	key := p.key()
+	result := O{"type": "homes"}
+	if req["op"] == "home-cancel" {
+		if req["key"] != key {
+			return nil, errChangedHome
+		}
+		if err = os.Remove(file); err != nil {
+			return nil, err
+		}
+		return result, syncFolder(filepath.Dir(file))
+	}
+	result["key"] = key
+	note := fmt.Sprintf("%s (UID %d) will be checked at the next restart.", p.App, p.UID)
+	if p.started() {
+		note += " Archiving started. Canceling stops retries and leaves archived files in place."
+	}
+	result["pending"] = note
+	return result, nil
 }
 
 func homeRequest(req O, uids any) (O, error) {
@@ -539,22 +587,7 @@ func homeRequest(req O, uids any) (O, error) {
 	defer recoveryLock.Unlock()
 	result := O{"type": "homes"}
 	if !missing(pendingHome) {
-		var p homePlan
-		b, err := os.ReadFile(pendingHome)
-		if err != nil || json.Unmarshal(b, &p) != nil {
-			return nil, errChangedHome
-		}
-		if req["op"] == "home-cancel" && p.Boot == bootID(nil) && req["key"] == p.key() {
-			if err = os.Remove(pendingHome); err != nil {
-				return nil, err
-			}
-			return result, syncFolder(recoveryDir)
-		}
-		result["pending"] = fmt.Sprintf("%s (UID %d) will be checked at the next restart.", p.App, p.UID)
-		if p.Boot == bootID(nil) {
-			result["key"] = p.key()
-		}
-		return result, nil
+		return pendingRequest(pendingHome, req)
 	}
 	if req["op"] == "home-list" {
 		if text, err := os.ReadFile(recoveryDir + "/result"); err == nil {

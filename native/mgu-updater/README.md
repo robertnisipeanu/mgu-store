@@ -367,7 +367,11 @@ log triggers no cleanup. Usage statistics receive only the pool counts.
 On the phone page, **Settings → App slots** lists unregistered homes
 from the inventory. **Preview** reads the current files and quotas.
 It can refuse a home even when it appears in the list. **Schedule recovery**
-confirms the exact preview for one home. The owner can cancel before restart.
+confirms the exact preview for one home. The owner can cancel a pending
+request, including one deferred by safe mode. If an interruption or an
+error leaves a partial archive, the service checks the saved plan again
+at the next normal start. Canceling stops retries and keeps archived files
+in place.
 
 Recovery supports iDrive 7's 12203–12450 pool on encrypted public and
 personal storage. The active installation must have its own UID, a

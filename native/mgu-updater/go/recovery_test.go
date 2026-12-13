@@ -117,3 +117,32 @@ func TestRecoveryRequestsNeedSecret(t *testing.T) {
 		}
 	}
 }
+
+func TestDeferredHomeRecovery(t *testing.T) {
+	dir := t.TempDir()
+	file := dir + "/pending.json"
+	tree := homeTree{Path: dir + "/oap_12448"}
+	p := homePlan{UID: 12448, App: "stock", Boot: "earlier-boot", Trees: []homeTree{tree}}
+	if err := savePlan(file, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(p.vault(tree)+"/home", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := finishRecovery(dir, p, os.ErrPermission); err != nil {
+		t.Fatal(err)
+	}
+	list, err := pendingRequest(file, O{"op": "home-list"})
+	if err != nil || str(list, "key") == "" {
+		t.Fatal("lost the pending plan", err)
+	}
+	if _, err = pendingRequest(file, O{"op": "home-cancel", "key": "wrong"}); err == nil {
+		t.Fatal("accepted a stale key")
+	}
+	if _, err = pendingRequest(file, O{"op": "home-cancel", "key": list["key"]}); err != nil {
+		t.Fatal(err)
+	}
+	if !missing(file) || !realDir(p.vault(tree)+"/home") {
+		t.Fatal("cancel must keep the archive and stop retries")
+	}
+}
