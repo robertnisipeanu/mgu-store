@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.34
+
 - On iDrive 8, apps can use the controller gate in Hmi8 and hold individual controls when the gate supports it.
 
 ## 0.6.33
