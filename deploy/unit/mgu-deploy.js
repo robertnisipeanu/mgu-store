@@ -1030,6 +1030,7 @@ function removeDisplaced(state, id) {
 /* An app removed for good: no home of it waits for its data to move or
  * stays for it. */
 function forgetMoves(state, id) {
+    endAppRecord(state, id);
     removeDisplaced(state, id);
     ['homes_moving', 'homes_kept'].forEach(function (key) {
         Object.keys(state[key] || {}).forEach(function (u) { if (state[key][u] === id) unmarkHome(state, key, u); });
@@ -2426,8 +2427,9 @@ function verifySnapshot(dir) {
  * names. */
 var snapshotsTaken = [];
 function pruneBackups() {
+    var fl = loadState().inflight;
     var older = fs.readdirSync(BACKUPS_DIR).filter(function (n) {
-        return n !== 'stock' && snapshotsTaken.indexOf(n) < 0;
+        return n !== 'stock' && snapshotsTaken.indexOf(n) < 0 && !(fl && fl.backup === path.join(BACKUPS_DIR, n));
     }).sort();
     older.slice(0, Math.max(0, older.length - Math.max(0, KEEP_BACKUPS - snapshotsTaken.length))).forEach(function (n) {
         rmrf(path.join(BACKUPS_DIR, n));
@@ -2508,6 +2510,8 @@ function cleanStalePackages() {
     if (directory(ID8_DIR)) sweep(ID8_QUEUE, null);
 }
 function cleanStale() {
+    // The folders and snapshot of a cut-short update belong to recover-update, even after its pid exits.
+    var fl = loadState().inflight;
     var dirs = [CFG.varOpt, DEPLOY_DIR, INPLACE_DIR, updaterDir(), credentialsDir(), path.dirname(customAppsFile()), appsDir(), CFG.run];
     rmrf(INPLACE_REQUEST);
     settleSafeMode(false);
@@ -2520,6 +2524,7 @@ function cleanStale() {
         fs.readdirSync(d).forEach(function (n) {
             var m = RUN_TEMP.exec(n), pid = m && Number(m[1] || m[2] || m[3] || m[4]);
             if (!pid || pidAlive(pid)) return;
+            if (d === DEPLOY_DIR && fl && fl.uid && fl.backup && n === 'app-home-' + fl.pid) return;
             /* a version folder a killed install moved aside (placeVersion)
              * and did not replace: back in place, where current may point */
             var aside = /^(.+)\.old-\d+$/.exec(n);
@@ -4972,28 +4977,48 @@ function quotaListed() {
     });
     return out;
 }
-/* { min, max, free, held }: held lists the range's uids repquota lists
- * that no registry entry holds, with the app whose home holds each. Only
- * the old home of a Store app is reclaimable, as status judges one
- * (supersededHomes), and not one changed within leftoverAgeS (an install
- * under way) or one a process runs from. null when the range or repquota
- * cannot be read. */
+/* An unreadable claim could hold any uid. A duplicate holds a known
+ * uid, so it blocks only the apps sharing it. */
+function registryUids(entries) {
+    var claims = {}, complete = true, valid = entries.length > 0;
+    entries.forEach(function (r) {
+        var uid = r.entry && r.entry.userId;
+        if (typeof uid === 'string' && /^\d+$/.test(uid)) { valid = false; uid = Number(uid); }
+        if (!Number.isSafeInteger(uid) || uid <= 0) { complete = false; return; }
+        if (claims[uid]) valid = false;
+        (claims[uid] || (claims[uid] = [])).push(r.id);
+    });
+    return { claims: claims, complete: complete, valid: complete && valid };
+}
+function soleClaim(registry, app) {
+    var ids = registry.claims[app.uid];
+    return registry.complete && Number.isSafeInteger(app.uid) && ids && ids.length === 1 && ids[0] === app.id;
+}
+/* A package in source_tmp alone identifies an unfinished install. Never
+ * use it to identify a home whose installed source cannot be read. */
+function homePackage(home) {
+    var source = path.join(home, 'source');
+    return readJsonOrNull(path.join(source, 'package.json')) ||
+        (lstatOrNull(source) ? null : readJsonOrNull(path.join(home, 'source_tmp', 'package.json')));
+}
+/* held lists quota entries without a registry claim. A matching name
+ * under another uid alone is never permission to remove a home. */
 function appUids() {
     var range = appUidRange(), listed = range && quotaListed();
     if (!listed) return null;
-    var registered = {}, superseded = {};
-    registryEntries().forEach(function (r) { if (!r.unreadable && r.entry.userId) registered[r.entry.userId] = true; });
-    supersededHomes().forEach(function (h) { superseded[h.uid] = h; });
-    var out = { min: range.min, max: range.max, free: 0, held: [] }, now = Date.now();
+    var registry = registryUids(registryEntries()), superseded = {};
+    supersededHomes(registry).forEach(function (h) { superseded[h.uid] = h; });
+    var now = Date.now(), out = { min: range.min, max: range.max, free: 0, held: [],
+        sampled_at: new Date(now).toISOString(), registered: registry.claims, registry_valid: registry.valid };
     for (var uid = range.min; uid <= range.max; uid++) {
-        if (registered[uid]) continue;
+        if (registry.claims[uid]) continue;
         if (!listed[uid]) { out.free++; continue; }
-        var pkg = readJsonOrNull(path.join(appHome(uid), 'source', 'package.json'));
-        // a superseded home's app, also from the source of an unfinished install
-        var id = superseded[uid] ? superseded[uid].id : pkg && typeof pkg.name === 'string' ? pkg.name : null;
-        var ours = !!superseded[uid] || (!!pkg && pkg.mguLocalOnly === true);
+        var home = appHome(uid), pkg = homePackage(home);
+        var id = pkg && typeof pkg.name === 'string' ? pkg.name : null;
+        var ours = !!pkg && pkg.mguLocalOnly === true;
         var recent = Math.max.apply(null, homeParents().map(function (d) { return homeSettledAt(path.join(d, 'oap_' + uid)); })) > now;
-        out.held.push({ uid: uid, id: id, ours: ours, reclaimable: !!superseded[uid] && !recent && !appRunning(uid) });
+        out.held.push({ uid: uid, id: id, ours: ours, temporary: !!pkg && !lstatOrNull(path.join(home, 'source')),
+            reclaimable: !!superseded[uid] && !recent && !appRunning(uid) });
     }
     return out;
 }
@@ -5077,22 +5102,19 @@ function homeParents() {
         return path.join(personal, pr, 'oap');
     }).filter(function (d) { var st = lstatOrNull(d); return st && st.isDirectory(); }));
 }
-function supersededHomes() {
-    var range = appUidRange(), entries = registryEntries(), held = {}, apps = {}, out = [], state = loadState();
-    // nothing while the registry or a driver profiles' folder is not there to judge by (storage not mounted)
-    if (!range || !entries.length || entries.some(function (r) { return r.unreadable; }) || !storageReady()) return out;
-    entries.forEach(function (r) { if (r.entry.userId) held[r.entry.userId] = true; });
-    Object.keys(keptHomeUids(state)).forEach(function (u) { held[u] = true; });
+function supersededHomes(registry) {
+    var range = appUidRange(), apps = {}, out = [], state = loadState(), kept = keptHomeUids(state);
+    registry = registry || registryUids(registryEntries());
+    if (!range || !registry.complete || !storageReady()) return out;
     installedApps().forEach(function (a) { apps[a.id] = a; });
     fs.readdirSync(CFG.oap).sort().forEach(function (n) {
         var m = /^oap_(\d+)$/.exec(n), uid = m ? Number(m[1]) : 0;
-        if (!m || uid < range.min || uid > range.max || held[uid]) return;
+        if (!m || uid < range.min || uid > range.max || registry.claims[uid] || kept[uid]) return;
         var home = appHome(uid), hs = lstatOrNull(home);
         if (!hs || !hs.isDirectory()) return;
-        var pkg = readJsonOrNull(path.join(home, 'source', 'package.json')) ||
-            (lstatOrNull(path.join(home, 'source')) ? null : readJsonOrNull(path.join(home, 'source_tmp', 'package.json')));
+        var pkg = homePackage(home);
         var app = pkg && typeof pkg.name === 'string' && Object.prototype.hasOwnProperty.call(apps, pkg.name) ? apps[pkg.name] : null;
-        if (app && app.uid !== uid && storeApp(state, app, pkg)) out.push({ id: app.id, uid: uid, home: home });
+        if (app && app.uid !== uid && soleClaim(registry, app) && storeApp(state, app, pkg)) out.push({ id: app.id, uid: uid, home: home });
     });
     return out;
 }
@@ -5173,9 +5195,10 @@ function goneHomes() {
 function stillLeftover(h) {
     psSnapshot = null;
     psSnapshot = psLines();
-    var entries = registryEntries();
-    return !workerRunning() && !appRunning(h.uid) && entries.length > 0 &&
-        !entries.some(function (r) { return r.unreadable || r.entry.userId === h.uid; }) && !uidTakenBy(h.uid, h.id);
+    var registry = registryUids(registryEntries()), app = installedApp(h.id), state = loadState();
+    return app && soleClaim(registry, app) && !registry.claims[h.uid] && storageReady() && !keptHomeUids(state)[h.uid] &&
+        storeApp(state, app, homePackage(appHome(h.uid))) &&
+        !workerRunning() && !appRunning(h.uid) && !uidTakenBy(h.uid, h.id);
 }
 /* status, as root, on iDrive 7: data waiting to move goes to the app's new
  * install, then superseded homes go. */
@@ -5929,7 +5952,7 @@ function putBackUpdate(state, fl) {
     var saved = path.join(DEPLOY_DIR, 'app-home-' + fl.pid), home = appHome(fl.uid);
     var man = readJsonOrNull(path.join(fl.backup, 'manifest.json'));
     var hs = lstatOrNull(home), ss = lstatOrNull(path.join(saved, 'source'));
-    if (!hs || !hs.isDirectory()) return false;
+    if (!hs || !hs.isDirectory() || !mgrDataReady()) return false;
     /* An entry that names a uid: MainApp's update ended (under this uid or
      * another, whose data homes_moving takes there). One that does not read
      * or names no uid (written when the head unit went off) is none: the
@@ -5940,8 +5963,18 @@ function putBackUpdate(state, fl) {
         return e.path === appEntryFile(fl.id) && e.kind === 'file';
     })[0];
     if (!entry || !ss || !ss.isDirectory() || uidTakenBy(fl.uid, fl.id)) return false;
+    // Only the entry being restored may be half written.
+    var others = registryUids(registryEntries().filter(function (r) { return r.id !== fl.id; }));
+    if (!others.complete || others.claims[fl.uid]) return false;
+    // Maintenance and removals can change other listings before this boot.
+    var list = man.entries.filter(function (e) { return e.path === customAppsFile(); })[0];
+    var before = list && list.kind === 'file' ? readJson(path.join(fl.backup, list.stored)) : {};
+    var current = readJsonOrNull(customAppsFile());
+    if (!current || typeof current !== 'object' || Array.isArray(current)) current = before;
+    else if (Object.prototype.hasOwnProperty.call(before, fl.id)) current[fl.id] = before[fl.id];
+    else delete current[fl.id];
     var rest = man.entries.filter(function (e) {
-        return e.path === customAppsFile() || (path.dirname(e.path) === preinstalledDir() && isPackageOf(fl.id, path.basename(e.path)));
+        return path.dirname(e.path) === preinstalledDir() && isPackageOf(fl.id, path.basename(e.path));
     }).map(function (e) { return e.path; });
     say('the update of ' + fl.id + ' to ' + fl.version + ' was cut short: putting ' + fl.id + ' back as it was before (uid ' + fl.uid + ')');
     /* the folders, the packages and the app list first, the entry last: until
@@ -5950,6 +5983,7 @@ function putBackUpdate(state, fl) {
     var acl = (!FAKE || FAKE_ACL) && fs.existsSync(path.join(saved, 'acl.txt')) ? path.join(saved, 'acl.txt') : null;
     UPDATE_REMOVES.forEach(function (n) { putBackFolder(path.join(home, n), path.join(saved, n), acl); });
     if (rest.length) restoreSnapshot(fl.backup, rest);
+    if (!writeCustomApps(current)) return false;
     // on the flash before the entry that makes MainApp load them
     run(CFG.sync, [], { allowFail: true });
     restoreSnapshot(fl.backup, [entry.path]);
@@ -5997,8 +6031,11 @@ function dataFolders(uid) {
 function carryFromUid(state, id, oldUid) {
     var app = installedApp(id), moved = true, hs = app && lstatOrNull(appHome(app.uid));
     if (!app || app.uid === oldUid || app.pkg.mguLocalOnly !== true || !storageReady()) return false;
+    var registry = registryUids(registryEntries());
+    if (!soleClaim(registry, app) || uidTakenBy(app.uid, id)) return false;
+    if (registry.claims[oldUid] && registry.claims[oldUid].length > 1) return false;
     // a uid MainApp gave to another app holds nothing of this one's any more
-    if (uidTakenBy(oldUid, id)) {
+    if (registry.claims[oldUid] || uidTakenBy(oldUid, id)) {
         var a = unmarkHome(state, 'homes_moving', oldUid), b = unmarkHome(state, 'homes_kept', oldUid);
         return a || b;
     }
@@ -6118,7 +6155,7 @@ function entryPresent(id) {
     try { fs.lstatSync(appEntryFile(id)); return true; } catch (e) { return e.code !== 'ENOENT'; }
 }
 function endAppRecord(state, id) {
-    delete state.inflight;
+    if (state.inflight && state.inflight.id === id) delete state.inflight;
     if (state.placed) delete state.placed[id];
     if (state.placed && !Object.keys(state.placed).length) delete state.placed;
 }
@@ -6855,9 +6892,10 @@ function uidTakenBy(uid, id, leaving) {
     var out = (leaving || []).concat([id]);
     var r = registryEntries().filter(function (x) { return out.indexOf(x.id) < 0 && x.entry && x.entry.userId === uid; })[0];
     if (r) return r.id;
-    var pkg = readJsonOrNull(path.join(appHome(uid), 'source', 'package.json')) ||
-        readJsonOrNull(path.join(appHome(uid), 'source_tmp', 'package.json'));
-    if (pkg && typeof pkg.name === 'string' && out.indexOf(pkg.name) < 0) return pkg.name;
+    for (var dir of ['source', 'source_tmp']) {
+        var pkg = readJsonOrNull(path.join(appHome(uid), dir, 'package.json'));
+        if (pkg && typeof pkg.name === 'string' && out.indexOf(pkg.name) < 0) return pkg.name;
+    }
     var line = (fs.existsSync(uidsFile()) ? fs.readFileSync(uidsFile(), 'utf8').split('\n') : []).filter(function (l) {
         var f = l.split('=');
         return Number(f[0]) === uid && f[1] && out.indexOf(f[1].trim()) < 0;
@@ -11235,8 +11273,7 @@ function runCommand() {
         }
         if (args.command === 'help' || args.command === '--help') { say(HELP); return 0; }
         /* at boot, before MainApp: never waits for the lock, so the boot unit
-         * never holds up the start; no cleanStale, which removes the copy a
-         * cut-short run left */
+         * never holds up the start */
         if (args.command === 'recover-update') {
             if (!FAKE && typeof process.getuid === 'function' && process.getuid() !== 0) throw refuse('run as root');
             if (!statusLock()) { say('another run of the deploy tool holds its lock: nothing put back'); return 0; }

@@ -71,6 +71,7 @@ byId('logSrc').options = [{ value: 'updater' }];
 ['back', 'logPick', 'logForm'].forEach(byId);
 
 const sent = [];
+let queued = false;
 const pending = [];
 let iconFetches = 0;
 let state = { updater: { version: 'x' }, online: true, catalog: {}, sources: [], tokens: [], components: [] };
@@ -81,7 +82,12 @@ global.fetch = (p, o) => {
     }
     const body = o && o.body ? JSON.parse(o.body) : null;
     if (body) { sent.push(body); }
-    const reply = body && body.op === 'source-probe' ? new Promise((r, j) => pending.push({ r, j })) :
+    if (body && body.op === 'home-queue') { queued = true; }
+    if (body && body.op === 'home-cancel') { queued = false; }
+    const reply = body && body.op === 'home-list' ? Promise.resolve(queued ? { pending: 'Scheduled', key: 'ticket' } :
+        { held: [{ uid: 12448, name: 'stock' }] }) :
+        body && body.op === 'home-preview' ? Promise.resolve({ preview: 'Archive stock', key: 'ticket' }) :
+        body && body.op === 'source-probe' ? new Promise((r, j) => pending.push({ r, j })) :
         Promise.resolve(body ? { ok: true } : state);
     return reply.then((j) => ({ status: 200, ok: true, json: () => Promise.resolve(j) }),
         (e) => ({ status: 502, ok: false, json: () => Promise.resolve({ error: e.message }) }));
@@ -238,6 +244,23 @@ const picks = () => els.pickList.children.map((r) => r.textContent);
     await tick();
     assert.strictEqual(sent.length, 0);
     assert.strictEqual(els.addNote.textContent, 'Not owner/repo or https://host/path');
+
+    els['tab-settings'].onclick();
+    tap('App slots');
+    await settle();
+    sent.length = 0;
+    tap('Preview');
+    await settle();
+    assert.deepStrictEqual(sent, [{ op: 'home-preview', uid: '12448' }]);
+    assert.strictEqual(els.sheetText.textContent, 'Archive stock');
+    tap('Schedule recovery', els.sheetBtns);
+    await settle();
+    assert.deepStrictEqual(sent[1], { op: 'home-queue', uid: '12448', key: 'ticket' });
+    assert.strictEqual(els.sheet.hidden, true);
+    tap('Cancel recovery');
+    await settle();
+    assert.deepStrictEqual(sent[3], { op: 'home-cancel', key: 'ticket' });
+    assert(byText('Preview'));
 
     // Installed: an app's row opens its page; Update, and Remove through its confirm step with the tools only it uses
     sent.length = 0;

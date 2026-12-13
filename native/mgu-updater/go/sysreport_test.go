@@ -100,10 +100,10 @@ func TestSystemReport(t *testing.T) {
 			"10/task/12/schedstat": "6500000 180000000 3", "10/stat": procStatLine(10, "Main App (x)", 120), "3/stat": procStatLine(3, "ksoftirqd/0", 3)})
 		time.Sleep(200 * time.Millisecond)
 	}
-	out := systemReport(uplink, root)
+	out := systemReport(uplink, root, parsed(t, `{"min":12203,"max":12450,"free":247,"held":[]}`))
 
 	for _, want := range []string{
-		"up 2m5s\n", "load 3.10 2.00 1.00", "kernel Linux version 4.14.0-test", "CPUs 2\n",
+		"247 free of 248, 0 held without a registration", "up 2m5s\n", "load 3.10 2.00 1.00", "kernel Linux version 4.14.0-test", "CPUs 2\n",
 		"user 30%, system 10%, irq 0%, iowait 0%, idle 60%, steal 0%",
 		"MemAvailable: 1000000 kB", "wlan1: 0000", `{"wifi":{"state":"joined"}}` + "\n",
 		"\nlo ", "==== out-of-memory kills",
@@ -196,5 +196,29 @@ func TestLastLines(t *testing.T) {
 		if got := string(lastLines([]byte(c.in), c.max)); got != c.want {
 			t.Errorf("lastLines(%q, %d) = %q, want %q", c.in, c.max, got, c.want)
 		}
+	}
+}
+
+func TestUIDReport(t *testing.T) {
+	pool := parsed(t, `{"sampled_at":"2026-12-13T04:05:06.789Z","min":12203,"max":12450,"free":0,
+        "registered":{"12219":["data-collection"],"12240":["dyno","ts_servicecall"]},"registry_valid":false,
+        "held":[{"uid":12214,"temporary":true,"id":"data-collection"},{"uid":12340,"id":"bad\nname"}]}`)
+	report := uidReport(pool)
+	for _, line := range []string{"sampled 2026-12-13T04:05:06Z", "0 free of 248, 2 held", "Counts may be incomplete",
+		"12219 registered data-collection", "12240 duplicate dyno", "12240 duplicate ts_servicecall",
+		"12214 held (source_tmp) data-collection", "12340 held ?"} {
+		if !strings.Contains(report, line) {
+			t.Errorf("missing %q in %s", line, report)
+		}
+	}
+	if strings.Contains(report, "bad") || strings.Contains(toJSON(uidsOf(pool)), "data-collection") {
+		t.Fatal("untrusted package name in report or app identity in statistics")
+	}
+	if got := uidReport(nil); got != "(unavailable)\n" {
+		t.Fatal(got)
+	}
+	old := parsed(t, `{"min":13000,"max":13010,"free":8,"held":[{"uid":13002,"id":"old_app"}]}`)
+	if got := uidReport(old); !strings.Contains(got, "13002 held old_app") || strings.Contains(got, "sampled") {
+		t.Fatal(got)
 	}
 }

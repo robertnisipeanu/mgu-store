@@ -103,6 +103,15 @@ func isBool(v any) bool { _, ok := v.(bool); return ok }
 // webOps: the requests the page may send, each reduced to the fields it may
 // carry (nil: refused); the updater checks their values.
 var webOps = map[string]func(b O) O{
+	"home-list":    noFields,
+	"home-preview": idField("uid", 5),
+	"home-cancel":  idField("key", 64),
+	"home-queue": func(b O) O {
+		if !webStr(b["uid"], 5) || !webStr(b["key"], 64) {
+			return nil
+		}
+		return O{"uid": b["uid"], "key": b["key"]}
+	},
 	"source-add": func(b O) O {
 		if b["type"] == "github" && webStr(b["repo"], 256) {
 			if _, has := b["channel"]; has && !webStr(b["channel"], 256) {
@@ -723,6 +732,8 @@ func (s *webServer) op(w http.ResponseWriter, r *http.Request) {
 		replyJSON(w, 502, O{"error": err.Error()})
 	case msg["type"] == "error":
 		replyJSON(w, 422, O{"error": jsStr(orDefault(msg["error"], "refused"))})
+	case msg["type"] == "homes":
+		replyJSON(w, 200, msg)
 	case msg["type"] == "probe":
 		out := O{}
 		for _, k := range []string{"repo", "name", "status", "error", "releases", "tags", "defaultBranch", "branches", "more"} {
