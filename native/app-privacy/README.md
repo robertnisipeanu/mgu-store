@@ -229,7 +229,16 @@ rebuild from installed source. The next install of that app checks the
 record before asking for a free UID, even if the worker restarts during
 the same boot. A matching home keeps its data, settings, security files,
 share and driver profiles while MainApp installs and registers the package.
-A conflict stops the retry. Registration or explicit removal clears the
+A conflicting registration or UID mapping stops the retry.
+
+If the home is incomplete or has changed, MainApp can install into an
+unused slot. It also tries a fresh install once if resuming fails, except
+for network and package size errors. After two interrupted attempts it
+prefers a fresh slot but can still resume an intact home when none is free.
+A fresh install leaves the old data in place and starts with default
+settings. With an unusable home and no free slot, the app cannot install.
+
+Registration or explicit removal clears the
 record. Store apps use the deploy tool's own update recovery.
 
 A staging error during an update stops the install before it can fall back

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- On iDrive 7 MainApp 8.3.2, 8.2.10 and 8.2.0, a BMW app update interrupted while its registration is missing can resume under its original UID with its data intact. A staging failure leaves an installed app in place. A fresh install over its disk limit releases its UID after cleanup.
+- On iDrive 7 MainApp 8.3.2, 8.2.10 and 8.2.0, a BMW app update interrupted while its registration is missing can resume under its original UID with its data intact. If the home cannot be reused, MainApp can install in a free slot with default settings and leave the old data in place. A staging failure leaves an installed app in place. A fresh install over its disk limit releases its UID after cleanup.
 
 ## 1.8.0
 

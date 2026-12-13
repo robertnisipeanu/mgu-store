@@ -542,7 +542,9 @@ function updateHomes(fs, root, local) {
         if (local(id)) return;
         const app = json(data + 'apps/' + id + '.json');
         if (!app || app.userId !== uid || !Number.isSafeInteger(uid)) throw Error('App registration changed');
-        const record = identity(id, uid, true);
+        save(id, identity(id, uid, true));
+    }
+    function save(id, record) {
         const tmp = file(id) + '.new';
         try { fs.unlinkSync(tmp); } catch (e) { if (e.code !== 'ENOENT') throw e; }
         fs.writeFileSync(tmp, JSON.stringify(record), { flag: 'wx', mode: 384 });
@@ -550,13 +552,42 @@ function updateHomes(fs, root, local) {
         fs.renameSync(tmp, file(id));
         sync(data);
     }
-    function retry(id, ids) {
-        if (!/^[\w.-]+$/.test(id)) return;
-        const record = json(file(id));
-        if (!record) return;
+    // The marker is private to this process. A fallback must go through
+    // normal allocation even when there is no other free UID.
+    const fresh = Symbol();
+    function reinstall(manager, id, options) {
+        return manager.install(id, Object.assign({}, options, { [fresh]: true, ignoreCurrentlyInstalled: false }));
+    }
+    // A home can exist without any files charged to its UID. The fresh
+    // installer clears its destination, so skip such homes too.
+    async function vacant(ids, old) {
+        const skipped = [];
+        try {
+            for (;;) {
+                const uid = await ids.getFreeUserId();
+                if (uid === old) throw Error('Reserved update UID');
+                try { fs.lstatSync(root + 'oap_' + uid); }
+                catch (e) {
+                    if (e.code === 'ENOENT') return uid;
+                    ids.releaseUserId(uid);
+                    throw e;
+                }
+                skipped.push(uid);
+            }
+        } finally { skipped.forEach(uid => ids.releaseUserId(uid)); }
+    }
+    // Only unfinished attempts count toward the limit. A known network or
+    // package size error says nothing about the home.
+    function attempts(record, tries) {
+        try { save(record.id, Object.assign({}, record, { tries })); }
+        catch (e) { /* the original record still allows a safe retry */ }
+    }
+    async function choose(id, ids, options) {
+        const record = /^[\w.-]+$/.test(id) && json(file(id));
+        if (!record) return { uid: await ids.getFreeUserId() };
         const uid = record.uid;
-        if (local(id) || !Number.isSafeInteger(uid) || uid < ids._lowestUserId || uid > ids._highestUserId ||
-            JSON.stringify(identity(id, uid, false)) !== JSON.stringify(record)) throw Error('Unsafe update home');
+        if (record.id !== id || local(id) || !Number.isSafeInteger(uid) ||
+            uid < ids._lowestUserId || uid > ids._highestUserId) throw Error('Unsafe update home');
         for (const name of fs.readdirSync(data + 'apps')) {
             if (!/\.json$/.test(name)) continue;
             const app = json(data + 'apps/' + name);
@@ -569,9 +600,25 @@ function updateHomes(fs, root, local) {
             if (line.indexOf(uid + '=') === 0 && line !== uid + '=' + id) throw Error('Conflicting app mapping');
         }
         if (ids._usedUserIds.indexOf(uid) < 0) ids._usedUserIds.push(uid);
-        return uid;
+        const tries = record.tries || 0;
+        delete record.tries;
+        let safe = false;
+        try { safe = JSON.stringify(identity(id, uid, false)) === JSON.stringify(record); }
+        catch (e) { /* an incomplete home must stay untouched */ }
+        if (!safe || options[fresh] || tries >= 2) {
+            // A second interruption may be another power cut. Prefer a new
+            // slot, but a full pool still allows an intact home to resume.
+            try {
+                return { uid: await vacant(ids, uid) };
+            } catch (e) {
+                if (!safe || options[fresh]) throw e;
+            }
+        } else {
+            attempts(record, tries + 1);
+        }
+        return { uid, resetAttempts: () => attempts(record, 0) };
     }
-    return { before, retry, keep, complete };
+    return { before, choose, keep, complete, reinstall };
 }
 
 // These edits form one operation. In particular a retry must never reach
@@ -581,14 +628,20 @@ const UPDATE_EDITS = [
         JSON.stringify(OAP_ROOT) + ',' + CALL_EXPR + ');', 'module.exports=AppManager;', 1)],
     ['save', ins('uninstall(appId,uninstallOptions,appUserId){',
         'mguHomes.before(appId,uninstallOptions,appUserId);', 'uninstallOptions=', 1)],
-    ['attempt', ins('install(appId,options){', 'let mguRetry;', 'options=', 1)],
-    ['reserve', ins('updatedApp?updatedApp.getUserId():', '(mguRetry=mguHomes.retry(appId,this._userIdManager))||',
-        'this._userIdManager.getFreeUserId()', 1)],
+    ['attempt', ins('install(appId,options){', 'let mguRetry,mguRegistered;', 'options=', 1)],
+    ['reserve', ['updatedApp?updatedApp.getUserId():this._userIdManager.getFreeUserId()',
+        'updatedApp?updatedApp.getUserId():mguHomes.choose(appId,this._userIdManager,options)' +
+        '.then(r=>(mguRetry=r.resetAttempts,r.uid))', 1]],
     ['stage', ins('', '(()=>{if(updatedApp||mguRetry)throw err})(),', 'updatedApp=void 0,this.uninstall', 1)],
     ['preserve', ins('this._cleanUpAppFolders(userId,', 'mguRetry?mguHomes.keep:', '{preservePackageFolder:!0})', 1)],
     ['data', ins('updatedApp||', 'mguRetry||', 'this._appFolderControl.createApp', 3)],
+    ['registered', ['.then(()=>updatedApp||this._appRegistry.getByIdAsync(appId))',
+        '.then(()=>(mguRegistered=true,updatedApp||this._appRegistry.getByIdAsync(appId)))', 1]],
     ['failure', ['if(userId&&!updatedApp&&"E_APP_MANAGER_MAX_DISK_USAGE_EXCEEDED"!==err.code)',
-        'if(userId&&!updatedApp&&!mguRetry)', 1]],
+        'if(mguRegistered)throw err;if(userId&&!updatedApp&&!mguRetry)', 1]],
+    ['fallback', ins('this._appDiskSpaceManager.free(allocatedDiskSpace)}).then(()=>{',
+        'if(mguRetry){if(err.code===ERROR_CODES.NETWORK_ERROR||err.code==="E_APP_MANAGER_MAX_DISK_USAGE_EXCEEDED")' +
+        'mguRetry();else return mguHomes.reinstall(this,appId,options)}', 'const e=new OAPError(', 1)],
     ['complete', ins('this._appRegistry.register(appId)', '.then(r=>(mguHomes.complete(appId),r))', ').then(', 2)]
 ].map(([id, patch]) => edit('update-home-' + id, 'helper:AppManager', patch));
 UPDATE_EDITS.forEach(p => { EDIT_TITLES[EDIT_INFO.get(p).id] = 'interrupted app update'; });
