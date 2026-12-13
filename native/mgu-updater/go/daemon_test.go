@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1284,5 +1285,93 @@ func TestRestoreFault(t *testing.T) {
 	}()
 	if !reflect.DeepEqual(taken, []bool{true, true}) || exists(verified) || scratchUsed(u) != 0 || u.errors["a"] != internalError || u.busy != nil {
 		t.Errorf("restore: copy and room taken %v, then put back (%v %d); failure %q, busy %v", taken, exists(verified), scratchUsed(u), u.errors["a"], u.busy)
+	}
+}
+
+func TestCancelQueued(t *testing.T) {
+	u := testUpdater(t, map[string]string{"deploy_tool": "mgu-deploy", "store_app": "robertn_store"})
+	u.stub.installedVersion = func(id string) string {
+		if id == "app_uninst" || id == "tool_along" || id == "other_app" || id == "met" {
+			return "1.0.0"
+		}
+		return ""
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.stored = []O{{"id": "s", "type": "github", "repo": "o/r"}}
+	u.src = map[string]*runtime{"s": {def: O{"id": "s"}, components: []O{
+		{"id": "busy_app", "kind": "app", "title": "Busy", "version": "1.0.0"},
+		{"id": "queued_app", "kind": "app", "title": "Queued", "version": "1.0.0"},
+		{"id": "auto_app", "kind": "app", "title": "Auto", "version": "1.0.0"},
+		{"id": "dep", "kind": "tool", "title": "Dep", "version": "1.0.0"},
+		{"id": "met", "kind": "tool", "title": "Met", "version": "1.0.0"},
+		{"id": "need_dep", "kind": "app", "title": "NeedDep", "version": "1.0.0", "requires": O{"dep": "1.0.0"}},
+		{"id": "need_met", "kind": "app", "title": "NeedMet", "version": "1.0.0", "requires": O{"met": "1.0.0"}},
+		{"id": "other_app", "kind": "app", "title": "Other", "version": "1.0.0"},
+		{"id": "app_uninst", "kind": "app", "title": "Uninst", "version": "1.0.0"},
+		{"id": "tool_along", "kind": "tool", "title": "ToolAlong", "version": "1.0.0"},
+	}}}
+	u.busy = O{"id": "busy_app", "op": "install", "phase": "download"}
+	queue := []O{
+		{"op": "install", "id": "queued_app", "source": "s"},
+		{"op": "install", "id": "auto_app", "source": "s", "auto": true},
+		{"op": "relay", "id": "other_app"},
+		{"op": "install", "id": "dep", "source": "s"},
+		{"op": "install", "id": "need_dep", "source": "s"},
+		{"op": "install", "id": "met", "source": "s"},
+		{"op": "install", "id": "need_met", "source": "s"},
+		{"op": "uninstall", "id": "app_uninst"},
+		{"op": "uninstall", "id": "tool_along", "along": "app_uninst"},
+	}
+	u.queue = append([]O(nil), queue...)
+	left := func() string {
+		var ids []string
+		for _, q := range u.queue {
+			ids = append(ids, str(q, "id"))
+		}
+		return strings.Join(ids, " ")
+	}
+	cancel := func(req O) any {
+		req["op"], req["secret"] = "cancel", u.secret
+		return u.handle(req, nil, nil)
+	}
+	if got := u.handle(O{"op": "cancel", "id": "queued_app"}, nil, nil); got != "forbidden" {
+		t.Fatalf("cancel without the secret: %v", got)
+	}
+	if got := cancel(O{}); got != "cancel needs an id" {
+		t.Fatalf("cancel without an id: %v", got)
+	}
+	if cancel(O{"id": ""}); len(u.queue) != len(queue) {
+		t.Fatalf("an empty id cancelled: %s", left())
+	}
+	// only what was asked for can be cancelled; the running install is not in the queue
+	var can []string
+	for _, x := range arr(u.state()["components"]) {
+		if c := obj(x); c["cancellable"] == true {
+			can = append(can, str(c, "id"))
+		}
+	}
+	if sort.Strings(can); strings.Join(can, " ") != "app_uninst dep met need_dep need_met queued_app tool_along" {
+		t.Errorf("cancellable rows: %v", can)
+	}
+	for _, id := range []string{"busy_app", "missing", "auto_app", "other_app"} {
+		if got := cancel(O{"id": id}); got != nil {
+			t.Fatalf("cancel %s: %v", id, got)
+		}
+	}
+	if left() != "queued_app auto_app other_app dep need_dep met need_met app_uninst tool_along" || u.busy["id"] != "busy_app" {
+		t.Fatalf("cancelling what cannot be cancelled changed the queue: %s, busy %v", left(), u.busy)
+	}
+	// an install with what needs it; a met requirement keeps its app; a removal with the tools queued along
+	for _, id := range []string{"queued_app", "dep", "met", "app_uninst"} {
+		cancel(O{"id": id})
+	}
+	if left() != "auto_app other_app need_met" {
+		t.Errorf("after the cancels: %s", left())
+	}
+	u.queue = append([]O(nil), queue...)
+	cancel(O{"all": true})
+	if left() != "auto_app other_app" || u.busy["id"] != "busy_app" {
+		t.Errorf("after Cancel all: %s, busy %v", left(), u.busy)
 	}
 }

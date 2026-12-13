@@ -17,8 +17,7 @@ const cp = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const BIN = path.join(ROOT, 'build', 'test', 'mgu-updaterd');
 const daemons = [];
-// the phone page the tests put in (_setWeb): a stand-in object, or the real web.js (null: none set)
-const realWeb = fs.existsSync(path.join(ROOT, 'js', 'web.js')) ? require('../js/web') : null;
+// the phone page the tests put in (_setWeb): a stand-in object, or null for the daemon's own
 let webStub = null;
 const instances = [];
 
@@ -510,9 +509,9 @@ function loadConf() {
     return read(process.env.MGU_UPDATER_CONF || conf.local_conf || '/var/opt/mgu-updater/updater.local.conf', conf);
 }
 
-/* The phone page every updater uses from now: a stand-in, or the real one (web.js). */
+/* The phone page every updater uses from now: a stand-in, or the daemon's own (null). */
 function setWeb(w) {
-    webStub = w && w !== realWeb ? w : null;
+    webStub = w || null;
     if (webStub) {
         // its URLs set later go to the daemons at once, as the updater in this process read them
         let urls = webStub.urls;

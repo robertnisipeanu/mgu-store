@@ -53,8 +53,11 @@ function appIcon(cv, t, a, x, y, s, bg) {
 }
 
 /** Pill with optional dot; returns its width. x = right edge when right. */
-function chip(cv, text, x, y, h, c, dot, right) {
-    const s = Math.round(h * 0.44), d = h * 0.16, w = cv.textWidth(text, s) + h * 0.9 + (dot ? d * 3 : 0), x0 = right ? x - w : x;
+function chip(cv, text, x, y, h, c, dot, right, limit) {
+    const d = h * 0.16, padding = h * 0.9 + (dot ? d * 3 : 0);
+    const size = Math.round(h * 0.44);
+    const s = limit ? W.shrink(cv, text, limit - padding, size, 'label', 0.5) : size;
+    const w = cv.textWidth(text, s) + padding, x0 = right ? x - w : x;
     cv.roundRect(x0, y, w, h, h / 2, withAlpha(c, 0.14));
     cv.strokeRoundRect(x0, y, w, h, h / 2, 2, withAlpha(c, 0.55));
     let tx = x0 + h * 0.45;
@@ -70,7 +73,7 @@ function chips(cv, t, b, o) {
     const items = chipItems(o.items), gap = b.h * 0.25;
     if (o.align === 'right') {
         let x = b.x + b.w;
-        for (let i = items.length - 1; i >= 0; i--) x -= chip(cv, items[i].text, x, b.y, b.h, C(t, items[i].color, t.text), items[i].dot, true) + gap;
+        for (let i = items.length - 1; i >= 0; i--) x -= chip(cv, items[i].text, x, b.y, b.h, C(t, items[i].color, t.text), items[i].dot, true, o.fit && b.w) + gap;
     } else {
         let x = b.x;
         for (const it of items) x += chip(cv, it.text, x, b.y, b.h, C(t, it.color, t.text), it.dot) + gap;
@@ -118,10 +121,13 @@ function appGrid(cv, t, b, o) {
     });
     cv.noclip();
     if (!g.all.length && o.empty) mid(cv, o.empty, b.x + b.w / 2, b.y + b.h / 2, 36, t.dim, { align: 'center' });
-    if (g.max > 0 && o.bar !== false) { // scroll bar (o.bar false: none, store_frame.js's drag rows)
-        const h = b.h * g.shown / g.rows, y = b.y + (b.h - h) * g.top / g.max;
-        cv.roundRect(b.x + b.w - 6, y, 6, h, 3, withAlpha(t.text, 0.25));
-    }
+    if (o.bar !== false) scrollBar(cv, b, g.shown, g.rows, g.top, withAlpha(t.text, 0.25));
+}
+
+function scrollBar(cv, b, shown, rows, top, color) {
+    if (rows <= shown) return;
+    const h = b.h * shown / rows;
+    cv.roundRect(b.x + b.w - 6, b.y + (b.h - h) * top / (rows - shown), 6, h, 3, color);
 }
 
 // ---- list rows with a picture / vector icon and a control on the right ---------------------------------------
@@ -132,7 +138,7 @@ function listView(b, o) {
     const all = rowItems(o), line = !!o.fit && all.length * (o.rowH || 120) > b.h + 1e-6, rh = line ? b.h / all.length : o.rowH || 120;
     const n = b.h / rh, max = Math.max(0, all.length - n), top = Math.max(0, Math.min(max, +o.top || 0));
     // the gap between rows keeps the focus ring (8 px out from a row) off the next one
-    const gap = Math.max(9, Math.round(rh * 0.13));
+    const gap = o.checkboxes ? 0 : Math.max(9, Math.round(rh * 0.13));
     return { rh, gap, all, n, max, top, line, first: Math.floor(top), end: Math.min(all.length, Math.ceil(top + n)) };
 }
 // the right-hand controls of a row ("toggle:on+trash": laid out from the right) -> [{ kind, arg, x, w }]
@@ -148,12 +154,42 @@ function rightBoxes(b, it, cv, c) {
         return { kind, arg, x, w };
     });
 }
+function sourceRow(cv, t, b, it, y, h) {
+    const s = Math.round(h * 0.4), x = b.x + s * 0.65, cy = y + h / 2;
+    if (it.all) {
+        cv.fillRect(x, y + h - 1, b.w - s * 1.3, 1, withAlpha(t.text, 0.22));
+    } else if (it.direction) {
+        W.chevron(cv, x + s / 2, cy, s * 0.65, it.direction, 4, t.dim);
+    } else if (it.checked) {
+        cv.roundRect(x, cy - s / 2, s, s, s * 0.2, BLUE);
+    } else {
+        cv.strokeRoundRect(x, cy - s / 2, s, s, s * 0.2, 2.5, t.dim);
+    }
+    if (it.checked) vicon(cv, 'check', x, cy - s / 2, s, it.all ? BLUE : '#ffffff');
+    const tx = x + s * 1.65, room = b.x + b.w - tx - s * 0.65;
+    const size = W.shrink(cv, it.title, room, Math.round(h * 0.36), 'label');
+    if (cv.textWidth(it.title, size) <= room) {
+        mid(cv, it.title, tx, cy, size, t.text);
+    } else {
+        // Keep both the owner and the distinguishing suffix of long repository names.
+        const first = W.fit(cv, it.title, room, size).slice(0, -1);
+        let rest = it.title.slice(first.length);
+        if (cv.textWidth(rest, size) > room) {
+            const reversed = Array.from(rest).reverse().join('');
+            rest = Array.from(W.fit(cv, reversed, room, size)).reverse().join('');
+        }
+        mid(cv, first, tx, cy - size * 0.62, size, t.text);
+        mid(cv, rest, tx, cy + size * 0.62, size, t.text);
+    }
+}
+
 // (the Store: o.titleSize, o.subSize and o.ctlK size a smaller row's texts and controls; the defaults are the design's)
 function appList(cv, t, b, o) {
     const v = listView(b, o), gap = v.gap, q = o.ctlK || 1, ts = o.titleSize || 40, ss = o.subSize || 30;
     cv.clip(b.x, b.y, b.w, b.h);
     v.all.slice(v.first, v.end).forEach((it, k) => {
         const y = b.y + (v.first + k - v.top) * v.rh, h = v.rh - gap, s = Math.round(h * 0.73);
+        if (o.checkboxes) return sourceRow(cv, t, b, it, y, h);
         cv.card(b.x, y, b.w, h, 22 * q, [[0, t.panelTop], [1, t.panelBottom]]);
         let tx = b.x + 28 * q;
         if (it.icon || it.vicon || it.colors || it.letter) {
@@ -184,6 +220,7 @@ function appList(cv, t, b, o) {
         }
     });
     cv.noclip();
+    if (o.checkboxes && o.bar !== false) scrollBar(cv, b, v.n, v.all.length, v.top, withAlpha(t.text, 0.25));
     if (!v.all.length && o.empty) mid(cv, o.empty, b.x + b.w / 2, b.y + b.h / 2, 36, t.dim, { align: 'center' });
 }
 
@@ -212,9 +249,25 @@ function sideNav(cv, t, b, o) {
     });
 }
 
+function funnel(cv, t, b, size, count) {
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2, k = size / 24;
+    const pt = (x, y) => [cx + (x - 12) * k, cy + (y - 12) * k];
+    const a = pt(2.8, 4), c = pt(21.2, 4), d = pt(14, 12.5), e = pt(14, 19), f = pt(10, 21), g = pt(10, 12.5);
+    cv.polyline([a, c, d, e, f, g, a], 2 * k, count ? BLUE : t.dim);
+    if (!count) return;
+    cv.quad([a, c, d, g], BLUE);
+    cv.quad([g, d, e, f], BLUE);
+    const x = cx + size * 0.46, y = cy - size * 0.36, r = size * 0.32;
+    cv.circle(x, y, r + 2, t.bg);
+    cv.circle(x, y, r, BLUE);
+    const font = W.shrink(cv, String(count), 1.7 * r, Math.round(1.3 * r), 'bold', 0.45);
+    mid(cv, count, x, y, font, '#ffffff', { align: 'center', font: 'bold' });
+}
+
 // ---- button with a vector icon -------------------------------------------------------------------------------
 function vbutton(cv, t, b, o) {
     const c = C(t, o.color, BLUE), s = o.size || Math.round(b.h * 0.34), is = Math.round(b.h * 0.4), r = Math.min(18, b.h / 2);
+    if (o.style === 'funnel') return funnel(cv, t, b, s, o.count);
     const off = o.disabled;
     if (o.style === 'round') {                       // an icon on a soft disc (back, close)
         const d = Math.min(b.w, b.h), g = d * 0.55;
@@ -290,4 +343,4 @@ function sheet(cv, t, b, o) {
 const DRAW = { appIcon: appIconEl, chips, appGrid, appList, sideNav, vbutton, keyboard, sheet };
 
 // (the Store: shown is what a key types, store_frame.js's items)
-module.exports = { DRAW, keyBoxes, shown, gridView, listView, rightBoxes, navItems };
+module.exports = { DRAW, scrollBar, keyBoxes, shown, gridView, listView, rightBoxes, navItems };

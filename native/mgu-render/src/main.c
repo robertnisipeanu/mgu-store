@@ -882,31 +882,36 @@ void embed_frame_done(void) {
 
 void embed_changed(void) { update_all(); }
 
-static int proc_is_hmi(int pid) {
+static int proc_named(int pid, const char *process) {
     char p[64], name[64] = "";
     snprintf(p, sizeof p, "/proc/%d/comm", pid);
     FILE *f = fopen(p, "r");
     if (!f) return 0;
     if (fgets(name, sizeof name, f)) name[strcspn(name, "\n")] = 0;
     fclose(f);
-    return !strcmp(name, cfg.hmi_process);
+    return !strcmp(name, process);
 }
 
-/* the HMI's process id, or -1 (cached while /proc/<pid>/comm still matches) */
-static int hmi_pid(void) {
-    static int cached = -1;
-    if (cached > 0 && proc_is_hmi(cached)) return cached;
-    cached = -1;
+static struct hmi {
+    const char *name;
+    int pid, gate;
+} configured_hmi = { .name = cfg.hmi_process }, hmi8 = { .name = "Hmi8" };
+
+/* A gate may load late, but a loaded one stays for the life of its HMI. */
+static int hmi_pid(struct hmi *h) {
+    if (h->pid > 0 && proc_named(h->pid, h->name)) return h->pid;
+    h->pid = -1;
+    h->gate = 0;
     DIR *d = opendir("/proc");
     if (!d) return -1;
     struct dirent *e;
-    while (cached < 0 && (e = readdir(d))) {
+    while (h->pid < 0 && (e = readdir(d))) {
         if (e->d_name[0] < '0' || e->d_name[0] > '9' || strlen(e->d_name) > 12) continue;
         int pid = atoi(e->d_name);
-        if (pid > 0 && proc_is_hmi(pid)) cached = pid;
+        if (pid > 0 && proc_named(pid, h->name)) h->pid = pid;
     }
     closedir(d);
-    return cached;
+    return h->pid;
 }
 
 /* the HMI started after mgu-render-hmi.sh mounted the template (its marker) */
@@ -915,7 +920,7 @@ static int template_loaded(void) {
     static time_t cached_mtime;
     struct stat ms;
     int pid;
-    if (stat(cfg.embed_marker, &ms) < 0 || (pid = hmi_pid()) < 0) { cached_pid = -1; return 0; }
+    if (stat(cfg.embed_marker, &ms) < 0 || (pid = hmi_pid(&configured_hmi)) < 0) { cached_pid = -1; return 0; }
     if (pid == cached_pid && ms.st_mtime == cached_mtime) return cached_val;
     char p[64], buf[1024];
     snprintf(p, sizeof p, "/proc/%d/stat", pid);
@@ -1029,12 +1034,10 @@ static int grabbing(const client *c, uint64_t t) { return c->grab_t && t - c->gr
 
 /* the HMI runs with the controller gate library: 1, or 2 when it holds only the parts X_GRAB names (it carries the
  * marker "mgu-inputgate-hold:"; a gate without it holds all three whatever the file says) */
-static int ctl_gate_loaded(void) {
+static int ctl_gate_for(struct hmi *h) {
     static const char marker[] = "mgu-inputgate-hold:";
-    static int cached_pid = -1, cached_val;
-    int pid = cfg.controller_lib[0] ? hmi_pid() : -1;
-    if (pid < 0) { cached_pid = -1; return 0; }
-    if (pid == cached_pid) return cached_val;
+    int pid = hmi_pid(h);
+    if (pid < 0 || h->gate) return h->gate;
     char p[64], line[512];
     snprintf(p, sizeof p, "/proc/%d/maps", pid);
     FILE *f = fopen(p, "r");
@@ -1060,9 +1063,16 @@ static int ctl_gate_loaded(void) {
             fclose(so);
         }
     }
-    if (val > 0) { cached_pid = pid; cached_val = val; }
-    else { cached_pid = -1; }
+    h->gate = val;
     return val;
+}
+
+static int ctl_gate_loaded(void) {
+    if (!cfg.controller_lib[0]) return 0;
+    struct hmi *first = idrive8() ? &hmi8 : &configured_hmi;
+    int gate = ctl_gate_for(first);
+    if (gate || !strcmp(cfg.hmi_process, "Hmi8")) return gate;
+    return ctl_gate_for(first == &hmi8 ? &configured_hmi : &hmi8);
 }
 
 /* the parts held as the gate reads them: the file's words (HOLD_ALL: empty, or no file) */

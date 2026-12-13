@@ -13,6 +13,7 @@
     "Apps": "앱",
     "Head-unit tools": "헤드 유닛 도구",
     "Sources": "소스",
+    "All sources": "모든 소스",
     "Source": "소스",
     "Channel": "채널",
     "Account": "계정",
@@ -37,6 +38,7 @@
     "Branch {0}": "브랜치 {0}",
     "Building": "빌드 중",
     "Cancel": "취소",
+    "Cancel all": "모두 취소",
     "Check failed: {0}": "확인 실패: {0}",
     "Check for updates": "업데이트 확인",
     "Check now": "지금 확인",
@@ -212,6 +214,15 @@
     "Licence code added": "라이선스 코드 추가됨",
     "A licence code is 4 to 64 letters, digits or -": "라이선스 코드는 4~64자의 문자, 숫자 또는 -입니다",
     "Add licence code failed: {0}": "라이선스 코드 추가 실패: {0}",
-    "Pending": "대기 중"
+    "Pending": "대기 중",
+    "Storage": "저장 공간",
+    "Low storage": "저장 공간 부족",
+    "Few file slots": "파일 슬롯 부족",
+    "No free app IDs": "사용 가능한 앱 ID 없음",
+    "Used": "사용 중",
+    "Reserved": "예약됨",
+    "Free file slots": "사용 가능한 파일 슬롯",
+    "Free app IDs": "사용 가능한 앱 ID",
+    "Unregistered IDs": "미등록 ID"
   }
 }

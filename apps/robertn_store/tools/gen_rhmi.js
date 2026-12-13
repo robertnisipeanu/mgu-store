@@ -78,7 +78,7 @@
  * renderer's own layer) and, on iDrive 7, ST_OnlineApps_StoreEmbed1..3
  * (LT_State_A4A_WelcomeApp, the page template the renderer draws into).
  * Each holds focusable buttons, the proxies of what the drawn page has to
- * press in focus order (48, 24, 12 by depth): the HMI moves its focus over
+ * press in focus order (50, 48, 12 by depth): the HMI moves its focus over
  * them with the controller and reports focus and presses; BACK closes the
  * state. Each depth's state has the one below as its parent (on iDrive 8
  * none, statesFor); depth 1 is the entry state while its mode is in use.
@@ -106,7 +106,7 @@ const DIR = (hmi) => path.join(PKG, 'rhmiData', 'uiDescriptions', hmi);
 const TEXTS = path.join(PKG, 'rhmiData', 'variantGroups', 'Common', 'texts');
 const ID7 = DIR('ID7');
 const ID8 = DIR('ID8');
-const PROXIES = [48, 24, 12];
+const PROXIES = [50, 48, 12];
 
 /* Abstract components: kind button, row (two columns, a name and its
  * state; a list too; on iDrive 8 one, the state after the name), label,

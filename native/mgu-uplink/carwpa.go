@@ -70,12 +70,15 @@ type carSupplicant struct {
 
 	mu        sync.Mutex
 	bus       *dbusConn
+	subPath   objPath // the interface bus is subscribed to (connect), "" none
 	path      objPath // the interface object; "" until ensure
 	owner     string  // the supplicant's unique bus name when ensure added ours, "" not known
 	restarted bool    // checkOwner found it started again: status reports the interface lost once
 	at        time.Time
 	ours      map[objPath]string // our networks in the car's supplicant: SSID
 	pending   *savedNet          // join's network until joined or reload
+	joinCode  int32              // the AssocStatusCode of the last association refused since the join started, 0 none
+	joinKeys  bool               // the join reached its 4-way handshake
 	setAside  bool
 	quiet     bool   // our networks are off (hold)
 	scanFreq  string // the scan_freq our saved networks get (hold), "" none
@@ -163,12 +166,8 @@ func (s *carSupplicant) bssProps(b objPath) (map[string]any, error) {
 // started again since gets none of them (they fail), whatever object paths
 // it reuses. With s.mu held.
 func (s *carSupplicant) call(path objPath, iface, member, sig string, args ...any) ([]any, error) {
-	if s.bus == nil {
-		b, err := dialBus(dbusTimeout)
-		if err != nil {
-			return nil, err
-		}
-		s.bus = b
+	if err := s.connect(); err != nil {
+		return nil, err
 	}
 	dest := wpaDBus
 	if s.owner != "" {
@@ -176,10 +175,68 @@ func (s *carSupplicant) call(path objPath, iface, member, sig string, args ...an
 	}
 	r, err := s.bus.call(dest, path, iface, member, sig, args...)
 	if err != nil && dbusErrorName(err) == "" {
+		s.closeBus()
+	}
+	return r, err
+}
+
+// connect opens the connection to the bus unless one is open and, while
+// ensure has our interface, subscribes it to that interface's property
+// changes (onSignal): only then, so that a connection that sits unread
+// (Wi-Fi switched off while the car used the interface) gets none. A bus
+// that refuses the subscription leaves the connection without them:
+// failures then name no reason of the supplicant's, and nothing else
+// changes. With s.mu held.
+func (s *carSupplicant) connect() error {
+	if s.bus == nil {
+		b, err := dialBus(dbusTimeout)
+		if err != nil {
+			return err
+		}
+		b.signal = s.onSignal
+		s.bus, s.subPath = b, ""
+	}
+	if s.path == "" || s.subPath == s.path {
+		return nil
+	}
+	rule := "type='signal',sender='" + wpaDBus + "',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='" +
+		string(s.path) + "',arg0='" + wpaDBusIface + "'"
+	if _, err := s.bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s", rule); err != nil {
+		if dbusErrorName(err) == "" {
+			s.closeBus()
+			return err
+		}
+		logf("wifi: no property changes from the car's wpa_supplicant: %v", err)
+	}
+	s.subPath = s.path
+	return nil
+}
+
+// closeBus ends the connection to the bus, and its subscription with it.
+// With s.mu held.
+func (s *carSupplicant) closeBus() {
+	if s.bus != nil {
 		s.bus.close()
 		s.bus = nil
 	}
-	return r, err
+}
+
+// onSignal keeps, from our interface's property changes, what failure
+// needs: the join reaching its 4-way handshake, and the status code of an
+// association refused (the supplicant signals AssocStatusCode at each
+// refusal, the same code again included). With s.mu held (connect's
+// connection, during any call on it).
+func (s *carSupplicant) onSignal(m dbusMsg) {
+	if m.member != "PropertiesChanged" || m.path != s.path || len(m.body) < 2 {
+		return
+	}
+	changed, _ := m.body[1].(map[string]any)
+	if st, ok := prop[string](changed, "State"); ok && st == "4way_handshake" {
+		s.joinKeys = true
+	}
+	if code, ok := prop[int32](changed, "AssocStatusCode"); ok && code != 0 {
+		s.joinCode = code
+	}
 }
 
 func (s *carSupplicant) getAll(path objPath, iface string) (map[string]any, error) {
@@ -324,6 +381,7 @@ func (s *carSupplicant) ensure(string) error {
 	if err := s.addSaved(); err != nil {
 		s.dropOurs()
 		s.path, s.at, s.owner = "", time.Time{}, ""
+		s.closeBus()
 		return err
 	}
 	logf("wifi: using the car's wpa_supplicant on %s", s.iface)
@@ -332,18 +390,13 @@ func (s *carSupplicant) ensure(string) error {
 
 // nameOwner is the unique bus name of the car's supplicant. With s.mu held.
 func (s *carSupplicant) nameOwner() (string, error) {
-	if s.bus == nil {
-		b, err := dialBus(dbusTimeout)
-		if err != nil {
-			return "", err
-		}
-		s.bus = b
+	if err := s.connect(); err != nil {
+		return "", err
 	}
 	r, err := s.bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", "s", wpaDBus)
 	if err != nil {
 		if dbusErrorName(err) == "" {
-			s.bus.close()
-			s.bus = nil
+			s.closeBus()
 		}
 		return "", err
 	}
@@ -376,6 +429,7 @@ func (s *carSupplicant) checkOwner() {
 	case owner != s.owner:
 		logf("wifi: the car's wpa_supplicant started again (%s, was %s): our networks went with it", owner, s.owner)
 		s.path, s.owner, s.pending, s.restarted = "", "", nil, true
+		s.closeBus()
 		s.ours, s.freqOn, s.lim = map[objPath]string{}, map[objPath]string{}, map[objPath]bool{}
 		s.clearTick()
 	}
@@ -502,10 +556,7 @@ func (s *carSupplicant) stop() {
 	s.path, s.pending, s.quiet, s.scanFreq = "", nil, false, ""
 	s.owner, s.at, s.restarted = "", time.Time{}, false
 	s.clearTick()
-	if s.bus != nil {
-		s.bus.close()
-		s.bus = nil
-	}
+	s.closeBus()
 }
 
 func (s *carSupplicant) isRunning() bool {
@@ -720,6 +771,8 @@ func (s *carSupplicant) pick(ssid string) error {
 		if _, err := s.call(s.path, wpaDBusIface, "SelectNetwork", "o", p); err != nil {
 			return fmt.Errorf("the car's wpa_supplicant: SelectNetwork: %v", err)
 		}
+		// signals before its reply were of what the supplicant did before
+		s.joinCode, s.joinKeys = 0, false
 		s.clearTick()
 		s.pending = nil
 		return nil
@@ -900,7 +953,12 @@ func (s *carSupplicant) join(ssid, psk string, open, limit24 bool) error {
 			delete(s.lim, p)
 		}
 	}
-	return s.selectNew(n)
+	if err := s.selectNew(n); err != nil {
+		return err
+	}
+	// signals before SelectNetwork's reply were of what the supplicant did before
+	s.joinCode, s.joinKeys = 0, false
+	return nil
 }
 
 // selectNew adds n for a join the owner asked for and selects it. With
@@ -937,6 +995,22 @@ func (s *carSupplicant) widen() error {
 		}
 	}
 	return s.selectNew(n)
+}
+
+// failure is why the join under way has not joined, from the supplicant's
+// signals since it started (onSignal): a join that reached the 4-way
+// handshake without joining had its password refused (the supplicant's own
+// WRONG_KEY rule); else the status code of the association refused last.
+func (s *carSupplicant) failure() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.joinKeys:
+		return wrongPassword
+	case s.joinCode != 0:
+		return fmt.Sprintf("association rejected, status %d", s.joinCode)
+	}
+	return ""
 }
 
 // joined keeps what join set up: every network of ours on again, the
@@ -1377,7 +1451,9 @@ func savedFrom(kv map[string]string) (savedNet, error) {
 	if err != nil || len(ssid) == 0 || len(ssid) > 32 {
 		return savedNet{}, errors.New("a network without a valid ssid")
 	}
-	n := savedNet{ssid: string(ssid), band24: only24(kv["freq_list"])}
+	// either line: an mgu-wpa without wpa-mgu-save-freq-list.patch saved
+	// the scan_freq only
+	n := savedNet{ssid: string(ssid), band24: only24(kv["freq_list"]) || only24(kv["scan_freq"])}
 	n.priority, _ = strconv.Atoi(kv["priority"])
 	switch psk := kv["psk"]; {
 	case strings.HasPrefix(psk, `"`):
@@ -1406,11 +1482,7 @@ func removeCarNetworks(iface string) {
 	s := newCarSupplicant(iface, "", "")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	defer func() {
-		if s.bus != nil {
-			s.bus.close()
-		}
-	}()
+	defer s.closeBus()
 	p, err := s.ifacePath()
 	if err != nil {
 		return

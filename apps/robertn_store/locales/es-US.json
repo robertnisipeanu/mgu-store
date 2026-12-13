@@ -13,6 +13,7 @@
     "Apps": "Apps",
     "Head-unit tools": "Herramientas de la unidad",
     "Sources": "Fuentes",
+    "All sources": "Todas las fuentes",
     "Source": "Fuente",
     "Channel": "Canal",
     "Account": "Cuenta",
@@ -37,6 +38,7 @@
     "Branch {0}": "Rama {0}",
     "Building": "Compilando",
     "Cancel": "Cancelar",
+    "Cancel all": "Cancelar todo",
     "Check failed: {0}": "Error al verificar: {0}",
     "Check for updates": "Buscar actualizaciones",
     "Check now": "Verificar ahora",
@@ -212,6 +214,15 @@
     "Licence code added": "Código de licencia agregado",
     "A licence code is 4 to 64 letters, digits or -": "Un código de licencia tiene de 4 a 64 letras, dígitos o -",
     "Add licence code failed: {0}": "Error al agregar código de licencia: {0}",
-    "Pending": "Pendiente"
+    "Pending": "Pendiente",
+    "Storage": "Almacenamiento",
+    "Low storage": "Poco espacio",
+    "Few file slots": "Pocos espacios para archivos",
+    "No free app IDs": "Sin ID de apps libres",
+    "Used": "Usado",
+    "Reserved": "Reservado",
+    "Free file slots": "Espacios para archivos",
+    "Free app IDs": "ID de apps libres",
+    "Unregistered IDs": "ID sin registrar"
   }
 }

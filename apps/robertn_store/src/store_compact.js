@@ -59,7 +59,7 @@ function compact(W, H) {
     const SAFE_W = 470;
     const FILTER_W = 420;
     const ONLINE_W = 190;
-    const filterX = R - ONLINE_W - 20 - FILTER_W;
+    const filterX = R - ONLINE_W - 58 - FILTER_W;
     const store = screen('store', 0, [
         title('Store'),
         after('subtitle', X + 160, filterX - X - 180),
@@ -68,7 +68,8 @@ function compact(W, H) {
         button('safeModeOff', filterX - 16 - SAFE_W, M, SAFE_W, HB_H, 'Leave safe mode', 'primary', 25,
             { vicon: 'unlock', color: BLUE, hidden: true, shift: { subtitle: [0, -SAFE_W - 16] } }),
         el('filter', 'tabs', filterX, M + 2, FILTER_W, 60, { items: 'All,Apps,Tools', sel: 0, style: 'joined', size: 24 }),
-        el('online', 'chips', R - ONLINE_W, M + 8, ONLINE_W, 48, { items: '', align: 'right' }),
+        button('sourceFilter', filterX + FILTER_W + 14, 7, 88, 78, '', 'funnel', 41),
+        el('online', 'chips', R - 146, M + 8, 146, 48, { items: '', align: 'right', fit: true }),
         grid()
     ]);
     const usb = screen('usb', 2, [title('USB'), after('subtitle', X + 130, CW - 130), grid()]);
@@ -276,8 +277,18 @@ function compact(W, H) {
         list('rows', X, HEAD + 14, proxyW, LIST.rowH, { empty: '' }),
         text('about', X, aboutY, CW, B - aboutY, '', 25, 'label', TEXT, { wrap: true })
     ]);
+    const storage = screen('storage', 3, [back(), title('Storage', titleX)]);
+    const metrics = [['available', 'Available'], ['used', 'Used'], ['reserved', 'Reserved'],
+        ['files', 'Free file slots'], ['ids', 'Free app IDs'], ['held', 'Unregistered IDs']];
+    metrics.forEach(([name, caption], i) => {
+        const col = (R - titleX) / 3;
+        const x = titleX + (i % 3) * col;
+        const y = HEAD + 66 + Math.floor(i / 3) * 212;
+        storage.components.push(text(name + 'Label', x, y, col - 20, 46, caption, 30, 'label', DIM),
+            text(name, x, y + 48, col - 20, 82, '', 56, 'bold'));
+    });
     return { design: { w: W, h: H }, screens: [store, app, confirm, installed, usb, settings, source, offer, accounts, pick, login, phone, type,
-        wifi, prefer, proxy, stats] };
+        wifi, prefer, proxy, stats, storage] };
 }
 
 module.exports = { compact };

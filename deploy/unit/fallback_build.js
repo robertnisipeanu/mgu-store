@@ -132,10 +132,14 @@ var HOOK = 'if(!__mguDeployGuard.on);else if(isMainapp&&section===mainAppSection
 /* Runs in the app manager once MainApp has initialized, with main.js's own
  * appManager (AppManagementController; on MainApp 6.5.5 and 6.4.8, which have none,
  * the AppManagerStub itself), appRegistry and logger. It writes
- * the status file {pid, start, at, state: "ready"} and polls the request
- * file each second. A request, {id, app, action: "install"|"update"|"uninstall",
- * notAfter}, counts only in a folder and file owned by root (or the
- * manager) that no group or other user can write. One runs at a time:
+ * the status file {pid, start, at, state: "ready"} and reads the request
+ * file as its folder changes (a watch on the folder, or on the folder above
+ * it until the folder is there), and, once a watch could not be made or
+ * failed (no inotify instance left for the user, say), every 5 s until it
+ * watches the folder, trying again to watch each time. A request,
+ * {id, app, action: "install"|"update"|"uninstall", notAfter}, counts only
+ * in a folder and file owned by root (or the manager) that no group or
+ * other user can write. One runs at a time:
  * the status file answers it with its id, "running" and then "done" or
  * "failed"; "refused" when it is past notAfter, malformed, or the app's
  * registration does not match the action. A failure's error is the

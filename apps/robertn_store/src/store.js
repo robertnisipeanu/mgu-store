@@ -126,7 +126,7 @@ const HMI_CONTEXTS = [['de.bmw.infotainment.hmi.hmicontext.HMIContext', 'HMI_CID
 const UPLINK_OPS = ['uplink-prefer', 'usb-phone', 'wifi-enable', 'wifi-5ghz', 'wifi-scan', 'wifi-connect', 'wifi-forget'];
 
 /* The drawn screens' host states and their proxies (tools/gen_rhmi.js). */
-const PROXIES = [48, 24, 12];
+const PROXIES = [50, 48, 12];
 const HOST_NAMES = { layer: 'Layer', embed: 'Embed' };
 const hostName = (mode, depth) => `ST_OnlineApps_Store${HOST_NAMES[mode]}${depth}`;
 const proxyName = (mode, depth, i) => `store${HOST_NAMES[mode]}${depth}P${i}`;
@@ -351,7 +351,8 @@ class Store extends OnlineApp {
         this._spelling = false;         // the HMI's speller is up
         this._spellerSeq = 0;           // the _spell whose HMI speller is up
         this._typing = null;            // the drawn keyboard's page up: { page, resolve, under (the page it took the place of) }
-        this._uplinkNote = null;        // the refusal of the last Wi-Fi or preferred-connection request
+        this._uplinkNote = null;        // { text, wifi: true for a refused Wi-Fi request }
+        this._wifiLink = null;          // the last link reported, across gaps while the uplink restarts
         this._proxyNote = null;         // why the last proxy change was refused
         this._removeNote = null;        // the updater's refusal of the last Remove: { id, error, by }
         this._offer = null;             // the offer whose widget page is open: { source, id }
@@ -406,8 +407,16 @@ class Store extends OnlineApp {
             this._awayTimer = null;
             this._connected = true;
             if (reconnecting || st !== this._stRaw) {
+                const link = st.uplink && st.uplink.wifi && st.uplink.wifi.link;
+                if (link) {
+                    if (this._uplinkNote && this._uplinkNote.wifi && this._wifiLink && link !== this._wifiLink) {
+                        this._uplinkNote = null;
+                    }
+                    this._wifiLink = link;
+                }
                 this._stRaw = st;
                 this._st = localized(st);
+                this._drawn.setSources(st.sources);
             }
             this._tokenAdded(st);
             this._codeAdded(st);
@@ -430,6 +439,7 @@ class Store extends OnlineApp {
             const away = () => {
                 this._awayTimer = null;
                 this._connected = false;
+                this._drawn.setSources([]);
                 this._render();
             };
             this._probeFailed('updater not running');
@@ -471,7 +481,7 @@ class Store extends OnlineApp {
             } else if (forOp === 'source-probe' && this._pick && !this._pick.probe) {
                 this._probed({ type: 'probe', repo: this._pick.repo, status: 'refused', error: String(msg) });
             } else if (UPLINK_OPS.indexOf(forOp) >= 0) {
-                this._uplinkNote = String(msg);
+                this._uplinkNote = { text: String(msg), wifi: forOp.startsWith('wifi-') };
                 this._render();
             } else if (forOp === 'uninstall') {
                 // the component that needs it, by the untranslated title the updater names it with
@@ -982,7 +992,8 @@ class Store extends OnlineApp {
             version: this._version(), note: this._sourcesNote, login: this._login,
             webText: web && web.enabled && onPhone ? readFile(WEB_URL_FILE) : '', accountsNote: this._accountsNote,
             pick: this._pick && { repo: this._pick.repo, probe: this._pick.probe, tokenNote: !!this._pick.tokenNote },
-            uplinkNote: this._uplinkNote, proxyNote: this._proxyNote, removeNote: this._removeNote, codeNote: this._codeNote, language: i18n.language() };
+            uplinkNote: this._uplinkNote && this._uplinkNote.text, proxyNote: this._proxyNote, removeNote: this._removeNote,
+            codeNote: this._codeNote, language: i18n.language() };
     }
 
     /* A press on the drawn screens (src/store_ui.js acts). */
@@ -1021,6 +1032,8 @@ class Store extends OnlineApp {
             this._drawn.push(act.page);
             break;
         case 'install': this._install(act.id); break;
+        case 'cancel': this._privileged({ op: 'cancel', id: act.id }); break;
+        case 'cancel-all': this._privileged({ op: 'cancel', all: true }); break;
         case 'update-all': {
             // the Store's own update last: it closes the Store
             const ids = (this._connected && this._st ? this._st.components : [])
@@ -1121,7 +1134,7 @@ class Store extends OnlineApp {
     _uplink(req) {
         this._uplinkNote = null;
         if (!this._privileged(req)) {
-            this._uplinkNote = readSecret() ? 'updater not running' : 'no updater secret';
+            this._uplinkNote = { text: readSecret() ? 'updater not running' : 'no updater secret' };
         }
     }
 
@@ -1130,13 +1143,13 @@ class Store extends OnlineApp {
      * HMI's speller), goes to the updater and is not kept. */
     _wifiPassword(ssid) {
         this._uplinkNote = null;
-        this._spell(ssid, (m) => { this._uplinkNote = sourcesMessage(m); this._render(); },
+        this._spell(ssid, (m) => { this._uplinkNote = { text: sourcesMessage(m) }; this._render(); },
             { label: tr("Password"), layout: 'text', symbols: true, go: tr("Connect"), min: 8, max: 63, secret: 'password' }).then((psk) => {
             if (!psk) {
                 return;
             }
             if (!/^[\x20-\x7e]{8,63}$/.test(psk)) {
-                this._uplinkNote = tr("A Wi-Fi password is 8 to 63 letters, digits and symbols");
+                this._uplinkNote = { text: tr("A Wi-Fi password is 8 to 63 letters, digits and symbols") };
                 this._render();
                 return;
             }
@@ -2092,7 +2105,7 @@ class Store extends OnlineApp {
     /* Wi-Fi and the preferred connection, while the uplink reports its Wi-Fi;
      * without the uplink's state (it restarts) their pages wait. */
     _renderUplink() {
-        const m = { connected: this._connected, st: this._st, uplinkNote: this._uplinkNote };
+        const m = { connected: this._connected, st: this._st, uplinkNote: this._uplinkNote && this._uplinkNote.text };
         const w = wifiOf(m);
         const u = w ? this._st.uplink : null;
         const onOff = (on) => (on ? tr("On") : tr("Off"));
@@ -2105,7 +2118,7 @@ class Store extends OnlineApp {
         this._show(C.navPrefer, !!w);
         this._show(C.wifiPower, !!w);
         this._text(C.wifiStatus, w ? wifiLine(w).text : tr("Waiting"));
-        this._text(C.wifiNote, String(this._uplinkNote || (w && (w.error || bandNote(w))) || ''));
+        this._text(C.wifiNote, String(m.uplinkNote || (w && (w.error || bandNote(w))) || ''));
         const on = !!w && w.enabled;
         const five = on && typeof w.allow5ghz === 'boolean';
         if (five) {

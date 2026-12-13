@@ -519,6 +519,9 @@ func (r *httpsReader) cached(sha string) string {
 func (r *httpsReader) keep(sha string, b []byte) {
 	if c := r.cache(); c != "" && keptBytes(r.ctx.cacheDir)+int64(len(b)) <= indexCacheBytes {
 		if err := mkdirPrivate(c); err == nil {
+			if checkSpace(c, int64(len(b)), 1) != nil {
+				return
+			}
 			err = writePrivate(r.cached(sha), b, true)
 			if err != nil {
 				r.ctx.log(fmt.Sprintf("source %s: %s.tgz not kept: %s", str(r.s, "id"), sha, err.Error()))
@@ -716,7 +719,10 @@ func (r *httpsReader) fromIndex(doc O) *listing {
 	if c := r.cache(); c != "" {
 		err := mkdirPrivate(c)
 		if err == nil {
-			err = writePrivate(filepath.Join(c, "index.json"), []byte(toJSON(memo)), true)
+			data := []byte(toJSON(memo))
+			if err = checkSpace(c, int64(len(data)), 1); err == nil {
+				err = writePrivate(filepath.Join(c, "index.json"), data, true)
+			}
 		}
 		if err != nil {
 			r.ctx.log(fmt.Sprintf("source %s: index.json not written: %s", str(r.s, "id"), err.Error()))
@@ -1165,10 +1171,18 @@ func (b *batchCache) onDisk() map[string]*diskBlob {
 		b.disk = map[string]*diskBlob{}
 		b.diskBytes = 0
 		for _, n := range listDir(b.dir) {
-			if st, err := os.Stat(filepath.Join(b.dir, n)); err == nil {
-				b.disk[n] = &diskBlob{size: st.Size(), t: st.ModTime()}
-				b.diskBytes += st.Size()
+			id, tmp := strings.CutSuffix(n, ".tmp")
+			path := filepath.Join(b.dir, n)
+			st, err := os.Lstat(path)
+			if err != nil || !st.Mode().IsRegular() || !gitIDRe.MatchString(id) {
+				continue
 			}
+			if tmp {
+				os.Remove(path)
+				continue
+			}
+			b.disk[n] = &diskBlob{size: st.Size(), t: st.ModTime()}
+			b.diskBytes += st.Size()
 		}
 	}
 	return b.disk
@@ -1213,7 +1227,7 @@ func (b *batchCache) keep(id string, data []byte, inUse map[string]bool) {
 	}
 	if f := b.file(id); f != "" {
 		if _, have := b.onDisk()[id]; !have && b.room(int64(len(data)), inUse) {
-			if mkdirPrivate(b.dir) == nil && writePrivate(f, data, false) == nil {
+			if mkdirPrivate(b.dir) == nil && checkSpace(b.dir, int64(len(data)), 1) == nil && writePrivate(f, data, false) == nil {
 				b.disk[id] = &diskBlob{size: int64(len(data)), t: time.Now()}
 				b.diskBytes += int64(len(data))
 			}
@@ -1264,6 +1278,17 @@ func (b *batchCache) clear() {
 	b.trees = map[string]*treeFuture{}
 	b.disk = nil
 	b.mu.Unlock()
+}
+
+func (b *batchCache) trim() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.dir == "" {
+		return
+	}
+	for id := range b.onDisk() {
+		b.forget(id)
+	}
 }
 
 func (b *batchCache) drop() {

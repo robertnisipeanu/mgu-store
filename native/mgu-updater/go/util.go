@@ -345,6 +345,7 @@ func writePrivate(file string, data []byte, sync bool) error {
 	if err != nil {
 		return err
 	}
+	defer os.Remove(tmp)
 	_, err = f.Write(data)
 	if err == nil && sync {
 		err = f.Sync()

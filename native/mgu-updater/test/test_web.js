@@ -1,8 +1,10 @@
 'use strict';
 /**
- * Phone page tests (js/web.js), on the unit's Node (8.16.2), as root:
+ * The phone page's server (go/webserve.go: `mgu-updaterd web-serve`, make
+ * target), on the unit's Node (8.16.2), as root:
  *   docker run --rm -v "$PWD:/w:ro" -w /w node:8.16.2-stretch node test/test_web.js
- * A fake updater socket, `nft` and `journalctl` stand-ins on PATH, and the
+ * The server runs as the web uid, as the daemon starts it, with this script
+ * in the daemon's place on its stdin and stdout; a fake updater socket; the
  * container's eth0 address standing in for the hotspot's.
  */
 const fs = require('fs');
@@ -11,50 +13,15 @@ const net = require('net');
 const path = require('path');
 const http = require('http');
 const assert = require('assert');
+const cp = require('child_process');
 
 const WEB_UID = 12996;
 const WEB_GID = 12202;
 const PORT = 8470;
-
-process.env.MGU_WEB_POLL_MS = '200';
-process.env.MGU_WEB_RULE_MS = '300';
-process.env.MGU_WEB_RESTART_MS = '300';
+const BIN = path.join(__dirname, '..', 'build', 'target', 'mgu-updaterd');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'webtest-'));
 fs.chmodSync(tmp, 0o755);
-const bin = path.join(tmp, 'bin');
-fs.mkdirSync(bin);
-process.env.PATH = `${bin}:${process.env.PATH}`;
-
-/* nft stand-in: the unit's ip filter input chain in a JSON file. */
-const nftState = path.join(tmp, 'nft.json');
-const nftCalls = path.join(tmp, 'nft.calls');
-fs.writeFileSync(path.join(bin, 'nft'), `#!${process.execPath}
-const fs = require('fs');
-const file = ${JSON.stringify(nftState)};
-const a = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(nftCalls)}, a.join(' ') + '\\n');
-const st = JSON.parse(fs.readFileSync(file, 'utf8'));
-const chain = a.indexOf('ip') >= 0 && a.indexOf('filter') >= 0 && a.indexOf('input') >= 0;
-if (!st.present || !chain) { process.stderr.write('Error: No such file or directory\\n'); process.exit(1); }
-if (a[0] === '-a' && a[1] === 'list') {
-  let out = 'table ip filter {\\n\\tchain input {\\n\\t\\ttype filter hook input priority 0; policy accept;\\n';
-  st.rules.forEach((r) => { out += '\\t\\t' + r.text + ' # handle ' + r.handle + '\\n'; });
-  process.stdout.write(out + '\\t}\\n}\\n');
-} else if (a[0] === 'insert') {
-  st.rules.unshift({ handle: st.next++, text: a.slice(5).join(' ') });
-} else if (a[0] === 'delete') {
-  const h = Number(a[a.length - 1]);
-  const n = st.rules.length;
-  st.rules = st.rules.filter((r) => r.handle !== h);
-  if (st.rules.length === n) { process.stderr.write('Error: no rule\\n'); process.exit(1); }
-} else { process.exit(1); }
-fs.writeFileSync(file, JSON.stringify(st));
-`, { mode: 0o755 });
-const setNft = (st) => fs.writeFileSync(nftState, JSON.stringify(st));
-const nftRules = () => JSON.parse(fs.readFileSync(nftState, 'utf8')).rules;
-
-fs.writeFileSync(path.join(bin, 'journalctl'), '#!/bin/sh\necho "journal $*"\n', { mode: 0o755 });
 
 /* The updater's side: socket, web secret, log file. */
 const sockPath = path.join(tmp, 'updater.sock');
@@ -81,6 +48,7 @@ const STATE = {
         { id: 'rel', title: 'Relative', version: '1.0.0', installed: null, status: 'available', icon: 'doom.png' }]
 };
 const received = [];
+let held = null;    // install answers held back until called
 let clients = [];
 const fake = net.createServer((s) => {
     clients.push(s);
@@ -106,6 +74,11 @@ const fake = net.createServer((s) => {
             } else if (req.op === 'source-probe') {
                 msg = { type: 'probe', repo: req.repo, name: req.repo, status: 'ok', releases: false, tags: true, defaultBranch: 'dev',
                     branches: ['main', 'dev'], more: false };
+            } else if (req.op === 'install' && req.id === 'nope') {
+                msg = { type: 'error', op: req.op, error: 'nope is not in any source' };
+            } else if (req.op === 'install' && held) {
+                held.push(() => s.write(JSON.stringify(Object.assign({}, STATE, { rid: req.rid })) + '\n'));
+                continue;
             } else if (req.op === 'source-remove' && req.id === 'mgu-store') {
                 msg = { type: 'error', op: req.op, error: 'built in' };
             } else {
@@ -120,20 +93,34 @@ const fake = net.createServer((s) => {
 const eth0 = (os.networkInterfaces().eth0 || []).filter((a) => a.family === 'IPv4')[0];
 assert(eth0, 'the container has an eth0 IPv4 address');
 const HOT = eth0.address;
-let hotspotUp = false;
+const UP = '127.0.0.2'; // the uplink's address
+const ROUTER = '127.0.0.3'; // its router
 
-const web = require('../js/web');
-web._interfaces = () => (hotspotUp ? { wlan_bridge: [{ family: 'IPv4', address: HOT, internal: false }] } : {});
-
-/* The uplink's lease and status.json (native/mgu-uplink); 127.0.0.2 stands in for its address, 127.0.0.3 for its router. */
-const leaseFile = path.join(tmp, 'lease.json');
-const uplinkStatus = path.join(tmp, 'uplink-status.json');
-const conf = { socket: sockPath, log_file: logFile, web_secret: secretFile, web_uid: WEB_UID, web_gid: WEB_GID,
-    lease: leaseFile, uplink_status: uplinkStatus };
-const logs = [];
-const log = (l) => logs.push(l);
-let changes = 0;
-const onChange = () => { changes++; };
+/* The server, started as the daemon starts it; its stdout's messages in out. */
+let server = null;
+let out = [];
+const token = require('crypto').randomBytes(16).toString('hex');
+function start() {
+    const c = cp.spawn(BIN, ['web-serve'], { uid: WEB_UID, gid: WEB_GID, cwd: '/', env: {}, stdio: ['pipe', 'pipe', 'inherit'] });
+    const msgs = [];
+    let buf = '';
+    c.stdout.setEncoding('utf8');
+    c.stdout.on('data', (d) => {
+        buf += d;
+        let nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+            msgs.push(JSON.parse(buf.slice(0, nl)));
+            buf = buf.slice(nl + 1);
+        }
+    });
+    c.stdin.write(JSON.stringify({ token, port: PORT, socket: sockPath, secret: secretFile, logFile, logUid: 0 }) + '\n');
+    return { c, msgs };
+}
+const links = (addr, uplink) => server.c.stdin.write(JSON.stringify({ addr: addr || null, uplink: uplink || null }) + '\n');
+const lastListening = () => {
+    const l = server.msgs.filter((m) => m.listening).pop();
+    return l ? l.listening : null;
+};
 
 function request(host, method, p, opts) {
     opts = opts || {};
@@ -179,64 +166,32 @@ function until(what, fn, ms) {
     });
     return loop();
 }
-const tokenOf = () => {
-    const u = web.accessUrls()[0];
-    return u ? /#t=([0-9a-f]+)$/.exec(u)[1] : null;
-};
-function serverPids() {
-    return fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n)).filter((pid) => {
-        try {
-            return /web\.js\0serve/.test(fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'));
-        } catch (e) {
-            return false;
-        }
-    });
-}
-
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
-let token = null;
 
-test('enable: stale rule removed, one tagged rule put in, server as the web uid', () => {
-    setNft({ present: true, next: 10, rules: [
-        { handle: 3, text: 'iifname "wlan_bridge" tcp dport 8470 accept comment "mgu-updater-web"' },
-        { handle: 4, text: 'iifname lo accept' }] });
-    return web.setEnabled(conf, true, log, onChange).then(() => {
-        const rules = nftRules();
-        assert.deepStrictEqual(rules.map((r) => r.text), [
-            'iifname "wlan_bridge" tcp dport 8470 accept comment "mgu-updater-web"', 'iifname lo accept']);
-        assert.notStrictEqual(rules[0].handle, 3);
-        return until('the server on 127.0.0.1', () => get('/').then((r) => r.status === 200));
-    }).then(() => {
-        const pids = serverPids();
-        assert.strictEqual(pids.length, 1);
-        const status = fs.readFileSync(`/proc/${pids[0]}/status`, 'utf8');
+test('start: listening on 127.0.0.1, as the web uid', () => {
+    server = start();
+    return until('the server on 127.0.0.1', () => get('/').then((r) => r.status === 200)).then(() => {
+        assert.deepStrictEqual(lastListening(), ['127.0.0.1']);
+        const status = fs.readFileSync(`/proc/${server.c.pid}/status`, 'utf8');
         assert(new RegExp(`\\nUid:\\s+${WEB_UID}\\s+${WEB_UID}\\s+${WEB_UID}\\s+${WEB_UID}\\n`).test(status), status);
-        assert(new RegExp(`\\nGid:\\s+${WEB_GID}\\s+${WEB_GID}\\s+${WEB_GID}\\s+${WEB_GID}\\n`).test(status), status);
-        assert(/\nGroups:\s*\n/.test(status), 'no other groups');
-        assert.deepStrictEqual(web.state(), { enabled: true, urls: [], error: null });
-        assert.deepStrictEqual(web.accessUrls(), []);
+        assert(server.msgs.some((m) => m.log === `listening on 127.0.0.1:${PORT}`), JSON.stringify(server.msgs));
     });
 });
 
-test('hotspot address appearing later is served, url in state without the token', () => {
-    const before = changes;
-    hotspotUp = true;
-    return until('the hotspot url', () => web.state().urls.length === 1).then(() => {
-        assert.deepStrictEqual(web.state(), { enabled: true, urls: [`http://${HOT}:${PORT}/`], error: null });
-        assert(changes > before, 'onChange called');
-        token = tokenOf();
-        assert(/^[0-9a-f]{32}$/.test(token));
-        assert.strictEqual(web.accessUrls()[0], `http://${HOT}:${PORT}/#t=${token}`);
-        const pid = serverPids()[0];
-        assert(fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').indexOf(token) < 0, 'token not in argv');
-        return get('/', {}, HOT);
-    }).then((r) => {
+test('the hotspot address is served once given', () => {
+    links(HOT);
+    return until('the hotspot', () => JSON.stringify(lastListening()) === JSON.stringify(['127.0.0.1', HOT])).then(() => get('/', {}, HOT)).then((r) => {
         assert.strictEqual(r.status, 200);
         assert(/Scan the code in the Store/.test(r.text));
         assert(/script-src 'sha256-[A-Za-z0-9+/=]+'/.test(r.headers['content-security-policy']));
         assert.strictEqual(r.headers['cache-control'], 'no-store');
+        assert.strictEqual(r.headers['x-frame-options'], 'DENY');
         assert(!/<(script|link|img|iframe)[^>]*\s(src|href)=|@import|\burl\(/i.test(r.text), 'no external resources');
+        return request('127.0.0.1', 'HEAD', '/');
+    }).then((r) => {
+        assert.strictEqual(r.status, 200);
+        assert.strictEqual(r.text, '');
     });
 });
 
@@ -250,6 +205,7 @@ test('the inline script matches its CSP hash and parses', () => get('/').then((r
 test('the page: its tabs, the logs it offers, pictures only from blob: URLs', () => get('/').then((r) => {
     ['tab-store', 'tab-installed', 'tab-settings', 'sheet', 'locked'].forEach((id) => assert(r.text.indexOf(`id="${id}"`) >= 0, id));
     assert(/<select id="logSrc"[^>]*><option value="updater">mgu-updater\.log<\/option><option value="mgu-updater">/.test(r.text));
+    assert(/<option value="mgu-deploy-verify">mgu-deploy-verify<\/option><option value="journal">journal<\/option><option value="system">system<\/option><\/select>/.test(r.text));
     assert(/img-src blob:;/.test(r.headers['content-security-policy']));
     assert(r.text.indexOf('tokenSource') < 0);
 }));
@@ -356,6 +312,8 @@ test('the Store\'s other requests: only their own fields', () => {
         [{ op: 'uninstall', id: 'doom', tools: [] }, { op: 'uninstall', id: 'doom' }],
         [{ op: 'rollback', id: 'doom' }, { op: 'rollback', id: 'doom' }],
         [{ op: 'setup', id: 'mgu-render' }, { op: 'setup', id: 'mgu-render' }],
+        [{ op: 'cancel', id: 'doom', extra: 1 }, { op: 'cancel', id: 'doom' }],
+        [{ op: 'cancel', all: true, id: 'doom' }, { op: 'cancel', all: true }],
         [{ op: 'safe-mode-off' }, { op: 'safe-mode-off' }],
         [{ op: 'stats', on: false }, { op: 'stats', on: false }],
         [{ op: 'wifi-enable', on: true }, { op: 'wifi-enable', on: true }],
@@ -379,6 +337,30 @@ test('the Store\'s other requests: only their own fields', () => {
     }), Promise.resolve());
 });
 
+test('Update all: an install of each written at once, none answered yet; a Cancel all then is written after them', () => {
+    received.length = 0;
+    held = [];
+    const release = () => { (held || []).forEach((f) => f()); held = null; };
+    const all = post('/api/op', { token, body: { op: 'update-all', ids: ['a', 'b', 'c'] } });
+    return until('the three installs', () => received.length === 3)
+        .then(() => post('/api/op', { token, body: { op: 'cancel', all: true } }))
+        .then((r) => {
+            assert.deepStrictEqual(r.json, { ok: true });
+            assert.deepStrictEqual(received.map((q) => [q.op, q.id || q.all]), [['install', 'a'], ['install', 'b'], ['install', 'c'], ['cancel', true]]);
+            release();
+            return all;
+        })
+        .then((r) => assert.deepStrictEqual(r.json, { ok: true }), (e) => { release(); throw e; });
+});
+
+test('Update all with one refused: the others still go, the refusal comes back', () => {
+    received.length = 0;
+    return post('/api/op', { token, body: { op: 'update-all', ids: ['a', 'nope'] } }).then((r) => {
+        assert.deepStrictEqual([r.status, r.json.error], [422, 'nope is not in any source']);
+        assert.deepStrictEqual(received.map((q) => q.id), ['a', 'nope']);
+    });
+});
+
 test('requests the page cannot make are refused before the updater', () => {
     received.length = 0;
     const bad = [
@@ -389,6 +371,7 @@ test('requests the page cannot make are refused before the updater', () => {
         { op: 'source-add', type: 'github', repo: 'a/b', channel: 3 },
         { op: 'source-add', type: 'https' },
         { op: 'source-add', type: 'file', path: '/' }, { op: 'token-set', source: 'x', token: 'y' }, { op: 'token-clear', source: 'x' },
+        { op: 'update-all' }, { op: 'update-all', ids: [] }, { op: 'update-all', ids: [5] }, { op: 'update-all', ids: 'a' },
         { op: 'token-add' }, { op: 'token-add', token: 'y', label: 5 }, { op: 'token-remove' }, { op: 'proxy-set' }, { op: 'proxy-set', url: 5 }, { op: 'toString' }, ['x']];
     return Promise.all(bad.map((body) => post('/api/op', { token, body }))).then((rs) => {
         rs.forEach((r) => assert.strictEqual(r.status, 400, r.text));
@@ -410,6 +393,15 @@ test('logs: the log file tail and the journals through the updater', () => get('
         const q = received[received.length - 1];
         assert.strictEqual(q.op, 'logs');
         assert.strictEqual(q.lines, 300);
+        return get('/api/logs?src=system', { token });
+    })
+    .then((r) => {
+        assert.strictEqual(r.json.text, 'log of system');
+        assert.strictEqual(received[received.length - 1].unit, 'system');
+        return get('/api/logs?src=journal', { token });
+    })
+    .then((r) => {
+        assert.strictEqual(r.json.text, 'log of journal');
         return get('/api/logs?src=../../etc/shadow', { token });
     })
     .then((r) => assert.strictEqual(r.status, 400)));
@@ -422,93 +414,55 @@ test('a log file that is not the updater\'s is not read', () => {
     });
 });
 
-test('journal(): fixed units only, lines clamped', () => new Promise((resolve) => {
-    web.journal('mgu-uplink', 5000, (err, text) => {
-        assert.ifError(err);
-        assert.strictEqual(text, 'journal -u mgu-uplink -n 1000 --no-pager\n');
-        web.journal('sshd', 10, (err2) => {
-            assert(err2);
-            resolve();
-        });
-    });
-}));
-
 test('the updater going away and coming back', () => {
     clients.forEach((c) => c.destroy());
     return until('503', () => get('/api/state', { token }).then((r) => r.status === 503))
         .then(() => until('state again', () => get('/api/state', { token }).then((r) => r.status === 200)));
 });
 
-test('a removed rule is put back', () => {
-    setNft({ present: true, next: 50, rules: [{ handle: 1, text: 'iifname lo accept' }] });
-    return until('the rule back', () => nftRules().length === 2 && /mgu-updater-web/.test(nftRules()[0].text));
-});
-
-test('the uplink address: served to its router alone, first with a phone or Wi-Fi uplink, its rule in and out', () => {
-    const UP = '127.0.0.2';
-    const ROUTER = '127.0.0.3';
-    const ours = () => nftRules().filter((r) => /mgu-updater-web/.test(r.text)).map((r) => r.text);
-    const upStatus = (kind, pagePort) => fs.writeFileSync(uplinkStatus, JSON.stringify({ device: { kind, name: 'x' }, state: 'online', pagePort }));
-    fs.writeFileSync(leaseFile, JSON.stringify({ interface: 'vethuplink', ip: UP, prefix: 28, router: ROUTER, dns: [] }));
-    upStatus('wifi', 9999);
-    return delay(500).then(() => {
-        assert.deepStrictEqual(web.state().urls, [`http://${HOT}:${PORT}/`], 'not while the uplink lets the router in on another port');
-        upStatus('iphone', PORT);
-        return until('the uplink url first', () => web.state().urls[0] === `http://${UP}:${PORT}/`);
-    }).then(() => {
-        assert.deepStrictEqual(web.state().urls, [`http://${UP}:${PORT}/`, `http://${HOT}:${PORT}/`]);
-        assert.strictEqual(web.accessUrls()[0].indexOf(`http://${UP}:${PORT}/#t=`), 0);
-        return until('its rule', () => ours().length === 2 &&
-            ours().indexOf(`iifname "vethuplink" ip saddr ${ROUTER} tcp dport ${PORT} accept comment "mgu-updater-web"`) >= 0);
-    }).then(() => until('served to the router', () => request(UP, 'GET', '/api/state', { token, localAddress: ROUTER }).then((r) => r.status === 200)))
-        .then(() => request(UP, 'GET', '/api/state', { token }).then(() => false, () => true))
+test('the uplink address: served to its router alone', () => {
+    links(HOT, { addr: UP, from: ROUTER });
+    return until('the uplink', () => JSON.stringify(lastListening()) === JSON.stringify(['127.0.0.1', HOT, UP]))
+        .then(() => request(UP, 'GET', '/api/state', { token, localAddress: ROUTER }))
+        .then((r) => {
+            assert.strictEqual(r.status, 200);
+            return request(UP, 'GET', '/api/state', { token }).then(() => false, () => true);
+        })
         .then((refused) => {
             assert(refused, 'no other client');
-            upStatus('usb', PORT);
-            return until('the car\'s Wi-Fi first', () => web.state().urls[0] === `http://${HOT}:${PORT}/`);
-        })
-        .then(() => {
-            fs.unlinkSync(leaseFile);
-            return until('the uplink gone', () => web.state().urls.length === 1 && ours().length === 1);
+            // not a host's own address, or one already served: left out
+            links(HOT, { addr: '224.0.0.1', from: ROUTER });
+            return until('the uplink gone', () => JSON.stringify(lastListening()) === JSON.stringify(['127.0.0.1', HOT]));
         })
         .then(() => request(UP, 'GET', '/', {}).then(() => false, () => true))
-        .then((refused) => assert(refused, 'nothing on the uplink address'));
-});
-
-test('a server that dies is started again', () => {
-    const pid = serverPids()[0];
-    process.kill(Number(pid), 'SIGKILL');
-    return until('a new server', () => serverPids().length === 1 && serverPids()[0] !== pid)
-        .then(() => until('serving', () => get('/api/state', { token }).then((r) => r.status === 200)))
-        .then(() => assert.strictEqual(web.state().error, null));
-});
-
-test('re-enabling rotates the token', () => {
-    const old = token;
-    return web.setEnabled(conf, true, log, onChange)
-        .then(() => until('the hotspot url', () => web.state().urls.length === 1 && tokenOf()))
-        .then(() => {
-            token = tokenOf();
-            assert.notStrictEqual(token, old);
-            return until('the new server', () => get('/api/state', { token }).then((r) => r.status === 200));
+        .then((refused) => {
+            assert(refused, 'nothing on the uplink address');
+            links(HOT, { addr: HOT, from: ROUTER });
+            return delay(300);
         })
-        .then(() => get('/api/state', { token: old }))
-        .then((r) => {
-            assert.strictEqual(r.status, 401);
-            assert.strictEqual(serverPids().length, 1);
-            assert.strictEqual(nftRules().filter((x) => /mgu-updater-web/.test(x.text)).length, 1);
+        .then(() => assert.deepStrictEqual(lastListening(), ['127.0.0.1', HOT]));
+});
+
+test('an address it cannot listen on: the error, tried again', () => {
+    links(HOT);
+    links('192.0.2.1'); // TEST-NET-1: no address of this host
+    return until('the error', () => server.msgs.filter((m) => m.listening).pop().error).then(() => {
+        const m = server.msgs.filter((x) => x.listening).pop();
+        assert(/^cannot listen on 192\.0\.2\.1:8470: /.test(m.error), m.error);
+        assert.deepStrictEqual(m.listening, ['127.0.0.1']);
+        links(HOT);
+        return until('served again', () => {
+            const l = server.msgs.filter((x) => x.listening).pop();
+            return l.error === null && JSON.stringify(l.listening) === JSON.stringify(['127.0.0.1', HOT]);
         });
+    });
 });
 
 test('10 wrong tokens in a minute: 429, the right one too; requests without one do not count', () => {
-    const tries = []; // the old token above was the first
-    for (let i = 0; i < 12; i++) {
-        tries.push(get('/api/state'));
-    }
-    for (let i = 0; i < 9; i++) {
-        tries.push(get('/api/state', { token: 'cd'.repeat(16) }));
-    }
-    return Promise.all(tries).then((rs) => {
+    // the 2 wrong ones of 'api without, or with a wrong, token' were the first; the
+    // server takes requests side by side, so those without a token go before the 10th
+    const all = (n, opts) => Promise.all(Array.from({ length: n }, () => get('/api/state', opts)));
+    return all(12, {}).then((none) => all(8, { token: 'cd'.repeat(16) }).then((wrong) => none.concat(wrong))).then((rs) => {
         rs.forEach((r) => assert.strictEqual(r.status, 401));
         return get('/api/state', { token });
     }).then((r) => {
@@ -520,59 +474,20 @@ test('10 wrong tokens in a minute: 429, the right one too; requests without one 
     }).then((r) => assert.strictEqual(r.status, 200));
 });
 
-test('hotspot address going away stops serving it', () => {
-    hotspotUp = false;
-    return until('no url', () => web.state().urls.length === 0)
+test('the hotspot address going away stops serving it', () => {
+    links(null);
+    return until('127.0.0.1 alone', () => JSON.stringify(lastListening()) === JSON.stringify(['127.0.0.1']))
         .then(() => get('/api/state', { token }, HOT).then(() => false, () => true))
         .then((refused) => assert(refused, 'nothing on the hotspot address'));
 });
 
-test('without the unit\'s chain: no rule, no error', () => {
-    setNft({ present: false, next: 1, rules: [] });
-    return web.setEnabled(conf, true, log, onChange)
-        .then(() => delay(400))
-        .then(() => assert.strictEqual(web.state().error, null));
-});
-
-test('a failing rule insert shows in state', () => {
-    fs.writeFileSync(path.join(bin, 'nft.real'), fs.readFileSync(path.join(bin, 'nft')));
-    fs.writeFileSync(path.join(bin, 'nft'), '#!/bin/sh\ncase "$1" in -a) echo "table ip filter {"; exit 0;; esac\necho "Error: Operation not permitted" >&2\nexit 1\n', { mode: 0o755 });
-    return web.setEnabled(conf, true, log, onChange)
-        .then(() => until('the error', () => /Operation not permitted/.test(web.state().error || '')))
-        .then(() => {
-            fs.renameSync(path.join(bin, 'nft.real'), path.join(bin, 'nft'));
-            fs.chmodSync(path.join(bin, 'nft'), 0o755);
-            setNft({ present: true, next: 1, rules: [] });
-            return until('the error cleared', () => web.state().error === null && nftRules().length === 1);
-        });
-});
-
-test('disable: server stopped, rule removed', () => {
-    setNft({ present: true, next: 70, rules: [
-        { handle: 5, text: 'iifname "wlan_bridge" tcp dport 8470 accept comment "mgu-updater-web"' },
-        { handle: 6, text: 'iifname lo accept' }] });
-    return web.setEnabled(conf, false, log, onChange).then(() => {
-        assert.deepStrictEqual(nftRules().map((r) => r.text), ['iifname lo accept']);
-        assert.deepStrictEqual(web.state(), { enabled: false, urls: [], error: null });
-        assert.deepStrictEqual(web.accessUrls(), []);
-        return until('no server', () => serverPids().length === 0);
-    }).then(() => get('/').then(() => false, () => true)).then((refused) => assert(refused));
-});
-
-test('the server exits when the updater does', () => {
-    const { spawn } = require('child_process');
-    const script = `const web = require(${JSON.stringify(path.resolve(__dirname, '../js/web.js'))});
-        web.setEnabled(${JSON.stringify(Object.assign({ web_port: 8471 }, conf))}, true);
-        setTimeout(() => process.exit(0), 1500);`;
-    let pid = null;
-    return new Promise((resolve) => {
-        const p = spawn(process.execPath, ['-e', script], { stdio: 'inherit' });
-        until('the server', () => (pid = serverPids()[0])).catch(() => {});
-        p.on('exit', resolve);
-    }).then(() => {
-        assert(pid, 'a server ran');
-        return until('it exits', () => !fs.existsSync(`/proc/${pid}`) || /State:\s+Z/.test(fs.readFileSync(`/proc/${pid}/status`, 'utf8')));
-    });
+test('the server exits when its stdin closes (the updater went away)', () => {
+    const c = server.c;
+    c.stdin.end();
+    return new Promise((resolve) => c.on('exit', (code) => resolve(code))).then((code) => {
+        assert.strictEqual(code, 0);
+        return get('/').then(() => false, () => true);
+    }).then((refused) => assert(refused));
 });
 
 fake.listen(sockPath, () => {
@@ -583,10 +498,9 @@ fake.listen(sockPath, () => {
         failed++;
         console.log(`FAIL ${t.name}\n     ${err.stack}`);
     }), Promise.resolve()).then(() => {
-        web.setEnabled(conf, false);
         console.log(failed ? `${failed} of ${tests.length} failed` : `all ${tests.length} passed`);
-        if (failed) {
-            console.log(logs.join('\n'));
+        if (failed && server) {
+            console.log(server.msgs.map((m) => JSON.stringify(m)).join('\n'));
         }
         setTimeout(() => process.exit(failed ? 1 : 0), 300);
     });

@@ -2,7 +2,7 @@ package main
 
 // What is installed (apps: MainApp's registry; tools:
 // /var/opt/<id>/current/component.json) and what the deploy tool's
-// `status --json` and app-privacy's check say.
+// `status --json`, app-privacy's check and the tools' patch reports say.
 
 import (
 	"context"
@@ -111,6 +111,26 @@ func ownInstalled(conf map[string]string, st O) []string {
 		}
 	}
 	return out
+}
+
+// patchReport: what an installed tool says of the builds it patches (its
+// <patch_reports>/<id>.json, README.md "Usage statistics"), nil without
+// one: a regular file of at most 64 KiB, parsed; patchesOf checks it.
+func patchReport(conf map[string]string, id string) O {
+	dir := conf["patch_reports"]
+	if dir == "" || !isID(id) {
+		return nil
+	}
+	f := filepath.Join(dir, id+".json")
+	st, err := os.Lstat(f)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 64<<10 {
+		return nil
+	}
+	o, err := readJSONObj(f)
+	if err != nil {
+		return nil
+	}
+	return o
 }
 
 // toolProblem: what an installed tool says is wrong (its status.json's problem), or nil.
@@ -366,6 +386,7 @@ func providersOf(st O) map[string][]O {
 type privacyAnswer struct {
 	state string
 	files []string
+	check O // the answer's release, fingerprint, version, state and edits, as given
 }
 
 // privacyState: app-privacy's check, or nil without the tool. Blocks.
@@ -387,7 +408,12 @@ func privacyState(conf map[string]string) *privacyAnswer {
 	if state == "" {
 		state = "unknown"
 	}
-	a := &privacyAnswer{state: state}
+	a := &privacyAnswer{state: state, check: O{}}
+	for _, k := range []string{"mainapp", "fingerprint", "version", "state", "edits"} {
+		if v, ok := r[k]; ok {
+			a.check[k] = v
+		}
+	}
 	if fl, ok := r["files"].([]any); ok {
 		ok2 := true
 		var files []string

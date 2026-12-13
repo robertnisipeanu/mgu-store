@@ -59,7 +59,7 @@ function state() {
                 'laid out the way you pick.' }),
             comp({ id: 'car_vitals', title: 'M Vitals', version: '2.1.0', status: 'available', size: 412000, source: 'idrive7-apps' }),
             comp({ id: 'extended_dashboard', title: 'Extended dashboard', version: '1.3.0', installed: '1.2.0', status: 'update',
-                queued: true, source: 'idrive7-apps' }),
+                queued: true, cancellable: true, source: 'idrive7-apps' }),
             comp({ id: 'oap-cardash', title: 'Car Data', version: '1.1.4', status: 'available', mguHmi: ['ID8'], compat: 'no',
                 source: 'usb:STICK', size: 920000 }),
             comp({ id: 'drive_recorder', title: 'Drive Recorder', version: '1.0.6', status: 'available', source: 'usb:STICK', size: 210000 }),
@@ -86,11 +86,18 @@ function screens() {
         expiresAt: 0, status: 'pending', error: null } });
     const webOn = Object.assign({}, st, { web: { enabled: true, urls: ['http://172.16.222.97:8470/'], error: null } });
     const main = [{ name: 'main' }];
+    const low = Object.assign(idleSt(st), { capacity: { available: 734003200, used: 9663676416, reserved: 268435456,
+        lowSpace: true, filesFree: 91302, uids: { size: 248, free: 0, held: 220 } } });
+    low.components.forEach((c) => { c.error = null; });
     return [
         ['store', { tab: 'store', stack: main }],
-        ['store-apps', { tab: 'store', filter: 'app', stack: main, focus: 9 }],
+        ['store-apps', { tab: 'store', filter: 'app', stack: main, focus: 10 }],
+        ['store-tools', { tab: 'store', filter: 'tool', stack: main }],
+        ['repositories', { stack: main.concat([{ name: 'repositories' }]), sourceFilter: ['idrive7-apps'], focus: 2 }],
+        ['store-repository', { sourceFilter: ['mgu-store'], stack: main, focus: 8 }],
         ['app-update', { stack: main.concat([{ name: 'app', id: 'gauges' }]) }],
         ['app-downloading', { stack: main.concat([{ name: 'app', id: 'doom' }]) }],
+        ['app-queued', { stack: main.concat([{ name: 'app', id: 'extended_dashboard' }]) }],
         ['app-incompatible', { stack: main.concat([{ name: 'app', id: 'oap-cardash' }]) }],
         ['app-renderer', { stack: main.concat([{ name: 'app', id: 'mgu-render' }]) }],
         ['confirm-remove', { stack: main.concat([{ name: 'app', id: 'gauges' }, { name: 'confirm', kind: 'remove', id: 'gauges' }]),
@@ -110,6 +117,9 @@ function screens() {
         ['installed-restart', { tab: 'installed', stack: main }, failedSt(idleSt(st), 'mgu-uplink', { repair: 'installed under firmware 23-07' })],
         ['usb', { tab: 'usb', stack: main }],
         ['settings', { tab: 'settings', stack: main }],
+        ['store-low', { tab: 'store', stack: main }, low],
+        ['settings-low', { tab: 'settings', stack: main }, low],
+        ['storage', { tab: 'settings', stack: main.concat([{ name: 'storage' }]) }, low],
         ['confirm-restart', { tab: 'settings', stack: main.concat([{ name: 'confirm', kind: 'restart' }]), focus: 0 }, idleSt(st)],
         ['source', { tab: 'settings', stack: main.concat([{ name: 'source', id: 'idrive7-apps' }]) }],
         ['source-install-app', { tab: 'settings', stack: main.concat([{ name: 'source', id: 'car-apps' }]) }],
@@ -203,7 +213,7 @@ function offersSt(st) {
 
 /* State overrides: nothing installing or waiting. */
 function idleSt(st) {
-    return { busy: null, components: st.components.map((c) => Object.assign({}, c, { queued: false })) };
+    return { busy: null, components: st.components.map((c) => Object.assign({}, c, { queued: false, cancellable: false })) };
 }
 
 /* State overrides: nothing installing, component id with o over it. */

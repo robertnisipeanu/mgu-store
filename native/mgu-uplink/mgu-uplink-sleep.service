@@ -1,0 +1,24 @@
+[Unit]
+Description=Release the uplink's Wi-Fi station before the NXP driver unloads
+DefaultDependencies=no
+ConditionPathExists=/sys/module/moal
+# recmgr reads its service list at boot. Installing the uplink during a
+# drive must not start an unlisted service at the next sleep.
+Requisite=mgu-uplink.target
+After=mgu-uplink.target
+Before=sleep.target
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The directory holds off every take until systemd-suspend has returned.
+RuntimeDirectory=mgu-uplink-sleep
+ExecStart=-/var/opt/mgu-uplink/current/mgu-uplink prepare-sleep
+TimeoutStartSec=1s
+TimeoutStopSec=200ms
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=sleep.target

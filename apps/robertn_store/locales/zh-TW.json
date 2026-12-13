@@ -15,6 +15,7 @@
     "Apps": "應用程式",
     "Head-unit tools": "主機工具",
     "Sources": "來源",
+    "All sources": "全部來源",
     "Source": "來源",
     "Channel": "更新管道",
     "Account": "帳號",
@@ -39,6 +40,7 @@
     "Branch {0}": "分支 {0}",
     "Building": "建置中",
     "Cancel": "取消",
+    "Cancel all": "全部取消",
     "Check failed: {0}": "檢查失敗：{0}",
     "Check for updates": "檢查更新",
     "Check now": "立即檢查",
@@ -214,6 +216,15 @@
     "Licence code added": "已新增授權碼",
     "A licence code is 4 to 64 letters, digits or -": "授權碼為 4 到 64 個字母、數字或 -",
     "Add licence code failed: {0}": "新增授權碼失敗：{0}",
-    "Pending": "待處理"
+    "Pending": "待處理",
+    "Storage": "儲存空間",
+    "Low storage": "儲存空間不足",
+    "Few file slots": "可用檔案數不足",
+    "No free app IDs": "無可用應用程式ID",
+    "Used": "已使用",
+    "Reserved": "已保留",
+    "Free file slots": "可用檔案數",
+    "Free app IDs": "可用應用程式ID",
+    "Unregistered IDs": "未註冊ID"
   }
 }

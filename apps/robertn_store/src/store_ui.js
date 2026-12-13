@@ -12,7 +12,7 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * model: { st (the updater's state or null), connected, secret (whether the
  * updater secret is there), version (this Store's), stack (pages; the first
  * { name: 'main' }), tab (store, installed, usb, settings), filter (all,
- * app, tool), note (the Sources status line), login ({ waiting, refusal }),
+ * app, tool), sourceFilter (selected ids, empty for all), note (the Sources status line), login ({ waiting, refusal }),
  * webText (the web-url file), accountsNote ({ text, error }: the Accounts
  * status line), pick (the GitHub repo being added: { repo, probe (the
  * updater's answer, null while it looks), tokenNote (Add token's status
@@ -25,7 +25,8 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * What a press does rides on the values as `act`: on a button's opts, on
  * each nav, grid and list item, on each filter cell (acts). The acts:
  * { do: 'tab', tab }, { do: 'filter', filter }, { do: 'open', page },
- * { do: 'back' }, { do: 'check' }, { do: 'install', id }, { do: 'update-all' },
+ * { do: 'repository', id }, { do: 'repository-page', start },
+ * { do: 'back' }, { do: 'check' }, { do: 'install', id }, { do: 'update-all' }, { do: 'cancel', id }, { do: 'cancel-all' },
  * { do: 'remove', id, tools? }, { do: 'restart' }, { do: 'safe-mode-off' },
  * { do: 'source-remove', id }, { do: 'account-remove', id }, { do: 'add-source' },
  * { do: 'add-token' }, { do: 'sign-in' }, { do: 'sign-in-cancel' }, { do: 'phone' },
@@ -61,7 +62,7 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * Usage statistics (state.stats: { on }, an updater that sends them) are
  * a row in Settings and its page (stats): the switch and what is sent.
  */
-const { PHASE, percent, rowAction, statusLine, sourceLabel, sourceState, sourceActions, sourceChannel, sourceAccount,
+const { PHASE, percent, rowAction, capacityWarning, statusLine, repositories, sourceLabel, sourceState, sourceActions, sourceChannel, sourceAccount,
     tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode, phoneState, phoneAddress, hmiNames,
     notForUnit, removable, requiredAlone, undoable, setupable, pickOptions, probeStatus, removeRefusal, sourceNames, listed, startPending,
     offersOf, offerFor, componentFor, codeLabel, codeState } = require('./store_view.js');
@@ -253,7 +254,7 @@ const button = (text, act, extra) => Object.assign({ hidden: false, disabled: fa
 
 /* ---- the tabs ---- */
 
-function storeView(m) {
+function storeView(m, page) {
     const busy = busyOf(m);
     const allComps = comps(m);
     const srcs = sources(m);
@@ -270,22 +271,56 @@ function storeView(m) {
         return n && titleCount[c.title] > 1 ? `${c.title} (${n})` : c.title;
     };
     const st = m.st && Object.assign({}, m.st, { components: m.st.components.map((c) => (listed(c) ? Object.assign({}, c, { title: nameOf(c) }) : c)) });
-    const list = allComps.filter((c) => m.filter === 'all' || (m.filter === 'app' ? !isTool(c) : isTool(c)));
+    const choices = repositories(srcs);
+    const selected = choices.length > 1 ? m.sourceFilter || [] : [];
+    const matches = (c) => (!selected.length || selected.includes(c.source)) &&
+        (m.filter === 'all' || (m.filter === 'app' ? !isTool(c) : isTool(c)));
+    const list = allComps.filter(matches);
     const name = sourceNames(list, srcs);
     const checking = !!(m.connected && m.st && m.st.catalog && m.st.catalog.checking);
     const online = m.connected && m.st && m.st.online;
+    const status = busyRow ? '' : statusLine(st, m.connected, m.secret);
     return {
         title: { text: tr("Store") },
         subtitle: busyRow ? { text: `${busy.phase === 'download' ? tr("Downloading {0} %", percent(busy)) : tr(PHASE[busy.phase] || 'Installing')} · ${nameOf(busyRow)}`, color: BLUE }
-            : { text: m.connected ? statusLine(st, true) : statusLine(null, false, m.secret), color: DIM },
+            : { text: status, color: status && status === capacityWarning(st && st.capacity) ? AMBER : DIM },
         filter: { sel: Math.max(0, FILTERS.indexOf(m.filter)), acts: FILTERS.map((f) => ({ do: 'filter', filter: f })) },
         online: { items: !m.connected ? [] : checking ? [{ text: tr("Checking"), color: BLUE, dot: true }]
             : online ? [{ text: tr("Online"), color: GREEN, dot: true }] : [{ text: tr("Offline"), color: AMBER, dot: true }] },
         safeModeOff: safeModeOff(m),
         restartNow: safeModeOff(m).hidden ? restartNow(m) : hidden,
-        grid: { items: list.map((c) => tile(m, c, busy, name)).concat(offers(m).filter((o) => m.filter === 'all' || (m.filter === 'app' ? !isTool(o) : isTool(o)))
+        sourceFilter: choices.length > 1 ? button(tr("Sources"), { do: 'open', page: { name: 'repositories' } },
+            { count: selected.length }) : hidden,
+        sourceList: page.name === 'repositories' ? repositoryRows(choices, selected, page.start || 0) : null,
+        grid: { items: list.map((c) => tile(m, c, busy, name)).concat(offers(m).filter(matches)
             .map((o) => offerTile(m, o))), empty: m.connected ? tr("Nothing here") : '' }
     };
+}
+
+/* The chooser's 24 host buttons include All sources and up to two range links. */
+function repositoryRows(choices, selected, start) {
+    const count = 21;
+    const link = (at) => ({ title: `${at + 1}–${Math.min(at + count, choices.length)} / ${choices.length}`,
+        direction: at < start ? 'left' : 'right', act: { do: 'repository-page', start: at } });
+    const items = [{ title: tr("All sources"), checked: !selected.length, all: true, act: { do: 'repository', id: null } }];
+    if (start) {
+        items.push(link(start - count));
+    }
+    const counts = Object.create(null);
+    counts[items[0].title] = 1;
+    choices.forEach((s) => {
+        const name = sourceLabel(s);
+        counts[name] = (counts[name] || 0) + 1;
+    });
+    choices.slice(start, start + count).forEach((s) => {
+        const name = sourceLabel(s);
+        const title = counts[name] > 1 ? `${name} (${s.id})` : name;
+        items.push({ title, checked: selected.includes(s.id), act: { do: 'repository', id: s.id } });
+    });
+    if (start + count < choices.length) {
+        items.push(link(start + count));
+    }
+    return items;
 }
 
 /* An offer's tag on its tile and page: Pending while it has a status (shown in full on its page), else Not owned. */
@@ -320,7 +355,8 @@ function installedView(m) {
     return {
         title: { text: tr("Installed") },
         subtitle: { text: `${plural(apps.length, 'app')} · ${plural(tools.length, 'tool')}` },
-        updateAll: updates.length ? button(tr("Update all ({0})", updates.length), { do: 'update-all' }, { vicon: 'arrowDown', style: 'primary', color: BLUE }) : hidden,
+        updateAll: comps(m).some((c) => c.cancellable) ? button(tr("Cancel all"), { do: 'cancel-all' }, { vicon: 'back', style: 'outline' })
+            : updates.length ? button(tr("Update all ({0})", updates.length), { do: 'update-all' }, { vicon: 'arrowDown', style: 'primary', color: BLUE }) : hidden,
         apps: { items: apps.map(item), empty: tr("None") },
         restartNow: restartNow(m, m.held ? m.held.restart : undefined),
         services: { items: tools.map(item), empty: tr("None"), rowH: 120 }
@@ -351,12 +387,39 @@ function sourceRow(s) {
         right: 'chevron', act: { do: 'open', page: { name: 'source', id: s.id } } };
 }
 
+function storageSize(bytes) {
+    if (!Number.isFinite(bytes)) return '–';
+    if (bytes < 1048576) return bytes ? '< 1 MiB' : '0 MiB';
+    return bytes < 1073741824 ? `${Math.floor(bytes / 1048576)} MiB` : `${(bytes / 1073741824).toFixed(1)} GiB`;
+}
+
+function storageView(m) {
+    const c = (m.connected && m.st && m.st.capacity) || {};
+    const u = c.uids || {};
+    return {
+        available: { text: storageSize(c.available), color: c.lowSpace ? AMBER : Number.isFinite(c.available) ? GREEN : DIM },
+        used: { text: storageSize(c.used) },
+        reserved: { text: storageSize(c.reserved) },
+        files: { text: Number.isFinite(c.filesFree) ? String(c.filesFree) : '–', color: c.lowFiles ? AMBER : 'text' },
+        ids: { text: u.size ? `${u.free} / ${u.size}` : '–', color: u.free === 0 ? AMBER : 'text' },
+        held: { text: Number.isFinite(u.held) ? String(u.held) : '–' }
+    };
+}
+
 function settingsView(m) {
     const st = m.st;
     const srcs = sources(m);
     const toks = tokens(m);
     const web = m.connected && st && st.web && typeof st.web === 'object' ? st.web : null;
     const access = [];
+    const c = m.connected && st && st.capacity;
+    if (c) {
+        const warning = capacityWarning(c);
+        const sub = Number.isFinite(c.available) ? `${tr("Available")} · ${storageSize(c.available)}` : tr("Unavailable");
+        access.push({ id: 'storage', title: tr("Storage"), sub: warning || sub, subColor: warning ? AMBER : DIM, plain: true,
+            vicon: warning ? 'warning' : 'gauge', iconColor: warning ? AMBER : 'text',
+            right: 'chevron', act: { do: 'open', page: { name: 'storage' } } });
+    }
     const w = wifiOf(m);
     let prefer = null;
     if (w) {
@@ -488,7 +551,7 @@ function appView(m, page) {
         v.primary = hidden;
     }
     v.secondary = removable(c, busy) && !retryRemove ? button(tr("Remove"), { do: 'open', page: { name: 'confirm', kind: 'remove', id: c.id } },
-        { vicon: 'trash', style: 'outline' }) : hidden;
+        { vicon: 'trash', style: 'outline' }) : c.cancellable ? button(tr("Cancel"), { do: 'cancel', id: c.id }, { vicon: 'back', style: 'outline' }) : hidden;
     return v;
 }
 
@@ -898,7 +961,11 @@ function view(m) {
     let screen = page.name === 'main' ? m.tab : page.name;
     let values;
     switch (screen) {
-    case 'store': values = storeView(m); break;
+    case 'repositories':
+    case 'store':
+        screen = 'store';
+        values = storeView(m, page);
+        break;
     case 'installed': values = installedView(m); break;
     case 'usb': values = usbView(m); break;
     case 'settings': values = settingsView(m); break;
@@ -924,8 +991,9 @@ function view(m) {
     case 'wifi': values = wifiView(m); break;
     case 'prefer': values = preferView(m); break;
     case 'proxy': values = proxyView(m); break;
+    case 'storage': values = storageView(m); break;
     case 'stats': values = statsView(m); break;
-    default: screen = 'store'; values = storeView(m);
+    default: screen = 'store'; values = storeView(m, page);
     }
     values.nav = nav(m, tabSel);
     if (values.back === undefined) {

@@ -4,11 +4,10 @@ package main
 // address is added with noprefixroute, and its subnet and default routes live
 // in their own table (cfg.Table). Policy rules send only the allowed uids there:
 //
-//	pref P    uidrange U  lookup main suppress_prefixlength 0   car networks and the
-//	                                                            unit's specific routes
-//	pref P+1  uidrange U  lookup <table>                        everything else: uplink
-//	pref P+2  from <lease address> lookup <table>               replies (rp_filter) and
-//	                                                            sockets bound to the lease
+//	pref P    uidrange U from 0.0.0.0/32 to <lease DNS>/32 TCP/UDP dport 53 lookup <table>
+//	pref P    from <lease address> lookup <table>              bound sockets and rp_filter
+//	pref P+1  uidrange U lookup main suppress_prefixlength 0    car networks
+//	pref P+2  uidrange U lookup <table>                         other internet traffic
 //
 // The table always holds a default: via the uplink's router while there is a
 // lease, unreachable otherwise, so an allowed uid never falls through to the
@@ -24,18 +23,29 @@ import (
 )
 
 const (
-	prefMain   = 0
-	prefUplink = 1
-	prefSource = 2
+	prefDNS    = 0
+	prefSource = 0
+	prefMain   = 1
+	prefUplink = 2
 	rulePrefs  = 3
 	mainTable  = 254
+	// pathMTU is the default route's MTU (the link's when that is smaller):
+	// the most a packet to the internet may be. The head unit sends without
+	// path MTU discovery (net.ipv4.ip_no_pmtu_disc=1), and a phone, stick or
+	// hotspot may reach the internet over a smaller MTU than its link and
+	// drop what does not fit, such as a TLS ClientHello with a post-quantum
+	// key share (about 1.5 KB). TCP sizes the segments it sends from it.
+	pathMTU = 1280
 )
 
 // ruleKey identifies a policy rule this tool owns.
 type ruleKey struct {
 	pref  int
-	uid   uint32 // with src == ""
+	uid   uint32
 	src   string
+	dst   string
+	proto int
+	dport netlink.RulePortRange
 	table int
 }
 
@@ -51,24 +61,70 @@ func ownRules(c config) []netlink.Rule {
 }
 
 func keyOf(r netlink.Rule) ruleKey {
-	k := ruleKey{pref: r.Priority, table: r.Table}
+	k := ruleKey{pref: r.Priority, table: r.Table, proto: r.IPProto}
+	if r.Dport != nil {
+		k.dport = *r.Dport
+	}
 	if r.UIDRange != nil && r.UIDRange.Start == r.UIDRange.End {
 		k.uid = r.UIDRange.Start
 	}
 	if r.Src != nil {
 		k.src = r.Src.String()
 	}
+	if r.Dst != nil {
+		k.dst = r.Dst.String()
+	}
 	return k
 }
 
-func wantRules(c config, uids []int, leaseIP net.IP) map[ruleKey]*netlink.Rule {
+func hostIP(ip net.IP) *net.IPNet {
+	return &net.IPNet{IP: ip.To4(), Mask: net.CIDRMask(32, 32)}
+}
+
+// Some kernels silently ignore unknown rule selectors. Check the round trip
+// on loopback before trusting a port match to protect diagnostic traffic.
+func supportsDNSRules(c config) bool {
+	r := netlink.NewRule()
+	r.Family, r.Priority, r.Table = netlink.FAMILY_V4, c.Pref, mainTable
+	r.Src = hostIP(net.IPv4(127, 0, 0, 1))
+	r.Dst = r.Src
+	r.IPProto, r.Dport = unix.IPPROTO_UDP, netlink.NewRulePortRange(53, 53)
+	if err := netlink.RuleAdd(r); err != nil {
+		return false
+	}
+	defer netlink.RuleDel(r)
+	for _, got := range ownRules(c) {
+		if keyOf(got) == keyOf(*r) {
+			return true
+		}
+	}
+	return false
+}
+
+func wantRules(c config, uids []int, leaseIP net.IP, dns []string) map[ruleKey]*netlink.Rule {
 	want := map[ruleKey]*netlink.Rule{}
 	for _, uid := range uids {
+		user := netlink.NewRuleUIDRange(uint32(uid), uint32(uid))
+		for _, server := range dns {
+			ip := net.ParseIP(server).To4()
+			if !ip.IsGlobalUnicast() && !ip.IsLinkLocalUnicast() {
+				continue
+			}
+			for _, proto := range []int{unix.IPPROTO_UDP, unix.IPPROTO_TCP} {
+				r := netlink.NewRule()
+				r.Family, r.Priority, r.Table = netlink.FAMILY_V4, c.Pref+prefDNS, c.Table
+				r.UIDRange = user
+				// Only the initial lookup of an unbound socket has no source.
+				r.Src, r.Dst = hostIP(net.IPv4zero), hostIP(ip)
+				r.IPProto, r.Dport = proto, netlink.NewRulePortRange(53, 53)
+				want[keyOf(*r)] = r
+			}
+		}
 		for _, p := range []int{prefMain, prefUplink} {
 			r := netlink.NewRule()
 			r.Family = netlink.FAMILY_V4
 			r.Priority = c.Pref + p
-			r.UIDRange = netlink.NewRuleUIDRange(uint32(uid), uint32(uid))
+			r.UIDRange = user
 			r.Table = c.Table
 			if p == prefMain {
 				r.Table = mainTable
@@ -82,16 +138,16 @@ func wantRules(c config, uids []int, leaseIP net.IP) map[ruleKey]*netlink.Rule {
 		r.Family = netlink.FAMILY_V4
 		r.Priority = c.Pref + prefSource
 		r.Table = c.Table
-		r.Src = &net.IPNet{IP: leaseIP.To4(), Mask: net.CIDRMask(32, 32)}
+		r.Src = hostIP(leaseIP)
 		want[keyOf(*r)] = r
 	}
 	return want
 }
 
-// syncRules makes this tool's policy rules exactly those for uids and the lease
-// address, touching only rules that differ. It reports whether it changed any.
-func syncRules(c config, uids []int, leaseIP net.IP) (bool, error) {
-	want := wantRules(c, uids, leaseIP)
+// syncRules reconciles the allowed uids and active lease without replacing
+// rules that already match. It reports whether it changed any.
+func syncRules(c config, uids []int, leaseIP net.IP, dns []string) (bool, error) {
+	want := wantRules(c, uids, leaseIP, dns)
 	changed := false
 	for _, r := range ownRules(c) {
 		k := keyOf(r)
@@ -146,8 +202,9 @@ func flushTable(c config) {
 var anyDst = &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)}
 
 // wantRoutes is the uplink table's content: unreachable without a lease; the
-// lease's subnet and a default via its router with one.
-func wantRoutes(c config, ifindex int, l *Lease) []netlink.Route {
+// lease's subnet and a default via its router, of pathMTU at most, with one.
+// linkMTU is the uplink interface's.
+func wantRoutes(c config, ifindex, linkMTU int, l *Lease) []netlink.Route {
 	if l == nil || ifindex == 0 {
 		return []netlink.Route{{Table: c.Table, Dst: anyDst, Type: unix.RTN_UNREACHABLE}}
 	}
@@ -158,7 +215,7 @@ func wantRoutes(c config, ifindex int, l *Lease) []netlink.Route {
 		// onlink: the router is on the link by DHCP's word; the kernel would
 		// otherwise look for a route to it outside this table.
 		{Table: c.Table, LinkIndex: ifindex, Dst: anyDst, Gw: net.ParseIP(l.Router).To4(), Src: ip,
-			Flags: int(netlink.FLAG_ONLINK), Type: unix.RTN_UNICAST},
+			Flags: int(netlink.FLAG_ONLINK), Type: unix.RTN_UNICAST, MTU: min(pathMTU, linkMTU)},
 	}
 }
 
@@ -171,13 +228,13 @@ func dstString(d *net.IPNet) string {
 
 func sameRoute(a, b netlink.Route) bool {
 	return dstString(a.Dst) == dstString(b.Dst) && a.Type == b.Type && a.LinkIndex == b.LinkIndex &&
-		a.Gw.Equal(b.Gw) && a.Src.Equal(b.Src)
+		a.Gw.Equal(b.Gw) && a.Src.Equal(b.Src) && a.MTU == b.MTU
 }
 
 // syncRoutes makes the uplink table hold exactly wantRoutes. It reports
 // whether it changed anything.
-func syncRoutes(c config, ifindex int, l *Lease) (bool, error) {
-	want := wantRoutes(c, ifindex, l)
+func syncRoutes(c config, ifindex, linkMTU int, l *Lease) (bool, error) {
+	want := wantRoutes(c, ifindex, linkMTU, l)
 	have := tableRoutes(c)
 	match := len(have) == len(want)
 	for i := 0; match && i < len(want); i++ {

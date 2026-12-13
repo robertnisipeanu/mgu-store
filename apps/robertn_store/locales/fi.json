@@ -13,6 +13,7 @@
     "Apps": "Sovellukset",
     "Head-unit tools": "Pääyksikön työkalut",
     "Sources": "Lähteet",
+    "All sources": "Kaikki lähteet",
     "Source": "Lähde",
     "Channel": "Kanava",
     "Account": "Tili",
@@ -37,6 +38,7 @@
     "Branch {0}": "Haara {0}",
     "Building": "Koostetaan",
     "Cancel": "Peruuta",
+    "Cancel all": "Peruuta kaikki",
     "Check failed: {0}": "Tarkistus epäonnistui: {0}",
     "Check for updates": "Tarkista päivitykset",
     "Check now": "Tarkista nyt",
@@ -212,6 +214,15 @@
     "Licence code added": "Lisenssikoodi lisätty",
     "A licence code is 4 to 64 letters, digits or -": "Lisenssikoodissa on 4–64 kirjainta, numeroa tai -",
     "Add licence code failed: {0}": "Lisenssikoodin lisäys epäonnistui: {0}",
-    "Pending": "Odottaa"
+    "Pending": "Odottaa",
+    "Storage": "Tallennustila",
+    "Low storage": "Vähän tilaa",
+    "Few file slots": "Vähän tiedostopaikkoja",
+    "No free app IDs": "Ei vapaita sovellustunnuksia",
+    "Used": "Käytössä",
+    "Reserved": "Varattu",
+    "Free file slots": "Vapaat tiedostopaikat",
+    "Free app IDs": "Vapaat sovellustunnukset",
+    "Unregistered IDs": "Rekisteröimättömät tunnukset"
   }
 }

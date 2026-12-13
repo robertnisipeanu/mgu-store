@@ -13,6 +13,7 @@
     "Apps": "Apps",
     "Head-unit tools": "Headunit-Tools",
     "Sources": "Quellen",
+    "All sources": "Alle Quellen",
     "Source": "Quelle",
     "Channel": "Kanal",
     "Account": "Konto",
@@ -37,6 +38,7 @@
     "Branch {0}": "Branch {0}",
     "Building": "Wird erstellt",
     "Cancel": "Abbrechen",
+    "Cancel all": "Alle abbrechen",
     "Check failed: {0}": "Prüfung fehlgeschlagen: {0}",
     "Check for updates": "Nach Updates suchen",
     "Check now": "Jetzt prüfen",
@@ -212,6 +214,15 @@
     "Licence code added": "Lizenzcode hinzugefügt",
     "A licence code is 4 to 64 letters, digits or -": "Ein Lizenzcode hat 4 bis 64 Buchstaben, Ziffern oder -",
     "Add licence code failed: {0}": "Lizenzcode hinzufügen fehlgeschlagen: {0}",
-    "Pending": "Ausstehend"
+    "Pending": "Ausstehend",
+    "Storage": "Speicher",
+    "Low storage": "Wenig Speicherplatz",
+    "Few file slots": "Wenige Dateiplätze",
+    "No free app IDs": "Keine freien App-IDs",
+    "Used": "Belegt",
+    "Reserved": "Reserviert",
+    "Free file slots": "Freie Dateiplätze",
+    "Free app IDs": "Freie App-IDs",
+    "Unregistered IDs": "Nicht registrierte IDs"
   }
 }

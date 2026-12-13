@@ -207,7 +207,7 @@ test('boot exits 0 on a mismatch and leaves the files', () => withBundles((b) =>
 
 // sha256 of JSON.stringify(PATCH_SETS) and of the earlier entries of
 // EARLIER_PATCH_SETS (1.7.6 through 1.1.0).
-const PATCH_SETS_SHA256 = '97429c47310ef4182358b698c76d96650ecd4adda48d675d9664c4eaaefcc95f';
+const PATCH_SETS_SHA256 = '8937d43f00815aa3bebc447edc1664f58764bcdeca0325b592eabbc32bf37d9a';
 const EARLIER_SETS_SHA256 = {
     '1.7.6': 'bcb09960503856f066eebc7e1dc651ef38a3e6bfa64e3d1505da8edfb3f4eca9',
     '1.7.5': '6598d28199d4003fed2494ff6381c777206a85a1f3d7cdcd865196e2f8912ce0',
@@ -269,7 +269,7 @@ test('the patch set is recorded', () => {
 
 // sha256 of JSON.stringify(PATCH_SETS_21), and of MainApp-21's reference
 // bundles (I-step 036.010.004) as 1.7.5 patched them.
-const PATCH_SETS_21_SHA256 = '106f2c67e4d5bc0d02f63b07b398c7c660c279c3a94248bb9fc4d7884fb6f623';
+const PATCH_SETS_21_SHA256 = '75e208e9088a2362e3bf4cfd095a3c7371f3ca56a70c45908b56222478a00a03';
 const PATCH_SETS_21_1_7_6_SHA256 = '45207ee45a05be455f0430bb3b3d6af077f482c8ba34606a84c0bb9e233e11c8';
 const PATCH_SETS_21_1_7_5_SHA256 = '44b92e5de169297798163bd2b9a31728027f78b3db793f08de810c9d911b0f5a';
 const PATCHED_21_SHA256 = null;
@@ -289,7 +289,7 @@ test('the MainApp-21 patch set is recorded', () => {
 
 // sha256 of JSON.stringify(PATCH_SETS_8_1_1), and of MainApp 8.1.1's
 // bundles (HU software 16.20.4) and 6.5.5's as 1.7.5 patched them.
-const PATCH_SETS_8_1_1_SHA256 = '5a6f93d04e09a2e1f5d9394efa2a98e6346be265c89fa95684dc27172f4e88fe';
+const PATCH_SETS_8_1_1_SHA256 = '56603016d3f2d4befbfc9a69793fd1bc9ad32daa92c97829e29a70ccc044b2a1';
 const PATCH_SETS_8_1_1_1_7_6_SHA256 = '868bbe7dc2eed0a9c49459cbd8ae8cd968def370dc031944bea6fe7c1b426f9d';
 const PATCH_SETS_8_1_1_1_7_5_SHA256 = '7e7423729624348add147bd7ba7c17782cd8b0561dacd493e10dcac3ad67c18f';
 const PATCHED_8_1_1_SHA256 = null;
@@ -306,13 +306,13 @@ test('the MainApp 8.1.1 patch set is recorded', () => {
 });
 
 // sha256 of JSON.stringify(PATCH_SETS_8_2_10).
-const PATCH_SETS_8_2_10_SHA256 = 'df1d6b2852ebccf8d31ed3c6978ba1afd4991a353e07858c65fb4b4e347bbd7a';
+const PATCH_SETS_8_2_10_SHA256 = '82b6bc60685bad9aedbd53cd3e2860000ef4f427404134526de5c078ae09bb93';
 const PATCH_SETS_8_2_10_1_7_6_SHA256 = '071ed8140ae992465ff55d466e236ed717267bd97380d00c28d8fcaf7bbbd470';
 const PATCH_SETS_8_2_10_1_7_5_SHA256 = '2b4e63cebdc4dbb4c86f1f1330177f51f58de6bfab9f17931ea2c9ce4fd5ec22';
 const PATCHED_8_2_10_SHA256 = null;
 
 // sha256 of JSON.stringify(PATCH_SETS_6_4_8).
-const PATCH_SETS_6_4_8_SHA256 = 'e6157fe335623d738a391f22ccefd8feab8c020bdeb388cdf3041ad627ac5fe1';
+const PATCH_SETS_6_4_8_SHA256 = '84677210f41c107fae6286ec7b8ce09b03bf4c28366e3d13f6df876bb8b22828';
 const PATCH_SETS_6_4_8_1_7_6_SHA256 = '402fc35632e2d652c4b1e62045a25ee8b590002ae5a0e017886bfb2869cd5d7d';
 const PATCH_SETS_6_4_8_1_7_5_SHA256 = '7e62e1e555f44d89f4da24c1828ee23e7ea0477af130015aa5368d47f701964a';
 const PATCHED_6_4_8_SHA256 = null;
@@ -338,7 +338,7 @@ test('the MainApp 8.2.10 patch set is recorded', () => {
 });
 
 // sha256 of JSON.stringify(PATCH_SETS_8_2_0).
-const PATCH_SETS_8_2_0_SHA256 = '2c9b7c40cb184f4110db917eaa1a3985e69f9e1b94635895424d5168170d74cf';
+const PATCH_SETS_8_2_0_SHA256 = '13754816b57a3dd2a7ba016685edd6f9cfb0e83c375a32a6f64b27fb63afdbec';
 const PATCH_SETS_8_2_0_1_7_6_SHA256 = 'fadf0e03cde4007c95ab2db87b2aea5c1aa2fc429f7b7475b8e8e8444d21a85b';
 const PATCH_SETS_8_2_0_1_7_5_SHA256 = '060a699c20e2fdd7d95584aad7a547560bc30a2625e2ce22830a1a19e9fc0050';
 const PATCHED_8_2_0_SHA256 = null;
@@ -1596,7 +1596,7 @@ test('MainApp-21 reference bundles patch, parse and revert exactly', () => {
 /* A decoded iDrive 7 MainApp release's bundles patch to the recorded
  * output, take that release's edits, parse and revert exactly. */
 function releaseFirmware(root, version, sets, patchedSha) {
-    if (!root || !fs.existsSync(path.join(root, 'src', 'main.js'))) {
+    if (!root || !fs.existsSync(path.join(root, 'src'))) {
         return 'skipped: decoded oap-mainapp ' + version + ' not available';
     }
     const dir = tmpdir();
@@ -1655,6 +1655,9 @@ test('MainApp 6.4.8 bundles patch, parse and revert exactly', () =>
 /* ---- required and optional edits, the record -------------------------- */
 
 // Each unit's MainApp releases, with the edits our apps need there.
+// MainApp's own fixes: optional, in no predicate copy's care.
+const FIX_IDS = ['atomic-registry-write', 'pkg-folder-retry', 'fresh-install-cleanup'];
+
 const RELEASES = [
     ['ID7', '8.3.2', () => patcher.PATCH_SETS, ['crash-gate', 'crash-count', 'package-source', 'keychain-time']],
     ['ID7', '8.2.10', () => patcher.PATCH_SETS_8_2_10, ['crash-gate', 'crash-count', 'package-source', 'keychain-time']],
@@ -1719,19 +1722,24 @@ test('every edit has an id, a title and its predicate copy in its own file', () 
         Object.keys(sets).forEach((kind) => sets[kind].forEach((p) => {
             const info = infoOf(p);
             assert.ok(info, release[1] + ' ' + kind + ': ' + p[0]);
-            ids.push(info.id);
             if (info.id.indexOf('helper:') === 0) {
                 assert.strictEqual(info.helper, null);
                 assert.strictEqual(p[1].indexOf('global.__mguLocalOnly='), 0);
+            } else if (info.helper === null) {
+                // MainApp's own fixes call no predicate
+                assert.ok(patcher.EDIT_TITLES[info.id], info.id);
+                assert.strictEqual(p[1].indexOf('__mguLocalOnly'), -1, info.id);
             } else {
                 assert.ok(patcher.EDIT_TITLES[info.id], info.id);
                 assert.ok(sets[kind].some((h) => infoOf(h).id === info.helper), release[1] + ' ' + info.id);
             }
+            ids.push(kind + ':' + info.id);
         }));
-        assert.strictEqual(new Set(ids).size, ids.length, release[1] + ': ids are unique');
+        assert.strictEqual(new Set(ids).size, ids.length, release[1] + ': ids are unique in each file');
         // every predicate copy has a caller
-        ids.filter((id) => id.indexOf('helper:') === 0).forEach((h) => assert.ok(Object.keys(sets).some((kind) =>
-            sets[kind].some((p) => infoOf(p).helper === h)), release[1] + ' ' + h));
+        ids.map((id) => id.slice(id.indexOf(':') + 1)).filter((id) => id.indexOf('helper:') === 0)
+            .forEach((h) => assert.ok(Object.keys(sets).some((kind) =>
+                sets[kind].some((p) => infoOf(p).helper === h)), release[1] + ' ' + h));
     });
 });
 
@@ -1754,10 +1762,11 @@ test('required edits: the crash recovery, the package source and (iDrive 7) the 
 test('an optional anchor with no occurrence is skipped and the rest applied, on every release', () => {
     RELEASES.forEach((release) => {
         const sets = release[2]();
-        const optional = [].concat.apply([], Object.keys(sets).map((kind) => sets[kind]))
-            .map(infoOf).filter((i) => i.id.indexOf('helper:') < 0 && release[3].indexOf(i.id) < 0).map((i) => i.id);
-        optional.forEach((id) => withMainapp(release[0], sets, release[1], (b) => {
-            const site = anchorOf(sets, id);
+        const optional = [].concat.apply([], Object.keys(sets).map((kind) => sets[kind].map((p) => ({ kind, patch: p }))))
+            .filter((site) => infoOf(site.patch).id.indexOf('helper:') < 0 && release[3].indexOf(infoOf(site.patch).id) < 0);
+        optional.forEach((site) => withMainapp(release[0], sets, release[1], (b) => {
+            const id = infoOf(site.patch).id;
+            const own = (json) => json.edits.filter((e) => e.id === id && e.file === site.kind)[0];
             const stock = { main: b.read('main'), appmanagement: b.read('appmanagement') };
             b.edit(site.kind, site.patch[0], 'gone()');
             const firmware = b.read(site.kind);
@@ -1769,9 +1778,9 @@ test('an optional anchor with no occurrence is skipped and the rest applied, on 
             // well, the same ones; the newer release is named
             assert.strictEqual(json.mainapp, release[1] === '8.2.10' && id === 'update-availability-sweep' ? '8.3.2' : release[1]);
             assert.deepStrictEqual(json.skipped, [id]);
-            assert.strictEqual(resultOf(json, id).result, 'skipped-not-found');
-            assert.strictEqual(resultOf(json, id).found, 0);
-            json.edits.filter((e) => e.id !== id && e.id.indexOf('helper:') < 0)
+            assert.strictEqual(own(json).result, 'skipped-not-found');
+            assert.strictEqual(own(json).found, 0);
+            json.edits.filter((e) => e !== own(json) && e.id.indexOf('helper:') < 0)
                 .forEach((e) => assert.strictEqual(e.result, 'applied', release[1] + ' ' + e.id));
             // check agrees and apply again changes nothing
             r = runTool(b.args('check'));
@@ -2488,6 +2497,405 @@ test('boot reuses bundle reads between asRecorded and boot-stamp sync', () =>
         assert.strictEqual(reads.filter((p) => p === b.paths.main).length, 1);
         assert.strictEqual(reads.filter((p) => p === b.paths.appmanagement).length, 1);
     }));
+
+/* ---- MainApp's own fixes ---------------------------------------------- */
+
+test('MainApp\'s own fixes are in the edits of every release whose bundles have their anchors', () => {
+    const fixIds = (sets) => [].concat.apply([], ['main', 'appmanagement'].map((kind) =>
+        sets[kind].map(infoOf).filter((i) => i && FIX_IDS.indexOf(i.id) >= 0).map((i) => kind + ':' + i.id))).sort();
+    const id7 = ['appmanagement:fresh-install-cleanup', 'main:atomic-registry-write', 'main:pkg-folder-retry'];
+    const want = { '8.3.2': id7, '8.2.10': id7, '8.2.0': id7, '8.1.1': id7, '6.5.5': id7,
+        '6.4.8': ['appmanagement:fresh-install-cleanup', 'main:pkg-folder-retry'],
+        '9.3.4': ['appmanagement:fresh-install-cleanup', 'appmanagement:pkg-folder-retry', 'main:atomic-registry-write',
+            'main:pkg-folder-retry'], '9.2.15': [] };
+    Object.keys(patcher.UNITS).forEach((unit) => patcher.UNITS[unit].mainapps.forEach((m) => {
+        assert.deepStrictEqual(fixIds(m.sets.current), want[m.version], m.version);
+        m.sets.earlier.forEach((e) => assert.deepStrictEqual(fixIds(e), [], m.version + ' ' + e.version));
+    }));
+    FIX_IDS.forEach((id) => assert.ok(patcher.REQUIRED_EDITS.indexOf(id) < 0, id));
+});
+
+// Each decoded MainApp release this tool fixes, as the environment names it.
+const FIX_FIRMWARE = [
+    ['ID7', '8.3.2', 'FIRMWARE_MAINAPP_DIR'], ['ID7', '8.2.10', 'FIRMWARE_MAINAPP_8_2_10_DIR'],
+    ['ID7', '8.2.0', 'FIRMWARE_MAINAPP_8_2_0_DIR'], ['ID7', '8.1.1', 'FIRMWARE_MAINAPP_8_1_1_DIR'],
+    ['ID7', '6.5.5', 'FIRMWARE_MAINAPP_6_5_5_DIR'], ['ID7', '6.4.8', 'FIRMWARE_MAINAPP_6_4_8_DIR'],
+    ['ID8', '9.3.4', 'FIRMWARE_MAINAPP21_DIR']
+];
+
+/* A release's stock bundles (6.5.5 and 6.4.8: the .bundle.js the stubs run). */
+function stockBundles(root) {
+    return patcher.resolveBundlePaths({ main: path.join(root, 'src', 'main.js'),
+        appmanagement: path.join(root, 'src', 'AppManagement', 'AppManagement.js') });
+}
+
+function compiles(file) {
+    new vm.Script(require('module').wrap(fs.readFileSync(file, 'utf8')), { filename: file });
+    const check = childProcess.spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
+    assert.strictEqual(check.status, 0, check.stderr);
+}
+
+test('MainApp\'s own fixes: each anchor occurs once in the bundles, applies, compiles and reverts to stock', () => {
+    const notes = [];
+    FIX_FIRMWARE.forEach((c) => {
+        const root = process.env[c[2]];
+        if (!root || !fs.existsSync(path.join(root, 'src'))) {
+            notes.push(c[1]);
+            return;
+        }
+        const stockPaths = stockBundles(root);
+        const stock = {
+            main: fs.readFileSync(stockPaths.main, 'utf8'),
+            appmanagement: fs.readFileSync(stockPaths.appmanagement, 'utf8')
+        };
+        if (c[1] === '9.3.4' && sha256(stock.main) !== patcher.KNOWN_SHA256_21.main) {
+            notes.push(c[1]);
+            return;
+        }
+        const release = patcher.UNITS[c[0]].mainapps.filter((m) => m.version === c[1])[0];
+        Object.keys(stock).forEach((kind) => release.sets.current[kind].filter((p) => FIX_IDS.indexOf(infoOf(p).id) >= 0)
+            .forEach((p) => assert.strictEqual(stock[kind].split(p[0]).length - 1, 1, c[1] + ' ' + kind + ' ' + infoOf(p).id)));
+        const dir = tmpdir();
+        try {
+            const paths = { main: path.join(dir, 'main.js'), appmanagement: path.join(dir, 'AppManagement.js') };
+            Object.keys(paths).forEach((kind) => fs.writeFileSync(paths[kind], stock[kind]));
+            const args = ['--json', '--unit', c[0], '--main', paths.main, '--appmanagement', paths.appmanagement];
+            const r = runTool(['apply'].concat(args));
+            assert.strictEqual(r.code, 0, r.stdout);
+            const json = lastJson(r.stdout);
+            assert.strictEqual(json.mainapp, c[1]);
+            const fixes = json.edits.filter((e) => FIX_IDS.indexOf(e.id) >= 0);
+            assert.strictEqual(fixes.length, ['main', 'appmanagement'].reduce((n, kind) =>
+                n + release.sets.current[kind].filter((p) => FIX_IDS.indexOf(infoOf(p).id) >= 0).length, 0));
+            fixes.forEach((e) => assert.deepStrictEqual([e.result, e.found, e.expected, e.required],
+                ['applied', 1, 1, false], c[1] + ' ' + e.file + ' ' + e.id));
+            Object.keys(paths).forEach((kind) => compiles(paths[kind]));
+            assert.strictEqual(runTool(['revert'].concat(args)).code, 0);
+            Object.keys(paths).forEach((kind) => assert.strictEqual(fs.readFileSync(paths[kind], 'utf8'), stock[kind]));
+        } finally {
+            rmrf(dir);
+        }
+    });
+    return notes.length ? 'skipped for ' + notes.join(', ') + ': decoded bundles not available' : null;
+});
+
+// iDrive 7's provisioning fallback builds a copy of main.js at boot and
+// applies app-privacy to it (--main <copy>).
+test('MainApp\'s own fixes go into iDrive 7\'s boot-built fallback copy of main.js', () => {
+    const builder = path.join(__dirname, '..', '..', '..', 'deploy', 'unit', 'fallback_build.js');
+    const notes = [];
+    FIX_FIRMWARE.filter((c) => c[0] === 'ID7').forEach((c) => {
+        const root = process.env[c[2]];
+        if (!root || !fs.existsSync(path.join(root, 'src')) || !fs.existsSync(builder)) {
+            notes.push(c[1]);
+            return;
+        }
+        const stockPaths = stockBundles(root);
+        const dir = tmpdir();
+        try {
+            const copy = path.join(dir, 'main.fallback-boot.js');
+            const built = childProcess.spawnSync(process.execPath, [builder, stockPaths.main, copy,
+                path.join(dir, 'custom_apps.json'), path.join(dir, 'request.json')], { encoding: 'utf8' });
+            assert.strictEqual(built.status, 0, built.stderr);
+            const am = path.join(dir, 'AppManagement.js');
+            fs.writeFileSync(am, fs.readFileSync(stockPaths.appmanagement));
+            const r = runTool(['apply', '--json', '--unit', 'ID7', '--main', copy, '--appmanagement', am]);
+            assert.strictEqual(r.code, 0, r.stdout);
+            const json = lastJson(r.stdout);
+            // a copy carries no stock fingerprint: 6.5.5, which shares 8.1.1's edits, takes 8.1.1's name
+            assert.strictEqual(json.mainapp, c[1] === '6.5.5' ? '8.1.1' : c[1]);
+            json.edits.filter((e) => FIX_IDS.indexOf(e.id) >= 0)
+                .forEach((e) => assert.strictEqual(e.result, 'applied', c[1] + ' ' + e.id));
+            compiles(copy);
+        } finally {
+            rmrf(dir);
+        }
+    });
+    return notes.length ? 'skipped for ' + notes.join(', ') + ': decoded bundles not available' : null;
+});
+
+/* The atomic write as patched into FileStorage, its root moved to root;
+ * fsImpl stands in for fs. */
+function atomicWriter(root, fsImpl) {
+    const src = patcher.ATOMIC_WRITE_JS.split(JSON.stringify(patcher.MAINAPP_DATA_DIR)).join(JSON.stringify(root + '/'));
+    assert.notStrictEqual(src, patcher.ATOMIC_WRITE_JS);
+    return vm.runInNewContext(src, { global: {}, Buffer, Promise,
+        require: (m) => (m === 'fs' && fsImpl ? fsImpl : require(m)) });
+}
+
+/* A FileStorage write through the edit: { stock: the stock calls, ... }. */
+function withRegistry(fn) {
+    const root = tmpdir();
+    const apps = path.join(root, 'apps');
+    fs.mkdirSync(apps);
+    const calls = [];
+    const writeFileAsync = (file, data, opts) => new Promise((resolve, reject) =>
+        fs.writeFile(file, data, opts, (e) => (e ? reject(e) : resolve())));
+    const stock = (file, data, opts) => {
+        calls.push(file);
+        return writeFileAsync(file, data, opts);
+    };
+    const opts = { encoding: 'utf-8', mode: 432, flag: 'w+' };
+    return Promise.resolve().then(() => fn({ root, apps, calls, stock, opts,
+        write: (writer, file, data) => writer(stock, file, data, opts) })).then(() => rmrf(root), (e) => {
+        rmrf(root);
+        throw e;
+    });
+}
+
+test('atomic registry write: temporary file, fsync, rename, folder fsync; mode kept, inode replaced', () =>
+    withRegistry((t) => {
+        const synced = [];
+        const fsSpy = Object.assign({}, fs, {
+            fsync: (fd, cb) => {
+                synced.push(fs.fstatSync(fd).isDirectory() ? 'dir' : 'file');
+                fs.fsync(fd, cb);
+            },
+            rename: (from, to, cb) => {
+                // the entry is whole until the rename, and the new text is synced
+                assert.strictEqual(fs.readFileSync(to, 'utf8'), '{"userId":12210}');
+                assert.strictEqual(fs.readFileSync(from, 'utf8'), '{"userId":12210,"quotaLimit":1}');
+                assert.deepStrictEqual(synced, ['file']);
+                assert.strictEqual(from, to + patcher.ATOMIC_WRITE_SUFFIX);
+                fs.rename(from, to, cb);
+            }
+        });
+        const w = atomicWriter(t.root, fsSpy);
+        const entry = path.join(t.apps, 'app.json');
+        const fresh = path.join(t.apps, 'fresh.json');
+        fs.writeFileSync(entry, '{"userId":12210}', { mode: 0o600 });
+        fs.chmodSync(entry, 0o640);
+        const ino = fs.statSync(entry).ino;
+        return t.write(w, entry, '{"userId":12210,"quotaLimit":1}').then(() => {
+            assert.deepStrictEqual(synced, ['file', 'dir']);
+            assert.strictEqual(fs.readFileSync(entry, 'utf8'), '{"userId":12210,"quotaLimit":1}');
+            assert.strictEqual(fs.statSync(entry).mode & 0o7777, 0o640);
+            assert.notStrictEqual(fs.statSync(entry).ino, ino);
+            assert.deepStrictEqual(t.calls, []);
+            assert.deepStrictEqual(fs.readdirSync(t.apps), ['app.json']);
+            return t.write(atomicWriter(t.root), fresh, '{}');
+        }).then(() => {
+            // a new file takes the mode a stock write gives it
+            const stockMade = path.join(t.root, 'stock.json');
+            fs.writeFileSync(stockMade, '{}', t.opts);
+            assert.strictEqual(fs.statSync(fresh).mode & 0o7777, fs.statSync(stockMade).mode & 0o7777);
+            assert.strictEqual(fs.readFileSync(fresh, 'utf8'), '{}');
+            assert.deepStrictEqual(t.calls, []);
+        });
+    }));
+
+test('atomic registry write: the first write in a folder removes its leftover temporary files only', () =>
+    withRegistry((t) => {
+        const w = atomicWriter(t.root);
+        const calls = [];
+        fs.writeFileSync(path.join(t.apps, 'gone.json' + patcher.ATOMIC_WRITE_SUFFIX), '{"user');
+        fs.writeFileSync(path.join(t.apps, 'other.json.tmp-123'), 'the deploy tool\'s');
+        fs.writeFileSync(path.join(t.apps, 'other.json'), '{}');
+        return t.write(w, path.join(t.apps, 'app.json'), '{"userId":1}').then(() => {
+            assert.deepStrictEqual(fs.readdirSync(t.apps).sort(), ['app.json', 'other.json', 'other.json.tmp-123']);
+            // once per folder in a process
+            fs.writeFileSync(path.join(t.apps, 'later.json' + patcher.ATOMIC_WRITE_SUFFIX), '');
+            return t.write(w, path.join(t.apps, 'app.json'), '{"userId":2}');
+        }).then(() => {
+            assert.ok(fs.existsSync(path.join(t.apps, 'later.json' + patcher.ATOMIC_WRITE_SUFFIX)));
+            // a leftover of the file written goes; the write makes a new file
+            fs.writeFileSync(path.join(t.apps, 'app.json' + patcher.ATOMIC_WRITE_SUFFIX), 'partial');
+            return t.write(atomicWriter(t.root, Object.assign({}, fs, {
+                unlink: (p, cb) => {
+                    calls.push('unlink ' + path.basename(p));
+                    fs.unlink(p, cb);
+                },
+                open: function (p, flags) {
+                    calls.push('open ' + path.basename(p) + ' ' + flags);
+                    fs.open.apply(fs, arguments);
+                }
+            })), path.join(t.apps, 'app.json'), '{"userId":3}');
+        }).then(() => {
+            assert.deepStrictEqual(calls.filter((c) => c.indexOf(' app.json') > 0).slice(-2),
+                ['unlink app.json' + patcher.ATOMIC_WRITE_SUFFIX, 'open app.json' + patcher.ATOMIC_WRITE_SUFFIX + ' wx']);
+            assert.strictEqual(fs.readFileSync(path.join(t.apps, 'app.json'), 'utf8'), '{"userId":3}');
+            assert.ok(!fs.existsSync(path.join(t.apps, 'app.json' + patcher.ATOMIC_WRITE_SUFFIX)));
+            assert.deepStrictEqual(t.calls, []);
+        });
+    }));
+
+test('atomic registry write: outside the data folder, a link, or any error before the rename is the stock write', () =>
+    withRegistry((t) => {
+        const fail = (name, code) => function () {
+            const cb = arguments[arguments.length - 1];
+            const e = new Error(name + ' failed');
+            e.code = code;
+            setImmediate(() => cb(e));
+        };
+        const entry = path.join(t.apps, 'app.json');
+        const cases = [
+            ['outside the data folder', fs, path.join(path.dirname(t.root), path.basename(t.root) + '-other.json')],
+            ['not a .json file', fs, path.join(t.apps, 'app.txt')],
+            ['a symlink', fs, path.join(t.apps, 'link.json'), () => fs.symlinkSync(entry, path.join(t.apps, 'link.json'))],
+            ['a hard link', fs, entry, () => fs.linkSync(entry, path.join(t.apps, 'second.json'))],
+            ['ENOSPC on write', Object.assign({}, fs, { write: fail('write', 'ENOSPC') }), entry],
+            ['EDQUOT on open', Object.assign({}, fs, { open: fail('open', 'EDQUOT') }), entry],
+            ['an owner it cannot give', Object.assign({}, fs, {
+                lstat: (f, cb) => fs.lstat(f, (e, s) => {
+                    if (s) {
+                        s.uid += 1;
+                    }
+                    cb(e, s);
+                }),
+                fchown: fail('fchown', 'EPERM')
+            }), entry],
+            ['fsync', Object.assign({}, fs, { fsync: fail('fsync', 'EIO') }), entry],
+            ['rename', Object.assign({}, fs, { rename: fail('rename', 'EBUSY') }), entry],
+            ['a throw', Object.assign({}, fs, { lstat: () => {
+                throw new Error('boom');
+            } }), entry]
+        ];
+        return cases.reduce((p, c) => p.then(() => {
+            ['link.json', 'second.json'].forEach((n) => {
+                try {
+                    fs.unlinkSync(path.join(t.apps, n));
+                } catch (e) {
+                    // not there
+                }
+            });
+            fs.writeFileSync(entry, '{"userId":1}', t.opts);
+            if (c[3]) {
+                c[3]();
+            }
+            const ino = fs.statSync(entry).ino;
+            t.calls.length = 0;
+            return t.write(atomicWriter(t.root, c[1]), c[2], '{"userId":2}').then(() => {
+                assert.deepStrictEqual(t.calls, [c[2]], c[0]);
+                assert.strictEqual(fs.readFileSync(c[2], 'utf8'), '{"userId":2}', c[0]);
+                assert.strictEqual(fs.statSync(entry).ino, ino, c[0]);
+                assert.deepStrictEqual(fs.readdirSync(t.apps).filter((n) => /mgu-tmp$/.test(n)), [], c[0]);
+                if (path.dirname(c[2]) !== t.apps) {
+                    fs.unlinkSync(c[2]);
+                }
+            });
+        }), Promise.resolve()).then(() => {
+            // a stock write that throws rejects, as the stock call would
+            const w = atomicWriter(t.root, Object.assign({}, fs, { open: fail('open', 'EIO') }));
+            return w(() => {
+                throw new Error('stock threw');
+            }, entry, '{}', t.opts).then(() => assert.fail('resolved'), (e) => assert.strictEqual(e.message, 'stock threw'));
+        });
+    }));
+
+/* AppFolderControl.removeAppPackageFolder in MainApp's shape, written for
+ * this test around the pkg-folder-retry anchor (open: the extra parentheses
+ * MainApp-21 wraps arrow functions in), patched with patch and run with
+ * removeFolder and deleteAsUser stand-ins. */
+function folderControl(patch, open) {
+    const text = 'return class AppFolderControl{removeAppPackageFolder(appUserId){' +
+        'const logPrefix=`AppFolderControl::removeAppPackageFolder ${appUserId}`;' +
+        'const packageFolderPath="/var/opt/public/oap/oap_"+appUserId;' +
+        'return this.removeFolder(packageFolderPath).catch(' + open + 'err=>(logger.debug(`${logPrefix} failed`),' +
+        'uidrun.deleteAsUser(packageFolderPath,appUserId).catch(' + open + 'e=>logger.warn(`${logPrefix} ${e}`))' +
+        (open ? ')' : '') + patch[0] + '){}}';
+    const patched = patcher.applyPatches(text, [patch]);
+    assert.notStrictEqual(patched, text);
+    new vm.Script('(function(){' + text + '})');
+    new vm.Script('(function(){' + patched + '})');
+    return (removals, deletion) => {
+        const log = [];
+        const logger = { debug: () => {}, info: (m) => log.push('info ' + m), warn: (m) => log.push('warn ' + m) };
+        const uidrun = { deleteAsUser: (p, uid) => {
+            log.push('deleteAsUser ' + p + ' ' + uid);
+            return deletion();
+        } };
+        const Control = new Function('logger', 'uidrun', patched)(logger, uidrun);
+        const c = new Control();
+        c.removeFolder = (p) => {
+            log.push('removeFolder ' + p);
+            return removals.shift()();
+        };
+        return { log, run: () => c.removeAppPackageFolder(12210) };
+    };
+}
+
+test('pkg-folder-retry: removeFolder, deleteAsUser, removeFolder again; rejected with the last error', () => {
+    const ok = () => Promise.resolve();
+    const no = (m) => () => Promise.reject(new Error(m));
+    const shapes = [[patcher.FIX_EDITS.main[1], ''], [patcher.FIX_EDITS_21.main[1], '('], [patcher.FIX_EDITS_21.appmanagement[0], '(']];
+    assert.ok(shapes.every((s) => infoOf(s[0]).id === 'pkg-folder-retry'));
+    const P = '/var/opt/public/oap/oap_12210';
+    return shapes.reduce((p, s) => p.then(() => {
+        const make = folderControl(s[0], s[1]);
+        let h = make([ok], ok);
+        return h.run().then(() => {
+            assert.deepStrictEqual(h.log, ['removeFolder ' + P]);
+            // the app's own folder in the way: deleted as the app, then removed
+            h = make([no('EACCES'), ok], ok);
+            return h.run();
+        }).then(() => {
+            assert.deepStrictEqual(h.log.slice(0, 3), ['removeFolder ' + P, 'deleteAsUser ' + P + ' 12210', 'removeFolder ' + P]);
+            assert.ok(/removed once/.test(h.log[3]), h.log[3]);
+            // deleting as the app fails on MainApp's own entries: removed all the same
+            h = make([no('EACCES'), ok], no('rm: cannot remove'));
+            return h.run();
+        }).then(() => {
+            assert.deepStrictEqual(h.log.filter((l) => /^(removeFolder|deleteAsUser)/.test(l)),
+                ['removeFolder ' + P, 'deleteAsUser ' + P + ' 12210', 'removeFolder ' + P]);
+            // the second removal fails: rejected with its error
+            h = make([no('first'), no('second')], ok);
+            return h.run().then(() => assert.fail('resolved'), (e) => assert.strictEqual(e.message, 'second'));
+        }).then(() => {
+            h = make([no('first'), no('second')], no('rm'));
+            return h.run().then(() => assert.fail('resolved'), (e) => assert.strictEqual(e.message, 'second'));
+        }).then(() => {
+            // a throw in the inserted code: the stock rejection
+            h = make([no('first'), () => {
+                throw new Error('thrown');
+            }], ok);
+            return h.run().then(() => assert.fail('resolved'), (e) => assert.strictEqual(e.message, 'first'));
+        });
+    }), Promise.resolve());
+});
+
+/* AppManager.install's failed-fresh-install cleanup in MainApp's shape,
+ * written for this test around the fresh-install-cleanup anchor. */
+function freshCleanup(patch, control) {
+    const text = 'return function(userId){let appPackageFolder;return ' + control + '.getAppPackageFolderPathAsync(userId)' +
+        '.then(_appPackageFolder=>(' + patch[0] + ')).then(()=>this.userIdManager.releaseUserId(userId))' +
+        '.catch(()=>this.warned.push(appPackageFolder))}';
+    const patched = patcher.applyPatches(text, [patch]);
+    assert.notStrictEqual(patched, text);
+    return (folders) => {
+        const ctx = { released: [], warned: [], calls: [] };
+        ctx.userIdManager = { releaseUserId: (u) => ctx.released.push(u) };
+        const f = Object.assign({ getAppPackageFolderPathAsync: (u) => Promise.resolve('/oap_' + u),
+            removeFolder: (p) => {
+                ctx.calls.push('removeFolder ' + p);
+                return Promise.resolve();
+            } }, folders(ctx));
+        ctx[control.split('.')[1]] = f;
+        return new Function(patched)().call(ctx, 12210).then(() => ctx);
+    };
+}
+
+test('fresh-install-cleanup: the uid is released once removeAppPackageFolder removed the folder', () =>
+    [[patcher.FIX_EDITS.appmanagement[0], 'this._appFolderControl'],
+        [patcher.FIX_EDITS_21.appmanagement[1], 'this.appFolderControl']].reduce((p, c) => p.then(() => {
+        assert.strictEqual(infoOf(c[0]).id, 'fresh-install-cleanup');
+        const run = freshCleanup(c[0], c[1]);
+        return run((ctx) => ({ removeAppPackageFolder: (u) => {
+            ctx.calls.push('removeAppPackageFolder ' + u);
+            return Promise.resolve();
+        } })).then((ctx) => {
+            assert.deepStrictEqual([ctx.calls, ctx.released, ctx.warned], [['removeAppPackageFolder 12210'], [12210], []]);
+            return run((ctx) => ({ removeAppPackageFolder: () => {
+                ctx.calls.push('removeAppPackageFolder');
+                return Promise.reject(new Error('EACCES'));
+            } }));
+        }).then((ctx) => {
+            assert.deepStrictEqual([ctx.calls, ctx.released, ctx.warned], [['removeAppPackageFolder'], [], ['/oap_12210']]);
+            // no removeAppPackageFolder to call: the stock removal
+            return run(() => ({}));
+        }).then((ctx) => {
+            assert.deepStrictEqual([ctx.calls, ctx.released], [['removeFolder /oap_12210'], [12210]]);
+        });
+    }), Promise.resolve()));
 
 let failed = 0;
 tests.reduce((p, t) => p.then(() => t.fn()).then((note) => {

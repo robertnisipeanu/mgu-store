@@ -13,6 +13,7 @@
     "Apps": "Aplikácie",
     "Head-unit tools": "Nástroje jednotky",
     "Sources": "Zdroje",
+    "All sources": "Všetky zdroje",
     "Source": "Zdroj",
     "Channel": "Kanál",
     "Account": "Účet",
@@ -37,6 +38,7 @@
     "Branch {0}": "Vetva {0}",
     "Building": "Zostavuje sa",
     "Cancel": "Zrušiť",
+    "Cancel all": "Zrušiť všetko",
     "Check failed: {0}": "Kontrola zlyhala: {0}",
     "Check for updates": "Hľadať aktualizácie",
     "Check now": "Skontrolovať",
@@ -212,6 +214,15 @@
     "Licence code added": "Licenčný kód pridaný",
     "A licence code is 4 to 64 letters, digits or -": "Licenčný kód má 4 až 64 písmen, číslic alebo -",
     "Add licence code failed: {0}": "Pridanie licenčného kódu zlyhalo: {0}",
-    "Pending": "Čaká sa"
+    "Pending": "Čaká sa",
+    "Storage": "Úložisko",
+    "Low storage": "Málo miesta",
+    "Few file slots": "Málo miest pre súbory",
+    "No free app IDs": "Žiadne voľné ID aplikácií",
+    "Used": "Využité",
+    "Reserved": "Vyhradené",
+    "Free file slots": "Voľné miesta pre súbory",
+    "Free app IDs": "Voľné ID aplikácií",
+    "Unregistered IDs": "Neregistrované ID"
   }
 }

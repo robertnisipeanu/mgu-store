@@ -353,6 +353,28 @@ func (u *updater) rollback(item O) bool {
 	return false
 }
 
+// reportStartFailures: what the deploy tool's installs and checks at the
+// head unit's start (its status st) failed, to the statistics, once.
+func (u *updater) reportStartFailures(st O) {
+	if u.conf["stats_url"] == "" || !u.stats.d.On {
+		return
+	}
+	if at := str(obj(st["last_apply"]), "at"); at != u.stats.d.ApplyAt {
+		u.stats.d.ApplyAt = at
+		for id, f := range u.lastApply.failed {
+			u.statsFailed(id, u.statsRepo(id), str(f, "why"), false)
+		}
+	}
+	if at := str(obj(st["last_verify"]), "at"); at != u.stats.d.VerifyAt {
+		u.stats.d.VerifyAt = at
+		for id := range u.lastVerify {
+			if why := u.verifyError(id); why != "" {
+				u.statsFailed(id, u.statsRepo(id), why, false)
+			}
+		}
+	}
+}
+
 // verifyError: what the last start's check found wrong with id, while that is still so.
 func (u *updater) verifyError(id string) string {
 	v := u.lastVerify[id]
@@ -450,6 +472,7 @@ func (u *updater) watchStoreTrial() {
 		return
 	}
 	u.log(fmt.Sprintf("%s@%s: %s", id, t.version, why))
+	u.statsFailed(id, u.statsRepo(id), why, false)
 	auto := t.auto
 	u.endStoreTrial()
 	if u.previous[id] == "" {
@@ -718,6 +741,59 @@ func (u *updater) requestUninstall(id string, tools any) any {
 	u.changed()
 	if u.busy == nil {
 		u.next()
+	}
+	return nil
+}
+
+// cancellable: whether the owner can take queued request q off the queue:
+// the installs, removals, rollbacks and Set ups asked for, not the
+// updater's own repairs, restores and the Store's return from a failed update.
+func cancellable(q O) bool {
+	return !truthy(q["auto"]) && !truthy(q["why"]) && contains([]string{"install", "uninstall", "rollback", "setup"}, str(q, "op"))
+}
+
+// requestCancel: the cancellable requests for id (every one with all) taken
+// off the queue, with the queued installs that need one of them and the tool
+// removals queued with one. The running one goes on. Locked.
+func (u *updater) requestCancel(id string, all bool) any {
+	rows := u.resolved()
+	gone := map[string]bool{}
+	drop := func(q O) bool {
+		if !cancellable(q) {
+			return false
+		}
+		if all || q["id"] == id || gone[str(q, "along")] {
+			return true
+		}
+		if r, ok := rows.get(str(q, "id")); ok && q["op"] == "install" {
+			req := obj(r.entry["requires"])
+			for _, dep := range sortedKeys(req) {
+				if gone[dep] && !u.requirementMet(dep, jsStr(req[dep])) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for again := true; again; {
+		again = false
+		var kept []O
+		for _, q := range u.queue {
+			if !drop(q) {
+				kept = append(kept, q)
+				continue
+			}
+			unit := str(q, "unit")
+			if unit == "" {
+				unit = str(q, "id")
+			}
+			gone[str(q, "id")], gone[unit], again = true, true, true
+			u.log(fmt.Sprintf("%s: the queued %s cancelled", unit, str(q, "op")))
+		}
+		u.queue = kept
+	}
+	if len(gone) > 0 {
+		u.changed()
 	}
 	return nil
 }
@@ -1096,33 +1172,43 @@ func (u *updater) buildIn(made *madeOver, donor *donorInfo, to func(int64) (stri
 		repo += int64(len(f.data))
 	}
 	need := 3 * repo
-	if maxB, err := strconv.ParseInt(u.conf["build_max_bytes"], 10, 64); err == nil && maxB > 0 && maxB < need {
-		need = maxB
+	limit := u.ctx.maxBuildBytes
+	if need > limit {
+		need = limit
 	}
-	rm := u.scratch.take(need)
+	files := int64(len(made.files)) + 8
+	rm, err := u.scratch.take(need, limit, files)
+	if err != nil {
+		return nil, err
+	}
 	defer rm.release()
 	conf := cloneConf(u.conf)
 	l := readLease(u.conf)
-	run := func(dir string, ram bool) (*got, error) {
+	run := func(slot room) (*got, error) {
 		max := int64(0)
-		if ram {
+		if slot.ram {
 			max = need
 		}
 		var g *got
 		var err error
 		u.unlocked(func() {
 			g, err = runBuild(buildOpts{conf: conf, entry: made.entry, files: made.files, donor: donor.path, sdk: donor.module, lease: l,
-				log: u.log, base: dir, maxBytes: max, to: to, pyDir: filepath.Join(jsDir(), "py")})
+				log: u.log, base: slot.dir, maxBytes: max, to: slot.handoff(to), pyDir: filepath.Join(jsDir(), "py")})
 		})
 		return g, err
 	}
-	g, err := run(rm.dir, rm.ram)
+	g, err := run(rm)
 	rm.release()
 	if err != nil {
 		var be *buildErr
 		if errors.As(err, &be) && be.overRoom {
 			u.log(fmt.Sprintf("build %s: %s in RAM; again in %s", str(made.entry, "id"), err.Error(), u.conf["state_dir"]))
-			return run(u.conf["state_dir"], false)
+			disk, err := u.scratch.take(0, limit, files)
+			if err != nil {
+				return nil, err
+			}
+			defer disk.release()
+			return run(disk)
 		}
 		return nil, err
 	}
@@ -1210,7 +1296,10 @@ func (u *updater) install(item O) bool {
 		vmu.Lock()
 		defer vmu.Unlock()
 		releaseVerified()
-		r := u.scratch.take(sz)
+		r, err := u.scratch.take(sz, sz, 2)
+		if err != nil {
+			return "", err
+		}
 		rm = &r
 		verified = filepath.Join(r.dir, "verified", str(a, "name"))
 		return verified, mkdirp(filepath.Dir(verified), 0o700)
@@ -1243,6 +1332,9 @@ func (u *updater) install(item O) bool {
 				return errors.New(u.installedWhy(id, &lead))
 			}
 		}
+		if err := u.scratch.diskRoom(u.conf["state_dir"], int64(size), 1); err != nil {
+			return err
+		}
 		g, err := u.artifact(rt, entry, own, artOpts{to: allocVerified})
 		if err != nil {
 			return err
@@ -1271,6 +1363,9 @@ func (u *updater) install(item O) bool {
 			}
 		} else {
 			verified = g.file
+		}
+		if err := u.scratch.diskRoom(u.conf["state_dir"], g.length(), 1); err != nil {
+			return err
 		}
 		if !exists(u.conf["deploy"]) {
 			return fmt.Errorf("deploy tool missing (%s)", u.conf["deploy"])
@@ -1360,9 +1455,7 @@ func (u *updater) install(item O) bool {
 	} else {
 		u.log(fmt.Sprintf("%s@%s: %s", id, str(entry, "version"), err.Error()))
 		u.errors[key] = err.Error()
-		if u.conf["stats_url"] != "" {
-			u.stats.failed(id, repo, err.Error())
-		}
+		u.statsFailed(id, repo, err.Error(), false)
 		if u.storeTrial != nil && id == u.conf["store_app"] && u.storeTrial.version == str(entry, "version") {
 			u.endStoreTrial()
 		}
@@ -1578,11 +1671,18 @@ func (u *updater) restore(item O) bool {
 			u.saveBoot()
 			return nil
 		}
+		stateDir := u.conf["state_dir"]
 		var cerr error
 		pkg := str(item, "package")
 		u.unlocked(func() {
 			_, cerr = copyFileHashed(pkg, func(size int64) (string, error) {
-				r := u.scratch.take(size)
+				if err := u.scratch.diskRoom(stateDir, size, 1); err != nil {
+					return "", err
+				}
+				r, err := u.scratch.take(size, size, 2)
+				if err != nil {
+					return "", err
+				}
 				rm = &r
 				verified = filepath.Join(r.dir, "verified", filepath.Base(pkg))
 				return verified, mkdirp(filepath.Dir(verified), 0o700)
@@ -1689,7 +1789,7 @@ func (u *updater) checkUids() {
 	}
 	if contains(roles, "web") {
 		u.writeSecrets()
-		if u.web.has() && u.webEnabled {
+		if u.webEnabled {
 			u.web.apply(u.webEnabled)
 		}
 	}
