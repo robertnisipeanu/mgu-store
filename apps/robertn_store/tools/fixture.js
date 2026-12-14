@@ -45,7 +45,7 @@ function state() {
             wifi: { enabled: true, link: 'online', ssid: 'Mario iPhone', ip: '172.20.10.3', signal: -52, scanning: false, error: null, allow5ghz: false,
                 networks: [{ ssid: 'Mario iPhone', signal: -52, secure: true, saved: true, current: true },
                     { ssid: 'FRITZ!Box 7590 XY', signal: -58, secure: true, saved: false, current: false },
-                    { ssid: 'Cafe Free WiFi', signal: -70, secure: false, saved: false, current: false },
+                    { ssid: 'Kaviareň Šťastie', signal: -70, secure: false, saved: false, current: false },
                     { ssid: 'Telekom_FON', signal: -81, secure: false, saved: false, current: false }],
                 saved: ['Mario iPhone', 'Home'] } },
         busy: { id: 'doom', op: 'install', phase: 'download', progress: 874512, total: 2080457 },

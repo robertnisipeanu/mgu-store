@@ -300,6 +300,12 @@ const CJK = ['chinese', 'chinese-tc', 'japanese', 'korean'];
 langFonts.forEach((a) => langFonts.filter((b) => b === a || (CJK.indexOf(a) >= 0 && CJK.indexOf(b) >= 0)).forEach((b) => {
     const col = shelves(interRows.concat(ownRows(a), a === b ? [] : ownRows(b)));
     ok(Math.max(...col) <= 4096, `${a} then ${b}: Inter's and their atlases in the glyph texture (${col})`);
+    // with another Inter language font beside them (src/kit_fonts.js OTHER), for a name the language's font
+    // lacks letters of: one page with the language's font, two while one Chinese, Japanese or Korean font follows another
+    ['latin', 'cyrillic', 'greek', 'vietnamese'].filter((o) => o !== a && o !== b).forEach((o) => {
+        const with3 = shelves(interRows.concat(ownRows(a), a === b ? [] : ownRows(b), ownRows(o)));
+        ok(Math.max(...with3) <= (a === b ? 4096 : 2 * 4096), `${a} then ${b}, and ${o}: in the glyph texture (${with3})`);
+    });
 }));
 // every character of a Chinese, Japanese or Korean language's words in its sharp 40 px set (tools/bake_cjk.py)
 all.filter((l) => CJK.indexOf(l.font) >= 0).forEach((l) => {
@@ -354,6 +360,31 @@ ok(fonts.glyph(inter, '☃') === inter.glyphs[63], 'English: a character without
 i18n.setHmiLanguage('DEUTSCH');
 const deQuote = fonts.get('label', 28, 'Alex’s iPhone');
 ok(/latin/.test(deQuote.key) && fonts.glyph(deQuote, '’') === deQuote.glyphs[0x2019], 'German: the language font\'s own ’');
+// a name in letters neither Inter nor the language's font has (a network's, a source's): another Inter language font's
+const whole = (h, s) => {
+    i18n.setHmiLanguage(h);
+    ['label', 'bold'].forEach((fam) => [22, 30, 44].forEach((size) => {
+        const f = fonts.get(fam, size, s);
+        eq(Array.from(s).filter((ch) => !f.glyphs[ch.codePointAt(0)]), [], `${h}: "${s}" drawn whole at ${fam} ${size}`);
+    }));
+};
+whole('ENGLISCH__UK', 'Kaviareň Šťastie');
+whole('ENGLISCH__UK', 'Ďumbier ľadová ŕ ĺ ô');
+whole('ENGLISCH__UK', 'Кафе Wi-Fi');
+whole('ENGLISCH__UK', 'Καφέ Wi-Fi');
+whole('ENGLISCH__UK', 'Quán cà phê Đức');
+whole('RUSSISCH', 'Kaviareň Šťastie');
+whole('DEUTSCH', 'Кафе Wi-Fi');
+whole('CHINESISCH_SIMPLE', 'Kaviareň Šťastie');
+whole('JAPANISCH', 'Кафе Wi-Fi');
+i18n.setHmiLanguage('RUSSISCH');
+ok(/cyrillic/.test(fonts.get('label', 30, 'Обновить').key), 'Russian: its own words still in its own font');
 i18n.setHmiLanguage('ENGLISCH__UK');
+const sk = fonts.get('label', 30, 'Kaviareň');
+i18n.setHmiLanguage('SLOWAKISCH');
+ok(fonts.get('label', 30, 'Kaviareň') === sk, 'Slovak: the Latin font already in use for a name taken as the language\'s');
+i18n.setHmiLanguage('ENGLISCH__UK');
+ok(fonts.get('label', 28, 'Alex’s iPhone') === inter, 'English: Inter for ’ (drawn plain)');
+ok(fonts.get('label', 28, 'Store') === inter, 'English: Inter after a name in another font');
 
 console.log(`i18n: ${all.length} locale(s), ${used.size} words, ${checks} checks pass`);

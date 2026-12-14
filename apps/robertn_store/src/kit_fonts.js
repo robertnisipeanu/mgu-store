@@ -17,6 +17,11 @@
  * fonts/<name>.bin (zlib-compressed alpha slices), outside the app's bundle. Each is
  * loaded when first used, and let go when another language is in use.
  *
+ * Text that neither Inter nor the language's font draws whole (a Slovak
+ * network's name while the display is in English or Russian) is drawn with
+ * the first of the Inter language fonts (OTHER) that has all its letters.
+ * One such font is kept at a time, beside the language's.
+ *
  * An atlas whose pixels are one compressed slice also has packed(): that
  * slice, read from the file, for a renderer that inflates it itself
  * (mgu_render_client.js), while the atlas has not been inflated here.
@@ -28,10 +33,13 @@ const i18n = require('./i18n.js');
 
 const FAMILY = { label: 'regular', light: 'regular', bold: 'semibold', num: 'semibold', gear: 'semibold' };
 const OWN = ['latin', 'greek', 'cyrillic', 'vietnamese', 'chinese', 'chinese-tc', 'japanese', 'korean'];
+const OTHER = ['latin', 'cyrillic', 'greek', 'vietnamese'];
 // Drawn with the plain character when an atlas lacks them: ‘ ’ “ ” and the no-break space.
 const PLAIN = { 0x2018: 0x27, 0x2019: 0x27, 0x201c: 0x22, 0x201d: 0x22, 0xa0: 0x20 };
 let baseFaces = null;                   // Inter regular/semibold atlases, loaded lazily from fonts/inter.{json,bin}
 let owned = null;                       // the language font in use: its name and atlases ({ all } or by face)
+let other = null;                       // the OTHER font for text neither Inter nor the language's font draws, as owned
+const letters = Object.create(null);    // an OTHER font's name -> the characters it adds to Inter's (a Set)
 
 /* An embedded Inter atlas; its pixels are inflated on first access and its
  * compressed base64 string is released once inflated. */
@@ -184,15 +192,74 @@ function load(name) {
 function ownSizes(wanted, fam) {
     const name = i18n.font();
     if (owned && owned.name !== name) {
-        const faces = owned.faces;
-        require('./kit_record.js').dropAtlases([].concat(...Object.keys(faces).map((k) => faces[k])));
+        drop(owned.faces);
         owned = null;
     }
     if (!wanted || OWN.indexOf(name) < 0) {
         return null;
     }
+    if (!owned && other && other.name === name) {
+        owned = other;
+        other = null;
+    }
     owned = owned || { name, faces: load(name) };
     return owned.faces.all || owned.faces[FAMILY[fam] || 'regular'];
+}
+
+function drop(faces) {
+    require('./kit_record.js').dropAtlases([].concat(...Object.keys(faces).map((k) => faces[k])));
+}
+
+/* The characters an OTHER font adds to Inter's, read from its glyph metadata once. */
+function lettersOf(name) {
+    if (!letters[name]) {
+        const m = JSON.parse(fs.readFileSync(path.join(fontDir(), `${name}.json`), 'utf8'));
+        const sizes = m.sizes || [].concat(...Object.keys(m.faces).map((k) => m.faces[k].sizes));
+        letters[name] = new Set([].concat(...sizes.map((s) => Object.keys(s.glyphs).map(Number))));
+    }
+    return letters[name];
+}
+
+/* The atlases of the first OTHER font, not the language's, that draws every
+ * character of s that Inter's atlas f lacks (one with a plain stand-in
+ * aside), for the family; else null. */
+function otherSizes(f, s, fam) {
+    const lacking = [];
+    for (let i = 0; i < s.length; i++) {
+        const c = s.codePointAt(i);
+        if (c > 0xffff) {
+            i++;
+        }
+        if (!f.glyphs[c] && PLAIN[c] === undefined) {
+            lacking.push(c);
+        }
+    }
+    const lang = i18n.font();
+    const name = lacking.length ? OTHER.find((n) => n !== lang && lacking.every((c) => lettersOf(n).has(c))) : null;
+    if (!name) {
+        return null;
+    }
+    if (!other || other.name !== name) {
+        if (other) {
+            drop(other.faces);
+        }
+        other = { name, faces: load(name) };
+    }
+    return other.faces[FAMILY[fam] || 'regular'];
+}
+
+/* Of the atlases that draw all of s: the smallest size >= size, else the largest; null if none does. */
+function covering(sizes, s, size) {
+    let best = null;
+    let largest = null;
+    for (let i = 0; i < sizes.length; i++) {
+        const f = sizes[i];
+        if (has(f, s)) {
+            if (f.size >= size && (!best || f.size < best.size)) best = f;
+            if (!largest || f.size > largest.size) largest = f;
+        }
+    }
+    return best || largest;
 }
 
 /* Smallest baked size >= requested (downscaling looks better), else largest. */
@@ -238,30 +305,29 @@ function has(f, s) {
 
 /** The atlas for text at size: Inter's; for text Inter can't draw, while
  * the language has a font of its own, that font's atlases with all of its
- * characters (else the sizes of its largest set). */
+ * characters; else an OTHER font's with all of them; else the sizes of the
+ * language font's largest set, or Inter's. */
 function get(name, size, text) {
     const fam = family(name);
     const s = text === undefined || text === null ? '' : String(text);
-    const langFont = i18n.font();
-    if (!owned && !langFont) {
+    const wanted = s !== '' && !isAsciiPrintable(s) && !has(fam[0], s);
+    if (!wanted && !owned) {
         return pick(fam, size);
     }
-    const wanted = s !== '' && !isAsciiPrintable(s) && !has(fam[0], s);
     const sizes = ownSizes(wanted, name);
+    const whole = sizes && covering(sizes, s, size);
+    if (whole) {
+        return whole;
+    }
+    const others = wanted && otherSizes(fam[0], s, name);
+    const drawn = others && covering(others, s, size);
+    if (drawn) {
+        return drawn;
+    }
     if (sizes) {
-        let best = null;
-        let largest = null;
         let most = -1;
         for (let i = 0; i < sizes.length; i++) {
-            const f = sizes[i];
-            if (has(f, s)) {
-                if (f.size >= size && (!best || f.size < best.size)) best = f;
-                if (!largest || f.size > largest.size) largest = f;
-            }
-            if (f.glyphCount > most) most = f.glyphCount;
-        }
-        if (best || largest) {
-            return best || largest;
+            if (sizes[i].glyphCount > most) most = sizes[i].glyphCount;
         }
         let fb = null;
         let fl = null;
