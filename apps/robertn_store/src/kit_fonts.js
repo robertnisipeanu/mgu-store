@@ -20,7 +20,7 @@
  * Text that neither Inter nor the language's font draws whole (a Slovak
  * network's name while the display is in English or Russian) is drawn with
  * the first of the Inter language fonts (OTHER) that has all its letters.
- * One such font is kept at a time, beside the language's.
+ * Those in use are kept, beside the language's, until the language changes.
  *
  * An atlas whose pixels are one compressed slice also has packed(): that
  * slice, read from the file, for a renderer that inflates it itself
@@ -38,7 +38,8 @@ const OTHER = ['latin', 'cyrillic', 'greek', 'vietnamese'];
 const PLAIN = { 0x2018: 0x27, 0x2019: 0x27, 0x201c: 0x22, 0x201d: 0x22, 0xa0: 0x20 };
 let baseFaces = null;                   // Inter regular/semibold atlases, loaded lazily from fonts/inter.{json,bin}
 let owned = null;                       // the language font in use: its name and atlases ({ all } or by face)
-let other = null;                       // the OTHER font for text neither Inter nor the language's font draws, as owned
+let others = Object.create(null);       // the OTHER fonts in use for text neither Inter nor the language's font draws: name -> atlases
+let othersLang = null;                  // the display language's font (i18n.font()) they are in use with
 const letters = Object.create(null);    // an OTHER font's name -> the characters it adds to Inter's (a Set)
 
 /* An embedded Inter atlas; its pixels are inflated on first access and its
@@ -198,10 +199,6 @@ function ownSizes(wanted, fam) {
     if (!wanted || OWN.indexOf(name) < 0) {
         return null;
     }
-    if (!owned && other && other.name === name) {
-        owned = other;
-        other = null;
-    }
     owned = owned || { name, faces: load(name) };
     return owned.faces.all || owned.faces[FAMILY[fam] || 'regular'];
 }
@@ -239,13 +236,26 @@ function otherSizes(f, s, fam) {
     if (!name) {
         return null;
     }
-    if (!other || other.name !== name) {
-        if (other) {
-            drop(other.faces);
-        }
-        other = { name, faces: load(name) };
+    others[name] = others[name] || load(name);
+    return others[name][FAMILY[fam] || 'regular'];
+}
+
+/* Once the display language changes: the OTHER fonts in use are let go, one
+ * that is the new language's own font kept as that. */
+function settle() {
+    const lang = i18n.font();
+    if (lang === othersLang) {
+        return;
     }
-    return other.faces[FAMILY[fam] || 'regular'];
+    Object.keys(others).forEach((n) => {
+        if (n === lang && !owned) {
+            owned = { name: n, faces: others[n] };
+        } else {
+            drop(others[n]);
+        }
+    });
+    others = Object.create(null);
+    othersLang = lang;
 }
 
 /* Of the atlases that draw all of s: the smallest size >= size, else the largest; null if none does. */
@@ -310,6 +320,7 @@ function has(f, s) {
 function get(name, size, text) {
     const fam = family(name);
     const s = text === undefined || text === null ? '' : String(text);
+    settle();
     const wanted = s !== '' && !isAsciiPrintable(s) && !has(fam[0], s);
     if (!wanted && !owned) {
         return pick(fam, size);

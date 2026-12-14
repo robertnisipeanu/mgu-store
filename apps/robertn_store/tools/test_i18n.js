@@ -300,12 +300,16 @@ const CJK = ['chinese', 'chinese-tc', 'japanese', 'korean'];
 langFonts.forEach((a) => langFonts.filter((b) => b === a || (CJK.indexOf(a) >= 0 && CJK.indexOf(b) >= 0)).forEach((b) => {
     const col = shelves(interRows.concat(ownRows(a), a === b ? [] : ownRows(b)));
     ok(Math.max(...col) <= 4096, `${a} then ${b}: Inter's and their atlases in the glyph texture (${col})`);
-    // with another Inter language font beside them (src/kit_fonts.js OTHER), for a name the language's font
-    // lacks letters of: one page with the language's font, two while one Chinese, Japanese or Korean font follows another
-    ['latin', 'cyrillic', 'greek', 'vietnamese'].filter((o) => o !== a && o !== b).forEach((o) => {
-        const with3 = shelves(interRows.concat(ownRows(a), a === b ? [] : ownRows(b), ownRows(o)));
-        ok(Math.max(...with3) <= (a === b ? 4096 : 2 * 4096), `${a} then ${b}, and ${o}: in the glyph texture (${with3})`);
+    // with the Inter language fonts (src/kit_fonts.js OTHER) for names the language's font lacks letters of: one of them
+    // in the page with the language's font; all of them (names in four scripts on a screen) in two pages, also while one
+    // Chinese, Japanese or Korean font follows another
+    const OTHER = ['latin', 'cyrillic', 'greek', 'vietnamese'].filter((o) => o !== a && o !== b);
+    OTHER.forEach((o) => {
+        const one = shelves(interRows.concat(ownRows(a), ownRows(o)));
+        ok(Math.max(...one) <= 4096, `${a} and ${o}: in the glyph texture (${one})`);
     });
+    const every = shelves(interRows.concat(ownRows(a), a === b ? [] : ownRows(b), ...OTHER.map(ownRows)));
+    ok(Math.max(...every) <= 2 * 4096, `${a} then ${b}, and ${OTHER.join(', ')}: in two glyph pages (${every})`);
 }));
 // every character of a Chinese, Japanese or Korean language's words in its sharp 40 px set (tools/bake_cjk.py)
 all.filter((l) => CJK.indexOf(l.font) >= 0).forEach((l) => {
@@ -379,6 +383,21 @@ whole('CHINESISCH_SIMPLE', 'Kaviareň Šťastie');
 whole('JAPANISCH', 'Кафе Wi-Fi');
 i18n.setHmiLanguage('RUSSISCH');
 ok(/cyrillic/.test(fonts.get('label', 30, 'Обновить').key), 'Russian: its own words still in its own font');
+// names in several scripts on one screen: each keeps its font while the others are drawn
+const { atlasList } = require(path.join(SRC, 'kit_record.js'));
+[['ENGLISCH__UK', ['Kaviareň Šťastie', 'Кафе Wi-Fi', 'Καφέ Wi-Fi', 'Quán cà phê Đức']],
+    ['RUSSISCH', ['Kaviareň Šťastie', 'Обновить', 'Καφέ Wi-Fi']]].forEach(([h, names]) => {
+    i18n.setHmiLanguage(h);
+    const drawn = names.map((s) => {
+        const f = fonts.get('label', 30, s);
+        atlasId(f, 'label');
+        return f;
+    });
+    names.forEach((s, i) => {
+        ok(fonts.get('label', 30, s) === drawn[i], `${h}: "${s}" in the same atlas after the others`);
+        ok(atlasList.some((a) => a.f === drawn[i]), `${h}: "${s}"'s atlas still drawn with after the others`);
+    });
+});
 i18n.setHmiLanguage('ENGLISCH__UK');
 const sk = fonts.get('label', 30, 'Kaviareň');
 i18n.setHmiLanguage('SLOWAKISCH');
