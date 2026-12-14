@@ -218,16 +218,19 @@ function lettersOf(name) {
 }
 
 /* The atlases of the first OTHER font, not the language's, that draws every
- * character of s that Inter's atlas f lacks (one with a plain stand-in
- * aside), for the family; else null. */
-function otherSizes(f, s, fam) {
+ * character of s that Inter's atlas f lacks, for the family; else null.
+ * Characters with a plain stand-in, and ones neither an OTHER font nor the
+ * language's (own: its atlases, or null) has (an emoji), are left out: they
+ * are drawn plain or as "?" in any of them. */
+function otherSizes(f, s, fam, own) {
     const lacking = [];
     for (let i = 0; i < s.length; i++) {
         const c = s.codePointAt(i);
         if (c > 0xffff) {
             i++;
         }
-        if (!f.glyphs[c] && PLAIN[c] === undefined) {
+        if (!f.glyphs[c] && PLAIN[c] === undefined
+            && (OTHER.some((n) => lettersOf(n).has(c)) || (own && own.some((a) => a.glyphs[c])))) {
             lacking.push(c);
         }
     }
@@ -248,7 +251,10 @@ function settle() {
         return;
     }
     Object.keys(others).forEach((n) => {
-        if (n === lang && !owned) {
+        if (n === lang) {
+            if (owned) {
+                drop(owned.faces);
+            }
             owned = { name: n, faces: others[n] };
         } else {
             drop(others[n]);
@@ -315,8 +321,8 @@ function has(f, s) {
 
 /** The atlas for text at size: Inter's; for text Inter can't draw, while
  * the language has a font of its own, that font's atlases with all of its
- * characters; else an OTHER font's with all of them; else the sizes of the
- * language font's largest set, or Inter's. */
+ * characters; else an OTHER font's with all of them any OTHER font has;
+ * else the sizes of the language font's largest set, or Inter's. */
 function get(name, size, text) {
     const fam = family(name);
     const s = text === undefined || text === null ? '' : String(text);
@@ -330,10 +336,10 @@ function get(name, size, text) {
     if (whole) {
         return whole;
     }
-    const others = wanted && otherSizes(fam[0], s, name);
-    const drawn = others && covering(others, s, size);
-    if (drawn) {
-        return drawn;
+    // every size of an Inter language font has the same characters (tools/bake_inter.py)
+    const otherFaces = wanted && otherSizes(fam[0], s, name, sizes);
+    if (otherFaces) {
+        return pick(otherFaces, size);
     }
     if (sizes) {
         let most = -1;

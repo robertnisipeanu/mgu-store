@@ -402,7 +402,25 @@ i18n.setHmiLanguage('ENGLISCH__UK');
 const sk = fonts.get('label', 30, 'Kaviareň');
 i18n.setHmiLanguage('SLOWAKISCH');
 ok(fonts.get('label', 30, 'Kaviareň') === sk, 'Slovak: the Latin font already in use for a name taken as the language\'s');
+i18n.setHmiLanguage('RUSSISCH');
+const skRu = fonts.get('label', 30, 'Kaviareň');
+i18n.setHmiLanguage('DEUTSCH');
+ok(fonts.get('label', 30, 'Kaviareň') === skRu, 'Russian, then German: the Latin font in use for a name taken as the language\'s');
+// a name with a character no font has (an emoji): its other letters still drawn
+[['ENGLISCH__UK', 'Kaviareň 🏠'], ['ENGLISCH__UK', 'Кафе ♥'], ['RUSSISCH', 'Kaviareň 🏠']].forEach(([h, s]) => {
+    i18n.setHmiLanguage(h);
+    const f = fonts.get('label', 30, s);
+    eq(Array.from(s).filter((ch) => !f.glyphs[ch.codePointAt(0)]), [Array.from(s).pop()], `${h}: "${s}" drawn but its last character`);
+});
+// a name in the language's own script with a letter only another font has: its own script kept
+[['JAPANISCH', '東京 Škoda'], ['CHINESISCH_SIMPLE', '北京咖啡馆 Plzeň']].forEach(([h, s]) => {
+    i18n.setHmiLanguage(h);
+    const f = fonts.get('label', 30, s);
+    ok(Array.from(s).filter((ch) => /\p{Script=Han}/u.test(ch)).every((ch) => f.glyphs[ch.codePointAt(0)]),
+        `${h}: "${s}" keeps its own script`);
+});
 i18n.setHmiLanguage('ENGLISCH__UK');
+ok(fonts.get('label', 28, 'Home 🏠') === inter, 'English: Inter for a name whose only other character no font has');
 ok(fonts.get('label', 28, 'Alex’s iPhone') === inter, 'English: Inter for ’ (drawn plain)');
 ok(fonts.get('label', 28, 'Store') === inter, 'English: Inter after a name in another font');
 
