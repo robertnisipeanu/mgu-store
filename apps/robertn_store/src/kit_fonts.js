@@ -17,6 +17,13 @@
  * fonts/<name>.bin (zlib-compressed alpha slices), outside the app's bundle. Each is
  * loaded when first used, and let go when another language is in use.
  *
+ * Text that neither Inter nor the language's font draws whole (a Slovak
+ * network's name while the display is in English or Russian) is drawn with
+ * the first of the Inter language fonts (OTHER) that has all its letters;
+ * text no one font draws whole (a name in two scripts), a part with each
+ * (runs()). Those in use are kept, beside the language's, until the
+ * language changes.
+ *
  * An atlas whose pixels are one compressed slice also has packed(): that
  * slice, read from the file, for a renderer that inflates it itself
  * (mgu_render_client.js), while the atlas has not been inflated here.
@@ -28,10 +35,14 @@ const i18n = require('./i18n.js');
 
 const FAMILY = { label: 'regular', light: 'regular', bold: 'semibold', num: 'semibold', gear: 'semibold' };
 const OWN = ['latin', 'greek', 'cyrillic', 'vietnamese', 'chinese', 'chinese-tc', 'japanese', 'korean'];
+const OTHER = ['latin', 'cyrillic', 'greek', 'vietnamese'];
 // Drawn with the plain character when an atlas lacks them: ‘ ’ “ ” and the no-break space.
 const PLAIN = { 0x2018: 0x27, 0x2019: 0x27, 0x201c: 0x22, 0x201d: 0x22, 0xa0: 0x20 };
 let baseFaces = null;                   // Inter regular/semibold atlases, loaded lazily from fonts/inter.{json,bin}
 let owned = null;                       // the language font in use: its name and atlases ({ all } or by face)
+let others = Object.create(null);       // the OTHER fonts in use for text neither Inter nor the language's font draws: name -> atlases
+let othersLang = null;                  // the display language's font (i18n.font()) they are in use with
+const letters = Object.create(null);    // an OTHER font's name -> the characters it adds to Inter's (a Set)
 
 /* An embedded Inter atlas; its pixels are inflated on first access and its
  * compressed base64 string is released once inflated. */
@@ -50,6 +61,8 @@ function atlas(s) {
         }
     });
     f.packed = function () { return this._pixels ? null : Buffer.from(this._alpha, 'base64'); };
+    // its pixels, without keeping them
+    f.pixels = function () { return this._pixels || zlib.inflateSync(Buffer.from(this._alpha, 'base64')); };
     return f;
 }
 
@@ -104,6 +117,8 @@ function binAtlas(s, binFile, base) {
         if (s.length) {
             f.packed = function () { return this._pixels ? null : readBin(binFile, s.offset, s.length); };
         }
+        // its pixels, without keeping them
+        f.pixels = function () { return this._pixels || readAtlasBin(binFile, s); };
         return f;
     }
     const atlasW = Math.max(base.atlasW, s.atlasW);
@@ -115,16 +130,14 @@ function binAtlas(s, binFile, base) {
         glyphs[cp] = [g[0], g[1] + base.atlasH, g[2], g[3], g[4], g[5], g[6]];
     });
     const f = { size: s.size, ascent: s.ascent, descent: s.descent, atlasW, atlasH,
-        glyphs, glyphCount: Object.keys(glyphs).length, key: s.key, _pixels: null };
+        glyphs, glyphCount: Object.keys(glyphs).length, key: s.key };
+    // put together on each read (when it is sent to the renderer), so neither its pixels nor Inter's stay in memory
     Object.defineProperty(f, 'alpha', {
         get() {
-            if (!this._pixels) {
-                const out = Buffer.alloc(atlasW * atlasH);
-                copyRows(base.alpha, base.atlasW, base.atlasH, out, atlasW, 0);
-                copyRows(readAtlasBin(binFile, s), s.atlasW, s.atlasH, out, atlasW, base.atlasH);
-                this._pixels = out;
-            }
-            return this._pixels;
+            const out = Buffer.alloc(atlasW * atlasH);
+            copyRows(base.pixels(), base.atlasW, base.atlasH, out, atlasW, 0);
+            copyRows(readAtlasBin(binFile, s), s.atlasW, s.atlasH, out, atlasW, base.atlasH);
+            return out;
         }
     });
     return f;
@@ -184,8 +197,7 @@ function load(name) {
 function ownSizes(wanted, fam) {
     const name = i18n.font();
     if (owned && owned.name !== name) {
-        const faces = owned.faces;
-        require('./kit_record.js').dropAtlases([].concat(...Object.keys(faces).map((k) => faces[k])));
+        drop(owned.faces);
         owned = null;
     }
     if (!wanted || OWN.indexOf(name) < 0) {
@@ -193,6 +205,83 @@ function ownSizes(wanted, fam) {
     }
     owned = owned || { name, faces: load(name) };
     return owned.faces.all || owned.faces[FAMILY[fam] || 'regular'];
+}
+
+function drop(faces) {
+    require('./kit_record.js').dropAtlases([].concat(...Object.keys(faces).map((k) => faces[k])));
+}
+
+/* The characters an OTHER font adds to Inter's, read from its glyph metadata once. */
+function lettersOf(name) {
+    if (!letters[name]) {
+        const m = JSON.parse(fs.readFileSync(path.join(fontDir(), `${name}.json`), 'utf8'));
+        const sizes = m.sizes || [].concat(...Object.keys(m.faces).map((k) => m.faces[k].sizes));
+        letters[name] = new Set([].concat(...sizes.map((s) => Object.keys(s.glyphs).map(Number))));
+    }
+    return letters[name];
+}
+
+/* The atlases of the first OTHER font, not the language's, that draws every
+ * character of s that Inter's atlas f lacks, for the family; else null.
+ * Characters with a plain stand-in, and ones neither an OTHER font nor the
+ * language's (own: its atlases, or null) has (an emoji), are left out: they
+ * are drawn plain or as "?" in any of them. */
+function otherSizes(f, s, fam, own) {
+    const lacking = [];
+    for (let i = 0; i < s.length; i++) {
+        const c = s.codePointAt(i);
+        if (c > 0xffff) {
+            i++;
+        }
+        if (!f.glyphs[c] && PLAIN[c] === undefined
+            && (OTHER.some((n) => lettersOf(n).has(c)) || (own && own.some((a) => a.glyphs[c])))) {
+            lacking.push(c);
+        }
+    }
+    const lang = i18n.font();
+    const name = lacking.length ? OTHER.find((n) => n !== lang && lacking.every((c) => lettersOf(n).has(c))) : null;
+    return name ? otherFaces(name, fam) : null;
+}
+
+/* The OTHER font name's atlases for the family, kept in use until the language changes. */
+function otherFaces(name, fam) {
+    others[name] = others[name] || load(name);
+    return others[name][FAMILY[fam] || 'regular'];
+}
+
+/* Once the display language changes: the OTHER fonts in use are let go, one
+ * that is the new language's own font kept as that. */
+function settle() {
+    const lang = i18n.font();
+    if (lang === othersLang) {
+        return;
+    }
+    Object.keys(others).forEach((n) => {
+        if (n === lang) {
+            if (owned) {
+                drop(owned.faces);
+            }
+            owned = { name: n, faces: others[n] };
+        } else {
+            drop(others[n]);
+        }
+    });
+    others = Object.create(null);
+    othersLang = lang;
+}
+
+/* Of the atlases that draw all of s: the smallest size >= size, else the largest; null if none does. */
+function covering(sizes, s, size) {
+    let best = null;
+    let largest = null;
+    for (let i = 0; i < sizes.length; i++) {
+        const f = sizes[i];
+        if (has(f, s)) {
+            if (f.size >= size && (!best || f.size < best.size)) best = f;
+            if (!largest || f.size > largest.size) largest = f;
+        }
+    }
+    return best || largest;
 }
 
 /* Smallest baked size >= requested (downscaling looks better), else largest. */
@@ -238,30 +327,30 @@ function has(f, s) {
 
 /** The atlas for text at size: Inter's; for text Inter can't draw, while
  * the language has a font of its own, that font's atlases with all of its
- * characters (else the sizes of its largest set). */
+ * characters; else an OTHER font's with all of them any OTHER font has;
+ * else the sizes of the language font's largest set, or Inter's. */
 function get(name, size, text) {
     const fam = family(name);
     const s = text === undefined || text === null ? '' : String(text);
-    const langFont = i18n.font();
-    if (!owned && !langFont) {
+    settle();
+    const wanted = s !== '' && !isAsciiPrintable(s) && !has(fam[0], s);
+    if (!wanted && !owned) {
         return pick(fam, size);
     }
-    const wanted = s !== '' && !isAsciiPrintable(s) && !has(fam[0], s);
     const sizes = ownSizes(wanted, name);
+    const whole = sizes && covering(sizes, s, size);
+    if (whole) {
+        return whole;
+    }
+    // every size of an Inter language font has the same characters (tools/bake_inter.py)
+    const other = wanted && otherSizes(fam[0], s, name, sizes);
+    if (other) {
+        return pick(other, size);
+    }
     if (sizes) {
-        let best = null;
-        let largest = null;
         let most = -1;
         for (let i = 0; i < sizes.length; i++) {
-            const f = sizes[i];
-            if (has(f, s)) {
-                if (f.size >= size && (!best || f.size < best.size)) best = f;
-                if (!largest || f.size > largest.size) largest = f;
-            }
-            if (f.glyphCount > most) most = f.glyphCount;
-        }
-        if (best || largest) {
-            return best || largest;
+            if (sizes[i].glyphCount > most) most = sizes[i].glyphCount;
         }
         let fb = null;
         let fl = null;
@@ -275,6 +364,41 @@ function get(name, size, text) {
         return fb || fl;
     }
     return pick(fam, size);
+}
+
+/** The atlases that draw text at size, as [{ f, end }]: f draws its
+ * characters up to the index end. get()'s atlas for all of it; a character
+ * that one lacks (a name in two scripts) with Inter's, the language font's
+ * or the first OTHER font's that has it. */
+function runs(name, size, text) {
+    const s = text === undefined || text === null ? '' : String(text);
+    const f = get(name, size, s);
+    if (has(f, s)) {
+        return [{ f, end: s.length }];
+    }
+    const inter = pick(family(name), size);
+    const own = owned && (owned.faces.all || owned.faces[FAMILY[name] || 'regular']);
+    const lang = i18n.font();
+    const out = [];
+    let cur = null;
+    for (let i = 0; i < s.length; i++) {
+        const c = s.codePointAt(i);
+        let a = f;
+        if (!f.glyphs[c] && PLAIN[c] === undefined) {
+            const n = OTHER.find((o) => o !== lang && lettersOf(o).has(c));
+            a = (inter.glyphs[c] && inter) || (own && covering(own, String.fromCodePoint(c), size))
+                || (n && pick(otherFaces(n, name), size)) || f;
+        }
+        if (cur && a !== cur) {
+            out.push({ f: cur, end: i });
+        }
+        cur = a;
+        if (c > 0xffff) {
+            i++;
+        }
+    }
+    out.push({ f: cur || f, end: s.length });
+    return out;
 }
 
 /** The glyph that draws the codepoint cp in atlas f: its own, its plain
@@ -305,4 +429,4 @@ function measure(f, s) {
     return w;
 }
 
-module.exports = { get, measure, glyph, glyphCp };
+module.exports = { get, runs, measure, glyph, glyphCp };

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Names with accented, Cyrillic or Greek letters, like a Slovak Wi-Fi network, are drawn whole when the display language doesn't use those letters. They no longer show "?".
+
 ## 0.9.59
 
 - Settings has larger touch targets. Wi-Fi controls sit above the network list. Preferred connection, DNS and Proxy are under Network options.

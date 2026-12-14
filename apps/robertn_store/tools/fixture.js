@@ -159,6 +159,13 @@ function screens() {
         ['wifi-paused', { tab: 'settings', stack: main.concat([{ name: 'wifi' }]) },
             wifiSt(st, { link: 'idle', ssid: '', ip: '', signal: null, paused: 'android-auto',
                 networks: st.uplink.wifi.networks.map((n) => Object.assign({}, n, { current: false })) })],
+        // networks named in letters other than the display language's
+        ['wifi-names', { tab: 'settings', stack: main.concat([{ name: 'wifi' }]) },
+            wifiSt(st, { networks: [st.uplink.wifi.networks[0],
+                { ssid: 'Кафе Šťastie', signal: -62, secure: true, saved: false, current: false },
+                { ssid: 'Kaviareň Šťastie', signal: -58, secure: true, saved: false, current: false },
+                { ssid: 'Кафе Wi-Fi', signal: -70, secure: false, saved: false, current: false },
+                { ssid: 'Καφέ Wi-Fi', signal: -81, secure: false, saved: false, current: false }] })],
         ['settings-wifi-band', { tab: 'settings', stack: main }, wifiSt(st, { freq: 5745 })],
         ['wifi-band', { tab: 'settings', stack: main.concat([{ name: 'wifi' }]) }, wifiSt(st, { freq: 2437 })],
         ['wifi-5ghz-only', { tab: 'settings', stack: main.concat([{ name: 'wifi' }]) }, wifiSt(st, { fiveOnly: true, freq: 5745 })],
