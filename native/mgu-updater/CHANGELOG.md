@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Usage statistics carry what was written to each disk: the eMMC (`written_mb`), the HDD (`hdd_mb`) and USB drives (`usb_mb`), and for each app and tool the MB of its writes that went to each (`emmc`, `hdd`, `usb`), from the files its processes hold open for writing. Needs the statistics server that takes them.
+
 ## 0.8.85
 
 - On iDrive 7, **Settings → App slots** on the phone page lets the owner preview an unregistered BMW app home and schedule recovery for the next restart. The head unit keeps the files and profile data in private archives.

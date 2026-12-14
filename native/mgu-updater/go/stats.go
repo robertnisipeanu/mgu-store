@@ -164,7 +164,8 @@ type stats struct {
 	written string
 	log     func(string)
 
-	pids     map[int]wearProc // the processes the last sample saw (storage.go)
+	pids     map[int]wearProc   // the processes the last sample saw (storage.go)
+	lastKind map[wearRef]string // the kind of disk each component last wrote to alone (storage.go)
 	samples  int
 	wearSent *statsStorage // the storage counters the ping in flight counted
 }
@@ -251,7 +252,7 @@ func (s *stats) set(on bool) error {
 		return errString("the setting could not be saved")
 	}
 	if !on {
-		s.pids, s.wearSent = nil, nil
+		s.pids, s.wearSent, s.lastKind = nil, nil, nil
 	}
 	return nil
 }
