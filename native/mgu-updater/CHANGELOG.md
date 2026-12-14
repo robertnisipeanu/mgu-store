@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.86
+
 - Usage statistics carry what was written to each disk: the eMMC (`written_mb`), the HDD (`hdd_mb`) and USB drives (`usb_mb`), and for each app and tool the MB of its writes that went to each (`emmc`, `hdd`, `usb`), from the files its processes hold open for writing. Needs the statistics server that takes them.
 
 ## 0.8.85
