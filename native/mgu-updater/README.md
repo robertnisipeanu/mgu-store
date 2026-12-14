@@ -444,9 +444,9 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   "sources": [ "robertnisipeanu/mgu-store", "cauliflowermossgrape/idrive7-apps" ],
   "events": { "installed": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps" } ],
     "failed": [ { "id": "gauges", "reason": "HTTP 404 for gauges-1.2.0.tgz" } ], "sources_added": [], "sources_removed": [] },
-  "storage": { "life_a": 1, "life_b": 2, "pre_eol": 1, "written_mb": 1030, "hours": 3.5,
-    "writes": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps", "mb": 12 },
-      { "id": "mgu-updater", "src": "robertnisipeanu/mgu-store", "mb": 9 } ], "other_mb": 1188 },
+  "storage": { "life_a": 1, "life_b": 2, "pre_eol": 1, "written_mb": 1030, "hdd_mb": 755, "usb_mb": 2100, "hours": 3.5,
+    "writes": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps", "mb": 12, "emmc": 12, "hdd": 0, "usb": 0 },
+      { "id": "mgu-updater", "src": "robertnisipeanu/mgu-store", "mb": 9, "emmc": 8, "hdd": 0, "usb": 0 } ], "other_mb": 1188 },
   "first_this_month": true, "first_ever": false, "new_install": false,
   "mainapp": { "release": "8.3.2", "fingerprint": "2e27c95456f542e6", "app_privacy": "1.7.7", "state": "patched",
     "edits": { "crash-gate": "applied", "package-source": "applied", "update-availability-sweep": "skipped" } },
@@ -514,7 +514,8 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   any other source, is not read; a target with any field off its schema is
   left out, the rest of the report sent. Left out without a report: a
   tool that keeps none sends nothing.
-- `storage`: the eMMC's wear, left out when it has none of its fields.
+- `storage`: the eMMC's wear and what was written to each disk, left out
+  when it has none of its fields.
   - `life_a`, `life_b`, `pre_eol`: the life-time estimates the eMMC
     reports (`/sys/block/mmcblk0/device/life_time` and `pre_eol_info`:
     EXT_CSD's `DEVICE_LIFE_TIME_EST_TYP_A` and `_B`, 1 for 0–10 % of its
@@ -522,17 +523,32 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
     given; `PRE_EOL_INFO`, 1 normal, 2 warning, 3 urgent), each an
     integer 0–255 as the device gives it, left out when its file is
     missing.
-  - `written_mb`, `hours`, `writes` and `other_mb` come together, once the
-    unit has been sampled since the last ping that got through (or since
-    the statistics were on). `written_mb`: the MB (10⁶ bytes, rounded)
-    written to the eMMC (`/proc/diskstats`, all of mmcblk0) since then,
-    left out when the unit gives no count for it. `hours`: the time
-    awake that covers, to a tenth (not the time the unit slept).
-  - `writes`: the MB each component's processes wrote to storage since
-    then (`/proc/<pid>/io`'s `write_bytes`: what they caused to be
-    written to the eMMC or a USB stick), the largest first, at most 50,
-    each at least 1 MB. A process that ends counts once, what it wrote
-    after the last sample for the process that waited for it.
+  - `written_mb`, `hdd_mb`, `usb_mb`, `hours`, `writes` and `other_mb`
+    come together, once the unit has been sampled since the last ping
+    that got through (or since the statistics were on). The MB (10⁶
+    bytes, rounded) written since then (`/proc/diskstats`, whole disks):
+    `written_mb` to the eMMC (mmcblk0), left out when the unit gives no
+    count for it; `usb_mb` to USB drives (`sd` disks on the USB bus) and
+    `hdd_mb` to the HDD (any other `sd` disk), each left out
+    when no such disk was there. A USB drive plugged in counts from
+    then. `hours`: the time awake that covers, to a tenth (not the time
+    the unit slept).
+  - `writes`: the MB each component's processes wrote since then
+    (`/proc/<pid>/io`'s `write_bytes`: what they caused to be written to
+    any disk), the largest first, at most 50, each at least 1 MB, with
+    `emmc`, `hdd` and `usb`: the MB of it that went to each kind of disk,
+    each rounded down; the rest went to a disk not known. A process that
+    ends counts once, what it wrote after the last sample for the
+    process that waited for it. The kernel does not say which disk a
+    process wrote to: a component's process that wrote since the last
+    sample has the files it holds open for writing looked at
+    (`/proc/<pid>/fd` and `fdinfo`, the disk under each file's mount;
+    for `/var/opt/public` and `/var/opt/personal`, ecryptfs, the disk
+    under it). What it wrote goes to the one kind of disk they are on,
+    or, on more than one, by how far each kind's files moved since the
+    last sample (a file opened since by its position, at most what the
+    process wrote); with none open, to the kind the component last wrote
+    to alone.
     Named, by `{id, src}`, only what `versions` and `apps` may name: the
     Store's own components and what public sources installed. An app is
     its uid's processes, a tool those of its systemd units (the deploy
@@ -542,7 +558,10 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
     smallest of a ping over 8 KB (below).
   - Sampled once a minute while the statistics are on: each process's
     `io` and `stat`, and its `status` and `cgroup` when it is new, about
-    20 ms of CPU for 250 processes. After a restart of the updater
+    20 ms of CPU for 250 processes; the open files only of a named
+    component's processes that wrote since the last sample, sockets and
+    pipes passed over by their link, and `mountinfo` only when one of
+    them has a file to place. After a restart of the updater
     within the same boot the processes count from its first sample. The
     counts are kept in `state/stats.json` every 5 minutes; off drops
     them.
