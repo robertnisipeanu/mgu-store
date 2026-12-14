@@ -419,7 +419,29 @@ ok(fonts.get('label', 30, 'Kaviareň') === skRu, 'Russian, then German: the Lati
     ok(Array.from(s).filter((ch) => /\p{Script=Han}/u.test(ch)).every((ch) => f.glyphs[ch.codePointAt(0)]),
         `${h}: "${s}" keeps its own script`);
 });
+// a name no one font draws whole (two scripts): each part with a font that has it, all but what no font has
+const inParts = (h, s, none) => {
+    i18n.setHmiLanguage(h);
+    ['label', 'bold'].forEach((fam) => [22, 30, 44].forEach((size) => {
+        const rs = fonts.runs(fam, size, s);
+        let from = 0;
+        const lost = [];
+        rs.forEach(({ f, end }) => {
+            Array.from(s.slice(from, end)).forEach((ch) => { if (!f.glyphs[ch.codePointAt(0)]) lost.push(ch); });
+            from = end;
+        });
+        eq(lost, none, `${h}: "${s}" drawn in ${rs.length} part(s) at ${fam} ${size}`);
+    }));
+};
+inParts('ENGLISCH__UK', 'Кафе Šťastie', []);
+inParts('RUSSISCH', 'Кафе Šťastie', []);
+inParts('DEUTSCH', 'Phở Кафе', []);
+inParts('JAPANISCH', '東京 Škoda', []);
+inParts('CHINESISCH_SIMPLE', '北京咖啡馆 Plzeň', []);
+inParts('ENGLISCH__UK', 'Καφέ Кафе 🏠', ['🏠']);
 i18n.setHmiLanguage('ENGLISCH__UK');
+ok(fonts.runs('label', 30, 'Kaviareň Šťastie').length === 1, 'English: a name one font draws whole in one part');
+ok(fonts.runs('label', 30, 'Store')[0].f === inter, 'English: Inter for a name in its letters');
 ok(fonts.get('label', 28, 'Home 🏠') === inter, 'English: Inter for a name whose only other character no font has');
 ok(fonts.get('label', 28, 'Alex’s iPhone') === inter, 'English: Inter for ’ (drawn plain)');
 ok(fonts.get('label', 28, 'Store') === inter, 'English: Inter after a name in another font');

@@ -19,8 +19,10 @@
  *
  * Text that neither Inter nor the language's font draws whole (a Slovak
  * network's name while the display is in English or Russian) is drawn with
- * the first of the Inter language fonts (OTHER) that has all its letters.
- * Those in use are kept, beside the language's, until the language changes.
+ * the first of the Inter language fonts (OTHER) that has all its letters;
+ * text no one font draws whole (a name in two scripts), a part with each
+ * (runs()). Those in use are kept, beside the language's, until the
+ * language changes.
  *
  * An atlas whose pixels are one compressed slice also has packed(): that
  * slice, read from the file, for a renderer that inflates it itself
@@ -59,6 +61,8 @@ function atlas(s) {
         }
     });
     f.packed = function () { return this._pixels ? null : Buffer.from(this._alpha, 'base64'); };
+    // its pixels, without keeping them
+    f.pixels = function () { return this._pixels || zlib.inflateSync(Buffer.from(this._alpha, 'base64')); };
     return f;
 }
 
@@ -113,6 +117,8 @@ function binAtlas(s, binFile, base) {
         if (s.length) {
             f.packed = function () { return this._pixels ? null : readBin(binFile, s.offset, s.length); };
         }
+        // its pixels, without keeping them
+        f.pixels = function () { return this._pixels || readAtlasBin(binFile, s); };
         return f;
     }
     const atlasW = Math.max(base.atlasW, s.atlasW);
@@ -124,16 +130,14 @@ function binAtlas(s, binFile, base) {
         glyphs[cp] = [g[0], g[1] + base.atlasH, g[2], g[3], g[4], g[5], g[6]];
     });
     const f = { size: s.size, ascent: s.ascent, descent: s.descent, atlasW, atlasH,
-        glyphs, glyphCount: Object.keys(glyphs).length, key: s.key, _pixels: null };
+        glyphs, glyphCount: Object.keys(glyphs).length, key: s.key };
+    // put together on each read (when it is sent to the renderer), so neither its pixels nor Inter's stay in memory
     Object.defineProperty(f, 'alpha', {
         get() {
-            if (!this._pixels) {
-                const out = Buffer.alloc(atlasW * atlasH);
-                copyRows(base.alpha, base.atlasW, base.atlasH, out, atlasW, 0);
-                copyRows(readAtlasBin(binFile, s), s.atlasW, s.atlasH, out, atlasW, base.atlasH);
-                this._pixels = out;
-            }
-            return this._pixels;
+            const out = Buffer.alloc(atlasW * atlasH);
+            copyRows(base.pixels(), base.atlasW, base.atlasH, out, atlasW, 0);
+            copyRows(readAtlasBin(binFile, s), s.atlasW, s.atlasH, out, atlasW, base.atlasH);
+            return out;
         }
     });
     return f;
@@ -236,9 +240,11 @@ function otherSizes(f, s, fam, own) {
     }
     const lang = i18n.font();
     const name = lacking.length ? OTHER.find((n) => n !== lang && lacking.every((c) => lettersOf(n).has(c))) : null;
-    if (!name) {
-        return null;
-    }
+    return name ? otherFaces(name, fam) : null;
+}
+
+/* The OTHER font name's atlases for the family, kept in use until the language changes. */
+function otherFaces(name, fam) {
     others[name] = others[name] || load(name);
     return others[name][FAMILY[fam] || 'regular'];
 }
@@ -337,9 +343,9 @@ function get(name, size, text) {
         return whole;
     }
     // every size of an Inter language font has the same characters (tools/bake_inter.py)
-    const otherFaces = wanted && otherSizes(fam[0], s, name, sizes);
-    if (otherFaces) {
-        return pick(otherFaces, size);
+    const other = wanted && otherSizes(fam[0], s, name, sizes);
+    if (other) {
+        return pick(other, size);
     }
     if (sizes) {
         let most = -1;
@@ -358,6 +364,41 @@ function get(name, size, text) {
         return fb || fl;
     }
     return pick(fam, size);
+}
+
+/** The atlases that draw text at size, as [{ f, end }]: f draws its
+ * characters up to the index end. get()'s atlas for all of it; a character
+ * that one lacks (a name in two scripts) with Inter's, the language font's
+ * or the first OTHER font's that has it. */
+function runs(name, size, text) {
+    const s = text === undefined || text === null ? '' : String(text);
+    const f = get(name, size, s);
+    if (has(f, s)) {
+        return [{ f, end: s.length }];
+    }
+    const inter = pick(family(name), size);
+    const own = owned && (owned.faces.all || owned.faces[FAMILY[name] || 'regular']);
+    const lang = i18n.font();
+    const out = [];
+    let cur = null;
+    for (let i = 0; i < s.length; i++) {
+        const c = s.codePointAt(i);
+        let a = f;
+        if (!f.glyphs[c] && PLAIN[c] === undefined) {
+            const n = OTHER.find((o) => o !== lang && lettersOf(o).has(c));
+            a = (inter.glyphs[c] && inter) || (own && covering(own, String.fromCodePoint(c), size))
+                || (n && pick(otherFaces(n, name), size)) || f;
+        }
+        if (cur && a !== cur) {
+            out.push({ f: cur, end: i });
+        }
+        cur = a;
+        if (c > 0xffff) {
+            i++;
+        }
+    }
+    out.push({ f: cur || f, end: s.length });
+    return out;
 }
 
 /** The glyph that draws the codepoint cp in atlas f: its own, its plain
@@ -388,4 +429,4 @@ function measure(f, s) {
     return w;
 }
 
-module.exports = { get, measure, glyph, glyphCp };
+module.exports = { get, runs, measure, glyph, glyphCp };
