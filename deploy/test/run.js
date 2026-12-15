@@ -3033,14 +3033,14 @@ function sleep(ms) {
 function inplaceStatus(root) {
     return readJsonOrNull(root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-inplace.json`));
 }
-/* fake_inplace.js as the running manager, on the fallback copy's hook;
- * back once the hook announced itself ("late": once the process runs). */
 /* What a new boot leaves MainApp-21's guard (fallback_build.js guardSource):
  * the tests share the host's boot id, so its guard and status files go. */
 function newBootId8(root) {
     ['mgu-deploy-guard.json', 'mgu-deploy-inplace.json'].forEach((n) =>
         fs.rmSync(root.p(`var/opt/public/oap/oap_${MGR}/data/${n}`), { force: true }));
 }
+/* fake_inplace.js as the running manager, on the fallback copy's hook;
+ * back once the hook announced itself ("late": once the process runs). */
 function startInplace(root, mode, env) {
     const child = cp.spawn(process.execPath, [path.join(HERE, 'fake_inplace.js'), root.p('var/opt/mgu-deploy/main.js')],
         { env: Object.assign({}, root.env, { FAKE_INPLACE: mode || '' }, env || {}), stdio: 'ignore' });
@@ -12353,6 +12353,23 @@ function testId8Guard() {
     write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now(), state: 'refused', request: 'r', app: 'our_app', action: 'update' }));
     l = load();
     check('id8 guard: a refused request is no change', l.on, JSON.stringify(l));
+    const up = () => Number(fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0]);
+    write(status, JSON.stringify({ pid: 1, start: 0, at: 0, up: up() - 5, boot, state: 'done', request: 'r', app: 'our_app', action: 'update' }));
+    l = load();
+    check('id8 guard: by the boot id and uptime the status file carries, whatever the clock says', !l.on &&
+        /^MainApp-21 restarted \d+s after the in-place update of our_app$/.test(l.why), JSON.stringify(l));
+    fs.rmSync(guard);
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now(), up: up() - 5, boot: 'an-earlier-boot', state: 'running', app: 'our_app', action: 'install' }));
+    l = load();
+    check('id8 guard: a change written in another boot by its boot id is none', l.on, JSON.stringify(l));
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now(), up: up() - 65, boot, state: 'done', app: 'our_app', action: 'install' }));
+    l = load();
+    check('id8 guard: more than a minute of uptime after the change is on', l.on, JSON.stringify(l));
+    const stamped = JSON.parse(cp.spawnSync(UNIT_NODE, ['-e', `const P=require(${JSON.stringify(path.join(dir, 'built.js'))});` +
+        'P.start({appManager:{install(){}}},{getById:()=>null},{info(){}}).then(()=>{console.log(require("fs").readFileSync(' +
+        JSON.stringify(status) + ',"utf8"));process.exit(0)})'], { encoding: 'utf8' }).stdout || 'null');
+    check('id8 guard: the hook\'s status file carries the boot id and uptime', stamped && stamped.state === 'ready' &&
+        stamped.boot === boot && typeof stamped.up === 'number', JSON.stringify(stamped));
     write(guard, JSON.stringify({ boot: 'an-earlier-boot', off: 'x' }));
     write(status, JSON.stringify({ pid: 1, start: 0, at: 0, state: 'running', app: 'our_app', action: 'install' }));
     l = load();
@@ -12524,10 +12541,11 @@ function testId8RejectedUpdate() {
  * apply it, as the das files do. */
 function testId8UpdateWaitsForHook() {
     const { root, mgr } = id8LiveRoot();
-    const unlist = (r) => {
-        const f = r.p('var/opt/mgu-deploy/main.js');
+    // a copy, and the builder of the next start's, that list nothing (a deploy tool before the copy did)
+    const unlist = (r) => ['var/opt/mgu-deploy/main.js', 'var/opt/mgu-deploy/current/fallback_build.js'].forEach((rel) => {
+        const f = r.p(rel);
         fs.writeFileSync(f, fs.readFileSync(f, 'utf8').split('/* mgu-deploy installable */').join(''));
-    };
+    });
     const art = (v) => rhmiApp('live8', v, ['ID8'], { npm: true, acl: ACL, marked: true });
     const queued = root.p('var/opt/mgu-deploy/id8/queue/live8@1.1.0.tgz');
     const pending = () => readJsonOrNull(root.p('var/opt/mgu-deploy/id8/pending.json')) || {};
@@ -12595,8 +12613,11 @@ function testId8UpdateWaitsForHook() {
     be.mgr.kill('SIGKILL');
     be.root.noManager();
     const bq = be.root.run(['install', '--artifact', art('1.1.0'), '--yes']);
+    // at boot the queue applies before the boot unit has built and bound this start's copy
+    const beCopy = be.root.p('var/opt/mgu-deploy/main.js');
+    fs.writeFileSync(beCopy, fs.readFileSync(beCopy, 'utf8').split('/* mgu-deploy installable */').join(''));
     const ba = be.root.run(['apply-pending']);
-    check('id8 waits for hook: under the backend\'s provisioning a copy that lists our apps has the start apply the update', bq.status === 0 &&
+    check('id8 waits for hook: under the backend\'s provisioning a builder whose copies list our apps has the start apply the update', bq.status === 0 &&
         bq.out.includes('live8 1.1.0 installs at the next start') && ba.status === 0 && !ba.out.includes('waits for MainApp-21') &&
         fs.existsSync(be.root.pre21('live8', '1.1.0')) && !fs.existsSync(be.root.entry('live8')) &&
         !((readJsonOrNull(be.root.p('var/opt/mgu-deploy/id8/pending.json')) || {}).changes || []).some((c) => c.id === 'live8'),

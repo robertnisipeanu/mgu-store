@@ -7534,23 +7534,43 @@ function provisioningNames(id) {
     return new RegExp('<' + reEscape(id) + '[\\s/>]').test(provSignedText);
 }
 /* A queued update of an app MainApp-21 has registered, under the backend's
- * provisioning without the app's section, while the copy bound lists
- * nothing for it (copyListsId8): MainApp-21 installs no placed package at
- * its start then, so the update is not applied at the start
- * (apply-pending). The installed version stays, and the updater has the
- * running MainApp-21 update it in place, with its data, once the hook
+ * provisioning without the app's section, while the copy of the next
+ * start lists nothing for it (listsAtStartId8): MainApp-21 installs no
+ * placed package at its start then, so the update is not applied at the
+ * start (apply-pending). The installed version stays, and the updater has
+ * the running MainApp-21 update it in place, with its data, once the hook
  * runs (unprovisionedId8). */
 function updateWaitsForHook(c) {
     /* provisioningNames reads provSignedText: a string is the backend's */
     return c.action === 'install' && !!c.file && fs.existsSync(c.file) && !!lstatOrNull(appEntryFile(c.id)) &&
-        provisioningNames(c.id) === false && typeof provSignedText === 'string' && !copyListsId8(c.id);
+        provisioningNames(c.id) === false && typeof provSignedText === 'string' && !listsAtStartId8(c.id);
 }
-/* Whether MainApp-21, started on the main.js bound now, lists the app in
- * installable_apps as its das line does, whatever provisioning Telematics
- * serves: the fallback is on, the copy bound carries INSTALLABLE_MARK,
- * custom_apps.json lists the app and its package (<id>@<version>.tgz) is
- * in preinstalled_apps (fallback_build.js). MainApp-21 then installs the
- * app from that package whenever it is not registered. */
+/* A copy of MainApp-21's main.js lists, in installable_apps as its das
+ * line does whatever provisioning Telematics serves, each app
+ * custom_apps.json lists whose package (<id>@<version>.tgz) is in
+ * preinstalled_apps (fallback_build.js); MainApp-21 then installs the app
+ * from that package whenever it is not registered. */
+function listableId8(id) {
+    return Object.prototype.hasOwnProperty.call(readCustomApps(), id) && preinstalledFor(id).some(function (p) {
+        var n = path.basename(p);
+        return n.charAt(id.length) === '@' && /^\d+\.\d+\.\d+\.tgz$/.test(n.slice(id.length + 1));
+    });
+}
+/* Whether MainApp-21 lists the app at its next start: the fallback is on
+ * and the builder its boot unit runs then makes copies that list our apps
+ * (INSTALLABLE_MARK). The same at boot, before or after the boot unit has
+ * bound the copy, as while MainApp-21 runs. */
+var buildListsText;
+function listsAtStartId8(id) {
+    if (!isId8() || !fallbackPresent()) return false;
+    if (buildListsText === undefined) {
+        try { buildListsText = fs.readFileSync(FALLBACK_BUILD_INSTALLED, 'utf8').indexOf(INSTALLABLE_MARK) >= 0; }
+        catch (e) { buildListsText = false; }
+    }
+    return buildListsText && listableId8(id);
+}
+/* Whether the running MainApp-21, started on the main.js bound now, lists
+ * the app: the copy bound carries INSTALLABLE_MARK. */
 var boundListsText;
 function copyListsId8(id) {
     if (!isId8() || !fallbackPresent() || (binds() && !bindMounted(mainJs()))) return false;
@@ -7558,9 +7578,7 @@ function copyListsId8(id) {
         try { boundListsText = fs.readFileSync(binds() ? mainJs() : FALLBACK_COPY, 'utf8').indexOf(INSTALLABLE_MARK) >= 0; }
         catch (e) { boundListsText = false; }
     }
-    return boundListsText && Object.prototype.hasOwnProperty.call(readCustomApps(), id) &&
-        preinstalledFor(id).some(function (p) { return /^\d+\.\d+\.\d+\.tgz$/.test(path.basename(p).slice(id.length + 1)) &&
-            path.basename(p).charAt(id.length) === '@'; });
+    return boundListsText && listableId8(id);
 }
 /* The apps whose missing section the running MainApp-21's copy filled. */
 function filledByManager() {

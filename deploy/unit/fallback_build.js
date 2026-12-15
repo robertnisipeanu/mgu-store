@@ -184,10 +184,13 @@ var ID7_NO_CONTROLLER = Object.assign({}, ID7, { installer: 'mgr&&(mgr.appManage
  * names without the underscore, the controller's calls with their options,
  * and its appManager and appRegistry from MainApp itself. The hook comes up
  * only while the guard (guardSource) lets it, else it writes the status
- * file {state: "off", why} and takes no request. */
+ * file {state: "off", why} and takes no request. Its status file also
+ * carries the boot id and the system's uptime at each write (boot, up), so
+ * the guard of a later load judges by them, whatever the clock does. */
 var ID8 = { hookAnchor: 'this.isMainapp&&section===this.mainappSection&&(newProvisioning.',
     inplaceAnchor: 'Promise.all([mainApp.init()])', stub: '', installer: 'mgr&&mgr.appManager',
     start: 'const g=global.__mguDeployGuard;if(!g||!g.on)return void put({state:"off",why:g?g.why:"no guard"});',
+    stamp: ',boot:global.__mguDeployGuard&&global.__mguDeployGuard.boot,up:require("os").uptime()',
     run: '"update"===r.action?mgr.update(r.app,{updateType:"PLATFORM",requestSource:"PREINSTALLED"}):' +
         '"uninstall"===r.action?mgr.uninstall(r.app):mgr.install(r.app,{requestSource:"PREINSTALLED"})',
     args: '(mainApp.appManager,mainApp.appRegistry,logger)' };
@@ -215,8 +218,10 @@ var GUARD_WATCH_MS = 60000;
  * that died during one of its changes, or within GUARD_WATCH_MS after one
  * ended, runs the hook no more for the rest of the boot: the guard,
  * evaluated once as the copy loads, is off when the status file holds a
- * change of another pid written in this boot, still "running", or "done"
- * or "failed" less than GUARD_WATCH_MS before this process started. The
+ * change of another pid written in this boot (its boot id; from a copy
+ * that writes none, written since the boot by the clock), still
+ * "running", or "done" or "failed" less than GUARD_WATCH_MS before this
+ * process started (by the uptime it carries, else the clock). The
  * guard file (beside the status file, {boot, off}) keeps it off until the
  * next boot. A MainApp-21 that restarts for any other reason (head unit
  * sleep, a crash of its own, its init timeout) leaves it on. A guard that
@@ -228,12 +233,14 @@ function guardSource(guardPath, statusPath) {
         'try{g=JSON.parse(fs.readFileSync(G,"utf8"))}catch(e){}' +
         'g&&g.boot===boot||(g={boot:boot});' +
         'try{st=JSON.parse(fs.readFileSync(' + JSON.stringify(statusPath) + ',"utf8"))}catch(e){}' +
-        'const theirs=!!st&&st.pid!==process.pid&&st.at>booted,' +
+        'const up=require("os").uptime()-process.uptime(),' +
+        'theirs=!!st&&st.pid!==process.pid&&("string"==typeof st.boot?st.boot===boot:st.at>booted),' +
+        'after="number"==typeof st.up?up-st.up:(start-st.at)/1e3,' +
         'why=g.off||(theirs&&"running"===st.state?`MainApp-21 restarted during the in-place ${st.action} of ${st.app}`:' +
-        'theirs&&("done"===st.state||"failed"===st.state)&&start<st.at+' + GUARD_WATCH_MS + '?' +
-        '`MainApp-21 restarted ${Math.max(0,Math.round((start-st.at)/1e3))}s after the in-place ${st.action} of ${st.app}`:null);' +
+        'theirs&&("done"===st.state||"failed"===st.state)&&after<' + GUARD_WATCH_MS / 1000 + '?' +
+        '`MainApp-21 restarted ${Math.max(0,Math.round(after))}s after the in-place ${st.action} of ${st.app}`:null);' +
         'if(why&&!g.off)try{g.off=why,fs.writeFileSync(G+".tmp",JSON.stringify(g)+"\\n"),fs.renameSync(G+".tmp",G)}catch(e){}' +
-        'return{on:!why,why:why}}catch(e){return{on:!0,why:null}}})();' +
+        'return{on:!why,why:why,boot:boot}}catch(e){return{on:!0,why:null}}})();' +
         'global.__mguDeployGuard=__mguDeployGuard;';
 }
 /* Our apps for main_app's installable_apps, as their das lines list them:
@@ -300,7 +307,7 @@ function inplaceSource(requestPath, statusPath, v) {
         (v.start ? '' : tracerSource(s)) +
         'const put=o=>{try{const k=JSON.stringify(o);if(k===lastPut)return;' +
         'fs.writeFileSync(OUT+".tmp",JSON.stringify(Object.assign(' +
-        '{pid:process.pid,start:start,at:Date.now()},o))+"\\n");fs.renameSync(OUT+".tmp",OUT);lastPut=k}catch(e){}},' +
+        '{pid:process.pid,start:start,at:Date.now()' + (v.stamp || '') + '},o))+"\\n");fs.renameSync(OUT+".tmp",OUT);lastPut=k}catch(e){}},' +
         'own=(p,dir)=>{const s=fs.lstatSync(p);return(dir?s.isDirectory():s.isFile())&&' +
         '(0===s.uid||s.uid===process.getuid())&&!(18&s.mode)},' +
         'tell=(r,state,why,cause)=>{cur={request:r.id,app:r.app,action:r.action,state:state,error:why||null,cause:cause||null,' +
