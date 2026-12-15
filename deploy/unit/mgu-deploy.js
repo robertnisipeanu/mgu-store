@@ -156,6 +156,8 @@ var INPLACE_DIR = path.join(DEPLOY_DIR, 'inplace');
 var INPLACE_REQUEST = path.join(INPLACE_DIR, 'request.json');
 /* fallback_build.js's marker around the in-place hook in the copy */
 var INPLACE_MARK = '/* mgu-deploy in-place install */';
+/* fallback_build.js's INSTALLABLE_MARK: a copy that lists our apps in installable_apps */
+var INSTALLABLE_MARK = '/* mgu-deploy installable */';
 var SHIM = path.join(DEPLOY_DIR, 'mgu-deploy.sh');
 var CERT_COPY = path.join(DEPLOY_DIR, 'CertificateManager.js');
 /* This tool's own manifest, as deploy/component.json has it. */
@@ -912,7 +914,8 @@ function writeGuard(g) {
 }
 /* Why the guard is off for this boot, or null. A watch left unfinished is
  * judged here: its manager gone, and the one running now started before
- * the watch would have ended, means it died within it. */
+ * the watch would have ended, means it died within it. iDrive 8 has no
+ * bounce: its copy's guard (hookGuardId8) stops only the in-place hook. */
 function guardWhy() {
     if (isId8()) return null;
     var g = readGuard(), w = g.watch;
@@ -923,6 +926,14 @@ function guardWhy() {
     if (!m || (m.pid === w.pid && (m.started === null || Math.abs(m.started * 1000 - w.start) < 2000))) return null;
     if (m.started !== null && m.started * 1000 >= endsMs) return null;
     return 'the app manager stopped within ' + Math.round(g.bounce.watchMs / 1000) + 's of its restart by mgu-deploy';
+}
+/* iDrive 8: why the copy's in-place hook is off for this boot, as its
+ * guard (fallback_build.js guardSource) wrote it, or null. App changes
+ * wait for the next start meanwhile; the listing and sections our apps
+ * take from the copy stay. */
+function hookGuardId8() {
+    var g = readJsonOrNull(guardFile());
+    return g && typeof g === 'object' && g.boot === bootId() && typeof g.off === 'string' && g.off ? g.off : null;
 }
 function guardBounce(pid) {
     if (!(CFG.guardWatchS > 0) || isId8()) return;
@@ -7523,15 +7534,33 @@ function provisioningNames(id) {
     return new RegExp('<' + reEscape(id) + '[\\s/>]').test(provSignedText);
 }
 /* A queued update of an app MainApp-21 has registered, under the backend's
- * provisioning without the app's section: MainApp-21 installs no placed
- * package at its start then, so the update is not applied at the start
+ * provisioning without the app's section, while the copy bound lists
+ * nothing for it (copyListsId8): MainApp-21 installs no placed package at
+ * its start then, so the update is not applied at the start
  * (apply-pending). The installed version stays, and the updater has the
  * running MainApp-21 update it in place, with its data, once the hook
  * runs (unprovisionedId8). */
 function updateWaitsForHook(c) {
     /* provisioningNames reads provSignedText: a string is the backend's */
     return c.action === 'install' && !!c.file && fs.existsSync(c.file) && !!lstatOrNull(appEntryFile(c.id)) &&
-        provisioningNames(c.id) === false && typeof provSignedText === 'string';
+        provisioningNames(c.id) === false && typeof provSignedText === 'string' && !copyListsId8(c.id);
+}
+/* Whether MainApp-21, started on the main.js bound now, lists the app in
+ * installable_apps as its das line does, whatever provisioning Telematics
+ * serves: the fallback is on, the copy bound carries INSTALLABLE_MARK,
+ * custom_apps.json lists the app and its package (<id>@<version>.tgz) is
+ * in preinstalled_apps (fallback_build.js). MainApp-21 then installs the
+ * app from that package whenever it is not registered. */
+var boundListsText;
+function copyListsId8(id) {
+    if (!isId8() || !fallbackPresent() || (binds() && !bindMounted(mainJs()))) return false;
+    if (boundListsText === undefined) {
+        try { boundListsText = fs.readFileSync(binds() ? mainJs() : FALLBACK_COPY, 'utf8').indexOf(INSTALLABLE_MARK) >= 0; }
+        catch (e) { boundListsText = false; }
+    }
+    return boundListsText && Object.prototype.hasOwnProperty.call(readCustomApps(), id) &&
+        preinstalledFor(id).some(function (p) { return /^\d+\.\d+\.\d+\.tgz$/.test(path.basename(p).slice(id.length + 1)) &&
+            path.basename(p).charAt(id.length) === '@'; });
 }
 /* The apps whose missing section the running MainApp-21's copy filled. */
 function filledByManager() {
@@ -9238,7 +9267,7 @@ function collectStatusNow(state) {
         updater_tokens: storedTokens().length,
         appmanager: amStatus(),
         idrive7: { apps: i7Apps(state) },
-        mainapp_guard: guardWhy(),
+        mainapp_guard: isId8() ? hookGuardId8() : guardWhy(),
         last_bounce_at: lastBounceAt() || null,
         lost_apps: lost.lost,
         lost_held: lost.held,
@@ -9957,7 +9986,7 @@ function installRun(args, afresh) {
             checkInstallSpace([a]);
             if (args.repair && a.kind === 'app') {
                 holdApp(state, a.id, a.version, 'installed again automatically once (' + new Date().toISOString() + '); ' +
-                    'not again until it is installed from the Store');
+                    (a.id === STORE_APP ? 'again at the next start of the head unit' : 'not again until it is installed from the Store'));
                 saveState(state);
             }
             var others = a.kind === 'app' && !id8 ? registeredApps(a.id) : null;
@@ -10784,7 +10813,8 @@ function repairKeepsSafeMode() {
 /* { lost, held }: lost apps are installed again by the updater; held ones
  * are not, each with why: one the repair installed once already (or
  * failed), one whose rollback did not install (state.json held, until the
- * user installs it, or the app manager has it registered at a later start), and every one while safe mode is on, but
+ * user installs it, or the app manager has it registered at a later start;
+ * the Store until the next start, storeHeldNow), and every one while safe mode is on, but
  * the Store (where safe mode is left) under an updater whose repair keeps safe mode on. While the MainApp
  * guard is off the updater installs none (mainapp_guard).
  * An app the user removes has no record from the start of its removal. */
@@ -10798,10 +10828,17 @@ function lostReport(state) {
     }).filter(Boolean);
     var safe = readSafeMode(), held = state.held || {}, storeRepair = safe && repairKeepsSafeMode();
     all.forEach(function (a) {
-        var why = safe && !(a.id === STORE_APP && storeRepair) ? 'safe mode is on' : held[a.id] ? held[a.id].why : null;
+        var why = safe && !(a.id === STORE_APP && storeRepair) ? 'safe mode is on' : storeHeldNow(held, a.id) ? held[a.id].why : null;
         if (why) out.held.push(Object.assign({}, a, { why: why })); else out.lost.push(a);
     });
     return out;
+}
+/* Whether held keeps the app from the repair now. The Store, which can
+ * only be installed again from itself, is held for the start its hold
+ * was made in: the repair tries it once at each start. */
+function storeHeldNow(held, id) {
+    var h = held[id];
+    return !!h && !(id === STORE_APP && h.boot !== bootId());
 }
 /* Held from the repair until the user installs it. */
 function holdApp(state, id, version, why) {
@@ -10809,14 +10846,16 @@ function holdApp(state, id, version, why) {
     state.held[id] = { version: version, why: why, at: new Date().toISOString(), boot: bootId() };
 }
 /* iDrive 8: apps placed at a start (their package in preinstalled_apps,
- * their das lines) that MainApp-21 never installs because Telematics
- * serves the backend's provisioning, which does not list them: each with
- * its package, for the updater to install in place once the running
- * manager runs the hook (as inplaceManager has it). None with a change
- * queued for it, nor an update applied at the start: confirmId8 puts the
- * version before back, with its data, at the next one. With them, each
- * queued update that waits for the hook (updateWaitsForHook), with its
- * queued package. Not IterioDev's App Manager, which the Store replaces. */
+ * their das lines) that MainApp-21 has not registered (no registry entry,
+ * or one that does not parse, which MainApp-21 drops) and does not install
+ * by itself: neither the provisioning Telematics serves nor the copy
+ * bound lists them (copyListsId8). Each with its package, for the updater
+ * to install in place once the running manager runs the hook (as
+ * inplaceManager has it). None with a change queued for it, nor an update
+ * applied at the start: confirmId8 puts the version before back, with its
+ * data, at the next one. With them, each queued update that waits for the
+ * hook (updateWaitsForHook), with its queued package. Not IterioDev's App
+ * Manager, which the Store replaces. */
 function unprovisionedId8() {
     var h = hookNow(), skip = [AM.app];
     if (!h.pid || h.early) return [];
@@ -10825,7 +10864,7 @@ function unprovisionedId8() {
     readPending().concat(readUnconfirmed()).forEach(function (c) { skip.push(c.id); });
     return dasApps().map(function (id) {
         var pkgs = preinstalledFor(id), v = pkgs.length === 1 && /@(\d+\.\d+\.\d+)\.tgz$/.exec(pkgs[0]);
-        if (!v || skip.indexOf(id) >= 0 || lstatOrNull(appEntryFile(id)) || provisioningNames(id) !== false) return null;
+        if (!v || skip.indexOf(id) >= 0 || readJsonOrNull(appEntryFile(id)) || provisioningNames(id) !== false || copyListsId8(id)) return null;
         return { id: id, version: v[1], package: pkgs[0] };
     }).filter(Boolean).concat(waiting);
 }
