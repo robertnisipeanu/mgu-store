@@ -4,6 +4,7 @@ node_modules/
 
 # Build artifacts
 native/*/build/
+deploy/wipe-guard/build/
 *.tgz
 
 # Release builds and local publish target (release/README.md)

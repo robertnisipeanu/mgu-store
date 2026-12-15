@@ -171,12 +171,17 @@ var SELF_FILES = [{ path: 'mgu-deploy.js', mode: '0644' }, { path: 'mgu-deploy.s
     { path: 'mgu-app-fallback-id8.service', mode: '0644' },
     { path: 'safe_mode.sh', mode: '0755' }, { path: 'mgu-deploy-safe-mode.service', mode: '0644' },
     { path: 'var-opt-ro-safe-mode.conf', mode: '0644' },
+    { path: 'wipe_guard.js', mode: '0644' }, { path: 'libmgu-wipe-guard.so', mode: '0644' },
+    { path: 'mgu-deploy-wipe-guard.service', mode: '0644' }, { path: 'oapcontroller-wipe-guard.conf', mode: '0644' },
     { path: 'oap_link.js', mode: '0644' }, { path: 'oap_pack.js', mode: '0644' }];
-/* A file of this tool: beside the script, or in the repository's tools/
- * (the linker and packer, when it runs from deploy/unit/). */
+/* A file of this tool: beside the script, or in the repository (when it
+ * runs from deploy/unit/): the linker and packer in tools/, the crash wipe
+ * guard's library as deploy/wipe-guard builds it. */
 function selfFile(name) {
     var p = path.join(HERE, name);
-    return fs.existsSync(p) ? p : path.join(HERE, '..', '..', 'tools', name);
+    if (fs.existsSync(p)) return p;
+    if (name === WIPE_GUARD_LIB) return path.join(HERE, '..', 'wipe-guard', 'build', 'target', name);
+    return path.join(HERE, '..', '..', 'tools', name);
 }
 function linker() { return require(selfFile('oap_link.js')); }
 
@@ -1312,7 +1317,7 @@ function recmgrOp(addNames, removeNames) {
     if (next === text) return null;
     checkListEdit(CFG.recmgr, RECMGR_LIST, text, next, addNames, removeNames);
     var was = recmgrSections(text);
-    return { type: 'copy', data: next, path: CFG.recmgr, mode: 0o644, added: addNames.filter(function (n) {
+    return { type: 'copy', data: next, path: CFG.recmgr, mode: 0o644, add: addNames, remove: removeNames, added: addNames.filter(function (n) {
         return RECMGR_LIST.edited.some(function (sec) { return (was[sec] || []).indexOf(n) < 0; });
     }) };
 }
@@ -1713,6 +1718,73 @@ function laySafeModeGuard(state) {
         }
     } catch (e) { warn('the safe mode guard is not ' + (plan && plan.left ? 'removed: ' : 'installed: ') + e.message); }
 }
+/* ---- crash wipe guard (iDrive 8) --------------------------------------------- */
+/* oapcontroller wipes every app at the third MainApp-21 crash in a row
+ * (deploy/README.md, "Crash wipe guard"). WIPE_GUARD_UNIT runs wipe_guard.js
+ * boot before it at each start, pulled in by oapcontroller's drop-in, which
+ * reads the env file the check writes only when the library fits; the
+ * library keeps our apps through the first wipe of a crash row. The unit is
+ * off in safe mode. This tool lays the unit, its recmgr entry and the drop-in
+ * on iDrive 8 with the installed version's files (install, rollback, status
+ * as root), and takes them out elsewhere, under an installed version without
+ * them, and at remove-all. */
+var WIPE_GUARD_UNIT = 'mgu-deploy-wipe-guard.service', WIPE_GUARD_NAME = 'mgu-deploy-wipe-guard';
+var WIPE_GUARD_DROPIN = { unit: 'oapcontroller.service', name: 'zz-mgu-deploy-wipe-guard.conf', from: 'oapcontroller-wipe-guard.conf' };
+var WIPE_GUARD_LIB = 'libmgu-wipe-guard.so';
+/* the boot check's result at this start: { active, reason, at } */
+var WIPE_GUARD_RESULT = path.join(CFG.run, 'wipe-guard.json');
+/* The rootfs ops that lay the guard as the installed deploy tool has it
+ * (on iDrive 8 with the firmware's oapcontroller.service), or take its unit
+ * and drop-in out (remove, another head unit, or an installed version
+ * without the guard); changed: whether anything changes, paths: what they
+ * touch. */
+function wipeGuardPlan(remove) {
+    var unit = path.join(CFG.systemd, WIPE_GUARD_UNIT);
+    var dropin = path.join(CFG.systemd, WIPE_GUARD_DROPIN.unit + '.d', WIPE_GUARD_DROPIN.name), ops = [];
+    var paths = [unit, dropin, CFG.recmgr], rec;
+    var cur = path.join(DEPLOY_DIR, 'current');
+    var unitSrc = path.join(cur, WIPE_GUARD_UNIT), dropinSrc = path.join(cur, WIPE_GUARD_DROPIN.from);
+    var off = remove || !isId8() || !stockUnit(recmgrBase(WIPE_GUARD_DROPIN.unit)) ||
+        [unitSrc, dropinSrc, path.join(cur, 'wipe_guard.js'), path.join(cur, WIPE_GUARD_LIB)].some(function (p) { return !lstatOrNull(p); });
+    if (off) {
+        [dropin, unit].forEach(function (p) { if (lstatOrNull(p)) ops.push({ type: 'delete', path: p }); });
+        if (lstatOrNull(dropin) && fs.readdirSync(path.dirname(dropin)).length === 1) ops.push({ type: 'rmdir', path: path.dirname(dropin) });
+        return { ops: ops, changed: ops.length > 0, paths: paths };
+    }
+    rec = recmgrOp([WIPE_GUARD_NAME], []);
+    if (rec) ops.push(rec);
+    if (!bytesEqualFile(fs.readFileSync(unitSrc), unit)) ops.push({ type: 'copy', src: unitSrc, path: unit, mode: 0o644 });
+    if (!bytesEqualFile(fs.readFileSync(dropinSrc), dropin)) {
+        ops.push({ type: 'mkdir', path: path.dirname(dropin) });
+        ops.push({ type: 'copy', src: dropinSrc, path: dropin, mode: 0o644 });
+    }
+    return { ops: ops, changed: ops.length > 0, paths: paths };
+}
+/* After an install or a rollback of the deploy tool: the guard as the
+ * installed version has it, from the next start (status lays it too). */
+function layWipeGuard() {
+    try {
+        var plan = wipeGuardPlan(false);
+        if (!plan.changed) return;
+        syncDisks();
+        rootfsWindow(plan.ops);
+        runOk(CFG.systemctl, ['daemon-reload']);
+        say('crash wipe guard ' + WIPE_GUARD_UNIT + (lstatOrNull(path.join(CFG.systemd, WIPE_GUARD_UNIT)) ?
+            ' set up: active from the next start of the head unit' : ' removed'));
+    } catch (e) { warn('the crash wipe guard is not set up: ' + e.message); }
+}
+/* status's report, iDrive 8 only (else null): active at this start, off
+ * with the boot check's reason, or pending until the next start. */
+function wipeGuardStatus() {
+    if (!isId8()) return null;
+    var laid = !!lstatOrNull(path.join(CFG.systemd, WIPE_GUARD_UNIT)) &&
+        !!lstatOrNull(path.join(CFG.systemd, WIPE_GUARD_DROPIN.unit + '.d', WIPE_GUARD_DROPIN.name));
+    if (!laid) return { state: 'off', reason: 'not set up' };
+    if (readSafeMode()) return { state: 'off', reason: 'safe mode is on' };
+    var r = readJsonOrNull(WIPE_GUARD_RESULT);
+    if (!r || typeof r.active !== 'boolean') return { state: 'pending', reason: 'active from the next start of the head unit' };
+    return r.active ? { state: 'active', reason: null } : { state: 'off', reason: typeof r.reason === 'string' ? r.reason : 'unknown' };
+}
 /* safe-mode [--json]: whether it is on; safe-mode off --yes: leaves it. */
 function cmdSafeMode(args) {
     if (args.positional[0] === 'off') {
@@ -2037,29 +2109,33 @@ function syncLimits() {
     process.stdout.write = function () { return true; };
     try {
         if (!FAKE && process.getuid() !== 0) return { state: 'pending', reason: 'status not run as root' };
-        if (!limitsPlan(installedTools(), null).ops.length && !safeModePlan(false).changed) return { state: 'ok', reason: 'up to date' };
+        if (!limitsPlan(installedTools(), null).ops.length && !safeModePlan(false).changed && !wipeGuardPlan(false).changed) {
+            return { state: 'ok', reason: 'up to date' };
+        }
         if (statusReadOnly) return { state: 'pending', reason: 'read-only' };
         var busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
         locked = statusAcquireLock();
         if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
-        var plan = limitsPlan(installedTools(), null), guard = safeModePlan(false);
-        if (!plan.ops.length && !guard.changed) return { state: 'ok', reason: 'up to date' };
+        var plan = limitsPlan(installedTools(), null), guard = safeModePlan(false), wipe = wipeGuardPlan(false);
+        if (!plan.ops.length && !guard.changed && !wipe.changed) return { state: 'ok', reason: 'up to date' };
         busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
-        var line = (plan.changed.length ? 'drop-in ' + plan.changed.join(', ') : '') +
-            (guard.changed ? (plan.changed.length ? '; ' : '') + 'safe mode guard ' + SAFE_MODE_UNIT : '');
+        var line = [plan.changed.length ? 'drop-in ' + plan.changed.join(', ') : '',
+            guard.changed ? 'safe mode guard ' + SAFE_MODE_UNIT : '',
+            wipe.changed ? 'crash wipe guard ' + WIPE_GUARD_UNIT : ''].filter(Boolean).join('; ');
+        var paths = plan.paths.concat(guard.paths, wipe.paths), ops = guard.ops.concat(wipe.ops, plan.ops);
         if (statusBatch) {
             var res = { state: 'changed', reason: line };
-            return queueStatusRootfs('service-limits', plan.paths.concat(guard.paths), guard.ops.concat(plan.ops), res, true, function () {
+            return queueStatusRootfs('service-limits', paths, ops, res, true, function () {
                 process.stderr.write('service limits: ' + line + '\n');
             }, function (e) {
                 process.stderr.write('mgu-deploy: service limits not updated: ' + e.message + '\n');
                 res.state = 'error'; res.reason = e.message;
             });
         }
-        takeSnapshot('service-limits', plan.paths.concat(guard.paths));
-        rootfsWindow(guard.ops.concat(plan.ops));
+        takeSnapshot('service-limits', paths);
+        rootfsWindow(ops);
         daemonReload();
         process.stderr.write('service limits: ' + line + '\n');
         pruneBackups();
@@ -2581,7 +2657,21 @@ function syncDisks() { runOk(CFG.sync, []); }
 
 /* An op with `data` instead of `src` is staged in RAM (CFG.run) for the
  * window and removed after it. */
+/* Several recmgr ops in one window (a status's steps, a removal's) each
+ * hold the whole list as it was read: one op takes the place of the first,
+ * each one's names added and removed in turn over the list, so none drops
+ * what another added. */
+function composeRecmgr(ops) {
+    var recs = ops.filter(function (op) { return op.path === CFG.recmgr && op.type === 'copy' && op.add; });
+    if (recs.length < 2) return ops;
+    var text = recmgrText();
+    recs.forEach(function (op) { text = recmgrWith(text, op.add, op.remove); });
+    var one = { type: 'copy', data: text, path: CFG.recmgr, mode: recs[0].mode };
+    /* where the first of them was: a list entry goes in before the unit it names */
+    return ops.map(function (op) { return op === recs[0] ? one : op; }).filter(function (op) { return recs.indexOf(op) < 0; });
+}
 function rootfsWindow(ops) {
+    ops = composeRecmgr(ops);
     var staged = [], rec = ops.some(function (op) { return op.path === CFG.recmgr; });
     if (rec) noteRecmgrAtBoot();
     ops.forEach(function (op, i) {
@@ -9377,6 +9467,7 @@ function cmdStatus(args, crashList, live, limits, listing) {
     if (listing) s.listing = listing;
     s.app_privacy_record = privacyRecord();
     s.safe_mode = readSafeMode();
+    s.wipe_guard = wipeGuardStatus();
     if (args.json) {
         if (readStamps) {
             // a repair left pending or failed, or another run under way: the next status looks again
@@ -9437,6 +9528,7 @@ function cmdStatus(args, crashList, live, limits, listing) {
     }
     if (s.mainapp_guard) say('no app changes until the next start of the head unit: ' + s.mainapp_guard);
     if (s.safe_mode) say('safe mode: on' + (s.safe_mode.at ? ' since ' + s.safe_mode.at : '') + "; our tools' units do not start");
+    if (s.wipe_guard) say('crash wipe guard: ' + s.wipe_guard.state + (s.wipe_guard.reason ? ' (' + s.wipe_guard.reason + ')' : ''));
     s.lost_apps.forEach(function (a) { say('not registered: ' + a.id + ' ' + a.version + ' (its package is at ' + a.package + ')'); });
     s.lost_held.forEach(function (a) { say('not registered, not installed again automatically: ' + a.id + ' ' + a.version + ' (' + a.why + ')'); });
     if (s.storage) say('/var/opt: ' + Math.floor(s.storage.available / MIB) + ' MiB and ' + s.storage.inodes + ' inodes available');
@@ -10118,7 +10210,7 @@ function installRun(args, afresh) {
             catch (e) { warn('the app manager was not restarted for app-privacy: ' + e.message); }
             /* the record of what this run installed is kept even when the
              * deploy tool's own install fails; that failure still fails the run */
-            try { if (done.length) { selfInstall(); laySafeModeGuard(state); } }
+            try { if (done.length) { selfInstall(); laySafeModeGuard(state); layWipeGuard(); } }
             finally { if (attempted) saveState(state); }
         } finally { removeStage(stage); }
     }
@@ -10623,8 +10715,8 @@ function removeSelf(state, queued) {
             if (lstatOrNull(p)) ops.push({ type: 'delete', path: p });
         });
     });
-    ops = ops.concat(safeModePlan(true).ops);
-    var rec = recmgrOp([], names.concat([FALLBACK_NAME, SAFE_MODE_NAME]));
+    ops = ops.concat(safeModePlan(true).ops, wipeGuardPlan(true).ops);
+    var rec = recmgrOp([], names.concat([FALLBACK_NAME, SAFE_MODE_NAME, WIPE_GUARD_NAME]));
     if (rec) ops.push(rec);
     /* what a kept tool (adopted from the App Manager) still has stays */
     var keep = installedTools().filter(function (t) { return t.id !== 'mgu-deploy'; });
@@ -10708,6 +10800,7 @@ function cmdRollback(args) {
         switchCurrent(root, target);
         ensureShim();
         laySafeModeGuard(state);
+        layWipeGuard();
         saveState(state);
         say('mgu-deploy ' + target + ' is current; the shim runs it from the next call');
         return 0;

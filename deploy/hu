@@ -254,6 +254,14 @@ function buildArtifacts(list, dir) {
 /* The installer's files: derived from deploy/component.json, plus itself. */
 function unitFiles() {
     const comp = readJson(SELF_COMPONENT.from);
+    /* a file its build makes (the crash wipe guard's library) is built first when it is not there */
+    if ((comp.files || []).some((f) => !fs.existsSync(path.join(__dirname, f.from || f.path))) && Array.isArray(comp.build) && comp.build.length) {
+        process.stderr.write(`mgu-deploy: ${comp.build.join(' ')} (in deploy)\n`);
+        const r = cp.spawnSync(comp.build[0], comp.build.slice(1), { cwd: __dirname, stdio: ['ignore', 2, 2] });
+        if (r.status !== 0) {
+            throw new Error(`mgu-deploy: build "${comp.build.join(' ')}" in deploy failed (${r.error ? r.error.message : r.signal || `exit ${r.status}`})`);
+        }
+    }
     return (comp.files || []).map((f) => ({
         name: f.path,
         data: fs.readFileSync(path.join(__dirname, f.from || f.path)),
