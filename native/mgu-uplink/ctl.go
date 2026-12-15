@@ -5,7 +5,7 @@ package main
 // only to the updater, which relays its requests here; status.json shows
 // the results.
 //
-//  {"op": "dns-set", "server":"network" | "<IPv4>", "lease":"…"}   lease timestamp required for a tested override
+//  {"op": "dns-set", "server":"network" | "<IPv4>" | a dns list, "lease":"…"}   lease timestamp required for a tested override
 //	{"op": "prefer", "kind": "phone"}                  the group tried first: wifi, usb, phone ("": none), kept in settings_conf
 //	{"op": "wifi-enable", "on": true}                  Wi-Fi on or off, kept in settings_conf; on also scans once
 //	{"op": "wifi-5ghz", "on": true}                    joins use 5 GHz too, kept in settings_conf

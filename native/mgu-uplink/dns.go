@@ -11,11 +11,20 @@ type dnsChange struct {
 	done    chan error
 }
 
+// servers expands the dns setting in order, network to the lease's servers.
 func (s *service) servers(server string) []string {
 	if server == "network" {
 		return s.networkDNS
 	}
-	return []string{server}
+	var out []string
+	for _, e := range splitList(server) {
+		add := []string{e}
+		if e == "network" {
+			add = s.networkDNS
+		}
+		out = union(out, add)
+	}
+	return out
 }
 
 func (s *service) publishDNS(server string) error {
@@ -36,19 +45,19 @@ func (s *service) changeDNS(r ctlRequest) error {
 	if err := c.set("dns", r.Server); err != nil {
 		return err
 	}
-	if r.Server != "network" && (s.lease == nil || s.lease.Updated != r.Lease || r.Lease == "") {
+	if c.DNS != "network" && (s.lease == nil || s.lease.Updated != r.Lease || r.Lease == "") {
 		return errors.New("connection changed")
 	}
 	s.ctlMu.Lock()
 	defer s.ctlMu.Unlock()
-	err := s.publishDNS(r.Server)
+	err := s.publishDNS(c.DNS)
 	if err == nil {
-		err = setSetting(c.Settings, "dns", r.Server)
+		err = setSetting(c.Settings, "dns", c.DNS)
 	}
 	if err != nil {
 		return errors.Join(err, s.publishDNS(s.resolver))
 	}
-	s.resolver = r.Server
-	setStatusDNS(r.Server)
+	s.resolver = c.DNS
+	setStatusDNS(c.DNS)
 	return nil
 }

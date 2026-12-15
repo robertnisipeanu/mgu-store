@@ -1120,7 +1120,7 @@ class Store extends OnlineApp {
             if (act.server === 'custom') {
                 const server = dnsOf({ connected: this._connected, st: this._st });
                 this._spell('DNS', (m) => { this._dnsNote = sourcesMessage(m); this._render(); },
-                    { label: tr("Address"), text: /^[0-9]/.test(server) ? server : '', layout: 'text', symbols: true, max: 15 }).then((s) => {
+                    { label: tr("Address"), text: /^\d{1,3}(\.\d{1,3}){3}$/.test(server) ? server : '', layout: 'text', symbols: true, max: 15 }).then((s) => {
                     if (s && s.trim()) {
                         if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(s.trim())) {
                             this._dnsNote = tr("Enter a valid IPv4 address");

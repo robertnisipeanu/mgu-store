@@ -180,6 +180,7 @@ function screens() {
         ['dns', { tab: 'settings', stack: main.concat([{ name: 'dns' }]) }, { uplink: Object.assign({}, st.uplink, { dns: 'network' }) }],
         ['dns-error', { tab: 'settings', stack: main.concat([{ name: 'dns' }]), dnsNote: 'Cannot connect to GitHub' },
             { uplink: Object.assign({}, st.uplink, { dns: '192.168.10.1' }) }],
+        ['dns-list', { tab: 'settings', stack: main.concat([{ name: 'dns' }]) }, { uplink: Object.assign({}, st.uplink, { dns: 'network, 198.18.53.53' }) }],
         ['prefer', { tab: 'settings', stack: main.concat([{ name: 'prefer' }]) }],
         // the proxy: off, on, failing; its address typed
         ['proxy', { tab: 'settings', stack: main.concat([{ name: 'proxy' }]) }],

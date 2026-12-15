@@ -34,6 +34,20 @@ func TestLeaseDNSRules(t *testing.T) {
 	}
 }
 
+func TestFallbackDNSRules(t *testing.T) {
+	s := service{networkDNS: []string{"192.168.0.1"}}
+	rules := wantRules(defaults(), []int{12707}, net.ParseIP("192.168.0.25"), s.servers("198.18.53.53, network"))
+	dsts := map[string]int{}
+	for k, r := range rules {
+		if r.Dst != nil {
+			dsts[k.dst]++
+		}
+	}
+	if len(dsts) != 2 || dsts["198.18.53.53/32"] != 2 || dsts["192.168.0.1/32"] != 2 {
+		t.Fatalf("DNS rules by server: %v", dsts)
+	}
+}
+
 func TestOverlappingDNSNetwork(t *testing.T) {
 	if os.Getenv("MGU_UPLINK_NETNS_TEST") != "1" {
 		t.Skip("set MGU_UPLINK_NETNS_TEST=1 with CAP_SYS_ADMIN, CAP_NET_ADMIN and iproute2")

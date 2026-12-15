@@ -815,9 +815,10 @@ function dnsView(m) {
     const current = dnsOf(m);
     const test = current && m.st.dnsTest;
     const busy = test === 'checking';
-    const custom = current && /^[0-9]/.test(current);
+    const named = ['network', 'google', 'cloudflare', 'quad9'];
+    const custom = current && !named.includes(current);
     const status = !current ? tr("Waiting") : busy ? tr("Checking") : m.dnsNote || (test === 'connected' ? tr("Connected") : '');
-    const items = current ? ['network', 'google', 'cloudflare', 'quad9', 'custom'].map((server) => {
+    const items = current ? named.concat('custom').map((server) => {
         const selected = server === current || (server === 'custom' && custom);
         return { id: server, title: dnsLabel(server), sub: server === 'custom' && custom ? current : '', plain: true,
             vicon: server === 'custom' ? 'wrench' : 'route', iconColor: 'text',

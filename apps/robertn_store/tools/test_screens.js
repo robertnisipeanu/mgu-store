@@ -799,6 +799,10 @@ eq(f.values.rows.items[5].act, { do: 'dns-test' });
 eq(screen('dns', {}, { uplink: { dns: 'google' }, online: false }).values.rows.items[0].act, { do: 'dns-set', server: 'network' });
 ok(screen('dns', {}, { dnsTest: 'checking', uplink: { dns: 'network' } }).values.rows.items.every((r) => !r.act), 'check in progress');
 eq(screen('dns-error').values.rows.items[4].sub, '192.168.10.1');
+for (const dns of ['192.168.10.1, network', 'network, 192.168.10.1']) {
+    f = screen('dns', {}, { uplink: { dns } });
+    eq(f.values.rows.items.slice(0, 5).map((row) => [row.right, row.sub]), [['', ''], ['', ''], ['', ''], ['', ''], ['chip:In use', dns]]);
+}
 eq(text(screen('dns-error'), 'status'), 'Cannot connect to GitHub');
 
 f = screen('network');

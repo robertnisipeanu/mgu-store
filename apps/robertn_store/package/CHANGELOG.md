@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Settings → DNS shows a list of DNS servers set on the uplink as Custom, in use.
+
 ## 0.9.60
 
 - Names with accented, Cyrillic or Greek letters, like a Slovak Wi-Fi network, are drawn whole when the display language doesn't use those letters. They no longer show "?".

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `dns` setting takes up to three resolvers, given to apps in that order: with `dns = 198.18.53.53, network`, apps fall back to the network's own servers when that resolver does not answer.
+
 ## 0.7.29
 
 - The Store and phone page can select a DNS server for apps without restarting. The default uses the servers supplied by the network.
