@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- First install seeds Paget96/Paget96-Garage (Paget96 Garage, iDrive 7 and 8) as a source on its releases, like the other default sources.
 - `mgu-install.js` asks for root's SSH key when the head unit refuses the keys ssh offers by itself, or `--identity` names no file: the SSH root tool (idrive7-8-ssh-root) or the key, in Windows' file dialog or dragged onto the terminal. It uses the key the tool saved and prints its path for `--identity`.
 
 ## 0.8.45

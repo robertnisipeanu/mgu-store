@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Default source: Paget96/Paget96-Garage (Paget96 Garage, iDrive 7 and 8 apps and their renderer) on its releases, where its `catalog` release lists every package with its size and sha256. Added once at the first start of this version (and seeded by the installers, `deploy/sources.json`), unless a source of that repo is there already; like any source it can be removed, and once removed it is not added again.
+
 ## 0.8.86
 
 - Usage statistics carry what was written to each disk: the eMMC (`written_mb`), the HDD (`hdd_mb`) and USB drives (`usb_mb`), and for each app and tool the MB of its writes that went to each (`emmc`, `hdd`, `usb`), from the files its processes hold open for writing. Needs the statistics server that takes them.
