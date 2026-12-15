@@ -35,14 +35,25 @@
  * 1 any other failure. Runs under Node 8.
  *
  * iDrive 8's MainApp-21 (its provisioning anchor ID8.hookAnchor) takes
- * its own variant: the fallback only gives a listed app whose own section
- * is missing or empty its flags (MainApp-21 asks provisioning for the
- * section of every app it has registered), and lists nothing in
- * installable_apps, so MainApp-21 never installs an app because of it; the
- * hook calls install(app, {requestSource: "PREINSTALLED"}) and
- * update(app, {updateType: "PLATFORM", requestSource: "PREINSTALLED"}),
- * so neither asks the backend. Every edit runs inside try/catch, and all
- * three anchors must occur exactly once (exit 3 otherwise).
+ * its own variant, which gives our apps what their das lines give them
+ * (mgu-deploy's dasAppLine and dasEnableLine) whatever provisioning
+ * Telematics serves:
+ *  - a listed app whose own section is missing or empty takes its flags
+ *    as that section (MainApp-21 asks provisioning for the section of
+ *    every app it has registered);
+ *  - a listed app with its package in MainApp-21's preinstalled_apps
+ *    (<id>@<version>.tgz) and no entry in main_app's installable_apps
+ *    takes one ({"#text": appId, "-supportedECUs": "HU",
+ *    "-initialPreferPreinstalled": "true"}), so MainApp-21 installs it from
+ *    that package, never from the backend, whenever it is not registered:
+ *    after oapcontroller's wipe, a registry entry lost, or an update
+ *    applied at the start.
+ * Neither waits on the guard: the das files give the same to MainApp-21
+ * with no guard at all. The hook calls install(app, {requestSource:
+ * "PREINSTALLED"}) and update(app, {updateType: "PLATFORM", requestSource:
+ * "PREINSTALLED"}), so neither asks the backend. Every edit runs inside
+ * try/catch, and all three anchors must occur exactly once (exit 3
+ * otherwise).
  *
  * On iDrive 7 the copy also puts our apps first in MainApp's install queue
  * (firstSources): an install or update of an app custom_apps.json lists
@@ -57,7 +68,10 @@
  *
  * On iDrive 7 every edit of the copy also waits on its guard (guardSource7):
  * when a manager mgu-deploy restarted died within the watch after its
- * start, the copy runs as the stock file for the rest of the boot.
+ * start, the copy runs as the stock file for the rest of the boot. On
+ * iDrive 8 the hook alone waits on its guard (guardSource), which is off
+ * for the rest of the boot once a MainApp-21 died during an in-place
+ * change of the hook or within the watch after it.
  */
 var fs = require('fs');
 var path = require('path');
@@ -170,44 +184,72 @@ var ID7_NO_CONTROLLER = Object.assign({}, ID7, { installer: 'mgr&&(mgr.appManage
  * names without the underscore, the controller's calls with their options,
  * and its appManager and appRegistry from MainApp itself. The hook comes up
  * only while the guard (guardSource) lets it, else it writes the status
- * file {state: "off", why} and takes no request. */
+ * file {state: "off", why} and takes no request. Its status file also
+ * carries the boot id and the system's uptime at each write (boot, up), so
+ * the guard of a later load judges by them, whatever the clock does. */
 var ID8 = { hookAnchor: 'this.isMainapp&&section===this.mainappSection&&(newProvisioning.',
     inplaceAnchor: 'Promise.all([mainApp.init()])', stub: '', installer: 'mgr&&mgr.appManager',
-    start: 'const g=global.__mguDeployGuard;if(!g||!g.on)return void put({state:"off",why:g?g.why:"no guard"});setTimeout(g.ready,6e4);',
+    start: 'const g=global.__mguDeployGuard;if(!g||!g.on)return void put({state:"off",why:g?g.why:"no guard"});',
+    stamp: ',boot:global.__mguDeployGuard&&global.__mguDeployGuard.boot,up:require("os").uptime()',
     run: '"update"===r.action?mgr.update(r.app,{updateType:"PLATFORM",requestSource:"PREINSTALLED"}):' +
         '"uninstall"===r.action?mgr.uninstall(r.app):mgr.install(r.app,{requestSource:"PREINSTALLED"})',
     args: '(mainApp.appManager,mainApp.appRegistry,logger)' };
-var HOOK_21 = 'try{if(__mguDeployGuard.on&&this.isMainapp&&section!==this.mainappSection&&' +
-    '(!newProvisioning||typeof newProvisioning!=="object"||!Object.keys(newProvisioning).length)){' +
+/* In the copy's text once MainApp-21's variant lists our apps in
+ * installable_apps: mgu-deploy reads from it whether the copy bound lists
+ * them. */
+var INSTALLABLE_MARK = '/* mgu-deploy installable */';
+var HOOK_21 = 'try{if(this.isMainapp&&section===this.mainappSection){' +
+    'if(newProvisioning&&typeof newProvisioning==="object"){' +
+    'const __have=[].concat((newProvisioning.installable_apps||{}).app||[]),' +
+    '__missing=__mguDeployInstallable().filter(a=>!__have.some(h=>h&&h["#text"]===a["#text"]));' +
+    '__missing.length&&(newProvisioning.installable_apps=Object.assign({},newProvisioning.installable_apps,' +
+    '{app:__have.concat(__missing)}))}}' +
+    'else if(this.isMainapp&&(!newProvisioning||typeof newProvisioning!=="object"||!Object.keys(newProvisioning).length)){' +
     'const __own=__mguDeployFallbackList()[section];' +
-    '__own&&typeof __own==="object"&&(newProvisioning=Object.assign({},__own),__mguDeployFilled(section))}}catch(__e){}' + MARK + ';';
+    '__own&&typeof __own==="object"&&(newProvisioning=Object.assign({},__own),__mguDeployFilled(section))}}catch(__e){}' +
+    INSTALLABLE_MARK + MARK + ';';
+/* How long after an in-place change ended a MainApp-21 death still counts
+ * as one the change may have caused (iDrive 7's guardWatchS). */
+var GUARD_WATCH_MS = 60000;
 /* MainApp-21's crash handling (oapcontroller) wipes every app's ACLs and
- * data on the third crash in a row (a MainApp-21 up 30 s ends the row), so
- * a MainApp-21 that restarted on the copy in a way the copy may have caused
- * runs it as the stock file for the rest of the boot: the guard, evaluated
- * once as the copy loads, is off when an earlier load in this boot ended
- * less than a minute after its hook came up (or before), or while an
- * in-place change it had taken was running (the status file says
- * "running", written in this boot by another pid). Off, the fallback
- * and the hook do nothing; the guard file (beside the status file,
- * {boot, loads, ready, off}) keeps it off until the next boot. A guard
- * file missing or unreadable starts the boot over; a guard that cannot
- * write it, or read the boot id, is off. */
+ * data on the third crash in a row (a MainApp-21 up 30 s ends the row).
+ * The in-place hook is the only thing of the copy that acts on MainApp-21
+ * by itself, so, as iDrive 7's guard does after its bounce, a MainApp-21
+ * that died during one of its changes, or within GUARD_WATCH_MS after one
+ * ended, runs the hook no more for the rest of the boot: the guard,
+ * evaluated once as the copy loads, is off when the status file holds a
+ * change of another pid written in this boot (its boot id; from a copy
+ * that writes none, written since the boot by the clock), still
+ * "running", or "done" or "failed" less than GUARD_WATCH_MS before this
+ * process started (by the uptime it carries, else the clock). The
+ * guard file (beside the status file, {boot, off}) keeps it off until the
+ * next boot. A MainApp-21 that restarts for any other reason (head unit
+ * sleep, a crash of its own, its init timeout) leaves it on. A guard that
+ * cannot read the boot id, or its files, is on, as iDrive 7's is. */
 function guardSource(guardPath, statusPath) {
     return 'const __mguDeployGuard=(()=>{try{const fs=require("fs"),G=' + JSON.stringify(guardPath) +
         ',boot=fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim(),' +
-        'booted=Date.now()-1e3*require("os").uptime();let g=null,st=null;' +
+        'start=Date.now()-Math.round(1e3*process.uptime()),booted=Date.now()-1e3*require("os").uptime();let g=null,st=null;' +
         'try{g=JSON.parse(fs.readFileSync(G,"utf8"))}catch(e){}' +
-        'g&&g.boot===boot||(g={boot:boot,loads:0,ready:0});' +
+        'g&&g.boot===boot||(g={boot:boot});' +
         'try{st=JSON.parse(fs.readFileSync(' + JSON.stringify(statusPath) + ',"utf8"))}catch(e){}' +
-        'const why=g.off||(g.loads>g.ready?"MainApp-21 restarted within a minute of its start":' +
-        'st&&"running"===st.state&&st.pid!==process.pid&&st.at>booted?' +
-        '`MainApp-21 restarted during the in-place ${st.action} of ${st.app}`:null),' +
-        'save=()=>{fs.writeFileSync(G+".tmp",JSON.stringify(g)+"\\n"),fs.renameSync(G+".tmp",G)};' +
-        'why?g.off=why:g.loads++,save();' +
-        'return{on:!why,why:why,ready:()=>{try{g.ready=g.loads,save()}catch(e){}}}}' +
-        'catch(e){return{on:!1,why:"its guard failed ("+e+")",ready:()=>{}}}})();' +
+        'const up=require("os").uptime()-process.uptime(),' +
+        'theirs=!!st&&st.pid!==process.pid&&("string"==typeof st.boot?st.boot===boot:st.at>booted),' +
+        'after=theirs?"number"==typeof st.up?up-st.up:(start-st.at)/1e3:1/0,' +
+        'why=g.off||(theirs&&"running"===st.state?`MainApp-21 restarted during the in-place ${st.action} of ${st.app}`:' +
+        'theirs&&("done"===st.state||"failed"===st.state)&&after<' + GUARD_WATCH_MS / 1000 + '?' +
+        '`MainApp-21 restarted ${Math.max(0,Math.round(after))}s after the in-place ${st.action} of ${st.app}`:null);' +
+        'if(why&&!g.off)try{g.off=why,fs.writeFileSync(G+".tmp",JSON.stringify(g)+"\\n"),fs.renameSync(G+".tmp",G)}catch(e){}' +
+        'return{on:!why,why:why,boot:boot}}catch(e){return{on:!0,why:null}}})();' +
         'global.__mguDeployGuard=__mguDeployGuard;';
+}
+/* Our apps for main_app's installable_apps, as their das lines list them:
+ * each custom_apps.json lists whose package is in preinstalled_apps. */
+function installableSource(preDir) {
+    return 'const __mguDeployInstallable=()=>{try{const c=__mguDeployFallbackList(),' +
+        'names=require("fs").readdirSync(' + JSON.stringify(preDir) + ');' +
+        'return Object.keys(c).filter(id=>names.some(n=>n.indexOf(id+"@")===0&&/^\\d+\\.\\d+\\.\\d+\\.tgz$/.test(n.slice(id.length+1))))' +
+        '.map(id=>({"#text":id,"-supportedECUs":"HU","-initialPreferPreinstalled":"true"}))}catch(e){return[]}};';
 }
 /* The sections the fallback filled in this MainApp-21, each once, in
  * mgu-deploy-listed.json beside custom_apps.json ({pid, apps}): status
@@ -218,8 +260,9 @@ function filledSource(recordPath) {
         '__mguDeployFilledApps.push(s);const fs=require("fs"),F=' + JSON.stringify(recordPath) + ';' +
         'fs.writeFileSync(F+".tmp",JSON.stringify({pid:process.pid,apps:__mguDeployFilledApps})+"\\n"),fs.renameSync(F+".tmp",F)}catch(e){}};';
 }
-function helperSource21(listPath, guardPath, statusPath) {
+function helperSource21(listPath, guardPath, statusPath, preDir) {
     return MARK + guardSource(guardPath, statusPath) + filledSource(path.join(path.dirname(listPath), 'mgu-deploy-listed.json')) +
+        installableSource(preDir) +
         'let __mguListKey=null,__mguListVal={};' +
         'const __mguDeployFallbackList=()=>{try{' +
         'const fs=require("fs"),F=' + JSON.stringify(listPath) + ',st=fs.statSync(F),' +
@@ -264,7 +307,7 @@ function inplaceSource(requestPath, statusPath, v) {
         (v.start ? '' : tracerSource(s)) +
         'const put=o=>{try{const k=JSON.stringify(o);if(k===lastPut)return;' +
         'fs.writeFileSync(OUT+".tmp",JSON.stringify(Object.assign(' +
-        '{pid:process.pid,start:start,at:Date.now()},o))+"\\n");fs.renameSync(OUT+".tmp",OUT);lastPut=k}catch(e){}},' +
+        '{pid:process.pid,start:start,at:Date.now()' + (v.stamp || '') + '},o))+"\\n");fs.renameSync(OUT+".tmp",OUT);lastPut=k}catch(e){}},' +
         'own=(p,dir)=>{const s=fs.lstatSync(p);return(dir?s.isDirectory():s.isFile())&&' +
         '(0===s.uid||s.uid===process.getuid())&&!(18&s.mode)},' +
         'tell=(r,state,why,cause)=>{cur={request:r.id,app:r.app,action:r.action,state:state,error:why||null,cause:cause||null,' +
@@ -368,7 +411,7 @@ function main() {
         src = src.slice(0, h8) + HOOK_21 + src.slice(h8);
         var c8 = src.indexOf(CLASS_ANCHOR);
         src = src.slice(0, c8) + helperSource21(listPath, path.join(path.dirname(listPath), 'mgu-deploy-guard.json'),
-            statusPath) + src.slice(c8);
+            statusPath, path.join(path.dirname(path.dirname(path.resolve(inFile))), 'preinstalled_apps')) + src.slice(c8);
         var p8 = src.indexOf(ID8.inplaceAnchor) + ID8.inplaceAnchor.length;
         src = src.slice(0, p8) + '.then(__mguInit=>{' + inplaceSource(requestPath, statusPath, ID8) +
             'return __mguInit})' + src.slice(p8);

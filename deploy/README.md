@@ -400,7 +400,9 @@ answer by them.
 `--repair` (the updater's) installs again an app `status` lists under
 `lost_apps`, from its kept package, once: after that, or when it fails,
 the app is listed under `lost_held` with the reason until it is installed
-from the Store. A capacity check that stops a repair before the app
+from the Store. The Store, which only it could install, is held until the
+next start of the head unit instead, so the repair tries it once at each
+start. A capacity check that stops a repair before the app
 manager takes it leaves it eligible for another start. While safe mode
 is on, every lost app but the Store
 (which has **Leave safe mode**) is held; the Store too under an updater before
@@ -704,11 +706,22 @@ update MainApp-21 rejects at that start is put back to the version before
 at the next one.
 
 After the car's first **Update apps and services** with BMW's backend, the
-backend's provisioning lists none of our apps; the deploy tool keeps their
-tiles listed through the provisioning fallback. MainApp-21 then installs
-no app at its start, so a queued update leaves the installed version as it
-is, and the updater has MainApp-21 update the app in place once it can,
-after the next start.
+backend's provisioning lists none of our apps. The provisioning fallback
+then gives each app of ours what its lines in the das files give it: its
+tile, and an `installable_apps` entry that has MainApp-21 install it from
+its package in `preinstalled_apps`, never from the backend. So, as under
+the das files, MainApp-21 installs an app of ours again at its start when
+it is not registered (after its app manager's supervisor wiped every app,
+or its registry entry was lost), and a queued update goes in at the next
+start.
+
+MainApp-21's crash handling wipes every app on the third crash in a row,
+so the fallback's in-place changes stop for the rest of the boot when
+MainApp-21 dies during one of them or within a minute after one. Until
+the next start, app changes are queued, and `status` reports why as
+`mainapp_guard`. MainApp-21 restarting for any other reason, the head
+unit's sleep included, leaves in-place changes on, and the tiles and
+listing stay in any case.
 
 ### IterioDev's App Manager
 

@@ -3033,6 +3033,12 @@ function sleep(ms) {
 function inplaceStatus(root) {
     return readJsonOrNull(root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-inplace.json`));
 }
+/* What a new boot leaves MainApp-21's guard (fallback_build.js guardSource):
+ * the tests share the host's boot id, so its guard and status files go. */
+function newBootId8(root) {
+    ['mgu-deploy-guard.json', 'mgu-deploy-inplace.json'].forEach((n) =>
+        fs.rmSync(root.p(`var/opt/public/oap/oap_${MGR}/data/${n}`), { force: true }));
+}
 /* fake_inplace.js as the running manager, on the fallback copy's hook;
  * back once the hook announced itself ("late": once the process runs). */
 function startInplace(root, mode, env) {
@@ -10990,13 +10996,16 @@ function testId8Inplace() {
     // the guard turned the hook off for this boot: queued, saying why
     const g = id8Root();
     g.run(['install', '--artifact', rhmiApp('first8', '1.0.0', ['ID8'], { npm: true, acl: ACL, marked: true }), '--yes']);
-    write(g.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-guard.json`), JSON.stringify({ boot: fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(),
-        loads: 1, ready: 0 }));
+    write(g.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-inplace.json`), JSON.stringify({ pid: 1, start: 0, at: Date.now(),
+        state: 'running', request: 'r1', app: 'first8', action: 'update' }));
     startInplace(g);
     const gr = g.run(['install', '--artifact', rhmiApp('live8', '1.0.0', ['ID8'], { npm: true, acl: ACL, marked: true }), '--yes']);
-    check('id8 in place: with the hook off after a restart within a minute of a start, the install is queued, saying why', gr.status === 0 &&
-        gr.out.includes('its in-place hook is off until the next start: MainApp-21 restarted within a minute of its start') &&
+    check('id8 in place: with the hook off after a restart during an in-place change, the install is queued, saying why', gr.status === 0 &&
+        gr.out.includes('its in-place hook is off until the next start: MainApp-21 restarted during the in-place update of first8') &&
         gr.out.includes('live8 1.0.0 installs at the next start') && g.kills().length === 0, gr.out);
+    write(g.p('proc/boot_id'), fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8'));
+    check('id8 in place: status reports the hook\'s guard as the MainApp guard', g.status().mainapp_guard ===
+        'MainApp-21 restarted during the in-place update of first8', JSON.stringify(g.status().mainapp_guard));
 
     // at boot the queue applies while the copy is built: that build is not MainApp-21
     const ap = id8Root();
@@ -11054,7 +11063,7 @@ function id8Updated(mode, env, id) {
     if (mode || env) {
         mgr.kill('SIGKILL');
         // a manager of this start's own, not one restarted by a crash (its guard)
-        fs.rmSync(root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-guard.json`), { force: true });
+        newBootId8(root);
         m = startInplace(root, mode, env);
     }
     return { root, up, uid, mgr: m };
@@ -11763,7 +11772,7 @@ function testId8Rollback() {
         fs.readFileSync(unitFile, 'utf8') === fs.readFileSync(path.join(HERE, '..', 'unit', 'mgu-deploy-apply.service'), 'utf8'),
         JSON.stringify(ws.pending_reboot));
     w.mgr.kill('SIGKILL');
-    fs.rmSync(w.root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-guard.json`), { force: true });
+    newBootId8(w.root);
     startInplace(w.root);
     const recId = (/appletId (\d+) added/.exec(w.up.out) || [])[1];
     const other = w.root.run(['install', '--artifact', pkg('other8', '1.0.0'), '--yes']);
@@ -11980,6 +11989,12 @@ function testId8Unprovisioned() {
     hook();
     check('id8 unprovisioned: with the das files served MainApp-21 installs it; not lost', fs.existsSync(placed) && lost() === '[]', lost());
     write(signed, '<bmwprovsigned><bmwprov><set><data><x_call enabled="true" allowed="true"/><main_app/></data></set></bmwprov></bmwprovsigned>\n');
+    check('id8 unprovisioned: under backend provisioning without it, a copy that lists it has MainApp-21 install it; not lost',
+        lost() === '[]', lost());
+    // a copy that lists nothing in installable_apps (one built before the copy did)
+    const copyFile = root.p('var/opt/mgu-deploy/main.js');
+    fs.writeFileSync(copyFile, fs.readFileSync(copyFile, 'utf8').split('/* mgu-deploy installable */').join(''));
+    fs.utimesSync(copyFile, start - 30, start - 30);
     check('id8 unprovisioned: under backend provisioning without it, lost with its placed package',
         lost() === JSON.stringify([{ id: 'oap-cardash', version: '1.1.4', package: placed }]), lost());
     hook({ pid: 3999 });
@@ -12005,6 +12020,9 @@ function testId8Unprovisioned() {
             .replace(/(<x_call [^\n]*\n)/, '$1        <oap-appmanager enabled="true" allowed="true" appStartType="autostart" userLoginRequired="false"/>\n'));
     });
     check('id8 unprovisioned: never IterioDev\'s App Manager', lost() === JSON.stringify([{ id: 'oap-cardash', version: '1.1.4', package: placed }]), lost());
+    write(root.entry('oap-cardash'), '{');
+    check('id8 unprovisioned: lost with a registry entry that does not parse, which MainApp-21 drops',
+        lost() === JSON.stringify([{ id: 'oap-cardash', version: '1.1.4', package: placed }]), lost());
     write(root.entry('oap-cardash'), JSON.stringify({ userId: 13001, installationSource: 'PREINSTALLED' }));
     check('id8 unprovisioned: not once registered', lost() === '[]', lost());
     fs.unlinkSync(root.entry('oap-cardash'));
@@ -12148,6 +12166,14 @@ function testKeepApps() {
         str.status === 0 && st2.safe_mode && !st2.lost_apps.length && st2.lost_held.map((a) => a.id).join() === 'fixture_app' &&
         !st3.lost_apps.length && st3.lost_held.length === 2 && /installed again automatically once/.test(st3.lost_held.find((a) => a.id === 'robertn_store').why),
         `${str.out}\n${JSON.stringify([st0, st1, st2, st3].map((s) => [s.lost_apps, s.lost_held]))}`);
+    check('keep apps: the Store\'s hold says it is tried again at the next start',
+        /again at the next start of the head unit$/.test(st3.lost_held.find((a) => a.id === 'robertn_store').why), JSON.stringify(st3.lost_held));
+    write(safeStore.p('proc/boot_id'), 'boot-2\n');
+    const st4 = safeStore.status();
+    const str2 = safeStore.run(['install', '--artifact', storeCopy, '--yes', '--repair', '--keep-safe-mode']);
+    check('keep apps: at the next start the lost Store is repaired again; the other app stays held',
+        st4.lost_apps.map((a) => a.id).join() === 'robertn_store' && st4.lost_held.map((a) => a.id).join() === 'fixture_app' &&
+        str2.status === 0 && fs.existsSync(safeStore.entry('robertn_store')), `${str2.out}\n${JSON.stringify([st4.lost_apps, st4.lost_held])}`);
     const fl = lostRoot();
     const f1 = fl.run(['install', '--artifact', fl.copy, '--yes', '--repair'], { FAKE_MGR_REJECT: 'fixture_app' });
     const fs1 = fl.status();
@@ -12264,45 +12290,100 @@ function testFactoryReset() {
 }
 
 /* The guard in a copy of the MainApp-21 fixture, loaded as MainApp-21
- * loads it, one process per start. */
+ * loads it, one process per start, and the listing of our apps in
+ * main_app's installable_apps, which does not wait on it. */
 function testId8Guard() {
     const dir = fs.mkdtempSync(path.join(T, 'guard-'));
-    const list = path.join(dir, 'custom_apps.json');
-    write(list, JSON.stringify({ our_app: { '-appStartType': 'autostart' } }));
-    const r = cp.spawnSync(UNIT_NODE, [path.join(DEPLOY, 'unit', 'fallback_build.js'), path.join(HERE, 'fixtures', 'main21.js'),
+    const lib = path.join(dir, 'oap-mainapp21');
+    const data = path.join(dir, 'data');
+    const list = path.join(data, 'custom_apps.json');
+    write(path.join(lib, 'src', 'main.js'), fs.readFileSync(path.join(HERE, 'fixtures', 'main21.js')));
+    write(path.join(lib, 'preinstalled_apps', 'our_app@1.2.0.tgz'), 'x');
+    write(path.join(lib, 'preinstalled_apps', 'our_appx@1.0.0.tgz'), 'x');
+    write(list, JSON.stringify({ our_app: { '-appStartType': 'autostart' }, unplaced: {} }));
+    const r = cp.spawnSync(UNIT_NODE, [path.join(DEPLOY, 'unit', 'fallback_build.js'), path.join(lib, 'src', 'main.js'),
         path.join(dir, 'built.js'), list], { encoding: 'utf8' });
     check('id8 guard: builds from the MainApp-21 fixture', r.status === 0, r.stderr);
     const load = () => JSON.parse(cp.spawnSync(UNIT_NODE, ['-e', `const P=require(${JSON.stringify(path.join(dir, 'built.js'))});` +
         'console.log(JSON.stringify({on:global.__mguDeployGuard.on,why:global.__mguDeployGuard.why,' +
-        'section:new P().handle("our_app",undefined)||null,other:new P().handle("x",undefined)||null}))'], { encoding: 'utf8' }).stdout);
-    const guard = path.join(dir, 'mgu-deploy-guard.json');
+        'section:new P().handle("our_app",undefined)||null,other:new P().handle("x",undefined)||null,' +
+        'main:new P().handle("main_app",{installable_apps:{app:{"#text":"x_call","-supportedECUs":"HU"}}}),' +
+        'provisioned:new P().handle("main_app",{installable_apps:{app:[{"#text":"our_app","-supportedECUs":"HU"}]}})}))'],
+    { encoding: 'utf8' }).stdout);
+    const guard = path.join(data, 'mgu-deploy-guard.json');
+    const status = path.join(data, 'mgu-deploy-inplace.json');
     const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    const ours = { '#text': 'our_app', '-supportedECUs': 'HU', '-initialPreferPreinstalled': 'true' };
     let l = load();
     check('id8 guard: the first load of a boot is on and gives a listed app with no section its flags',
         l.on && l.section && l.section['-enabled'] === 'true' && l.section['-appStartType'] === 'autostart' && l.other === null &&
-        JSON.stringify(readJson(guard)) === JSON.stringify({ boot, loads: 1, ready: 0 }), JSON.stringify(l));
+        !fs.existsSync(guard), JSON.stringify(l));
+    check('id8 guard: main_app lists our app with its package placed, as its das line does, and no other',
+        JSON.stringify(l.main.installable_apps.app) === JSON.stringify([{ '#text': 'x_call', '-supportedECUs': 'HU' }, ours]), JSON.stringify(l.main));
+    check('id8 guard: an app provisioning already lists keeps its own entry',
+        JSON.stringify(l.provisioned.installable_apps.app) === JSON.stringify([{ '#text': 'our_app', '-supportedECUs': 'HU' }]), JSON.stringify(l.provisioned));
     l = load();
-    check('id8 guard: a load after one that ended within a minute is off for the boot, the fallback with it',
-        !l.on && l.why === 'MainApp-21 restarted within a minute of its start' && l.section === null && readJson(guard).off === l.why, JSON.stringify(l));
+    check('id8 guard: a load after another one in the boot, with no in-place change, is on', l.on && !fs.existsSync(guard), JSON.stringify(l));
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now(), state: 'running', request: 'r', app: 'our_app', action: 'install' }));
+    l = load();
+    check('id8 guard: a load after a MainApp-21 that ended during an in-place change is off for the boot',
+        !l.on && l.why === 'MainApp-21 restarted during the in-place install of our_app' && readJson(guard).off === l.why &&
+        readJson(guard).boot === boot, JSON.stringify(l));
+    check('id8 guard: off, the listing and the sections stay', l.section && l.section['-appStartType'] === 'autostart' &&
+        JSON.stringify(l.main.installable_apps.app[1]) === JSON.stringify(ours), JSON.stringify(l));
     const traced = JSON.parse(cp.spawnSync(UNIT_NODE, ['-e', `const P=require(${JSON.stringify(path.join(dir, 'built.js'))});` +
         'const cm=function(){},stub={callMethod:cm,install(){}};' +
         'P.start({appManager:stub},{getById:()=>null},{info(){}}).then(()=>{console.log(JSON.stringify(' +
         '{callMethod:stub.callMethod===cm,status:JSON.parse(require("fs").readFileSync(' +
-        JSON.stringify(path.join(dir, 'mgu-deploy-inplace.json')) + ',"utf8")).state}));process.exit(0)})'], { encoding: 'utf8' }).stdout || 'null');
+        JSON.stringify(status) + ',"utf8")).state}));process.exit(0)})'], { encoding: 'utf8' }).stdout || 'null');
     check('id8 guard: off, the hook leaves MainApp-21\'s installer as it is and says so', traced && traced.callMethod === true &&
         traced.status === 'off', JSON.stringify(traced));
-    write(guard, JSON.stringify({ boot, loads: 2, ready: 2 }));
     l = load();
-    check('id8 guard: after loads that were up a minute it is on', l.on && readJson(guard).loads === 3, JSON.stringify(l));
-    write(guard, JSON.stringify({ boot, loads: 3, ready: 3 }));
-    write(path.join(dir, 'mgu-deploy-inplace.json'), JSON.stringify({ pid: 1, start: 0, at: Date.now(), state: 'running', app: 'our_app', action: 'install' }));
+    check('id8 guard: it stays off for the boot once the status file no longer shows the change', !l.on &&
+        l.why === 'MainApp-21 restarted during the in-place install of our_app', JSON.stringify(l));
+    fs.rmSync(status);
     l = load();
-    check('id8 guard: a load after a MainApp-21 that ended during an in-place change is off',
-        !l.on && l.why === 'MainApp-21 restarted during the in-place install of our_app', JSON.stringify(l));
-    write(guard, JSON.stringify({ boot: 'an-earlier-boot', loads: 5, ready: 0, off: 'x' }));
-    write(path.join(dir, 'mgu-deploy-inplace.json'), JSON.stringify({ pid: 1, start: 0, at: 0, state: 'running', app: 'our_app', action: 'install' }));
+    check('id8 guard: it stays off for the boot with no status file at all', !l.on &&
+        l.why === 'MainApp-21 restarted during the in-place install of our_app', JSON.stringify(l));
+    fs.rmSync(guard);
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now() - 5000, state: 'done', request: 'r', app: 'our_app', action: 'update' }));
     l = load();
-    check('id8 guard: a new boot starts it over', l.on && readJson(guard).loads === 1 && readJson(guard).boot === boot, JSON.stringify(l));
+    check('id8 guard: a load within a minute after an in-place change ended is off', !l.on &&
+        /^MainApp-21 restarted \d+s after the in-place update of our_app$/.test(l.why), JSON.stringify(l));
+    fs.rmSync(guard);
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now() - 65000, state: 'failed', request: 'r', app: 'our_app', action: 'update' }));
+    l = load();
+    check('id8 guard: a load more than a minute after an in-place change ended is on', l.on && !fs.existsSync(guard), JSON.stringify(l));
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now(), state: 'refused', request: 'r', app: 'our_app', action: 'update' }));
+    l = load();
+    check('id8 guard: a refused request is no change', l.on, JSON.stringify(l));
+    const up = () => Number(fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0]);
+    write(status, JSON.stringify({ pid: 1, start: 0, at: 0, up: up() - 5, boot, state: 'done', request: 'r', app: 'our_app', action: 'update' }));
+    l = load();
+    check('id8 guard: by the boot id and uptime the status file carries, whatever the clock says', !l.on &&
+        /^MainApp-21 restarted \d+s after the in-place update of our_app$/.test(l.why), JSON.stringify(l));
+    fs.rmSync(guard);
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now(), up: up() - 5, boot: 'an-earlier-boot', state: 'running', app: 'our_app', action: 'install' }));
+    l = load();
+    check('id8 guard: a change written in another boot by its boot id is none', l.on, JSON.stringify(l));
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now(), up: up() - 65, boot, state: 'done', app: 'our_app', action: 'install' }));
+    l = load();
+    check('id8 guard: more than a minute of uptime after the change is on', l.on, JSON.stringify(l));
+    const stamped = JSON.parse(cp.spawnSync(UNIT_NODE, ['-e', `const P=require(${JSON.stringify(path.join(dir, 'built.js'))});` +
+        'P.start({appManager:{install(){}}},{getById:()=>null},{info(){}}).then(()=>{console.log(require("fs").readFileSync(' +
+        JSON.stringify(status) + ',"utf8"));process.exit(0)})'], { encoding: 'utf8' }).stdout || 'null');
+    check('id8 guard: the hook\'s status file carries the boot id and uptime', stamped && stamped.state === 'ready' &&
+        stamped.boot === boot && typeof stamped.up === 'number', JSON.stringify(stamped));
+    write(guard, JSON.stringify({ boot: 'an-earlier-boot', off: 'x' }));
+    write(status, JSON.stringify({ pid: 1, start: 0, at: 0, state: 'running', app: 'our_app', action: 'install' }));
+    l = load();
+    check('id8 guard: a new boot starts it over', l.on, JSON.stringify(l));
+    write(guard, '{');
+    fs.chmodSync(data, 0o555);
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now(), state: 'running', app: 'our_app', action: 'install' }));
+    l = load();
+    fs.chmodSync(data, 0o755);
+    check('id8 guard: one that cannot write its file is still off for its own load', !l.on, JSON.stringify(l));
 }
 
 function testId8Apps() {
@@ -12455,13 +12536,21 @@ function testId8RejectedUpdate() {
         JSON.stringify(root.status().last_apply.results.map((r) => r.action)) === '["restore","remove"]', e.out);
 }
 
-/* Under the backend's provisioning MainApp-21 installs no placed package at
- * its start: an update queued while the in-place hook did not run leaves
- * the installed version as it is at the start, and is the updater's to
- * install in place (lost_apps) once the hook runs, with the app's uid and
- * data kept. */
+/* Under the backend's provisioning, with a builder of the next start's
+ * copy that lists nothing in installable_apps (a deploy tool's before the
+ * copy did), MainApp-21 installs
+ * no placed package at its start: an update queued while the in-place hook
+ * did not run leaves the installed version as it is at the start, and is
+ * the updater's to install in place (lost_apps) once the hook runs, with
+ * the app's uid and data kept. A copy that lists our apps has the start
+ * apply it, as the das files do. */
 function testId8UpdateWaitsForHook() {
     const { root, mgr } = id8LiveRoot();
+    // a copy, and the builder of the next start's, that list nothing (a deploy tool before the copy did)
+    const unlist = (r) => ['var/opt/mgu-deploy/main.js', 'var/opt/mgu-deploy/current/fallback_build.js'].forEach((rel) => {
+        const f = r.p(rel);
+        fs.writeFileSync(f, fs.readFileSync(f, 'utf8').split('/* mgu-deploy installable */').join(''));
+    });
     const art = (v) => rhmiApp('live8', v, ['ID8'], { npm: true, acl: ACL, marked: true });
     const queued = root.p('var/opt/mgu-deploy/id8/queue/live8@1.1.0.tgz');
     const pending = () => readJsonOrNull(root.p('var/opt/mgu-deploy/id8/pending.json')) || {};
@@ -12473,9 +12562,9 @@ function testId8UpdateWaitsForHook() {
     mgr.kill('SIGKILL');
     root.noManager();
     const q = root.run(['install', '--artifact', art('1.1.0'), '--yes']);
-    check('id8 waits for hook: an update not made in place is queued, the installed version said to stay', q.status === 0 &&
-        q.out.includes('live8 1.1.0 installs once MainApp-21 can update it in place') && q.out.includes('1.0.0 stays until then') &&
+    check('id8 waits for hook: an update not made in place is queued', q.status === 0 &&
         fs.existsSync(queued) && root.status().pending_reboot.some((p) => p.id === 'live8'), q.out);
+    unlist(root);
     const a = root.run(['apply-pending']);
     check('id8 waits for hook: the start leaves the installed version, its data and package as they are; the update stays queued',
         a.status === 0 && a.out.includes('live8 1.1.0: waits for MainApp-21 to update it in place; 1.0.0 stays until then') &&
@@ -12488,8 +12577,8 @@ function testId8UpdateWaitsForHook() {
     check('id8 waits for hook: so does every later start, nothing put back', b.status === 0 && readJson(root.entry('live8')).userId === uid &&
         fs.existsSync(queued) && !b.out.includes('is back'), b.out);
     check('id8 waits for hook: not the updater\'s while no manager runs the hook', lost().length === 0, JSON.stringify(lost()));
-    // the next start: MainApp-21's guard counts from it
-    fs.unlinkSync(root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-guard.json`));
+    // the next start
+    newBootId8(root);
     startInplace(root);
     check('id8 waits for hook: the updater\'s once the hook runs, with its queued package',
         JSON.stringify(lost()) === JSON.stringify([{ id: 'live8', version: '1.1.0', package: queued }]), JSON.stringify(lost()));
@@ -12522,6 +12611,22 @@ function testId8UpdateWaitsForHook() {
         !fs.existsSync(das.root.entry('live8')) &&
         !((readJsonOrNull(das.root.p('var/opt/mgu-deploy/id8/pending.json')) || {}).changes || []).some((c) => c.id === 'live8'),
     `${dq.out}\n${da.out}`);
+    // under the backend's provisioning, a copy that lists our apps: so does the start, as with the das files
+    const be = id8LiveRoot();
+    be.root.run(['install', '--artifact', art('1.0.0'), '--yes']);
+    write(be.root.p('var/opt/public/tm/tm_12000/data/prov/ProvSigned.xml'), '<bmwprov><x_call enabled="true" allowed="true"/></bmwprov>\n');
+    be.mgr.kill('SIGKILL');
+    be.root.noManager();
+    const bq = be.root.run(['install', '--artifact', art('1.1.0'), '--yes']);
+    // at boot the queue applies before the boot unit has built and bound this start's copy
+    const beCopy = be.root.p('var/opt/mgu-deploy/main.js');
+    fs.writeFileSync(beCopy, fs.readFileSync(beCopy, 'utf8').split('/* mgu-deploy installable */').join(''));
+    const ba = be.root.run(['apply-pending']);
+    check('id8 waits for hook: under the backend\'s provisioning a builder whose copies list our apps has the start apply the update', bq.status === 0 &&
+        bq.out.includes('live8 1.1.0 installs at the next start') && ba.status === 0 && !ba.out.includes('waits for MainApp-21') &&
+        fs.existsSync(be.root.pre21('live8', '1.1.0')) && !fs.existsSync(be.root.entry('live8')) &&
+        !((readJsonOrNull(be.root.p('var/opt/mgu-deploy/id8/pending.json')) || {}).changes || []).some((c) => c.id === 'live8'),
+    `${bq.out}\n${ba.out}`);
 }
 
 /* IterioDev's App Manager as his install.sh and his service leave it on an
