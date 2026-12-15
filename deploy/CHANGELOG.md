@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.46
+
 - iDrive 8: the provisioning fallback gives our apps what their das lines give them under any provisioning: under BMW's backend provisioning (after **Update apps and services**) each app of ours with its package in place is also listed in `installable_apps` to be installed from that package. MainApp-21 installs an app of ours again at its start when it is not registered, after its supervisor wiped every app or a registry entry was lost, and a queued update goes in at the next start.
 - iDrive 8: the fallback's in-place changes stop for the rest of the boot only when MainApp-21 dies during one of them or within a minute after one, and the tiles stay in any case. A MainApp-21 that restarts for any other reason (the head unit going to sleep soon after waking, say) keeps them on. `status` reports why in-place changes stopped as `mainapp_guard`.
 - iDrive 8: an app of ours whose registry entry does not parse counts as not registered, so it is installed again.
