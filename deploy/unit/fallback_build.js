@@ -235,7 +235,7 @@ function guardSource(guardPath, statusPath) {
         'try{st=JSON.parse(fs.readFileSync(' + JSON.stringify(statusPath) + ',"utf8"))}catch(e){}' +
         'const up=require("os").uptime()-process.uptime(),' +
         'theirs=!!st&&st.pid!==process.pid&&("string"==typeof st.boot?st.boot===boot:st.at>booted),' +
-        'after="number"==typeof st.up?up-st.up:(start-st.at)/1e3,' +
+        'after=theirs?"number"==typeof st.up?up-st.up:(start-st.at)/1e3:1/0,' +
         'why=g.off||(theirs&&"running"===st.state?`MainApp-21 restarted during the in-place ${st.action} of ${st.app}`:' +
         'theirs&&("done"===st.state||"failed"===st.state)&&after<' + GUARD_WATCH_MS / 1000 + '?' +
         '`MainApp-21 restarted ${Math.max(0,Math.round(after))}s after the in-place ${st.action} of ${st.app}`:null);' +

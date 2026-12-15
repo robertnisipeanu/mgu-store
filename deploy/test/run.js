@@ -12341,6 +12341,10 @@ function testId8Guard() {
     l = load();
     check('id8 guard: it stays off for the boot once the status file no longer shows the change', !l.on &&
         l.why === 'MainApp-21 restarted during the in-place install of our_app', JSON.stringify(l));
+    fs.rmSync(status);
+    l = load();
+    check('id8 guard: it stays off for the boot with no status file at all', !l.on &&
+        l.why === 'MainApp-21 restarted during the in-place install of our_app', JSON.stringify(l));
     fs.rmSync(guard);
     write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now() - 5000, state: 'done', request: 'r', app: 'our_app', action: 'update' }));
     l = load();
@@ -12532,8 +12536,9 @@ function testId8RejectedUpdate() {
         JSON.stringify(root.status().last_apply.results.map((r) => r.action)) === '["restore","remove"]', e.out);
 }
 
-/* Under the backend's provisioning, with a copy bound that lists nothing
- * in installable_apps (one built before the copy did), MainApp-21 installs
+/* Under the backend's provisioning, with a builder of the next start's
+ * copy that lists nothing in installable_apps (a deploy tool's before the
+ * copy did), MainApp-21 installs
  * no placed package at its start: an update queued while the in-place hook
  * did not run leaves the installed version as it is at the start, and is
  * the updater's to install in place (lost_apps) once the hook runs, with
