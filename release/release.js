@@ -232,9 +232,11 @@ function components(root = REPO) {
         const dir = `native/${id}`;
         tool(dir, id, [dir, `:(exclude,glob)${dir}/*.md`, `:(exclude)${dir}/test`]);
     });
-    // The deploy tool: its artifact is deploy/unit/ and the linker and packer
-    // under deploy/component.json (deploy/README.md, "The deploy tool as a tool").
-    tool('deploy', 'mgu-deploy', ['deploy/unit', 'deploy/component.json', 'tools/oap_link.js', 'tools/oap_pack.js']);
+    // The deploy tool: its artifact is deploy/unit/, the crash wipe guard's
+    // library deploy/wipe-guard/ builds, and the linker and packer under
+    // deploy/component.json (deploy/README.md, "The deploy tool as a tool").
+    tool('deploy', 'mgu-deploy', ['deploy/unit', 'deploy/component.json', 'deploy/wipe-guard', ':(exclude,glob)deploy/wipe-guard/*.md',
+        ':(exclude)deploy/wipe-guard/test', 'tools/oap_link.js', 'tools/oap_pack.js']);
     const texts = catalogTexts(out.map((c) => c.id), root);
     out.forEach((c) => {
         if (texts[c.id]) {

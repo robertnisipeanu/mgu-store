@@ -4036,7 +4036,7 @@ function deployCopy(version) {
     const top = fs.mkdtempSync(path.join(T, 'deploy-'));
     const dir = path.join(top, 'deploy');
     fs.mkdirSync(dir);
-    cp.execFileSync('cp', ['-R', path.join(DEPLOY, 'unit'), path.join(DEPLOY, 'component.json'), dir]);
+    cp.execFileSync('cp', ['-R', path.join(DEPLOY, 'unit'), path.join(DEPLOY, 'wipe-guard'), path.join(DEPLOY, 'component.json'), dir]);
     fs.mkdirSync(path.join(top, 'tools'));
     LINK_FILES.forEach((n) => fs.copyFileSync(path.join(TOOLS, n), path.join(top, 'tools', n)));
     const c = readJson(path.join(dir, 'component.json'));
@@ -4059,11 +4059,12 @@ function testSelf() {
     check('self: deploy/hu artifact deploy builds mgu-deploy@<version>.tgz', builds.every((b) => b.r.status === 0 && fs.existsSync(b.file)),
         builds.map((b) => b.r.stderr).join('\n'));
     check('self: two builds are byte-identical', sha256(fs.readFileSync(builds[0].file)) === sha256(fs.readFileSync(builds[1].file)));
-    check('self: the artifact holds its thirteen files and its manifest', JSON.stringify(tarList(builds[0].file)) === JSON.stringify([
-        'component.json', 'files/fallback_build.js', 'files/mgu-app-fallback-id8.service', 'files/mgu-app-fallback.service',
-        'files/mgu-deploy-apply.service', 'files/mgu-deploy-cleanup.service', 'files/mgu-deploy-safe-mode.service',
-        'files/mgu-deploy-verify.service', 'files/mgu-deploy.js', 'files/mgu-deploy.sh',
-        'files/oap_link.js', 'files/oap_pack.js', 'files/safe_mode.sh', 'files/var-opt-ro-safe-mode.conf']),
+    check('self: the artifact holds its eighteen files and its manifest', JSON.stringify(tarList(builds[0].file)) === JSON.stringify([
+        'component.json', 'files/fallback_build.js', 'files/libmgu-wipe-guard.so', 'files/mgu-app-fallback-id8.service',
+        'files/mgu-app-fallback.service', 'files/mgu-deploy-apply.service', 'files/mgu-deploy-cleanup.service',
+        'files/mgu-deploy-safe-mode.service', 'files/mgu-deploy-verify.service', 'files/mgu-deploy-wipe-guard.service',
+        'files/mgu-deploy.js', 'files/mgu-deploy.sh', 'files/oap_link.js', 'files/oap_pack.js', 'files/oapcontroller-wipe-guard.conf',
+        'files/safe_mode.sh', 'files/var-opt-ro-safe-mode.conf', 'files/wipe_guard.js']),
     tarList(builds[0].file).join(' '));
     const built = untar(builds[0].file)['component.json'].data;
     const compManifest = readJson(path.join(DEPLOY, 'component.json'));
@@ -4100,8 +4101,9 @@ function testSelf() {
     const kit = fs.mkdtempSync(path.join(T, 'kit-'));
     ['mgu-deploy.js', 'mgu-deploy.sh', 'fallback_build.js', 'mgu-app-fallback.service', 'mgu-deploy-apply.service', 'mgu-deploy-verify.service',
         'mgu-deploy-cleanup.service', 'mgu-app-fallback-id8.service', 'safe_mode.sh', 'mgu-deploy-safe-mode.service',
-        'var-opt-ro-safe-mode.conf'].forEach((n) =>
+        'var-opt-ro-safe-mode.conf', 'wipe_guard.js', 'mgu-deploy-wipe-guard.service', 'oapcontroller-wipe-guard.conf'].forEach((n) =>
         fs.copyFileSync(path.join(DEPLOY, 'unit', n), path.join(kit, n)));
+    fs.copyFileSync(path.join(DEPLOY, 'wipe-guard', 'build', 'target', 'libmgu-wipe-guard.so'), path.join(kit, 'libmgu-wipe-guard.so'));
     LINK_FILES.forEach((n) => fs.copyFileSync(path.join(TOOLS, n), path.join(kit, n)));
     fs.copyFileSync(path.join(DEPLOY, 'component.json'), path.join(kit, 'component.json'));
     const kroot = fakeRoot();
@@ -6172,7 +6174,7 @@ function testHuToken() {
         x.stdin(1).toString() === `${TOKEN}\n`, `${x.r.stderr}\n${x.calls.join('\n')}`);
     const staged = Object.keys(untarBuf(x.stdin(0))).sort().join(' ');
     check('hu: the staging upload carries the deploy tool with its linker and packer', staged ===
-        'component.json fallback_build.js mgu-app-fallback-id8.service mgu-app-fallback.service mgu-deploy-apply.service mgu-deploy-cleanup.service mgu-deploy-safe-mode.service mgu-deploy-verify.service mgu-deploy.js mgu-deploy.sh oap_link.js oap_pack.js safe_mode.sh var-opt-ro-safe-mode.conf', staged);
+        'component.json fallback_build.js libmgu-wipe-guard.so mgu-app-fallback-id8.service mgu-app-fallback.service mgu-deploy-apply.service mgu-deploy-cleanup.service mgu-deploy-safe-mode.service mgu-deploy-verify.service mgu-deploy-wipe-guard.service mgu-deploy.js mgu-deploy.sh oap_link.js oap_pack.js oapcontroller-wipe-guard.conf safe_mode.sh var-opt-ro-safe-mode.conf wipe_guard.js', staged);
     check('hu token: not in any ssh argument, the staging upload or the output',
         x.calls.every((c) => !c.includes(TOKEN)) && !zlib.gunzipSync(x.stdin(0)).includes(TOKEN) &&
         !`${x.r.stdout}${x.r.stderr}`.includes(TOKEN));
@@ -7676,6 +7678,131 @@ function testSafeMode() {
         r.status === 0 && !fs.existsSync(sys(root, 'mgu-deploy-safe-mode.service')) &&
         !fs.existsSync(sys(root, 'multi-user.target.wants/mgu-deploy-safe-mode.service')) && !fs.existsSync(sys(root, 'var-opt-ro.service.d')) &&
         !recAfter.includes('mgu-deploy-safe-mode'), r.out + recAfter);
+}
+
+/* The crash wipe guard (README.md, "Crash wipe guard"): on iDrive 8 with
+ * the firmware's oapcontroller.service, an install of the deploy tool lays
+ * its boot unit, its recmgr entry and oapcontroller's drop-in; status (as
+ * root) lays them again; status reports the boot check's result; safe mode
+ * reports it off; remove-all takes it out; nothing on iDrive 7. */
+function testWipeGuard() {
+    const sys = (root, rel) => root.p(`etc/systemd/system/${rel}`);
+    const UNIT = 'mgu-deploy-wipe-guard.service', DROPIN = 'oapcontroller.service.d/zz-mgu-deploy-wipe-guard.conf';
+    const src = (n) => fs.readFileSync(path.join(DEPLOY, 'unit', n), 'utf8');
+    const laid = (root) => fs.existsSync(sys(root, UNIT)) && fs.readFileSync(sys(root, UNIT), 'utf8') === src(UNIT) &&
+        fs.existsSync(sys(root, DROPIN)) && fs.readFileSync(sys(root, DROPIN), 'utf8') === src('oapcontroller-wipe-guard.conf');
+    const none = (root) => !fs.existsSync(sys(root, UNIT)) && !fs.existsSync(sys(root, 'oapcontroller.service.d'));
+    const rec = (root) => fs.readFileSync(root.p('etc/recmgr-restartlist.conf'), 'utf8');
+    const stockOap = (root) => write(root.p('lib/systemd/system/oapcontroller.service'), '[Service]\nExecStart=/usr/bin/oapcontroller\n');
+
+    const unit = fs.readFileSync(path.join(DEPLOY, 'unit', UNIT), 'utf8');
+    check('wipe guard: its unit runs before oapcontroller, after the safe mode guard, and not in safe mode',
+        /^Before=oapcontroller\.service$/m.test(unit) && /^After=mgu-deploy-safe-mode\.service$/m.test(unit) &&
+        /^ConditionPathExists=!\/var\/opt\/mgu-deploy\/safe-mode$/m.test(unit) &&
+        /^ExecStart=-\/usr\/bin\/node \/var\/opt\/mgu-deploy\/current\/wipe_guard\.js boot$/m.test(unit) && !/^\[Install\]/m.test(unit), unit);
+    const dropin = src('oapcontroller-wipe-guard.conf');
+    check('wipe guard: oapcontroller\'s drop-in pulls the unit in, after it, and reads its env file only if there',
+        /^Wants=mgu-deploy-wipe-guard\.service$/m.test(dropin) && /^After=mgu-deploy-wipe-guard\.service$/m.test(dropin) &&
+        /^EnvironmentFile=-\/run\/mgu-deploy\/wipe-guard\.env$/m.test(dropin), dropin);
+
+    // iDrive 8
+    const root = id8Root({ recmgr: ['fixture-tool'] });
+    let r = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    check('wipe guard: not laid without the firmware\'s oapcontroller.service', r.status === 0 && none(root), r.out);
+    stockOap(root);
+    write(root.p('lib/systemd/system/var-opt-ro.service'), '[Service]\nType=oneshot\nExecStart=/bin/mount -o remount,ro /var/opt\n');
+    r = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    check('wipe guard: an install lays its unit, oapcontroller\'s drop-in and its recmgr entry in both sections, with the library and helper in place',
+        r.status === 0 && laid(root) && /\[Whitelist\][^[]*mgu-deploy-wipe-guard/.test(rec(root)) &&
+        /\[WhitelistExitSuccess\][^[]*mgu-deploy-wipe-guard/.test(rec(root)) &&
+        fs.existsSync(root.p('var/opt/mgu-deploy/current/libmgu-wipe-guard.so')) &&
+        fs.existsSync(root.p('var/opt/mgu-deploy/current/wipe_guard.js')) &&
+        /crash wipe guard mgu-deploy-wipe-guard\.service set up: active from the next start/.test(r.out), r.out);
+    let st = root.status();
+    check('wipe guard: status: pending until the boot check runs, nothing to lay',
+        JSON.stringify(st.wipe_guard) === JSON.stringify({ state: 'pending', reason: 'active from the next start of the head unit' }) &&
+        st.service_limits.state === 'ok', JSON.stringify(st.wipe_guard) + JSON.stringify(st.service_limits));
+    const result = root.p('run/mgu-deploy/wipe-guard.json');
+    write(result, JSON.stringify({ active: true, reason: null, at: '2026-12-15T10:00:00Z' }) + '\n');
+    st = root.status();
+    check('wipe guard: status: active when the boot check passed', JSON.stringify(st.wipe_guard) ===
+        JSON.stringify({ state: 'active', reason: null }), JSON.stringify(st.wipe_guard));
+    r = root.run(['status']);
+    check('wipe guard: plain status says so', r.stdout.includes('crash wipe guard: active'), r.stdout);
+    write(result, JSON.stringify({ active: false, reason: 'libOapControllerLib.so has no _ZN23CommandDeleteAclAppData7executeEv', at: 'x' }) + '\n');
+    st = root.status();
+    check('wipe guard: status: off with the boot check\'s reason', JSON.stringify(st.wipe_guard) ===
+        JSON.stringify({ state: 'off', reason: 'libOapControllerLib.so has no _ZN23CommandDeleteAclAppData7executeEv' }), JSON.stringify(st.wipe_guard));
+    write(root.p('var/opt/mgu-deploy/safe-mode'), '{"at": "2026-12-15T10:00:00Z", "reason": "3 failed starts in a row, each within 300 s"}\n');
+    st = root.status();
+    check('wipe guard: status: off in safe mode', JSON.stringify(st.wipe_guard) === JSON.stringify({ state: 'off', reason: 'safe mode is on' }),
+        JSON.stringify(st.wipe_guard));
+    fs.rmSync(root.p('var/opt/mgu-deploy/safe-mode'));
+
+    // a deploy tool update that brings it, a restore or a firmware update: status lays it again
+    fs.rmSync(sys(root, UNIT));
+    fs.rmSync(sys(root, 'oapcontroller.service.d'), { recursive: true });
+    write(sys(root, 'oapcontroller.service.d/other.conf'), '[Service]\n');
+    r = root.run(['status', '--json']);
+    st = JSON.parse(r.stdout);
+    check('wipe guard: status lays it again beside another drop-in',
+        r.status === 0 && st.service_limits.state === 'changed' && /crash wipe guard mgu-deploy-wipe-guard\.service/.test(st.service_limits.reason) &&
+        laid(root) && fs.existsSync(sys(root, 'oapcontroller.service.d/other.conf')), r.out);
+    write(sys(root, UNIT), 'older\n');
+    r = root.run(['status', '--json']);
+    check('wipe guard: status brings a changed unit back', JSON.parse(r.stdout).service_limits.state === 'changed' && laid(root), r.out);
+    // a recmgr list without any of our names (a firmware update puts the stock one back): one status adds every one
+    const names = ['fixture-tool', 'mgu-deploy-safe-mode', 'mgu-deploy-wipe-guard'];
+    const inBoth = (text, n) => ['Whitelist', 'WhitelistExitSuccess'].every((sec) =>
+        new RegExp(`\\[${sec}\\][^[]*\\n${n}\\n`).test(text));
+    check('wipe guard: the list holds every name before', names.every((n) => inBoth(rec(root), n)), rec(root));
+    write(root.p('etc/recmgr-restartlist.conf'), '[Whitelist]\nstockd\n\n[WhitelistExitSuccess]\nstockd\n\n[ForceRestartList]\ndbus\n\n[Other]\nkeepme\n');
+    r = root.run(['status', '--json']);
+    check('wipe guard: one status puts back the tools\' and both guards\' recmgr names together, none dropping another',
+        r.status === 0 && names.every((n) => inBoth(rec(root), n)) && /\[Other\]\nkeepme/.test(rec(root)) && /\[ForceRestartList\]\ndbus/.test(rec(root)),
+        r.out + rec(root));
+
+    // an older deploy tool without it: a rollback takes it out
+    const older = deployCopy('0.0.1');
+    const oc = readJson(path.join(older, 'component.json'));
+    oc.files = oc.files.filter((f) => !/wipe/.test(f.path));
+    delete oc.build;
+    fs.writeFileSync(path.join(older, 'component.json'), JSON.stringify(oc, null, 2) + '\n');
+    const out = fs.mkdtempSync(path.join(T, 'wipe-'));
+    const res = hu(['artifact', older, '--out', out]);
+    hu(['artifact', DEPLOY, '--out', out]);
+    const shim = (args) => {
+        const x = cp.spawnSync('sh', [root.p('var/opt/mgu-deploy/mgu-deploy.sh')].concat(args),
+            { encoding: 'utf8', env: Object.assign({}, root.env, { MGU_DEPLOY_NODE: UNIT_NODE }) });
+        return { status: x.status, out: x.stdout + x.stderr };
+    };
+    r = shim(['install', '--artifact', path.join(out, `mgu-deploy@${VERSION}.tgz`), '--yes']);
+    check('wipe guard: the deploy tool\'s own artifact sets it up', res.status === 0 && r.status === 0 && laid(root), r.out + res.stderr);
+    const current = () => fs.readlinkSync(root.p('var/opt/mgu-deploy/current'));
+    const gone = () => !fs.existsSync(sys(root, UNIT)) && !fs.existsSync(sys(root, DROPIN)) &&
+        fs.existsSync(sys(root, 'oapcontroller.service.d/other.conf'));
+    r = shim(['install', '--artifact', path.join(out, 'mgu-deploy@0.0.1.tgz'), '--yes']);
+    check('wipe guard: an install of an older deploy tool without it takes its unit and drop-in out, another drop-in stays',
+        r.status === 0 && current() === 'versions/0.0.1' && gone() && /crash wipe guard mgu-deploy-wipe-guard\.service removed/.test(r.out), r.out);
+    r = shim(['rollback', 'mgu-deploy', '--yes']);
+    check('wipe guard: a rollback to one with it lays it again', r.status === 0 && current() === `versions/${VERSION}` && laid(root), r.out);
+    r = shim(['rollback', 'mgu-deploy', '--yes']);
+    check('wipe guard: a rollback to one without it takes it out', r.status === 0 && current() === 'versions/0.0.1' && gone(), r.out);
+    r = shim(['rollback', 'mgu-deploy', '--yes']);
+
+    // remove-all
+    fs.rmSync(sys(root, 'oapcontroller.service.d/other.conf'));
+    r = root.run(['remove-all', '--yes']);
+    check('wipe guard: remove-all takes its unit, the drop-in, its folder and its recmgr entry out',
+        r.status === 0 && none(root) && !rec(root).includes('mgu-deploy-wipe-guard'), r.out + rec(root));
+
+    // iDrive 7: nothing
+    const r7 = fakeRoot({ recmgr: ['fixture-tool'] });
+    stockOap(r7);
+    r = r7.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    st = r7.status();
+    check('wipe guard: nothing on iDrive 7, and status reports none', r.status === 0 && none(r7) && !rec(r7).includes('mgu-deploy-wipe-guard') &&
+        st.wipe_guard === null && st.service_limits.state === 'ok', r.out + JSON.stringify(st.wipe_guard));
 }
 
 /* The crash handler's restart list, as iDrive 8 ships it (no newline at
@@ -13497,6 +13624,7 @@ const SUITES = [
     testServiceLimits,
     testSafeMode,
     testSafeModeAfresh,
+    testWipeGuard,
     testBootLists,
     testListSafety,
     testDurableSwitch,

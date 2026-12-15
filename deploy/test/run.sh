@@ -6,6 +6,9 @@
 # deny mount), the tests that mount filesystems (testId8Mounts).
 set -e
 cd "$(dirname "$0")/../.."
+# the crash wipe guard's library, which the deploy tool's artifact carries: built here (Docker), where
+# the containers below find it
+make -s -C deploy/wipe-guard check-target
 docker build -q -t mgu-deploy-test --build-arg UNIT_NODE="${MGU_TEST_NODE_VERSION:-8.16.2}" - >/dev/null <<'DOCKERFILE'
 ARG UNIT_NODE
 FROM node:${UNIT_NODE}-stretch AS unit
