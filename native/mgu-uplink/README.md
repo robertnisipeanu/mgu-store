@@ -23,7 +23,11 @@ the lease's `dns` servers. While the uplink is down they get `EHOSTUNREACH`.
 The default uses the DNS servers supplied by the current network. Settings →
 DNS in the Store or on the phone page can select one IPv4 resolver for all
 uplink apps and connections. Network restores the current DHCP servers even
-when internet access has failed. The unit's system resolver stays untouched.
+when internet access has failed. The `dns` key can also list up to three
+resolvers, which the lease's `dns` gives in that order, with `network`
+standing for the current DHCP servers: with `dns = 198.18.53.53, network`,
+clients that try the lease's servers in turn fall back to the network's when
+that resolver does not answer. The unit's system resolver stays untouched.
 
 When diagnostics and the uplink share a subnet, sockets bound to the lease
 address use the uplink. On kernels with port-specific routing, unbound TCP
@@ -321,7 +325,7 @@ are read from it.
 | `preferred` | `wifi`, `usb` or `phone`, tried first; empty (shipped) for the order above; any other value is logged and ignored |
 | `wifi` | `on` or `off` (shipped) |
 | `wifi_5ghz` | `on`: Wi-Fi joins on either band; `off` (shipped): on 2.4 GHz only where a network is seen there |
-| `dns` | `network` (default) or one IPv4 address selected through the Store |
+| `dns` | `network` (default) or one IPv4 address selected through the Store; or up to three of these, comma-separated and in that order in the lease, each address and `network` once |
 | `usb_phone` | `on` (shipped): phones over USB are used; `off`: left alone |
 | `table`, `rule_pref` | routing table (110) and first rule priority (1100) |
 

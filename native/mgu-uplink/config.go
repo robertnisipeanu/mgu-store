@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -223,13 +224,25 @@ func (c *config) set(key, val string) error {
 		}
 		c.WiFi5 = val == "on"
 	case "dns":
-		if val != "network" {
-			ip, err := netip.ParseAddr(val)
-			if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.As4()[0] == 0 || ip.As4()[0] >= 224 {
-				return fmt.Errorf("invalid DNS address")
+		// Up to 3 entries in lease order, each once: IPv4 addresses and network (the DHCP servers).
+		list := strings.Split(val, ",")
+		if len(list) > 3 {
+			return fmt.Errorf("dns: at most 3 entries")
+		}
+		for i, e := range list {
+			e = strings.TrimSpace(e)
+			if slices.Contains(list[:i], e) {
+				return fmt.Errorf("dns: %q given twice", e)
+			}
+			list[i] = e
+			if e != "network" {
+				ip, err := netip.ParseAddr(e)
+				if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.As4()[0] == 0 || ip.As4()[0] >= 224 {
+					return fmt.Errorf("invalid DNS address")
+				}
 			}
 		}
-		c.DNS = val
+		c.DNS = strings.Join(list, ", ")
 	case "usb_phone":
 		if val != "on" && val != "off" {
 			return fmt.Errorf("usb_phone: on or off, not %q", val)
