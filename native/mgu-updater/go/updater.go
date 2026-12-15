@@ -1003,6 +1003,29 @@ func (u *updater) resolved() *resolvedMap {
 }
 
 func (u *updater) resolveNow() *resolvedMap {
+	return u.onlyAllowed(u.resolveAll())
+}
+
+// onlyAllowed: with allowed_apps set, an app (kind app) not named there is not
+// listed and cannot be installed; tools stay, as the allowed apps need them.
+func (u *updater) onlyAllowed(m *resolvedMap) *resolvedMap {
+	allowed := strings.Fields(u.conf["allowed_apps"])
+	if len(allowed) == 0 {
+		return m
+	}
+	out := &resolvedMap{m: map[string]resolvedRow{}}
+	for _, k := range m.keys {
+		r := m.m[k]
+		id := str(r.entry, "id")
+		if r.entry["kind"] == "app" && !contains(allowed, id) && !contains(allowed, k) && !contains(allowed, str(r.entry, "listedId")) && !contains(allowed, str(r.entry, "installAs")) {
+			continue
+		}
+		out.set(k, r)
+	}
+	return out
+}
+
+func (u *updater) resolveAll() *resolvedMap {
 	online := readLeaseOnline(u.conf)
 	groups := map[string][]cand{}
 	var groupOrder []string

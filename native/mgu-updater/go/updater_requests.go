@@ -188,7 +188,12 @@ func (u *updater) saveSources(list []O) error {
 }
 
 // sourceAdd: want: the id to give it when that is free (else a random one).
+func (u *updater) sourcesLocked() bool { return truthy(u.conf["lock_sources"]) }
+
 func (u *updater) sourceAdd(req O, want string) any {
+	if u.sourcesLocked() {
+		return "sources are locked"
+	}
 	var def O
 	switch req["type"] {
 	case "github":
@@ -238,6 +243,9 @@ func (u *updater) sourceAdd(req O, want string) any {
 
 // sourceProbe: what a GitHub repo offers to be added on.
 func (u *updater) sourceProbe(req O, reply replyFn) any {
+	if u.sourcesLocked() {
+		return "sources are locked"
+	}
 	repo, _ := req["repo"].(string)
 	if !sourceRepoRe.MatchString(repo) {
 		return "repo must be <owner>/<repo>"
@@ -291,6 +299,9 @@ func (u *updater) sourceProbe(req O, reply replyFn) any {
 }
 
 func (u *updater) sourceRemove(id string) any {
+	if u.sourcesLocked() {
+		return "sources are locked"
+	}
 	var def O
 	for _, s := range u.stored {
 		if s["id"] == id {
