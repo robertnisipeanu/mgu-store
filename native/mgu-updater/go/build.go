@@ -302,6 +302,7 @@ func runBuild(o buildOpts) (*got, error) {
 		}
 	}
 	killAll(uid, gid)
+	defer retire()
 	res, err := func() (*got, error) {
 		scriptPath := str(script, "node")
 		if python {
@@ -483,6 +484,12 @@ func runBuild(o buildOpts) (*got, error) {
 				case <-done:
 					return
 				case <-t.C:
+					if room == 0 {
+						if err := checkSpace(base, 0, 0); err != nil {
+							stop(err.Error())
+							return
+						}
+					}
 					if duBytes(dir) > maxBytes {
 						stopMu.Lock()
 						already := stopped != ""
@@ -526,6 +533,9 @@ func runBuild(o buildOpts) (*got, error) {
 		if outRel := str(script, "output"); outRel != "" {
 			self, _ := selfBinary()
 			c := exec.Command(self, "copy-output", filepath.Join(repo, outRel), filepath.Join(out, name), strconv.FormatInt(maxBytes, 10))
+			if room == 0 {
+				c.Args = append(c.Args, "disk")
+			}
 			c.Env = []string{}
 			if asRoot {
 				asUid(c, uid, gid)
@@ -571,7 +581,6 @@ func runBuild(o buildOpts) (*got, error) {
 		log(fmt.Sprintf("build %s@%s: %s, %d bytes", str(entry, "id"), str(entry, "version"), name, len(b)))
 		return &got{data: b, inMemory: true}, nil
 	}()
-	retire()
 	return res, err
 }
 
@@ -618,12 +627,13 @@ func errnoName(err error) string {
 	return err.Error()
 }
 
-// copyOutputMain: `mgu-updaterd copy-output <from> <to> <max>`, as the build
+// copyOutputMain: `mgu-updaterd copy-output <from> <to> <max> [disk]`, as the build
 // uid: a regular file of at most max bytes, opened without following a link
 // and without blocking, copied to a new file beside <to> that then replaces
 // whatever the build left at <to>.
 func copyOutputMain(args []string) int {
-	if len(args) != 3 {
+	disk := len(args) == 4 && args[3] == "disk"
+	if len(args) != 3 && !disk {
 		return 2
 	}
 	from, to := args[0], args[1]
@@ -655,6 +665,13 @@ func copyOutputMain(args []string) int {
 			fmt.Fprint(os.Stderr, "not a regular file")
 		}
 		return 1
+	}
+	if disk {
+		if err := checkSpace(filepath.Dir(to), st.Size(), 1); err != nil {
+			fmt.Fprint(os.Stderr, err)
+			return 1
+		}
+		max = st.Size()
 	}
 	out, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {

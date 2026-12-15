@@ -355,14 +355,15 @@ function prepareRemote(command, opts, keepTmp) {
 
 function runRemote(job, opts) {
     const { command, token, artifacts } = job;
-    const stage = `/var/opt/mgu-deploy-kit-${process.pid}`;
+    const { kitPath, kitUpload } = require('./mgu-install.js');
+    const stage = kitPath();
     const entries = unitFiles()
         .concat(artifacts.map((a) => ({ name: `artifacts/${a.name}`, data: fs.readFileSync(a.file), mode: 0o644 })));
     entries.sort(byName);
     const args = job.rest.slice();
     artifacts.forEach((a) => args.push('--artifact', `${stage}/artifacts/${a.name}`));
     const q = shQuote(stage);
-    const upload = ssh(opts, `rm -rf ${q} && mkdir -p ${q} && tar -xzf - -C ${q}`, { input: tgz(entries, MTIME, { level: 1 }) });
+    const upload = ssh(opts, kitUpload(entries, stage, false), { input: tgz(entries, MTIME, { level: 1 }) });
     if (upload !== 0) {
         console.error(`hu: could not stage the installer at ${stage} on ${opts.host}:${opts.port} (exit ${upload})`);
         return 1;

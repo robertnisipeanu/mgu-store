@@ -300,6 +300,16 @@ const CJK = ['chinese', 'chinese-tc', 'japanese', 'korean'];
 langFonts.forEach((a) => langFonts.filter((b) => b === a || (CJK.indexOf(a) >= 0 && CJK.indexOf(b) >= 0)).forEach((b) => {
     const col = shelves(interRows.concat(ownRows(a), a === b ? [] : ownRows(b)));
     ok(Math.max(...col) <= 4096, `${a} then ${b}: Inter's and their atlases in the glyph texture (${col})`);
+    // with the Inter language fonts (src/kit_fonts.js OTHER) for names the language's font lacks letters of: one of them
+    // in the page with the language's font; all of them (names in four scripts on a screen) in two pages, also while one
+    // Chinese, Japanese or Korean font follows another
+    const OTHER = ['latin', 'cyrillic', 'greek', 'vietnamese'].filter((o) => o !== a && o !== b);
+    OTHER.forEach((o) => {
+        const one = shelves(interRows.concat(ownRows(a), ownRows(o)));
+        ok(Math.max(...one) <= 4096, `${a} and ${o}: in the glyph texture (${one})`);
+    });
+    const every = shelves(interRows.concat(ownRows(a), a === b ? [] : ownRows(b), ...OTHER.map(ownRows)));
+    ok(Math.max(...every) <= 2 * 4096, `${a} then ${b}, and ${OTHER.join(', ')}: in two glyph pages (${every})`);
 }));
 // every character of a Chinese, Japanese or Korean language's words in its sharp 40 px set (tools/bake_cjk.py)
 all.filter((l) => CJK.indexOf(l.font) >= 0).forEach((l) => {
@@ -354,6 +364,86 @@ ok(fonts.glyph(inter, '☃') === inter.glyphs[63], 'English: a character without
 i18n.setHmiLanguage('DEUTSCH');
 const deQuote = fonts.get('label', 28, 'Alex’s iPhone');
 ok(/latin/.test(deQuote.key) && fonts.glyph(deQuote, '’') === deQuote.glyphs[0x2019], 'German: the language font\'s own ’');
+// a name in letters neither Inter nor the language's font has (a network's, a source's): another Inter language font's
+const whole = (h, s) => {
+    i18n.setHmiLanguage(h);
+    ['label', 'bold'].forEach((fam) => [22, 30, 44].forEach((size) => {
+        const f = fonts.get(fam, size, s);
+        eq(Array.from(s).filter((ch) => !f.glyphs[ch.codePointAt(0)]), [], `${h}: "${s}" drawn whole at ${fam} ${size}`);
+    }));
+};
+whole('ENGLISCH__UK', 'Kaviareň Šťastie');
+whole('ENGLISCH__UK', 'Ďumbier ľadová ŕ ĺ ô');
+whole('ENGLISCH__UK', 'Кафе Wi-Fi');
+whole('ENGLISCH__UK', 'Καφέ Wi-Fi');
+whole('ENGLISCH__UK', 'Quán cà phê Đức');
+whole('RUSSISCH', 'Kaviareň Šťastie');
+whole('DEUTSCH', 'Кафе Wi-Fi');
+whole('CHINESISCH_SIMPLE', 'Kaviareň Šťastie');
+whole('JAPANISCH', 'Кафе Wi-Fi');
+i18n.setHmiLanguage('RUSSISCH');
+ok(/cyrillic/.test(fonts.get('label', 30, 'Обновить').key), 'Russian: its own words still in its own font');
+// names in several scripts on one screen: each keeps its font while the others are drawn
+const { atlasList } = require(path.join(SRC, 'kit_record.js'));
+[['ENGLISCH__UK', ['Kaviareň Šťastie', 'Кафе Wi-Fi', 'Καφέ Wi-Fi', 'Quán cà phê Đức']],
+    ['RUSSISCH', ['Kaviareň Šťastie', 'Обновить', 'Καφέ Wi-Fi']]].forEach(([h, names]) => {
+    i18n.setHmiLanguage(h);
+    const drawn = names.map((s) => {
+        const f = fonts.get('label', 30, s);
+        atlasId(f, 'label');
+        return f;
+    });
+    names.forEach((s, i) => {
+        ok(fonts.get('label', 30, s) === drawn[i], `${h}: "${s}" in the same atlas after the others`);
+        ok(atlasList.some((a) => a.f === drawn[i]), `${h}: "${s}"'s atlas still drawn with after the others`);
+    });
+});
 i18n.setHmiLanguage('ENGLISCH__UK');
+const sk = fonts.get('label', 30, 'Kaviareň');
+i18n.setHmiLanguage('SLOWAKISCH');
+ok(fonts.get('label', 30, 'Kaviareň') === sk, 'Slovak: the Latin font already in use for a name taken as the language\'s');
+i18n.setHmiLanguage('RUSSISCH');
+const skRu = fonts.get('label', 30, 'Kaviareň');
+i18n.setHmiLanguage('DEUTSCH');
+ok(fonts.get('label', 30, 'Kaviareň') === skRu, 'Russian, then German: the Latin font in use for a name taken as the language\'s');
+// a name with a character no font has (an emoji): its other letters still drawn
+[['ENGLISCH__UK', 'Kaviareň 🏠'], ['ENGLISCH__UK', 'Кафе ♥'], ['RUSSISCH', 'Kaviareň 🏠']].forEach(([h, s]) => {
+    i18n.setHmiLanguage(h);
+    const f = fonts.get('label', 30, s);
+    eq(Array.from(s).filter((ch) => !f.glyphs[ch.codePointAt(0)]), [Array.from(s).pop()], `${h}: "${s}" drawn but its last character`);
+});
+// a name in the language's own script with a letter only another font has: its own script kept
+[['JAPANISCH', '東京 Škoda'], ['CHINESISCH_SIMPLE', '北京咖啡馆 Plzeň']].forEach(([h, s]) => {
+    i18n.setHmiLanguage(h);
+    const f = fonts.get('label', 30, s);
+    ok(Array.from(s).filter((ch) => /\p{Script=Han}/u.test(ch)).every((ch) => f.glyphs[ch.codePointAt(0)]),
+        `${h}: "${s}" keeps its own script`);
+});
+// a name no one font draws whole (two scripts): each part with a font that has it, all but what no font has
+const inParts = (h, s, none) => {
+    i18n.setHmiLanguage(h);
+    ['label', 'bold'].forEach((fam) => [22, 30, 44].forEach((size) => {
+        const rs = fonts.runs(fam, size, s);
+        let from = 0;
+        const lost = [];
+        rs.forEach(({ f, end }) => {
+            Array.from(s.slice(from, end)).forEach((ch) => { if (!f.glyphs[ch.codePointAt(0)]) lost.push(ch); });
+            from = end;
+        });
+        eq(lost, none, `${h}: "${s}" drawn in ${rs.length} part(s) at ${fam} ${size}`);
+    }));
+};
+inParts('ENGLISCH__UK', 'Кафе Šťastie', []);
+inParts('RUSSISCH', 'Кафе Šťastie', []);
+inParts('DEUTSCH', 'Phở Кафе', []);
+inParts('JAPANISCH', '東京 Škoda', []);
+inParts('CHINESISCH_SIMPLE', '北京咖啡馆 Plzeň', []);
+inParts('ENGLISCH__UK', 'Καφέ Кафе 🏠', ['🏠']);
+i18n.setHmiLanguage('ENGLISCH__UK');
+ok(fonts.runs('label', 30, 'Kaviareň Šťastie').length === 1, 'English: a name one font draws whole in one part');
+ok(fonts.runs('label', 30, 'Store')[0].f === inter, 'English: Inter for a name in its letters');
+ok(fonts.get('label', 28, 'Home 🏠') === inter, 'English: Inter for a name whose only other character no font has');
+ok(fonts.get('label', 28, 'Alex’s iPhone') === inter, 'English: Inter for ’ (drawn plain)');
+ok(fonts.get('label', 28, 'Store') === inter, 'English: Inter after a name in another font');
 
 console.log(`i18n: ${all.length} locale(s), ${used.size} words, ${checks} checks pass`);

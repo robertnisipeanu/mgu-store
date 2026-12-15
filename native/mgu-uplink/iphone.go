@@ -89,7 +89,6 @@ const (
 	iphoneDeauthHold   = 500 * time.Millisecond
 	iphoneConfigSettle = 80 * time.Millisecond
 	iphoneClaimRetry   = 50 * time.Millisecond
-	iphoneEnumPoll     = 20 * time.Millisecond
 
 	// iphoneTrustRetry: a lockdown session or pairing that failed is tried
 	// again after this long.
@@ -114,8 +113,16 @@ const (
 // called between reauthorize rounds, ends the attempt when a preferred
 // (wired) device appears.
 func openIPhoneLink(ctx context.Context, info usbDeviceInfo, fn netFunction, pairDir string, checkPreferred func() error) (Link, error) {
-	dev, cur, fn, err := grabIPhone(ctx, info, fn, checkPreferred)
+	if err := checkPreferred(); err != nil {
+		return nil, err
+	}
+	auth, err := os.OpenFile(authorizedPath(info), os.O_WRONLY, 0)
 	if err != nil {
+		return nil, fmt.Errorf("%s: open authorization: %w", info, err)
+	}
+	dev, cur, fn, err := grabIPhone(ctx, info, fn, auth, checkPreferred)
+	if err != nil {
+		auth.Close()
 		return nil, err
 	}
 	claimed := []int{fn.dataIface}
@@ -139,6 +146,7 @@ func openIPhoneLink(ctx context.Context, info usbDeviceInfo, fn netFunction, pai
 				dev.releaseInterface(n)
 			}
 			dev.Close()
+			auth.Close()
 			return nil, fmt.Errorf("%s: set interface %d alt %d: %w", cur, fn.dataIface, fn.dataAlt, err)
 		}
 	}
@@ -156,7 +164,7 @@ func openIPhoneLink(ctx context.Context, info usbDeviceInfo, fn netFunction, pai
 	dev.clearHalt(fn.bulkIn)
 	dev.clearHalt(fn.bulkOut)
 	logf("iPhone %s: hotspot interface %d, MAC %s, NCM receive %v, carrier %v", cur, fn.dataIface, net.HardwareAddr(mac), ncm, carrier)
-	fr := &iphethFramer{dev: dev, iface: iface, ncm: ncm, authPath: authorizedPath(cur), sysName: cur.sysName, devnum: cur.dev,
+	fr := &iphethFramer{dev: dev, iface: iface, ncm: ncm, auth: auth, sysName: cur.sysName, devnum: cur.dev,
 		p: usbPipe{dev: dev, in: fn.bulkIn, out: fn.bulkOut, outPacket: fn.outPacket}, mux: mux, pairDir: pairDir}
 	setLinkNote("")
 	setLinkTrust(false, "")
@@ -180,30 +188,45 @@ func iphoneWaitCarrier(ctx context.Context, dev *usbDevice, iface uint16) bool {
 	return false
 }
 
-func sysDevDir(sysName string) string          { return sysBusUSB + "/" + sysName }
-func authorizedPath(info usbDeviceInfo) string { return sysDevDir(info.sysName) + "/authorized" }
+func authorizedPath(info usbDeviceInfo) string { return sysBusUSB + "/" + info.sysName + "/authorized" }
+
+// The port name (and even the bus and device numbers after a controller
+// reset) can be reused. Keep the original sysfs file through relay teardown.
+func sameAttachment(auth *os.File) bool {
+	original, err := auth.Stat()
+	if err != nil {
+		return false
+	}
+	current, err := os.Stat(auth.Name())
+	return err == nil && os.SameFile(original, current)
+}
 
 // grabIPhone takes the device away from whatever holds it: deauthorize,
 // reauthorize, then on the re-enumerated node select the hotspot
 // configuration and claim the hotspot interface, racing the media daemon's
 // attempts to put it back on configuration 2. It returns the open device,
 // its re-enumerated info and function.
-func grabIPhone(ctx context.Context, info usbDeviceInfo, fn netFunction, checkPreferred func() error) (*usbDevice, usbDeviceInfo, netFunction, error) {
-	authPath := authorizedPath(info)
+func grabIPhone(ctx context.Context, info usbDeviceInfo, fn netFunction, auth *os.File, checkPreferred func() error) (*usbDevice, usbDeviceInfo, netFunction, error) {
+	cur, ok := readUSBDevice(info.sysName)
+	if !ok || cur.bus != info.bus || cur.dev != info.dev || cur.vidpid != info.vidpid {
+		return nil, info, fn, fmt.Errorf("%s: iPhone disconnected before authorization", info)
+	}
 	for attempt := 0; attempt < iphoneGrabTries; attempt++ {
-		if err := checkPreferred(); err != nil {
-			return nil, info, fn, err
+		if attempt > 0 {
+			if err := checkPreferred(); err != nil {
+				return nil, info, fn, err
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, info, fn, err
 		}
-		if err := os.WriteFile(authPath, []byte("0\n"), 0644); err != nil {
+		if _, err := auth.WriteAt([]byte("0\n"), 0); err != nil {
 			return nil, info, fn, fmt.Errorf("%s: deauthorize: %w", info, err)
 		}
 		cancelled := sleepCtx(ctx, iphoneDeauthHold) != nil
 		// Reauthorize even when cancelled, so a stop during the hold never
 		// leaves the device deauthorized (no media, CarPlay or data).
-		if err := os.WriteFile(authPath, []byte("1\n"), 0644); err != nil {
+		if _, err := auth.WriteAt([]byte("1\n"), 0); err != nil {
 			return nil, info, fn, fmt.Errorf("%s: reauthorize: %w", info, err)
 		}
 		if cancelled {
@@ -214,10 +237,13 @@ func grabIPhone(ctx context.Context, info usbDeviceInfo, fn netFunction, checkPr
 			if err := ctx.Err(); err != nil {
 				return nil, info, fn, err
 			}
-			dev, cur, fn2, ok := claimHotspot(info.sysName, fn.config)
+			dev, cur, fn2, ok := claimHotspot(info, auth, fn.config)
 			if ok {
 				logf("iPhone %s: took the device (configuration %d, hotspot interface %d)", cur, fn2.config, fn2.dataIface)
 				return dev, cur, fn2, nil
+			}
+			if !sameAttachment(auth) {
+				return nil, info, fn, fmt.Errorf("%s: iPhone disconnected during hotspot setup", info)
 			}
 			sleepCtx(ctx, iphoneClaimRetry)
 		}
@@ -228,14 +254,13 @@ func grabIPhone(ctx context.Context, info usbDeviceInfo, fn netFunction, checkPr
 // claimHotspot opens the re-enumerated device, selects config and claims its
 // hotspot interface. ok is false while the device is still re-enumerating or
 // the media daemon holds it; the caller retries.
-func claimHotspot(sysName string, config int) (*usbDevice, usbDeviceInfo, netFunction, bool) {
-	cur, ok := appleDevice(sysName)
-	if !ok {
-		time.Sleep(iphoneEnumPoll)
+func claimHotspot(info usbDeviceInfo, auth *os.File, config int) (*usbDevice, usbDeviceInfo, netFunction, bool) {
+	dev, err := openUSBDevice(info.bus, info.dev)
+	if err != nil {
 		return nil, usbDeviceInfo{}, netFunction{}, false
 	}
-	dev, err := openUSBDevice(cur.bus, cur.dev)
-	if err != nil {
+	if !sameAttachment(auth) {
+		dev.Close()
 		return nil, usbDeviceInfo{}, netFunction{}, false
 	}
 	if err := dev.setConfiguration(config); err != nil {
@@ -243,8 +268,8 @@ func claimHotspot(sysName string, config int) (*usbDevice, usbDeviceInfo, netFun
 		return nil, usbDeviceInfo{}, netFunction{}, false
 	}
 	time.Sleep(iphoneConfigSettle)
-	cur, ok = appleDevice(sysName)
-	if !ok {
+	cur, ok := readUSBDevice(info.sysName)
+	if !ok || !sameAttachment(auth) {
 		dev.Close()
 		return nil, usbDeviceInfo{}, netFunction{}, false
 	}
@@ -260,12 +285,6 @@ func claimHotspot(sysName string, config int) (*usbDevice, usbDeviceInfo, netFun
 	return dev, cur, fn, true
 }
 
-// appleDevice re-reads the device at sysName, whose configuration changes
-// as it is set up again.
-func appleDevice(sysName string) (usbDeviceInfo, bool) {
-	return readUSBDevice(sysName)
-}
-
 func sleepCtx(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -279,18 +298,18 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 
 // iphethFramer is the hotspot interface's framing.
 type iphethFramer struct {
-	dev      *usbDevice
-	p        usbPipe
-	iface    uint16
-	ncm      bool
-	authPath string
-	sysName  string  // USB position
-	devnum   int     // device number of this attachment
-	mux      muxPipe // the usbmux interface, nil when it could not be claimed
-	pairDir  string
-	gotRx    int32 // a transfer has arrived, or the phone trusts the unit: carrier checks begin
-	rxData   int32 // a transfer with data has arrived
-	carrier  int32 // 0 unknown, 1 on, 2 off
+	dev     *usbDevice
+	p       usbPipe
+	iface   uint16
+	ncm     bool
+	auth    *os.File
+	sysName string  // USB position
+	devnum  int     // device number of this attachment
+	mux     muxPipe // the usbmux interface, nil when it could not be claimed
+	pairDir string
+	gotRx   int32 // a transfer has arrived, or the phone trusts the unit: carrier checks begin
+	rxData  int32 // a transfer with data has arrived
+	carrier int32 // 0 unknown, 1 on, 2 off
 }
 
 func (f *iphethFramer) pipe() usbPipe { return f.p }
@@ -574,12 +593,15 @@ func iphoneDataFlows(sysName string, devnum int) {
 // halt reauthorizes the device on stop, so it re-enumerates at its default
 // configuration and the media daemon reclaims it for media playback.
 func (f *iphethFramer) halt() {
-	if f.authPath == "" {
+	if f.auth == nil {
 		return
 	}
-	if os.WriteFile(f.authPath, []byte("0\n"), 0644) == nil {
+	defer f.auth.Close()
+	if _, err := f.auth.WriteAt([]byte("0\n"), 0); err == nil {
 		time.Sleep(100 * time.Millisecond)
-		os.WriteFile(f.authPath, []byte("1\n"), 0644)
+		if _, err := f.auth.WriteAt([]byte("1\n"), 0); err != nil {
+			logf("iPhone %s: reauthorize on stop: %v", f.sysName, err)
+		}
 	}
 }
 

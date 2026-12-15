@@ -5,6 +5,58 @@
 const P = (x, y, s) => (u, v) => [x + u * s, y + v * s];          // unit square -> box
 
 const ICONS = {
+    close(cv, x, y, s, c) {
+        const p = P(x, y, s);
+        cv.polyline([p(0.2, 0.2), p(0.8, 0.8)], s * 0.1, c);
+        cv.polyline([p(0.8, 0.2), p(0.2, 0.8)], s * 0.1, c);
+    },
+    forward(cv, x, y, s, c) {
+        const p = P(x, y, s);
+        cv.polyline([p(0.4, 0.2), p(0.7, 0.5), p(0.4, 0.8)], s * 0.11, c);
+    },
+    branch(cv, x, y, s, c) {
+        const p = P(x, y, s);
+        cv.line(...p(0.28, 0.22), ...p(0.28, 0.78), s * 0.075, c);
+        cv.polyline([p(0.28, 0.64), p(0.74, 0.45), p(0.74, 0.24)], s * 0.075, c);
+        for (const pt of [p(0.28, 0.18), p(0.28, 0.82), p(0.74, 0.18)]) cv.circle(...pt, s * 0.115, c);
+    },
+    tag(cv, x, y, s, c) {
+        const p = P(x, y, s);
+        cv.polyline([p(0.12, 0.12), p(0.51, 0.12), p(0.9, 0.51), p(0.51, 0.9), p(0.12, 0.51), p(0.12, 0.12)], s * 0.08, c);
+        cv.circle(...p(0.33, 0.33), s * 0.065, c);
+    },
+    search(cv, x, y, s, c) {
+        cv.arc(x + s * 0.41, y + s * 0.41, s * 0.23, s * 0.32, 0, 360, c);
+        cv.line(x + s * 0.61, y + s * 0.61, x + s * 0.9, y + s * 0.9, s * 0.1, c);
+    },
+    sources(cv, x, y, s, c) {
+        const p = P(x, y, s);
+        cv.polyline([p(0.08, 0.31), p(0.5, 0.1), p(0.92, 0.31), p(0.5, 0.52), p(0.08, 0.31)], s * 0.075, c);
+        for (const z of [0.5, 0.69]) cv.polyline([p(0.08, z), p(0.5, z + 0.21), p(0.92, z)], s * 0.075, c);
+    },
+    accounts(cv, x, y, s, c) {
+        cv.arc(x + s * 0.5, y + s * 0.31, s * 0.14, s * 0.22, 0, 360, c);
+        cv.arc(x + s * 0.5, y + s * 0.92, s * 0.29, s * 0.37, -90, 90, c);
+    },
+    stats(cv, x, y, s, c) {
+        [0.46, 0.1, 0.28].forEach((a, i) => cv.fillRect(x + s * (0.13 + i * 0.3), y + s * a, s * 0.14, s * (0.88 - a), c));
+    },
+    info(cv, x, y, s, c) {
+        cv.arc(x + s / 2, y + s / 2, s * 0.35, s * 0.43, 0, 360, c);
+        cv.circle(x + s / 2, y + s * 0.32, s * 0.055, c);
+        cv.fillRect(x + s * 0.45, y + s * 0.45, s * 0.1, s * 0.27, c);
+    },
+    power(cv, x, y, s, c) {
+        cv.arc(x + s / 2, y + s * 0.55, s * 0.28, s * 0.38, 40, 320, c);
+        cv.fillRect(x + s * 0.45, y + s * 0.04, s * 0.1, s * 0.45, c);
+    },
+    network(cv, x, y, s, c) {
+        for (const i of [0, 1, 2]) {
+            const cy = y + s * (0.22 + 0.28 * i);
+            cv.line(x + s * 0.05, cy, x + s * 0.95, cy, s * 0.06, c);
+            cv.circle(x + s * [0.29, 0.73, 0.45][i], cy, s * 0.1, c);
+        }
+    },
     grid(cv, x, y, s, c) { const g = s * 0.36, m = s * 0.1, r = s * 0.08;
         for (const [i, j] of [[0, 0], [1, 0], [0, 1], [1, 1]]) cv.roundRect(x + m + i * (g + s * 0.08), y + m + j * (g + s * 0.08), g, g, r, c); },
     check(cv, x, y, s, c) { const p = P(x, y, s); cv.polyline([p(0.16, 0.52), p(0.4, 0.75), p(0.86, 0.26)], s * 0.11, c); },

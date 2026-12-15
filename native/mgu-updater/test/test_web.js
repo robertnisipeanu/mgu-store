@@ -306,6 +306,8 @@ test('ops go to the updater with the web secret and only their own fields', () =
 
 test('the Store\'s other requests: only their own fields', () => {
     const asks = [
+        [{ op: 'dns-set', server: 'cloudflare', lease: 'old' }, { op: 'dns-set', server: 'cloudflare' }],
+        [{ op: 'dns-test', server: '1.2.3.4' }, { op: 'dns-test' }],
         [{ op: 'check', id: 'x' }, { op: 'check' }],
         [{ op: 'install', id: 'doom', replace: true }, { op: 'install', id: 'doom' }],
         [{ op: 'uninstall', id: 'doom', tools: ['r'], all: true }, { op: 'uninstall', id: 'doom', tools: ['r'] }],

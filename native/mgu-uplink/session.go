@@ -45,6 +45,10 @@ type service struct {
 	badDropIns  string
 	uidStamp    string // stat stamp of uids.d/, apps.d/, and uids.txt
 	link        Link
+	dnsRules    bool
+	networkDNS  []string
+	resolver    string
+	dnsChanges  chan dnsChange
 	lease       *Lease
 	dhcp        *dhcpClient
 	lastErr     string
@@ -98,9 +102,16 @@ func runService(c config, up Uplink) error {
 		return fmt.Errorf("hook socket: %v", err)
 	}
 	s := &service{cfg: c, up: up, self: self, kick: make(chan struct{}, 1)}
+	s.dnsChanges = make(chan dnsChange)
+	s.resolver = c.DNS
+	s.dnsRules = supportsDNSRules(c)
+	if !s.dnsRules {
+		logf("port-specific routing unavailable; advertising the DNS source address in the lease")
+	}
 	statusInit(c.statusFile())
 	setStatus(nil, stateSearching, "")
 	setStatusPreferred(c.Preferred)
+	setStatusDNS(c.DNS)
 	if su, ok := up.(*scanUplink); ok {
 		phones := c.USBPhone
 		setStatusUSBPhone(&phones)
@@ -201,6 +212,8 @@ func runService(c config, up Uplink) error {
 					restartDHCP = time.After(5 * time.Second)
 				}
 			}
+		case change := <-s.dnsChanges:
+			change.done <- s.changeDNS(change.request)
 		case e, ok := <-events:
 			if !ok {
 				return fmt.Errorf("hook socket closed")
@@ -237,12 +250,14 @@ func (s *service) onHook(e hookEvent) {
 	}
 	switch e.Event {
 	case "bound", "renew":
-		l, err := e.lease(s.link.Ifname())
+		l, err := e.lease(s.link.Ifname(), s.dnsRules)
 		if err != nil {
 			logf("udhcpc %s: %v", e.Event, err)
 			s.setLease(nil)
 			return
 		}
+		s.networkDNS = l.DNS
+		l.DNS = s.servers(s.resolver)
 		s.setLease(l)
 	default:
 		if s.lease != nil {
@@ -380,11 +395,15 @@ func (s *service) reconcile(force bool) {
 		}
 	}
 	var leaseIP net.IP
+	var dns []string
 	ifindex, linkMTU := 0, 0
 	if s.lease != nil && s.link != nil {
 		if link, err := netlink.LinkByName(s.link.Ifname()); err == nil {
 			ifindex, linkMTU = link.Attrs().Index, link.Attrs().MTU
 			leaseIP = net.ParseIP(s.lease.IP)
+			if s.dnsRules {
+				dns = s.lease.DNS
+			}
 			if !hasAddress(link, s.lease.IP) {
 				fail(setAddress(link, s.lease))
 			}
@@ -392,7 +411,7 @@ func (s *service) reconcile(force bool) {
 	}
 	_, err := syncRoutes(c, ifindex, linkMTU, s.lease)
 	fail(err)
-	_, err = syncRules(c, uids, leaseIP)
+	_, err = syncRules(c, uids, leaseIP, dns)
 	fail(err)
 	fail(s.reconcileFirewall(force, uidsChanged, uids))
 	fail(s.reconcileAppState(force, byAppChanged, byApp))

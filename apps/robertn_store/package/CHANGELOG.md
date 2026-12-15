@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+## 0.9.60
+
+- Names with accented, Cyrillic or Greek letters, like a Slovak Wi-Fi network, are drawn whole when the display language doesn't use those letters. They no longer show "?".
+
+## 0.9.59
+
+- Settings has larger touch targets. Wi-Fi controls sit above the network list. Preferred connection, DNS and Proxy are under Network options.
+- Sources brings repositories, web catalogs and USB together. The USB card stays visible between drives. Browse and install apps and tools in Store.
+- Add source shows the channels available for a GitHub repository. Choose Branch to browse or search its branches.
+
+## 0.9.58
+
+- Check now in Settings and Check for updates on the widget screen are disabled while the Store checks for updates.
+
+## 0.9.57
+
+- Settings → DNS lets you test your connection, choose a provider or enter an IPv4 address with a compatible Internet uplink. Network (recommended) restores the network’s own servers even while offline.
+
+## 0.9.56
+
+- The funnel beside Tools filters All, Apps and Tools by one or more sources. Update counts and Update all cover every source.
+
+## 0.9.55
+
+- The Store clears the error from a refused Wi-Fi request when the Wi-Fi link changes.
+
+## 0.9.54
+
+- Settings shows storage use, remaining file slots and app ID counts with a compatible updater. The Store warns when storage or file slots run low or no app IDs are free.
+
 ## 0.9.53
 
 - Cancel on the page of an app or tool whose install, update, removal, Undo update or Set up waits; while any wait, Installed offers Cancel all in Update all's place. The one that runs goes on.

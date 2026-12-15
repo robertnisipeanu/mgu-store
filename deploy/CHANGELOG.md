@@ -2,7 +2,25 @@
 
 ## Unreleased
 
-- First install seeds Paget96/Paget96-Garage (Paget96 Garage, iDrive 7) as a source on its releases, like the other default sources.
+- First install seeds Paget96/Paget96-Garage (Paget96 Garage, iDrive 7 and 8) as a source on its releases, like the other default sources.
+- `mgu-install.js` asks for root's SSH key when the head unit refuses the keys ssh offers by itself, or `--identity` names no file: the SSH root tool (idrive7-8-ssh-root) or the key, in Windows' file dialog or dragged onto the terminal. It uses the key the tool saved and prints its path for `--identity`.
+
+## 0.8.45
+
+- On iDrive 7, tool maintenance keeps the files needed to restore an interrupted Store app update at boot. Duplicate UID claims block cleanup and data moves for the affected apps. Status lists UID claims and identifies unfinished installs.
+
+- `mgu-install.js` keeps a log of every run on the computer (`%LOCALAPPDATA%\mgu-store\logs` on Windows, `~/.cache/mgu-store/logs` elsewhere, the newest 20), names it on its first line and again when the run fails.
+- `mgu-install.js first-install`: a head unit that stops answering during the install is noticed within about a minute, and the run says whether the head unit restarted, the install continues on it by itself, the install may not have finished, or the head unit does not answer, and exits 1. An install already running on the head unit is waited for, saying so, before anything is sent.
+- `mgu-install.js`: a download that fails or gets no data for 30 s is tried again, three times in all.
+
+## 0.8.44
+
+- First installs check available storage, prevent overlapping uploads and clean up interrupted transfers. App and tool installs check room for unpacking, backups and installation.
+- Storage status includes available bytes and free inodes. The boot guard can release 64 MiB of reserved space when storage is critically low.
+
+## 0.8.43
+
+- Safe mode: a restart one of our tools asked for (the Store's, an install's) never counts as a failed start, also on a head unit with `hddmgr`, where `/var/opt` can be read-only before the guard notes the shutdown. Three such restarts in a row, each within 5 minutes of its start, leave our tools running.
 - Comments in the source only; no change on the unit.
 
 ## 0.8.42

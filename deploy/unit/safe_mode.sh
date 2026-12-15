@@ -19,8 +19,9 @@
 #                       shutdown without a restart record
 #   safe_mode.sh mark   at each shutdown through the NodeStateManager
 #                       (var-opt-ro.service, drop-in
-#                       40-mgu-deploy-safe-mode.conf), before /var/opt goes
-#                       read-only: how this start ends, the count, and at
+#                       40-mgu-deploy-safe-mode.conf), before that unit
+#                       remounts /var/opt read-only: how this start ends,
+#                       the count, and at
 #                       the THRESHOLD-th failed start in a row the flag
 #
 # A failed start ends within UP_S of the start, by a restart recmgr or
@@ -43,8 +44,14 @@
 #     without either record (a switch-off, the HMI's or the Store's restart)
 #     neither counts nor clears;
 #   - an orderly stop of the system (stop) is a shutdown without a record;
+#   - a restart one of our tools asked for clears the count: at its mark,
+#     and when the start has no mark, at the next start's start step (or
+#     its mark, when no start step ran in it);
 #   - no mark, no stop (a power cut, a reset that skipped var-opt-ro.service,
-#     a head unit that hangs and is reset): the start counts.
+#     a head unit that hangs and is reset): the start counts. On a head
+#     unit with hddmgr, hddmgr remounts /var/opt read-only at each shutdown
+#     alongside var-opt-ro.service, so the mark can find it read-only and is
+#     not written: such a start counts the same.
 # A state file that is missing or does not read as written counts nothing.
 #
 # Files in /var/opt/mgu-deploy, each written whole (renamed into place; the
@@ -149,14 +156,50 @@ count_set() {
   [ "$LINE" = "$want" ] || put "$COUNT" "$want"
 }
 
+# The failed starts in a row before this start, into base, from the count
+# line read_count read (the last start's): none when that start ended in a
+# restart one of our tools asked for (restart-requested names it), also when
+# its mark could not be written.
+last_base() {
+  base=${c:-0}
+  read_first "$REQUESTED"
+  if [ -n "$id" ] && [ "$LINE" = "$id" ]; then base=0; fi
+}
+
+# Make room before even the first counter write. A steady start can
+# replenish the reserve with real blocks, once, well above the install
+# floor. A short write or a power cut still leaves usable blocks.
+storage_reserve() {
+  reserve=$DIR/boot-reserve
+  [ "$1" != start ] || [ -f "$reserve" ] || return 0
+  [ ! -L "$reserve" ] || return 0
+  step=$1
+  # shellcheck disable=SC2046 # three numeric fields
+  set -- $(stat -f -c '%a %s %d' "$VAR_OPT" 2>/dev/null)
+  [ "$#" = 3 ] && is_number "$1" && is_number "$2" && is_number "$3" || return 0
+  mib=$(($1 * $2 / 1048576))
+  if [ "$step" = start ]; then
+    if [ "$mib" -lt 128 ] || [ "$3" -lt 256 ]; then
+      rm -f "$reserve" && say "released the boot reserve ($mib MiB and $3 inodes available at start)"
+    fi
+  elif [ "$mib" -ge 1088 ] && [ "$3" -gt 4096 ]; then
+    if [ -e "$reserve" ]; then
+      [ -f "$reserve" ] && [ "$(stat -c %s "$reserve")" -lt 67108864 ] || return 0
+      rm -f "$reserve" || return 0
+    fi
+    (umask 077; set -C; dd if=/dev/zero bs=1048576 count=64 > "$reserve" 2>/dev/null) || say "could not fill the boot reserve"
+  fi
+}
+
 # This start counted as failed until it shows otherwise, once per start:
 # the failed starts before it are what the last start's count says it ended
 # with; at the threshold the flag. On disk before it returns, so a start that
 # ends with no mark (a power cut, a reset) still counts.
 start() {
+  storage_reserve start
   read_count
   [ "$id" = "$boot" ] && [ -n "$b" ] && return 0
-  base=${c:-0}
+  last_base
   if [ "$base" -ge "$THRESHOLD" ]; then
     flag_on "$base"
     say "on: $base failed starts in a row; our tools' units do not start"
@@ -216,7 +259,7 @@ end() {
   if [ "$id" = "$boot" ] && [ -n "$b" ]; then
     base=$b
   else
-    base=${c:-0}
+    last_base
     if [ "$base" -ge "$THRESHOLD" ]; then flag_on "$base"; base=0; fi
   fi
   read_first "$REQUESTED"
@@ -309,6 +352,7 @@ up)
     sync_files "$COUNT" "$DIR"
     say "up ${UP_S} s: the count starts again"
   fi
+  storage_reserve up
   ;;
 esac
 exit 0

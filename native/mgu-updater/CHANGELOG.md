@@ -2,7 +2,45 @@
 
 ## Unreleased
 
-- Default source: Paget96/Paget96-Garage (Paget96 Garage, iDrive 7 apps and their renderer) on its releases, where its `catalog` release lists every package with its size and sha256. Added once at the first start of this version (and seeded by the installers, `deploy/sources.json`), unless a source of that repo is there already; like any source it can be removed, and once removed it is not added again.
+- Default source: Paget96/Paget96-Garage (Paget96 Garage, iDrive 7 and 8 apps and their renderer) on its releases, where its `catalog` release lists every package with its size and sha256. Added once at the first start of this version (and seeded by the installers, `deploy/sources.json`), unless a source of that repo is there already; like any source it can be removed, and once removed it is not added again.
+
+## 0.8.86
+
+- Usage statistics carry what was written to each disk: the eMMC (`written_mb`), the HDD (`hdd_mb`) and USB drives (`usb_mb`), and for each app and tool the MB of its writes that went to each (`emmc`, `hdd`, `usb`), from the files its processes hold open for writing. Needs the statistics server that takes them.
+
+## 0.8.85
+
+- On iDrive 7, **Settings → App slots** on the phone page lets the owner preview an unregistered BMW app home and schedule recovery for the next restart. The head unit keeps the files and profile data in private archives.
+- The phone's system log includes the last app UID inventory. With a deploy tool that reports registrations, it shows the sample time, duplicate claims and which app homes hold UIDs without a registration.
+
+## 0.8.84
+
+- Choose DNS in the Store or on the phone page. The updater checks that a new server can resolve GitHub and that GitHub accepts a secure connection before saving the choice.
+
+## 0.8.83
+
+- Download all logs includes recent Wi-Fi changes, sleep and phone connection events, app IDs and the time individual threads waited for CPU. This helps diagnose slow menus and wireless reconnection after parking.
+
+## 0.8.82
+
+- Downloads and network builds use the uplink's DNS source address when the lease provides one, so wired diagnostics on the same subnet no longer intercept those queries.
+
+## 0.8.81
+
+- Report available storage, free file slots and app ID counts to the Store.
+
+## 0.8.80
+
+- Installs, updates and repairs check storage before writing packages. Downloads and builds share a disk budget when RAM is short. The updater can discard cached Git blobs to make room.
+
+## 0.8.79
+
+- A download waiting for the network releases its output file so the head unit can make storage read-only at shutdown.
+
+## 0.8.78
+
+- Usage statistics carry the patch state a tool reports of the head-unit programs it patches (`patches`): for each, its version, a build fingerprint, whether it can be patched, a fixed code per edit (`applied`, `skipped`, `refused`, `other`) and the reason for each edit not applied. Read from `/run/mgu-patches/<id>.json` for a tool of a public source at its installed version; a tool that keeps no report sends nothing. Needs the statistics server that takes `patches`.
+
 ## 0.8.77
 
 - Usage statistics carry each failure with its error (`events.failed`: `{ id, reason }`): a failed install or update, an updater version not kept (its trial's reason), a Store version rolled back, and an install or check that failed at the head unit's start. The names of other sources and the proxy, e-mail addresses, GitHub tokens, MAC and IP addresses, VIN-shaped text, a stick's name and a URL's query are taken out; at most 160 bytes, at most 10 kept. A failure is saved with the next write of `state/stats.json`, and at once for an updater version not kept. Needs the statistics server that takes `reason`.

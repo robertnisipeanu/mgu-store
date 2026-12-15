@@ -7,7 +7,7 @@ It is the screen of [mgu-updater](../../native/mgu-updater/README.md),
 which does all the work; the app shows the state the updater streams over
 its socket and sends it requests: check, install and reboot, and the
 privileged ones (uninstall, source-add, source-probe, source-remove, token-add, token-remove,
-login-start, login-cancel, code-add, code-remove, web, proxy-set, and uplink-prefer, wifi-enable, wifi-5ghz, wifi-scan, wifi-connect,
+login-start, login-cancel, code-add, code-remove, web, dns-set, dns-test, proxy-set, and uplink-prefer, wifi-enable, wifi-5ghz, wifi-scan, wifi-connect,
 wifi-forget, which the updater relays to [mgu-uplink](../../native/mgu-uplink/README.md)),
 which carry the secret the updater leaves in the app's data folder
 (`data/updater-secret`, read again for every request). It is for iDrive 7
@@ -22,7 +22,7 @@ screens ([IterioDev/mgu-app-store](https://github.com/IterioDev/mgu-app-store)
 `apps/oap-appmanager`: the screens, their widgets and the kit they are
 drawn with, `src/am_*.js` and `src/kit_*.js`), fed from the updater's state
 (`src/store_ui.js`). A side menu (Store, Installed with its update count,
-USB, Settings) beside:
+Sources, Settings) beside:
 
 - **Store**: All / Apps / Tools, Online / Offline / Checking, the status line
   (or the running install; an app whose title another listed app has is
@@ -40,6 +40,13 @@ USB, Settings) beside:
   head unit only (the updater's `compat: "no"`) is listed only while
   installed, so it can be removed (on the widget screens too). A version
   not for this head unit is not counted as an update.
+  With two or more non-USB sources, the funnel next to Tools opens a
+  list of sources. Check any combination to filter the tiles and offers
+  across All, Apps and Tools. The grid updates with each choice. Back
+  or a tap outside closes the list. **All sources**, checking every
+  source or clearing the last check shows everything. The badge counts
+  selected sources. Installed, Sources, progress and updates are independent
+  of the filter.
 - **A component's page**: picture, name, author and source, Version, Commit, size, `Id
   <id>` (an app installed under another id than its source's), App
   or Tool, its head units and capability, the description; Installed and
@@ -73,17 +80,16 @@ USB, Settings) beside:
   component's, with Install. An open offer page whose offer another
   source now gives shows that one, and one whose app a source lists turns
   into that app's page (the widget screens close it, back to its list).
-- **USB**: the components of the sticks' sources.
-- **Settings**: the sources (each opens its page: channel, account,
-  components, error, Remove with a confirm step, and while a sign-in does
-  not reach a private one the GitHub App's install page as a QR code and
-  its address), Add source, Wi-Fi (below), Accounts (each one's Remove with a confirm
-  step; Sign in with GitHub while `state.signin` is true; Add token), Proxy
-  (Off or its address, with an updater that reports `state.proxy`: its page
-  turns it on or off and sets its address, `http://` or `socks5://`, checked
-  before it is sent), Phone access, Share usage statistics (On or Off,
-  with an updater that reports `state.stats`: its page has the switch and
-  a short note), the head unit and versions, Check now, Restart head unit.
+- **Sources** opens each repository, catalog or USB source directly for
+  its channel, account, codes, errors and removal options. The USB card
+  stays visible while no stick is detected. Packages are on **Store**.
+  **Add source** opens text entry. For GitHub, choose an available channel.
+  **Branch** opens the branch list. **Find branch** filters by name.
+  Press the query to clear it.
+- **Settings** has Wi-Fi, Accounts, Phone access, Storage, Share usage
+  statistics, System information, Check now and Restart head unit.
+  **Network options** groups Preferred connection, DNS and Proxy.
+  The available controls depend on what the updater and uplink report.
 
 Confirm steps are a sheet over the page, Cancel first. BACK leaves a page.
 The controller moves a focus ring over what a page has to press, and a
@@ -290,8 +296,8 @@ confirmed with OK, trimmed, is:
   slash): a GitHub repo. `…/tree/<branch>` adds it at once with `source-add`
   `type: "github"`, `repo`, `channel: "branch:<branch>"`. Without a branch
   the status line says `Checking <repo>` while the updater is asked what the
-  repo has (`source-probe`); then the repo's page (below) opens, or a repo
-  with only one choice is added on it, one with none without a channel, or
+  repo has (`source-probe`). The repo's page opens,
+  a repo with no choices is added without a channel, or
   the status line says why not (`Add source failed: Offline`, `GitHub limit
   reached. Try later or sign in.`, `… is already a source`, `the updater did not answer`
   after 30 s, `updater not running` when it goes away).
@@ -305,10 +311,8 @@ confirmed with OK, trimmed, is:
 The updater's refusal (`… is already a source`) shows on the status line.
 
 **A repo's page** (`ST_OnlineApps_StoreSourcePick`; the drawn `pick`
-page) has the repo as its status line (or title), then one row per
-choice, only those the repo has: `Releases`, `Tags`, then each branch
-(`Branch`, `Default branch`), main and master first, then the default
-branch, then the rest. A press adds the repo on it (`source-add` with
+page) offers the channels available for that repository. **Branch** opens
+the list of branch names. Choosing a release channel or a branch adds the repo (`source-add` with
 `channel` `releases`, `tags` or `branch:<name>`, and `repo` as GitHub
 spells it, the probe's `name`) and closes the page. A
 repo no account reaches shows `Not found or private`, **Sign in with
@@ -324,6 +328,19 @@ Leaving the speller or the keyboard page without OK, or OK with nothing
 typed, sends nothing. A
 USB stick holding a catalog or a repo tree appears in the list by itself
 ([mgu-updater](../../native/mgu-updater/README.md)).
+
+## Storage
+
+On the drawn screens, **Settings → Storage** shows the updater's local
+readings for the head unit's data partition. Available space excludes
+blocks reserved by the filesystem. File slots count free inodes. The Store
+warns below 1 GiB available or 4,096 free file slots, and when all app IDs
+are taken. An install can need more space than these warning thresholds.
+
+App ID counts come from the deploy tool's last status report. Unregistered
+IDs own files but have no matching entry in the app registry. They can
+include installs in progress. The count alone cannot identify abandoned
+data or show how much space it uses. A dash means no reading is available.
 
 ## Phone access
 
@@ -370,7 +387,7 @@ of the last request,
 and **Use Wi-Fi** / **Don't use Wi-Fi** (`wifi-enable`: whether the uplink uses Wi-Fi; Use Wi-Fi unblocks a soft-blocked radio and leaves it on) and **Scan** (`wifi-scan`, also
 asked when the page opens).
 
-Settings' access card has **Preferred connection** below Accounts, while
+**Settings → Network options** has **Preferred connection** while
 the Wi-Fi row is there. It shows the group the uplink tries first and
 opens its page: Automatic, Wi-Fi, USB (adapters and LTE sticks),
 Phone (Android and iPhone tethering): the uplink's `preferred` values

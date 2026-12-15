@@ -176,6 +176,13 @@ an id wins. Sticks are only read, and no link on them is followed.
 
 ## Installing
 
+When a download, build or verified package needs disk space, the updater
+leaves 512 MiB and 2,048 inodes free. Concurrent downloads count against
+the same budget until cleanup finishes. An install short of space can
+discard downloaded Git blobs and check again. App data, rollback packages
+and credentials stay in place. The deploy tool checks the expanded files
+and destination filesystems independently.
+
 - Sources are read at start (after `first_check_s`, which also covers an
   uplink that comes up before then), every `check_interval_s`, when the
   uplink comes up, when a stick is put in, and on request (the Store,
@@ -222,6 +229,16 @@ else the installed component's recorded ones, else its listing's). Nothing
 of this installs unasked: an app goes back through the deploy tool's
 `install --older` (its data kept) only when asked from the Store or the
 phone page, for the listing being installed; a tool as any install.
+
+### DNS
+
+Settings → DNS in the Store and on the phone page is available when the
+uplink reports `dns`. Network (recommended) uses only the network's servers.
+Choosing Google, Cloudflare, Quad9 or a custom IPv4 address sends app lookups
+to that resolver across connections. Test connection checks the current DNS.
+Both the test and a provider selection make a fresh lookup and direct TLS
+connection to `github.com` as the download user, without credentials or a
+proxy. A failed check leaves the setting unchanged. Network needs no check.
 
 ### Through a proxy
 
@@ -336,6 +353,57 @@ same summed per unit; free space on `/`, `/var`, `/var/opt`, `/tmp` and
 `/proc/net/wireless`, `iw dev` where the unit has `iw`, and the uplink's
 `status.json`; and the kernel's out-of-memory lines of the last 2 days.
 
+The app UID section uses the last available deploy status, which may be
+older than the process samples. With a deploy tool that reports the sample
+time, compare timestamps before comparing two inventories. Each registered
+uid names its app or lists every claimant as a duplicate. Held uids have
+quota usage without a corresponding registry entry. The name comes from
+the home's package, with `source_tmp` for an unfinished install and `?`
+when the name is unknown. A held uid can still be in use. Reading the
+log triggers no cleanup. Usage statistics receive only the pool counts.
+
+#### App slots
+
+On the phone page, **Settings → App slots** lists unregistered homes
+from the inventory. **Preview** reads the current files and quotas.
+It can refuse a home even when it appears in the list. **Schedule recovery**
+confirms the exact preview for one home. The owner can cancel a pending
+request, including one deferred by safe mode. If an interruption or an
+error leaves a partial archive, the service checks the saved plan again
+at the next normal start. Canceling stops retries and keeps archived files
+in place.
+
+Recovery supports iDrive 7's 12203–12450 pool on encrypted public and
+personal storage. The active installation must have its own UID, a
+provisioning record and a matching UID map. Both package sources must
+identify the same app. The updater skips Store apps, unfinished installs,
+recent files, unknown owners, pending updates, conflicting registrations,
+open files and unexplained quota use. It never rewrites the registry.
+
+At the next boot, `mgu-uid-recovery.service` checks the selection again
+before MainApp starts. Each driver copy and the public home move into a
+private `.mgu-archive-<uid>-<key>` directory beside the original. Each
+archive keeps the original tree and an `owners.json` manifest identifying
+the files and directories whose owner changes to root to release the UID.
+The files stay on their encrypted volumes. Recovery frees an app slot,
+not disk space. There is no automatic archive expiry or restore action.
+The service clears quota only after the UID owns no more files and checks
+that the quota entry is gone. The phone page shows the last result.
+
+The process and thread tables include app IDs where MainApp's registry
+identifies the uid. The thread table shows up to 60 threads in order of time
+spent ready to run but waiting for a CPU. It samples Linux `schedstat`
+around the CPU measurement, only on request. A wait of zero can also mean
+that the kernel does not track it. Time blocked on I/O or locks is excluded.
+
+To keep the lead-up to a wireless reconnect when the journal rolls over,
+the updater keeps two histories in RAM, up to 512 entries each. It checks
+wireless interfaces every two seconds and records their names, interface
+indices, states, radios and system load on changes, after sleep and every
+30 seconds. A separate history follows selected connectivity and sleep
+services and relevant kernel messages. Restarting the updater clears both
+histories. It can recover some recent events from this boot's journal.
+
 Safe mode, the running install and GitHub sign-in show above them.
 Restart head unit and Phone access itself are only in the Store. Off by
 default; the Store turns it on and off and shows its QR code.
@@ -376,13 +444,17 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   "sources": [ "robertnisipeanu/mgu-store", "cauliflowermossgrape/idrive7-apps" ],
   "events": { "installed": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps" } ],
     "failed": [ { "id": "gauges", "reason": "HTTP 404 for gauges-1.2.0.tgz" } ], "sources_added": [], "sources_removed": [] },
-  "storage": { "life_a": 1, "life_b": 2, "pre_eol": 1, "written_mb": 1030, "hours": 3.5,
-    "writes": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps", "mb": 12 },
-      { "id": "mgu-updater", "src": "robertnisipeanu/mgu-store", "mb": 9 } ], "other_mb": 1188 },
+  "storage": { "life_a": 1, "life_b": 2, "pre_eol": 1, "written_mb": 1030, "hdd_mb": 755, "usb_mb": 2100, "hours": 3.5,
+    "writes": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps", "mb": 12, "emmc": 12, "hdd": 0, "usb": 0 },
+      { "id": "mgu-updater", "src": "robertnisipeanu/mgu-store", "mb": 9, "emmc": 8, "hdd": 0, "usb": 0 } ], "other_mb": 1188 },
   "first_this_month": true, "first_ever": false, "new_install": false,
   "mainapp": { "release": "8.3.2", "fingerprint": "2e27c95456f542e6", "app_privacy": "1.7.7", "state": "patched",
     "edits": { "crash-gate": "applied", "package-source": "applied", "update-availability-sweep": "skipped" } },
-  "uids": { "size": 100, "free": 12, "held": 3, "held_ours": 2 } }
+  "uids": { "size": 100, "free": 12, "held": 3, "held_ours": 2 },
+  "patches": [ { "tool": "waze-on-cluster", "v": "0.16.2", "src": "robertnisipeanu/idrive-apps", "target": "carplay",
+    "target_v": "22.28.3", "build": "5de62156575d7373", "patchable": true,
+    "edits": { "variant": "applied", "sink": "applied", "selfstart": "applied", "res": "applied", "mapurl": "applied", "showui": "skipped" },
+    "reasons": { "showui": "ShowUI URL: not applicable (the build adds carplay.conf's SHOW_UI_OPTIONS to it)" } } ] }
 ```
 
 - `first_ever`: no ping has got through before. `new_install`: also, the
@@ -425,7 +497,25 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   `held_ours` by homes of the Store's apps. Left out when the deploy
   tool does not give them (a deploy tool before 0.8.24, or one that
   cannot read MainApp's uid range or the quota report).
-- `storage`: the eMMC's wear, left out when it has none of its fields.
+- `patches`: what the tools that patch a head-unit program in memory say
+  of the builds they read, one entry per program, at most 8. A tool from
+  a public source (the same as `apps`) keeps a report of its own version
+  in `/run/mgu-patches/<id>.json` (`patch_reports`, tmpfs):
+  `{"tool": <id>, "v": <its version>, "targets": [...]}`, each target
+  `{target, target_v, build, patchable, edits, reasons}`. Each entry: the
+  tool, its version and source, `target`, the program, `target_v`, its
+  version (left out when the tool cannot tell it), `build`, a fingerprint
+  of its build (16 hex digits of its build-id or SHA-256, the same on
+  every head unit with that build), `patchable`, whether the patch applies
+  to it, and `edits`, a fixed code per edit: `applied`, `skipped` (an
+  optional edit the build lacks), `refused` or `other`, with `reasons`,
+  the reason for each edit not applied, printable ASCII, at most 160
+  bytes, cleaned like a failure's. A report of another version, or from
+  any other source, is not read; a target with any field off its schema is
+  left out, the rest of the report sent. Left out without a report: a
+  tool that keeps none sends nothing.
+- `storage`: the eMMC's wear and what was written to each disk, left out
+  when it has none of its fields.
   - `life_a`, `life_b`, `pre_eol`: the life-time estimates the eMMC
     reports (`/sys/block/mmcblk0/device/life_time` and `pre_eol_info`:
     EXT_CSD's `DEVICE_LIFE_TIME_EST_TYP_A` and `_B`, 1 for 0–10 % of its
@@ -433,17 +523,32 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
     given; `PRE_EOL_INFO`, 1 normal, 2 warning, 3 urgent), each an
     integer 0–255 as the device gives it, left out when its file is
     missing.
-  - `written_mb`, `hours`, `writes` and `other_mb` come together, once the
-    unit has been sampled since the last ping that got through (or since
-    the statistics were on). `written_mb`: the MB (10⁶ bytes, rounded)
-    written to the eMMC (`/proc/diskstats`, all of mmcblk0) since then,
-    left out when the unit gives no count for it. `hours`: the time
-    awake that covers, to a tenth (not the time the unit slept).
-  - `writes`: the MB each component's processes wrote to storage since
-    then (`/proc/<pid>/io`'s `write_bytes`: what they caused to be
-    written to the eMMC or a USB stick), the largest first, at most 50,
-    each at least 1 MB. A process that ends counts once, what it wrote
-    after the last sample for the process that waited for it.
+  - `written_mb`, `hdd_mb`, `usb_mb`, `hours`, `writes` and `other_mb`
+    come together, once the unit has been sampled since the last ping
+    that got through (or since the statistics were on). The MB (10⁶
+    bytes, rounded) written since then (`/proc/diskstats`, whole disks):
+    `written_mb` to the eMMC (mmcblk0), left out when the unit gives no
+    count for it; `usb_mb` to USB drives (`sd` disks on the USB bus) and
+    `hdd_mb` to the HDD (any other `sd` disk), each left out
+    when no such disk was there. A USB drive plugged in counts from
+    then. `hours`: the time awake that covers, to a tenth (not the time
+    the unit slept).
+  - `writes`: the MB each component's processes wrote since then
+    (`/proc/<pid>/io`'s `write_bytes`: what they caused to be written to
+    any disk), the largest first, at most 50, each at least 1 MB, with
+    `emmc`, `hdd` and `usb`: the MB of it that went to each kind of disk,
+    each rounded down; the rest went to a disk not known. A process that
+    ends counts once, what it wrote after the last sample for the
+    process that waited for it. The kernel does not say which disk a
+    process wrote to: a component's process that wrote since the last
+    sample has the files it holds open for writing looked at
+    (`/proc/<pid>/fd` and `fdinfo`, the disk under each file's mount;
+    for `/var/opt/public` and `/var/opt/personal`, ecryptfs, the disk
+    under it). What it wrote goes to the one kind of disk they are on,
+    or, on more than one, by how far each kind's files moved since the
+    last sample (a file opened since by its position, at most what the
+    process wrote); with none open, to the kind the component last wrote
+    to alone.
     Named, by `{id, src}`, only what `versions` and `apps` may name: the
     Store's own components and what public sources installed. An app is
     its uid's processes, a tool those of its systemd units (the deploy
@@ -453,13 +558,17 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
     smallest of a ping over 8 KB (below).
   - Sampled once a minute while the statistics are on: each process's
     `io` and `stat`, and its `status` and `cgroup` when it is new, about
-    20 ms of CPU for 250 processes. After a restart of the updater
+    20 ms of CPU for 250 processes; the open files only of a named
+    component's processes that wrote since the last sample, sockets and
+    pipes passed over by their link, and `mountinfo` only when one of
+    them has a file to place. After a restart of the updater
     within the same boot the processes count from its first sample. The
     counts are kept in `state/stats.json` every 5 minutes; off drops
     them.
 - At most 8 KB: a longer body counts the smallest of `storage.writes`
-  in `other_mb`, then leaves out `mainapp.edits`, then `mainapp`, then
-  `uids`; one still longer is not sent.
+  in `other_mb`, then leaves out the entries of `patches` (the last
+  first), `mainapp.edits`, then `mainapp`, then `uids`; one still longer
+  is not sent.
 - No id of the car or the install is sent. The ping goes through the
   proxy when one is set.
 
@@ -584,6 +693,12 @@ whenever it changes (at most every
   while the uplink does not run.
 - `catalog`: the sources as one line: `checking` while any is read, `error`
   the first source that failed.
+- `capacity` reports storage on the updater state volume. `available`, `used`
+  and `reserved` are bytes. `filesFree` counts free inodes where supported.
+  `lowSpace` and `lowFiles` warn below twice the respective install reserves.
+  `uids` gives the last known app ID counts (same fields as in the usage
+  statistics). Unavailable readings are omitted. These local readings work
+  with statistics sharing off.
 - `mainappGuard`: why app changes wait for the next start of the head unit,
   else null.
 - `privacy`: app-privacy's state (`patched`, `restart-needed`, `unpatched`,
@@ -617,6 +732,8 @@ sends it the state again.
 | `{"op":"code-add","source","code"}` | adds a code to an https source ("Codes"); refused with the source's status when it does not take it |
 | `{"op":"code-remove","source","id"}` | removes an https source's code and reads the source again |
 | `{"op":"login-start"}`, `{"op":"login-cancel"}` | GitHub sign-in, which adds a token |
+| `{"op":"dns-set","server"}` | `network`, `google`, `cloudflare`, `quad9` or an IPv4 address, reported as `uplink.dns` |
+| `{"op":"dns-test"}` | test the current resolver (`dnsTest` is `checking` while busy, briefly `connected` on success) |
 | `{"op":"proxy-set","url"}` | the proxy downloads go through (`""`: none), kept in `updater.local.conf`; the sources are read again |
 | `{"op":"web","enable":true\|false}` | the phone page on or off, kept across restarts |
 | `{"op":"stats","on":true\|false}` | usage statistics on or off (off drops what waits to be sent). The state's `stats`: `{ "on" }`, `null` without a `stats_url` |
@@ -624,6 +741,10 @@ sends it the state again.
 | `{"op":"uplink-prefer","kind"}` | the uplink's preferred connection: `wifi`, `usb`, `phone` (`""` for none) ("The uplink") |
 | `{"op":"wifi-enable","on":true\|false}`, `{"op":"wifi-5ghz","on":true\|false}`, `{"op":"wifi-scan"}`, `{"op":"wifi-connect","ssid","psk"?}`, `{"op":"wifi-forget","ssid"}` | the uplink's Wi-Fi ("The uplink") |
 | `{"op":"usb-phone","on":true\|false}` | phones over USB used by the uplink or left alone ("The uplink") |
+
+The authenticated phone page uses `home-list`, `home-preview` (uid),
+`home-queue` (uid and preview key) and `home-cancel` (pending key).
+These requests return a `homes` reply or an error.
 
 A refused request gets `{"type":"error","op",…,"error"}`; one without the
 right secret, `"error":"forbidden"`. The direct answer to a request

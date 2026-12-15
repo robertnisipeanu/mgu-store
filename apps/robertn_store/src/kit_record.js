@@ -82,6 +82,13 @@ function dropImage(img) { imageById.delete(img.imageId); }
 
 const EMPTY_U32 = new Uint32Array(0);
 
+/* The width of s at size in logical px, drawn with the atlases of fonts.runs(), sp apart. */
+function width(parts, s, size, sp) {
+    let w = 0, from = 0;
+    parts.forEach(({ f, end }) => { w += fonts.measure(f, s.slice(from, end)) * (size / f.size); from = end; });
+    return w + sp * Math.max(0, s.length - 1);
+}
+
 class Recorder {
     /**
      * w, h: logical size. opts.textScale: device pixels per logical pixel (text then uses the
@@ -203,47 +210,50 @@ class Recorder {
     text(str, x, y, size, c, opts) {
         const family = (opts && opts.font) || 'label';
         const s = String(str);
-        const f = fonts.get(family, size * this.textScale, s);
-        if (!f) return 0;
-        const sc = size / f.size, sp = (opts && opts.spacing) || 0, align = opts && opts.align;
+        const parts = fonts.runs(family, size * this.textScale, s);
+        const sp = (opts && opts.spacing) || 0, align = opts && opts.align;
         let pen = x, w = 0;
         if (align === 'center' || align === 'right') {
-            w = fonts.measure(f, s) * sc + sp * Math.max(0, s.length - 1);
+            w = width(parts, s, size, sp);
             pen = align === 'center' ? x - w / 2 : x - w;
         }
-        let cnt = 0, adv = 0;
-        const head = this.n;
-        this._grow(4 + s.length * 8);
-        const fl = this.f, u = this.u;
-        let i = head + 4;
-        for (let k = 0; k < s.length; k++) {
-            let cp = s.charCodeAt(k);
-            if (cp >= 0xd800 && cp <= 0xdbff && k + 1 < s.length) {
-                cp = s.codePointAt(k);
-                k++;
+        let adv = 0, k = 0;
+        // one GLYPHS command for each atlas the text is drawn with
+        parts.forEach(({ f, end }) => {
+            const sc = size / f.size;
+            let cnt = 0;
+            const head = this.n;
+            this._grow(4 + (end - k) * 8);
+            const fl = this.f, u = this.u;
+            let i = head + 4;
+            for (; k < end; k++) {
+                let cp = s.charCodeAt(k);
+                if (cp >= 0xd800 && cp <= 0xdbff && k + 1 < s.length) {
+                    cp = s.codePointAt(k);
+                    k++;
+                }
+                const g = fonts.glyphCp(f, cp);
+                if (!g) continue;
+                const gx = g[0], gy = g[1], gw = g[2], gh = g[3];
+                if (gw && gh) {
+                    fl[i++] = pen + g[4] * sc; fl[i++] = y + g[5] * sc; fl[i++] = gw * sc; fl[i++] = gh * sc;
+                    fl[i++] = gx; fl[i++] = gy; fl[i++] = gx + gw; fl[i++] = gy + gh;
+                    cnt++;
+                }
+                pen += g[6] * sc + sp;
+                adv += g[6] * sc;
             }
-            const g = fonts.glyphCp(f, cp);
-            if (!g) continue;
-            const gx = g[0], gy = g[1], gw = g[2], gh = g[3];
-            if (gw && gh) {
-                fl[i++] = pen + g[4] * sc; fl[i++] = y + g[5] * sc; fl[i++] = gw * sc; fl[i++] = gh * sc;
-                fl[i++] = gx; fl[i++] = gy; fl[i++] = gx + gw; fl[i++] = gy + gh;
-                cnt++;
+            if (cnt) {
+                const aid = atlasId(f, family); this.atlases.add(aid);
+                u[head] = OP.GLYPHS; u[head + 1] = aid; u[head + 2] = pack(c); u[head + 3] = cnt;
+                this.n = i;
             }
-            pen += g[6] * sc + sp;
-            adv += g[6];
-        }
-        if (cnt) {
-            const aid = atlasId(f, family); this.atlases.add(aid);
-            u[head] = OP.GLYPHS; u[head + 1] = aid; u[head + 2] = pack(c); u[head + 3] = cnt;
-            this.n = i;
-        }
-        return align === 'center' || align === 'right' ? w : adv * sc + sp * Math.max(0, s.length - 1);
+        });
+        return align === 'center' || align === 'right' ? w : adv + sp * Math.max(0, s.length - 1);
     }
     textWidth(str, size, opts) {
-        const f = fonts.get((opts && opts.font) || 'label', size * this.textScale, str);
         const s = String(str);
-        return f ? fonts.measure(f, s) * (size / f.size) + ((opts && opts.spacing) || 0) * Math.max(0, s.length - 1) : 0;
+        return width(fonts.runs((opts && opts.font) || 'label', size * this.textScale, s), s, size, (opts && opts.spacing) || 0);
     }
 
     /** Picture (makeImage) stretched over x, y, w, h; corner radius r (0 = square). Renderer protocol 3. */

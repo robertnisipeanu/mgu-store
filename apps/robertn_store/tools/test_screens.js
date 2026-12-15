@@ -11,8 +11,8 @@
  */
 const assert = require('assert');
 const path = require('path');
-const { frame, hit, placement } = require(path.join(__dirname, '..', 'src', 'store_frame.js'));
-const SCREENS = require(path.join(__dirname, '..', 'src', 'am_screens.js'));
+const { frame, hit, placement, screensOf } = require(path.join(__dirname, '..', 'src', 'store_frame.js'));
+const SCREENS = screensOf();
 const fixture = require('./fixture.js');
 
 let checks = 0;
@@ -51,23 +51,26 @@ ok(I8.scale > 1 && I8.scale < 1.02 && !I8.layout, 'iDrive 8: the design scaled i
 Object.keys(UNITS).forEach((unit) => fixture.screens().forEach(([name, over, stOver]) => {
     const p = UNITS[unit];
     const vp = p.viewport;
-    const ring = p.layout ? RING : 0;
     const st = stOver ? Object.assign(fixture.state(), stOver) : undefined;
     const m = fixture.model(over, st);
     const f = frame(m, { textScale: p.scale, focus: m.focus, scroll: {}, layout: p.layout });
     ok(!f.rec.errors, `${unit} ${name}: every element draws (${f.rec.errors})`);
     ok(f.items.length && f.items.every((it) => it.label && (it.act || it.keepPlace)), `${unit} ${name}: every item has a label, and a press or a greyed-out button's place`);
-    const out = f.items.filter((it) => !it.reveal && !(it.x - ring >= vp.x - 1 && it.x + it.w + ring <= vp.x + vp.w + 1 &&
-        (!p.layout || (it.y - ring >= vp.y && it.y + it.h + ring <= vp.y + vp.h))));
+    const out = f.items.filter((it) => {
+        const ring = p.layout && !f.values.sourceList && it.act !== (f.values.sourceFilter || {}).act ? RING : 0;
+        return !it.reveal && !(it.x - ring >= vp.x - 1 && it.x + it.w + ring <= vp.x + vp.w + 1 &&
+            (!p.layout || (it.y - ring >= vp.y && it.y + it.h + ring <= vp.y + vp.h)));
+    });
     eq(out.map((it) => it.label), [], `${unit} ${name}: items and their focus ring in view`);
 }));
 
 // the Store tab: side menu, filters, a tile per component with its state
 let f = screen('store');
-eq(f.labels.slice(0, 8), ['Store', 'Installed', 'USB', 'Settings', 'Restart now', 'All', 'Apps', 'Tools']);
-eq(f.labels.length, 8 + fixture.state().components.length - 1, 'a tile per component but the one for another head unit only');
+eq(f.labels.slice(0, 8), ['Store', 'Installed', 'Sources', 'Settings', 'Restart now', 'All', 'Apps', 'Tools']);
+eq(f.labels[8], 'Sources');
+eq(f.labels.length, 9 + fixture.state().components.length - 1, 'a tile per component but the one for another head unit only');
 ok(f.labels.indexOf('Car Data') < 0, 'Car Data (iDrive 8 only, not installed) is not listed');
-eq(f.items[8].act, { do: 'open', page: { name: 'app', id: 'robertn_store', source: 'mgu-store', listed: 'robertn_store' } });
+eq(f.items[9].act, { do: 'open', page: { name: 'app', id: 'robertn_store', source: 'mgu-store', listed: 'robertn_store' } });
 const subs = f.values.grid.items.map((t) => t.sub);
 ['Downloading 42 %', 'Update a1b2c3d', 'Waiting', 'Restart pending', 'Failed', 'Installed', '2.1.0 · 402 KB']
     .forEach((s) => ok(subs.indexOf(s) >= 0, `a tile says ${s}`));
@@ -76,12 +79,40 @@ eq(f.values.online.items[0].text, 'Online');
 eq(text(f, 'subtitle'), 'Downloading 42 % · DOOM');
 ok(screen('store-apps').values.grid.items.every((t) => t.kind === 'app'), 'Apps leaves the tools out');
 
+const choices = screen('repositories', { sourceFilter: [] }, { sources: [{ id: null }, { id: 2 }, { id: '' }, { id: 'one', label: 'Same' },
+    { id: 'one', label: 'Duplicate' }, { id: 'two', label: 'Same' }, { id: 'stick', usb: true }, { id: 'stick2', type: 'usb' }] });
+eq(choices.labels, ['All sources', 'Same (one)', 'Same (two)']);
+eq(choices.values.sourceList.map((i) => i.checked), [true, false, false]);
+const subset = screen('repositories');
+eq(subset.values.sourceList.map((i) => i.checked), [false, false, true, false]);
+eq(subset.values.sourceFilter.count, 1);
+const empty = screen('store', { sourceFilter: ['car-apps'] });
+eq(empty.values.grid.items, []);
+eq(empty.values.grid.empty, 'Nothing here');
+eq(empty.values.nav, f.values.nav, 'badges ignore the source filter');
+eq(text(empty, 'subtitle'), 'Downloading 42 % · DOOM');
+Object.keys(UNITS).forEach((unit) => {
+    const p = UNITS[unit];
+    const g = frame(fixture.model({}), { textScale: p.scale, layout: p.layout });
+    const selector = g.items.find((i) => i.act === g.values.sourceFilter.act);
+    const filters = g.items.find((i) => i.label === 'Tools');
+    const grid = g.regions[0];
+    ok(filters.x + filters.w <= selector.x && selector.y + selector.h <= grid.y, unit + ': funnel beside Tools');
+    eq([grid.y, grid.step], p.layout ? [88, Math.floor((p.viewport.h - 102) / 3)] : [292, 274]);
+    eq(hit(g.items, selector.x + 5, selector.y + 5), g.items.indexOf(selector));
+    const open = frame(fixture.model({ stack: [{ name: 'main' }, { name: 'repositories' }] }), { layout: p.layout });
+    eq(open.regions.map((r) => r.key), ['store.sourceList']);
+    const list = open.regions[0];
+    ok(list.y > selector.y + selector.h && list.x < selector.x && list.x + list.w > selector.x + selector.w / 2);
+    eq(hit(open.items, grid.x + 50, grid.y + 50), -1, 'no hits through the dropdown');
+});
+
 // focus on a tile out of view scrolls it in; hit() takes only what is in view
 const many = fixture.state();
 for (let i = 0; i < 30; i++) {
     many.components.push(Object.assign({}, many.components[3], { id: `x${i}`, title: `Extra ${i}` }));
 }
-const T = 8;                    // the first tile: after the side menu, Restart now and the filters
+const T = 9;                    // the first tile: after the side menu, Restart now, filters and repository
 const scroll = {};
 f = frame(fixture.model({}, many), { textScale: 1, focus: T + 40, scroll, layout: ID7.layout });
 ok(scroll['store.grid'] > 0 && !f.items[T + 40].reveal, 'the focused tile scrolled into view');
@@ -177,7 +208,8 @@ eq(text(frame(fixture.model({ stack: [{ name: 'main' }, { name: 'app', id: 'quak
 // the fixture's tiles, rows and USB tiles: the author, a stick's label
 f = screen('store');
 eq(f.values.grid.items.slice(0, 2).map((t) => t.src), ['robertnisipeanu', 'cauliflower'], 'tiles: the author');
-eq(screen('usb').values.grid.items.map((t) => t.src), ['USB STICK', 'USB STICK'], 'USB: the stick');
+eq(f.values.grid.items.filter((t) => t.src === 'USB STICK').map((t) => t.title), ['Drive Recorder', 'GPU renderer']);
+eq(screen('installed', { sourceFilter: ['car-apps'] }).values, screen('installed').values, 'Installed ignores the Store filter');
 // the status line names the source of a row whose title another row has: downloading, and a failure
 const sub = (st) => text(frame(fixture.model({}, st), { textScale: 1, focus: 0, scroll: {} }), 'subtitle');
 two.sources = [{ id: 'idrive7-apps', label: 'cauliflowermossgrape/idrive7-apps' }, { id: 'iterio', label: 'someone/other-apps' }];
@@ -391,79 +423,51 @@ Object.keys(UNITS).forEach((unit) => {
     ok(/^c.*…\/idrive7-apps$/.test(texts.find((t) => /idrive7/.test(t.str)).str), `${unit}: ${texts.map((t) => t.str)}`);
 });
 
-// USB: the stick's components
-f = screen('usb');
-eq(f.labels.slice(4), ['Drive Recorder', 'GPU renderer'], 'not the one for another head unit only');
-eq(text(f, 'subtitle'), 'USB STICK · 2 packages');
+f = screen('sources', { sourceFilter: ['car-apps'] });
+eq(f.labels.slice(4), ['Add source', 'USB STICK', 'robertnisipeanu/mgu-store', 'cauliflower/idrive7-apps', 'IterioDev/car-apps']);
+eq(f.values.repos.items[0].act, { do: 'open', page: { name: 'source', id: 'usb:STICK' } });
+eq(f.values.repos.items[2].act, { do: 'open', page: { name: 'source', id: 'idrive7-apps' } });
+const unplugged = screen('sources', {}, { sources: fixture.state().sources.filter((s) => !s.usb) });
+eq([unplugged.values.repos.items[0].title, unplugged.values.repos.items[0].sub], ['USB', 'Not connected']);
+ok(!unplugged.labels.includes('USB'), 'the disconnected USB card has no action');
 
-// Settings: sources, Add source, Wi-Fi, Accounts, Preferred connection, Phone access, the unit; no restart while busy
+eq(text(screen('store-low'), 'subtitle'), 'Low storage', 'early warning on the Store home page');
+eq(text(screen('store-low', {}, { capacity: { lowFiles: true } }), 'subtitle'), 'Few file slots');
+eq(text(screen('store-low', {}, { capacity: { uids: { size: 248, free: 0 } } }), 'subtitle'), 'No free app IDs');
+eq(text(screen('store-low', {}, { safeMode: {} }), 'subtitle'), 'Safe mode');
+ok(text(screen('store-restart', {}, { capacity: { lowSpace: true } }), 'subtitle').includes('build failed'),
+    'the install error takes priority');
+eq(screen('settings-low').values.storage.act, { do: 'open', page: { name: 'storage' } });
+const diagnostics = screen('storage');
+eq(['available', 'used', 'reserved', 'files', 'ids', 'held'].map((k) => text(diagnostics, k)),
+    ['700 MiB', '9.0 GiB', '256 MiB', '91302', '0 / 248', '220']);
+eq(text(screen('storage', { connected: false }), 'available'), '–', 'no stale counts on disconnect');
+eq(screen('storage', {}, { capacity: {} }).values.available.color, 'dim', 'a failed reading carries no health signal');
+eq(text(screen('storage', {}, { capacity: { available: 0 } }), 'available'), '0 MiB');
+eq(text(screen('storage', {}, { capacity: { available: 0 } }), 'ids'), '–', 'missing ID counts are unknown');
+ok(!screen('settings').labels.includes('Storage'), 'older updater without capacity information');
+
 f = screen('settings');
-eq(f.labels.slice(4), ['robertnisipeanu/mgu-store', 'cauliflower/idrive7-apps', 'IterioDev/car-apps', 'USB STICK', 'Add source',
-    'Wi-Fi', 'Accounts', 'Preferred connection', 'Proxy', 'Phone access', 'Check now']);
-eq(text(f, 'unit'), 'iDrive 7 · BMW MGU P18_23w44.2-1-3 mgu-high');
-// iDrive 8: the head unit's line, on the Access card's label's line, starts after the label in every language
-// (drawn in each language, ACCESS with rows and HEAD UNIT without)
-{
-    const i18n = require(path.join(__dirname, '..', 'src', 'i18n.js'));
-    const { Recorder } = require(path.join(__dirname, '..', 'src', 'kit_record.js'));
-    const set = SCREENS.screens.find((x) => x.name === 'settings').components;
-    const unit = set.find((c) => c.name === 'unit');
-    const versions = set.find((c) => c.name === 'versions');
-    const lab = set.find((c) => c.name === 'connLabel');
-    const draw = Recorder.prototype.text;
-    let end = 0, widest = '';
-    Recorder.prototype.text = function (str, x, y, size, color, opts) {
-        if (x === lab.x && Math.abs(y - (lab.y + lab.opts.size * 0.8)) < 1) {
-            const e = x + this.textWidth(String(str), size, opts);
-            if (e > end) {
-                end = e;
-                widest = String(str);
-            }
-        }
-        return draw.call(this, str, x, y, size, color, opts);
-    };
-    const m0 = fixture.screens().find((x) => x[0] === 'settings')[1];
-    try {
-        [null].concat(require(path.join(__dirname, '..', 'src', 'locales.js')).filter((l) => l.drawn !== false)).forEach((l) => {
-            i18n.setHmiLanguage(l ? l.hmiLanguages[0] : null);
-            i18n.useDrawn(true);
-            [{}, { uplink: null, web: null, proxy: null, tokens: null }].forEach((over) => {
-                const m = fixture.model(m0, Object.assign(fixture.state(), over));
-                m.language = i18n.language();
-                frame(m, { textScale: I8.scale, scroll: {}, layout: I8.layout });
-            });
-        });
-    } finally {
-        Recorder.prototype.text = draw;
-        i18n.useDrawn(false);
-        i18n.setHmiLanguage(null);
-    }
-    ok(end > lab.x && end + 16 <= unit.x && versions.y + versions.h <= unit.y,
-        `iDrive 8: the label (widest "${widest}", to x ${Math.round(end)}) clear of the head unit's line at ${unit.x}`);
-}
-// the Access card shows all its rows at once, in order, on every unit: none scrolled to, the focus on each moves nothing
-Object.keys(UNITS).forEach((u) => {
-    const m = fixture.model(fixture.screens().find((x) => x[0] === 'settings')[1]);
-    const scroll = {};
-    const rows = ['Wi-Fi', 'Accounts', 'Preferred connection', 'Proxy', 'Phone access'];
-    const items = frame(m, { textScale: UNITS[u].scale, scroll: {}, layout: UNITS[u].layout }).items;
-    const at = items.map((i) => i.label);
-    const clear = rows.slice(1).map((l, k) => {
-        const a = items[at.indexOf(rows[k])], b = items[at.indexOf(l)];
-        return b.y - (a.y + a.h) > 8;
+eq(f.labels.slice(4), ['Wi-Fi', 'Accounts', 'Phone access', 'Network options', 'System information', 'Check now']);
+Object.keys(UNITS).forEach((unit) => {
+    const p = UNITS[unit];
+    const st = Object.assign(fixture.state(), { capacity: { available: 734003200 }, stats: { on: true } });
+    const m = fixture.model({ tab: 'settings' }, st);
+    const buttons = frame(m, { textScale: p.scale, focus: m.focus, scroll: {}, layout: p.layout }).items.slice(4);
+    buttons.forEach((b, n) => {
+        ok(!b.reveal && b.h >= 70, unit + ' accessible ' + b.label);
+        buttons.slice(n + 1).forEach((a) => ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y,
+            unit + ' separate targets ' + a.label + ' and ' + b.label));
     });
-    eq(clear, [true, true, true, true], `${u}: the focus ring on an Access row (8 px out) clear of the next row`);
-    const shown = rows.map((l) => {
-        const g = frame(m, { textScale: UNITS[u].scale, focus: at.indexOf(l), scroll, layout: UNITS[u].layout });
-        const it = g.items[at.indexOf(l)];
-        const box = it.box;
-        return it.label === l && !it.reveal && it.y >= box.y - 1 && it.y + it.h <= box.y + box.h + 1;
-    });
-    eq([rows.map((l) => at.indexOf(l) - at.indexOf('Wi-Fi')), shown, scroll['settings.access'] || 0], [[0, 1, 2, 3, 4], [true, true, true, true, true], 0],
-        `${u}: every Access row in view, none scrolled`);
 });
+const withoutNetwork = screen('settings', {}, { uplink: null, proxy: null });
+eq(withoutNetwork.labels.includes('Network options'), false);
+eq(withoutNetwork.items.find((b) => b.label === 'Accounts').y, f.items.find((b) => b.label === 'Wi-Fi').y,
+    'without network controls the shortcuts start at the top');
+f = screen('system');
+eq(text(f, 'unit'), 'iDrive 7 · BMW MGU P18_23w44.2-1-3 mgu-high');
 eq(text(f, 'versions'), 'Updater 0.4.0 · Store 0.7.0 · Renderer mgu-renderd 1.1.0');
-eq(text(screen('settings', {}, { allProviders: { renderer: [{ id: 'mgu-render', version: '0.2.0' }, { id: 'mgu-renderd', version: '1.1.2' }] } }),
+eq(text(screen('system', {}, { allProviders: { renderer: [{ id: 'mgu-render', version: '0.2.0' }, { id: 'mgu-renderd', version: '1.1.2' }] } }),
     'versions'), 'Updater 0.4.0 · Store 0.7.0 · Renderer mgu-render 0.2.0, mgu-renderd 1.1.2', 'every installed renderer');
 const idle = { busy: null, components: fixture.state().components.map((c) => Object.assign({}, c, { queued: false, cancellable: false })) };
 ok(screen('settings', {}, idle).labels.indexOf('Restart head unit') >= 0, 'Restart head unit with nothing installing');
@@ -555,14 +559,14 @@ Object.keys(UNITS).forEach((unit) => {
 // Leave safe mode on Store: in the deploy tool's safe mode while nothing installs, after the side menu, in Restart now's place
 const SAFE = { safeMode: { at: '2026-11-09T10:00:00Z', reason: '4 starts' } };
 f = screen('store-safe-mode');
-eq([f.labels.slice(0, 5), f.items[4].act, text(f, 'subtitle')], [['Store', 'Installed', 'USB', 'Settings', 'Leave safe mode'],
+eq([f.labels.slice(0, 5), f.items[4].act, text(f, 'subtitle')], [['Store', 'Installed', 'Sources', 'Settings', 'Leave safe mode'],
     { do: 'safe-mode-off' }, 'Safe mode'], 'Store in safe mode: the side menu, then Leave safe mode; the status line says so');
 eq(f.labels.indexOf('Restart now'), -1, 'Restart now gives it its place');
 eq(screen('store-safe-mode', {}, { busy: { id: 'doom', op: 'install', phase: 'download' } }).labels.indexOf('Leave safe mode'), -1,
     'hidden while an install runs');
 eq(screen('store-safe-mode', { connected: false }).labels.indexOf('Leave safe mode'), -1, 'hidden without the updater');
 eq(screen('store-restart').labels.indexOf('Leave safe mode'), -1, 'none out of safe mode');
-eq(['installed', 'usb', 'settings'].map((n) => screen(n, {}, SAFE).labels.indexOf('Leave safe mode')), [-1, -1, -1], 'on Store only');
+eq(['installed', 'sources', 'settings'].map((n) => screen(n, {}, SAFE).labels.indexOf('Leave safe mode')), [-1, -1, -1], 'on Store only');
 Object.keys(UNITS).forEach((unit) => {
     const p = UNITS[unit];
     const at = (name) => {
@@ -595,9 +599,16 @@ eq([text(f, 'status'), f.values.status.color], ['Add token failed: GitHub does n
 
 // a repo being added: only what it has, then Back; Sign in and Add token while no account reaches it, Try again after a failure
 f = screen('pick');
-eq(own(f), ['Releases', 'main', 'develop', 'feature/gauges', 'redline', 'Back']);
+eq(own(f), ['Releases', 'Branch', 'Back']);
+eq(f.items[1].act, { do: 'open', page: { name: 'branches' } });
+eq(own(screen('pick', { pick: { probe: { status: 'ok', releases: true, tags: true } } })), ['Releases', 'Tags', 'Back']);
+eq(own(screen('pick', { pick: { probe: { status: 'ok', branches: ['main'] } } })), ['Branch', 'Back']);
 eq([text(f, 'title'), text(f, 'status')], ['cauliflowermossgrape/idrive7-apps', '']);
+f = screen('branches');
+eq(own(f), ['Find branch', 'main', 'develop', 'feature/gauges', 'redline', 'Back']);
 eq(f.items[2].act, { do: 'pick', channel: 'branch:develop' });
+eq(f.values.list.items[1].sub, 'Default branch');
+eq(screen('branches', { pick: { probe: { status: 'ok', branches: ['main', 'Develop'] }, query: 'dev' } }).values.list.items.map((i) => i.title), ['Develop']);
 f = screen('pick-private');
 eq(own(f), ['Sign in with GitHub', 'Add token', 'Back']);
 eq(text(f, 'status'), 'Not found or private');
@@ -662,21 +673,21 @@ eq(near.text, 'a.comb', 'a key that would go past max types nothing');
 
 // Wi-Fi (the uplink's, state.uplink.wifi): Settings' row with its state, only with the uplink's Wi-Fi
 f = screen('settings');
-eq([f.values.access.items[0].title, f.values.access.items[0].sub], ['Wi-Fi', 'Online · Mario iPhone']);
+eq([f.values.wifi.text, f.values.wifi.sub], ['Wi-Fi', 'Online · Mario iPhone']);
 eq(f.items.find((i) => i.label === 'Wi-Fi').act, { do: 'open', page: { name: 'wifi' } });
 ok(screen('settings', {}, { uplink: null }).labels.indexOf('Wi-Fi') < 0, 'no Wi-Fi without the uplink (an updater before 0.8.0)');
 ok(screen('settings', {}, { uplink: { device: null, state: 'searching', error: null, preferred: '', wifi: null } }).labels.indexOf('Wi-Fi') < 0,
     'nor with an uplink without Wi-Fi (before 0.7.0, or not on auto)');
-// Preferred connection: Settings' row with the group tried first, below Accounts, and only with Wi-Fi (an uplink that takes prefer)
-eq([f.values.access.items[2].title, f.values.access.items[2].sub, f.items.find((i) => i.label === 'Preferred connection').act],
+f = screen('network');
+eq([f.values.rows.items[0].title, f.values.rows.items[0].sub, f.items.find((i) => i.label === 'Preferred connection').act],
     ['Preferred connection', 'Wi-Fi', { do: 'open', page: { name: 'prefer' } }]);
-eq(['', 'wifi', 'usb', 'phone'].map((p) => screen('settings', {}, { uplink: Object.assign({}, fixture.state().uplink, { preferred: p }) })
-    .values.access.items[2].sub), ['Automatic', 'Wi-Fi', 'USB', 'Phone']);
-ok(['Preferred connection', 'Wi-Fi'].every((l) => screen('settings', {}, { uplink: { device: null, state: 'searching', error: null, preferred: '',
-    wifi: null } }).labels.indexOf(l) < 0) && screen('settings', {}, { uplink: null }).labels.indexOf('Preferred connection') < 0,
+eq(['', 'wifi', 'usb', 'phone'].map((p) => screen('network', {}, { uplink: Object.assign({}, fixture.state().uplink, { preferred: p }) })
+    .values.rows.items[0].sub), ['Automatic', 'Wi-Fi', 'USB', 'Phone']);
+ok(['Preferred connection', 'Wi-Fi'].every((l) => screen('network', {}, { uplink: { device: null, state: 'searching', error: null, preferred: '',
+    wifi: null } }).labels.indexOf(l) < 0) && screen('network', {}, { uplink: null }).labels.indexOf('Preferred connection') < 0,
 'no Preferred connection without the uplink, or with one that has no Wi-Fi (before 0.7.0, or not on auto)');
 const wifiSub = (w) => screen('settings', {}, { uplink: Object.assign({}, fixture.state().uplink, { wifi: Object.assign({}, fixture.state().uplink.wifi, w) }) })
-    .values.access.items[0].sub;
+    .values.wifi.sub;
 eq([{ link: 'connected' }, { link: 'connecting', ssid: 'Cafe' }, { enabled: false, link: 'off', ssid: '' },
     { link: 'unavailable', ssid: '', error: 'wlan1 is in access point mode' },
     { link: 'failed', ssid: '', error: 'wpa_supplicant ended (exit status 1)' }, { link: 'idle', ssid: '', error: 'could not join Cafe' },
@@ -686,7 +697,7 @@ eq([{ link: 'connected' }, { link: 'connecting', ssid: 'Cafe' }, { enabled: fals
 eq([{ link: 'idle', ssid: '', paused: 'carplay' }, { link: 'scanning', ssid: '', paused: 'android-auto' },
     { link: 'online', paused: 'carplay' }, { enabled: false, link: 'off', ssid: '', paused: 'carplay' }, { link: 'idle', ssid: '', paused: 'other' }].map(wifiSub),
 ['Paused for wireless CarPlay', 'Paused for wireless Android Auto', 'Online · Mario iPhone', 'Not used', 'Not connected']);
-eq(screen('settings-wifi-paused').values.access.items[0].sub, 'Paused for wireless CarPlay');
+eq(screen('settings-wifi-paused').values.wifi.sub, 'Paused for wireless CarPlay');
 // the band of the access point joined (mgu-uplink 0.7.5's wifi.freq), only while joined and known
 eq([{ freq: 5745 }, { link: 'connected', freq: 2437 }, { freq: 2484 }, { freq: 5180 }, { freq: 5825 }].map(wifiSub),
     ['Online · Mario iPhone · 5 GHz', 'Connected · Mario iPhone · 2.4 GHz', 'Online · Mario iPhone · 2.4 GHz', 'Online · Mario iPhone · 5 GHz',
@@ -700,9 +711,9 @@ eq([{ link: 'connecting', ssid: 'Cafe', freq: 5745 }, { link: 'idle', ssid: '', 
 eq(screen('settings', {}, { uplink: { device: { kind: 'usbecm', name: 'HUAWEI' }, state: 'online', error: null, preferred: 'usb', wifi: null } })
     .labels.indexOf('Wi-Fi'), -1, 'a USB uplink without Wi-Fi: no row');
 eq(screen('settings', {}, { uplink: Object.assign({}, fixture.state().uplink, { device: { kind: 'usbecm', name: 'HUAWEI' },
-    wifi: Object.assign({}, fixture.state().uplink.wifi, { link: 'connected', freq: 5745 }) }) }).values.access.items[0].sub,
+    wifi: Object.assign({}, fixture.state().uplink.wifi, { link: 'connected', freq: 5745 }) }) }).values.wifi.sub,
 'Connected · Mario iPhone · 5 GHz', 'joined while a USB stick is the uplink');
-eq(screen('settings-wifi-band').values.access.items[0].sub, 'Online · Mario iPhone · 5 GHz');
+eq(screen('settings-wifi-band').values.wifi.sub, 'Online · Mario iPhone · 5 GHz');
 eq(screen('wifi-band').values.networks.items.map((n) => n.sub).slice(0, 2), ['Online · Strong · 2.4 GHz', 'Secured · Strong'],
     'the page: on the joined network\'s row');
 eq(screen('wifi').values.networks.items[0].sub, 'Online · Strong', 'the page without a frequency: as before');
@@ -712,14 +723,14 @@ eq([text(f, 'subtitle'), text(f, 'state'), own(f).indexOf('Scan') >= 0], ['Pause
 // the page: the network joined first, then the scan's, then saved ones out of range; a tap joins a saved or open one and asks a
 // secured one's password; a saved one has Forget; Don't use Wi-Fi, Scan
 f = screen('wifi');
-eq(own(f), ['Allow 5 GHz', 'Forget', 'FRITZ!Box 7590 XY', 'Cafe Free WiFi', 'Telekom_FON', 'Forget', "Don't use Wi-Fi", 'Scan', 'Back']);
+eq(own(f), ["Don't use Wi-Fi", 'Allow 5 GHz', 'Scan', 'Forget', 'FRITZ!Box 7590 XY', 'Cafe Free WiFi', 'Telekom_FON', 'Forget', 'Back']);
 eq(f.values.networks.items.map((n) => n.sub), ['Online · Strong', 'Secured · Strong', 'Open · Good', 'Open · Weak', 'Saved · not in range']);
 eq([text(f, 'subtitle'), text(f, 'state'), text(f, 'info')], ['5 networks', 'Online · Mario iPhone', 'IP 172.20.10.3 · -52 dBm']);
-eq([f.items[0].act, f.values.allow5.items[0].right], [{ do: 'wifi-5ghz' }, 'toggle:off'], 'Allow 5 GHz: a switch, off');
-eq(f.items.slice(1, 6).map((i) => i.act), [{ do: 'open', page: { name: 'confirm', kind: 'wifi-forget', ssid: 'Mario iPhone' } },
+eq([f.items[1].act, f.values.allow5.items[0].right], [{ do: 'wifi-5ghz' }, 'toggle:off'], 'Allow 5 GHz: a switch, off');
+eq(f.items.slice(3, 8).map((i) => i.act), [{ do: 'open', page: { name: 'confirm', kind: 'wifi-forget', ssid: 'Mario iPhone' } },
     { do: 'wifi-password', ssid: 'FRITZ!Box 7590 XY' }, { do: 'wifi-join', ssid: 'Cafe Free WiFi' }, { do: 'wifi-join', ssid: 'Telekom_FON' },
     { do: 'open', page: { name: 'confirm', kind: 'wifi-forget', ssid: 'Home' } }]);
-eq(f.items.slice(6, 8).map((i) => i.act), [{ do: 'wifi-power' }, { do: 'wifi-scan' }]);
+eq([f.items[0].act, f.items[2].act], [{ do: 'wifi-power' }, { do: 'wifi-scan' }]);
 eq(screen('wifi', {}, { uplink: Object.assign({}, fixture.state().uplink, { wifi: Object.assign({}, fixture.state().uplink.wifi,
     { allow5ghz: true }) }) }).values.allow5.items[0].right, 'toggle:on');
 eq(screen('wifi', {}, { uplink: Object.assign({}, fixture.state().uplink, { wifi: Object.assign({}, fixture.state().uplink.wifi,
@@ -740,7 +751,7 @@ f = screen('wifi', {}, { uplink: null });
 eq([text(f, 'state'), f.values.networks.empty, own(f)], ['Waiting', 'Waiting', ['Back']]);
 f = screen('wifi-failed');
 eq([text(f, 'state'), text(f, 'note')], ['Error', 'could not join "FRITZ!Box 7590 XY" (wrong password, or out of range)']);
-eq(f.items[1].act, { do: 'wifi-join', ssid: 'Mario iPhone' }, 'a saved network not joined: a tap joins it');
+eq(f.items[3].act, { do: 'wifi-join', ssid: 'Mario iPhone' }, 'a saved network not joined: a tap joins it');
 eq(text(screen('wifi', { uplinkNote: 'needs mgu-uplink 0.7.0 or newer, running' }), 'note'), 'needs mgu-uplink 0.7.0 or newer, running',
     'the updater\'s or uplink\'s refusal');
 ok(own(screen('wifi', {}, { uplink: Object.assign({}, fixture.state().uplink, { wifi: Object.assign({}, fixture.state().uplink.wifi,
@@ -778,15 +789,25 @@ f = screen('wifi', {}, { uplink: Object.assign({}, fixture.state().uplink, { wif
 eq([text(f, 'state'), text(f, 'note'), f.values.networks.empty, f.values.scan.disabled, text(f, 'subtitle')],
     ['Unavailable', 'wlan1 is in access point mode', 'Unavailable', true, '']);
 
-// the proxy (an updater from 0.8.27): a row in Settings' access card; its page turns it on or off and sets its address
-f = screen('settings');
-eq(f.values.access.items.map((i) => [i.title, i.sub]), [['Wi-Fi', 'Online · Mario iPhone'], ['Accounts', '2 accounts'], ['Preferred connection', 'Wi-Fi'], ['Proxy', 'Off'],
-    ['Phone access', 'Off']]);
+ok(screen('network').labels.indexOf('DNS') < 0, 'older uplinks do not offer DNS');
+eq(screen('settings-dns').items.find((i) => i.label === 'DNS').act, { do: 'open', page: { name: 'dns' } });
+f = screen('dns');
+eq(f.values.rows.items.map((row) => row.title), ['Network (recommended)', 'Google', 'Cloudflare', 'Quad9', 'Custom', 'Test connection']);
+eq(f.values.rows.items[0].right, 'chip:In use');
+eq(f.values.rows.items[2].act, { do: 'dns-set', server: 'cloudflare' });
+eq(f.values.rows.items[5].act, { do: 'dns-test' });
+eq(screen('dns', {}, { uplink: { dns: 'google' }, online: false }).values.rows.items[0].act, { do: 'dns-set', server: 'network' });
+ok(screen('dns', {}, { dnsTest: 'checking', uplink: { dns: 'network' } }).values.rows.items.every((r) => !r.act), 'check in progress');
+eq(screen('dns-error').values.rows.items[4].sub, '192.168.10.1');
+eq(text(screen('dns-error'), 'status'), 'Cannot connect to GitHub');
+
+f = screen('network');
+eq(f.values.rows.items.map((i) => [i.title, i.sub]), [['Preferred connection', 'Wi-Fi'], ['Proxy', 'Off']]);
 eq(f.items.find((i) => i.label === 'Proxy').act, { do: 'open', page: { name: 'proxy' } });
-ok(screen('settings', {}, { proxy: undefined }).labels.indexOf('Proxy') < 0, 'no Proxy row with an updater before 0.8.27');
-eq(screen('settings-proxy-on').values.access.items[3].sub, '192.168.8.1:7891');
-eq([screen('proxy-error').values.access, screen('settings', {}, { proxy: { on: true, kind: 'http', address: '10.0.0.1:3128', error: 'x' } })
-    .values.access.items[3].sub], [undefined, 'Error']);
+ok(screen('network', {}, { proxy: undefined }).labels.indexOf('Proxy') < 0, 'no Proxy row with an updater before 0.8.27');
+eq(screen('settings-proxy-on').values.rows.items[1].sub, '192.168.8.1:7891');
+eq([screen('proxy-error').values.access, screen('network', {}, { proxy: { on: true, kind: 'http', address: '10.0.0.1:3128', error: 'x' } })
+    .values.rows.items[1].sub], [undefined, 'Error']);
 f = screen('proxy');
 eq([own(f), f.values.rows.items.map((i) => [i.title, i.sub, i.right]), text(f, 'error')],
     [['Proxy', 'Address', 'Back'], [['Proxy', '', 'toggle:off'], ['Address', 'None', 'chevron']], '']);

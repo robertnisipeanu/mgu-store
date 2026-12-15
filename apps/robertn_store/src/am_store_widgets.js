@@ -53,8 +53,11 @@ function appIcon(cv, t, a, x, y, s, bg) {
 }
 
 /** Pill with optional dot; returns its width. x = right edge when right. */
-function chip(cv, text, x, y, h, c, dot, right) {
-    const s = Math.round(h * 0.44), d = h * 0.16, w = cv.textWidth(text, s) + h * 0.9 + (dot ? d * 3 : 0), x0 = right ? x - w : x;
+function chip(cv, text, x, y, h, c, dot, right, limit) {
+    const d = h * 0.16, padding = h * 0.9 + (dot ? d * 3 : 0);
+    const size = Math.round(h * 0.44);
+    const s = limit ? W.shrink(cv, text, limit - padding, size, 'label', 0.5) : size;
+    const w = cv.textWidth(text, s) + padding, x0 = right ? x - w : x;
     cv.roundRect(x0, y, w, h, h / 2, withAlpha(c, 0.14));
     cv.strokeRoundRect(x0, y, w, h, h / 2, 2, withAlpha(c, 0.55));
     let tx = x0 + h * 0.45;
@@ -70,7 +73,7 @@ function chips(cv, t, b, o) {
     const items = chipItems(o.items), gap = b.h * 0.25;
     if (o.align === 'right') {
         let x = b.x + b.w;
-        for (let i = items.length - 1; i >= 0; i--) x -= chip(cv, items[i].text, x, b.y, b.h, C(t, items[i].color, t.text), items[i].dot, true) + gap;
+        for (let i = items.length - 1; i >= 0; i--) x -= chip(cv, items[i].text, x, b.y, b.h, C(t, items[i].color, t.text), items[i].dot, true, o.fit && b.w) + gap;
     } else {
         let x = b.x;
         for (const it of items) x += chip(cv, it.text, x, b.y, b.h, C(t, it.color, t.text), it.dot) + gap;
@@ -110,6 +113,10 @@ function appGrid(cv, t, b, o) {
     cv.clip(b.x, b.y, b.w, b.h);
     g.all.slice(g.first * g.cols, g.end * g.cols).forEach((a, i) => {
         const x = b.x + (i % g.cols) * g.tw, y = b.y + (g.first + Math.floor(i / g.cols) - g.top) * g.th;
+        if (o.cards) {
+            setting(cv, t, { x: x + 8, y, w: g.tw - 16, h: g.th - 8 }, Object.assign({ text: a.title, size: ts, subSize: ss }, a));
+            return;
+        }
         appIcon(cv, t, a, x + (g.tw - s) / 2, y + top, s);
         const ny = y + top + s + gap[0], sy = ny + gap[1];
         cv.text(W.fit(cv, String(a.title || ''), g.tw - 16, ts, 'bold'), x + g.tw / 2, ny, ts, t.text, { align: 'center', font: 'bold' });
@@ -118,22 +125,24 @@ function appGrid(cv, t, b, o) {
     });
     cv.noclip();
     if (!g.all.length && o.empty) mid(cv, o.empty, b.x + b.w / 2, b.y + b.h / 2, 36, t.dim, { align: 'center' });
-    if (g.max > 0 && o.bar !== false) { // scroll bar (o.bar false: none, store_frame.js's drag rows)
-        const h = b.h * g.shown / g.rows, y = b.y + (b.h - h) * g.top / g.max;
-        cv.roundRect(b.x + b.w - 6, y, 6, h, 3, withAlpha(t.text, 0.25));
-    }
+    if (o.bar !== false) scrollBar(cv, b, g.shown, g.rows, g.top, withAlpha(t.text, 0.25));
+}
+
+function scrollBar(cv, b, shown, rows, top, color) {
+    if (rows <= shown) return;
+    const h = b.h * shown / rows;
+    cv.roundRect(b.x + b.w - 6, b.y + (b.h - h) * top / (rows - shown), 6, h, 3, color);
 }
 
 // ---- list rows with a picture / vector icon and a control on the right ---------------------------------------
 const rowItems = (o) => (Array.isArray(o.items) ? o.items
     : lines(o.items).map((l, i) => ({ id: `row${i}`, title: l[0], sub: l[1] || '', right: l[2] || 'chevron', vicon: l[3] || '' })));
-// (the Store: o.fit, rows that do not all fit at o.rowH share the box, each on one line: its title, then its sub)
 function listView(b, o) {
-    const all = rowItems(o), line = !!o.fit && all.length * (o.rowH || 120) > b.h + 1e-6, rh = line ? b.h / all.length : o.rowH || 120;
+    const all = rowItems(o), rh = o.rowH || 120;
     const n = b.h / rh, max = Math.max(0, all.length - n), top = Math.max(0, Math.min(max, +o.top || 0));
     // the gap between rows keeps the focus ring (8 px out from a row) off the next one
-    const gap = Math.max(9, Math.round(rh * 0.13));
-    return { rh, gap, all, n, max, top, line, first: Math.floor(top), end: Math.min(all.length, Math.ceil(top + n)) };
+    const gap = o.checkboxes ? 0 : Math.max(9, Math.round(rh * 0.13));
+    return { rh, gap, all, n, max, top, first: Math.floor(top), end: Math.min(all.length, Math.ceil(top + n)) };
 }
 // the right-hand controls of a row ("toggle:on+trash": laid out from the right) -> [{ kind, arg, x, w }]
 const RIGHT_W = { chevron: 60, trash: 80, toggle: 150 };
@@ -148,28 +157,55 @@ function rightBoxes(b, it, cv, c) {
         return { kind, arg, x, w };
     });
 }
+function sourceRow(cv, t, b, it, y, h) {
+    const s = Math.round(h * 0.4), x = b.x + s * 0.65, cy = y + h / 2;
+    if (it.all) {
+        cv.fillRect(x, y + h - 1, b.w - s * 1.3, 1, withAlpha(t.text, 0.22));
+    } else if (it.direction) {
+        W.chevron(cv, x + s / 2, cy, s * 0.65, it.direction, 4, t.dim);
+    } else if (it.checked) {
+        cv.roundRect(x, cy - s / 2, s, s, s * 0.2, BLUE);
+    } else {
+        cv.strokeRoundRect(x, cy - s / 2, s, s, s * 0.2, 2.5, t.dim);
+    }
+    if (it.checked) vicon(cv, 'check', x, cy - s / 2, s, it.all ? BLUE : '#ffffff');
+    const tx = x + s * 1.65, room = b.x + b.w - tx - s * 0.65;
+    const size = W.shrink(cv, it.title, room, Math.round(h * 0.36), 'label');
+    if (cv.textWidth(it.title, size) <= room) {
+        mid(cv, it.title, tx, cy, size, t.text);
+    } else {
+        // Keep both the owner and the distinguishing suffix of long repository names.
+        const first = W.fit(cv, it.title, room, size).slice(0, -1);
+        let rest = it.title.slice(first.length);
+        if (cv.textWidth(rest, size) > room) {
+            const reversed = Array.from(rest).reverse().join('');
+            rest = Array.from(W.fit(cv, reversed, room, size)).reverse().join('');
+        }
+        mid(cv, first, tx, cy - size * 0.62, size, t.text);
+        mid(cv, rest, tx, cy + size * 0.62, size, t.text);
+    }
+}
+
 // (the Store: o.titleSize, o.subSize and o.ctlK size a smaller row's texts and controls; the defaults are the design's)
 function appList(cv, t, b, o) {
     const v = listView(b, o), gap = v.gap, q = o.ctlK || 1, ts = o.titleSize || 40, ss = o.subSize || 30;
     cv.clip(b.x, b.y, b.w, b.h);
     v.all.slice(v.first, v.end).forEach((it, k) => {
         const y = b.y + (v.first + k - v.top) * v.rh, h = v.rh - gap, s = Math.round(h * 0.73);
+        if (o.checkboxes) return sourceRow(cv, t, b, it, y, h);
         cv.card(b.x, y, b.w, h, 22 * q, [[0, t.panelTop], [1, t.panelBottom]]);
+        cv.strokeRoundRect(b.x, y, b.w, h, 22 * q, 2, t.panelEdge);
         let tx = b.x + 28 * q;
         if (it.icon || it.vicon || it.colors || it.letter) {
-            if (it.plain && it.vicon) vicon(cv, it.vicon, b.x + 28 * q, y + (h - s) / 2, s, C(t, it.iconColor, t.text));
+            if (it.plain && it.vicon) vicon(cv, it.vicon, b.x + 28 * q, y + (h - s * 0.8) / 2, s * 0.8, C(t, it.iconColor, t.text));
             else appIcon(cv, t, it, b.x + 22 * q, y + (h - s) / 2, s, t.panelTop);
-            tx = b.x + 22 * q + s + 32 * q;
+            tx = b.x + 54 * q + (it.plain ? s * 0.8 : s);
         }
         const boxes = rightBoxes(b, it, cv, q), room = (boxes.length ? boxes[boxes.length - 1].x : b.x + b.w) - tx - 8;
-        if (v.line) {
-            const title = W.fit(cv, String(it.title || ''), room, ts, 'bold');
-            const sx = tx + cv.text(title, tx, y + h / 2 + ts * 0.36, ts, t.text, { font: 'bold' }) + 24 * q;
-            const sw = tx + room - sx, sz = it.sub ? W.shrink(cv, it.sub, sw, ss, undefined, 0.85) : ss;
-            if (it.sub && sw > 0) cv.text(W.fit(cv, String(it.sub), sw, sz), sx, y + h / 2 + ts * 0.36, sz, C(t, it.subColor, t.dim));
-        } else {
-            cv.text(W.fit(cv, String(it.title || ''), room, ts, 'bold'), tx, it.sub ? y + h * 0.47 : y + h / 2 + ts * 0.36, ts, t.text, { font: 'bold' });
-            if (it.sub) cv.text(W.fit(cv, String(it.sub), room, ss), tx, y + h * 0.83, ss, C(t, it.subColor, t.dim));
+        cv.text(W.fit(cv, String(it.title || ''), room, ts, 'bold'), tx, it.sub ? y + h * 0.47 : y + h / 2 + ts * 0.36, ts, t.text, { font: 'bold' });
+        if (it.sub) {
+            const size = W.shrink(cv, it.sub, room, ss, undefined, 0.85);
+            cv.text(W.fit(cv, String(it.sub), room, size), tx, y + h * 0.83, size, C(t, it.subColor, t.dim));
         }
         const cy = y + h / 2;
         for (const rb of boxes) {
@@ -184,7 +220,8 @@ function appList(cv, t, b, o) {
         }
     });
     cv.noclip();
-    if (!v.all.length && o.empty) mid(cv, o.empty, b.x + b.w / 2, b.y + b.h / 2, 36, t.dim, { align: 'center' });
+    if (o.bar !== false) scrollBar(cv, b, v.n, v.all.length, v.top, withAlpha(t.text, 0.25));
+    if (!v.all.length && o.empty) mid(cv, W.fit(cv, o.empty, b.w, ts), b.x + b.w / 2, b.y + b.h / 2, ts, t.dim, { align: 'center' });
 }
 
 // ---- side menu with vector icons and count badges ------------------------------------------------------------
@@ -198,23 +235,66 @@ function sideNav(cv, t, b, o) {
     items.forEach((it, i) => {
         const y = b.y + i * ih, on = i === (o.sel | 0), c = on ? t.text : t.dim, iy = y + ih * 0.18;
         if (on) {
-            cv.card(b.x + 8, y + 8, b.w - 24, ih - 16, 16, [[0, withAlpha('#ffffff', 0.16)], [1, withAlpha('#ffffff', 0.04)]]);
-            cv.roundRect(b.x + 8, y + ih * 0.22, 6, ih * 0.56, 3, t.text);
+            cv.card(b.x + 8, y + 8, b.w - 24, ih - 16, 16, [[0, '#193957'], [1, '#10223a']]);
+            cv.roundRect(b.x + 8, y + ih * 0.22, 6, ih * 0.56, 3, '#77c5ff');
         }
-        vicon(cv, it.vicon, b.x + b.w / 2 - is / 2, iy, is, c);
+        vicon(cv, it.vicon, b.x + b.w / 2 - is / 2, iy, is, on ? '#77c5ff' : c);
         const ts = W.shrink(cv, String(it.label), b.w - 24, ls, 'label', 0.6);
         cv.text(W.fit(cv, String(it.label), b.w - 24, ts), b.x + b.w / 2, iy + is + ls * 1.47, ts, c, { align: 'center' });
         if (it.badge && String(it.badge) !== '0') {
-            const bx = b.x + b.w / 2 + is * 0.97, by = iy + 6;
-            cv.circle(bx, by, 30, t.bg); cv.circle(bx, by, 26, BLUE);
-            cv.text(String(it.badge), bx, by + 12, 32, '#ffffff', { align: 'center', font: 'bold' });
+            const bx = b.x + b.w / 2 + is * 0.76, by = iy + 7;
+            cv.circle(bx, by, 23, t.bg); cv.circle(bx, by, 20, BLUE);
+            cv.text(String(it.badge), bx, by + 9, 25, '#ffffff', { align: 'center', font: 'bold' });
         }
     });
 }
 
+function funnel(cv, t, b, size, count) {
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2, k = size / 24;
+    const pt = (x, y) => [cx + (x - 12) * k, cy + (y - 12) * k];
+    const a = pt(2.8, 4), c = pt(21.2, 4), d = pt(14, 12.5), e = pt(14, 19), f = pt(10, 21), g = pt(10, 12.5);
+    cv.polyline([a, c, d, e, f, g, a], 2 * k, count ? BLUE : t.dim);
+    if (!count) return;
+    cv.quad([a, c, d, g], BLUE);
+    cv.quad([g, d, e, f], BLUE);
+    const x = cx + size * 0.46, y = cy - size * 0.36, r = size * 0.32;
+    cv.circle(x, y, r + 2, t.bg);
+    cv.circle(x, y, r, BLUE);
+    const font = W.shrink(cv, String(count), 1.7 * r, Math.round(1.3 * r), 'bold', 0.45);
+    mid(cv, count, x, y, font, '#ffffff', { align: 'center', font: 'bold' });
+}
+
 // ---- button with a vector icon -------------------------------------------------------------------------------
+function setting(cv, t, b, o) {
+    const hero = o.vicon === 'wifi', unit = o.size, cy = b.y + b.h / 2;
+    const inset = unit, symbol = unit * 1.55, left = b.x + inset;
+    const tx = hero ? left : left + symbol + unit * 0.65;
+    const room = b.x + b.w - tx - unit * 2 - (hero ? b.h : 0);
+    const line = (str, y, size, color, font) => {
+        const sz = W.shrink(cv, str, room, size, font, 0.68);
+        mid(cv, W.fit(cv, str, room, sz, font), tx, y, sz, color, { font });
+    };
+    cv.card(b.x, b.y, b.w, b.h, 19, hero ? [[0, '#1b4069'], [1, '#102945']] : [[0, t.panelTop], [1, t.panelBottom]]);
+    cv.strokeRoundRect(b.x, b.y, b.w, b.h, 19, 2, hero ? '#335f8a' : t.panelEdge);
+    if (o.act) W.chevron(cv, b.x + b.w - unit, cy, unit * 0.7, 'right', 4, t.dim);
+    const color = C(t, o.subColor, t.dim);
+    if (hero) {
+        const g = b.h * 0.76;
+        vicon(cv, 'wifi', b.x + b.w - 2 * unit - g, cy - g / 2, g, '#80c6ff');
+        line(o.text, cy - b.h * 0.25, unit, '#c2dfff', 'bold');
+        line(o.ssid || o.sub, cy + (o.ssid ? 0 : b.h * 0.12), Math.round(unit * 1.38), t.text, 'bold');
+        if (o.ssid) line(o.status, cy + b.h * 0.26, unit, color);
+    } else {
+        vicon(cv, o.vicon, left, cy - symbol / 2, symbol, C(t, o.iconColor, o.vicon === 'warning' ? AMBER : '#b5cbe4'));
+        line(o.text, cy - (o.sub ? unit * 0.53 : 0), unit, t.text, 'bold');
+        if (o.sub) line(o.sub, cy + unit * 0.58, o.subSize || Math.round(unit * 0.8), color);
+    }
+}
+
 function vbutton(cv, t, b, o) {
+    if (o.style === 'setting') return setting(cv, t, b, o);
     const c = C(t, o.color, BLUE), s = o.size || Math.round(b.h * 0.34), is = Math.round(b.h * 0.4), r = Math.min(18, b.h / 2);
+    if (o.style === 'funnel') return funnel(cv, t, b, s, o.count);
     const off = o.disabled;
     if (o.style === 'round') {                       // an icon on a soft disc (back, close)
         const d = Math.min(b.w, b.h), g = d * 0.55;
@@ -290,4 +370,4 @@ function sheet(cv, t, b, o) {
 const DRAW = { appIcon: appIconEl, chips, appGrid, appList, sideNav, vbutton, keyboard, sheet };
 
 // (the Store: shown is what a key types, store_frame.js's items)
-module.exports = { DRAW, keyBoxes, shown, gridView, listView, rightBoxes, navItems };
+module.exports = { DRAW, scrollBar, keyBoxes, shown, gridView, listView, rightBoxes, navItems };

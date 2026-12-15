@@ -681,6 +681,54 @@ function testStatusInputs() {
 
 /* ---- scratch in RAM, linked backups --------------------------------------------------------- */
 
+function testStorage() {
+    const root = fakeRoot();
+    const { bin } = installBin(root);
+    const mi = require(MGU_INSTALL);
+    const env = { PATH: `${bin}:${root.env.PATH}`, MGU_DEPLOY_RAM_STAGE_MAX: '1' };
+    const setSpace = (stat) => write(path.join(bin, 'stat'), `#!/bin/sh\necho '${stat}'\n`, 0o755);
+    const entries = [{ name: 'run.sh', data: Buffer.from('exit 7\n'), mode: 0o755 }];
+    const upload = (input) => cp.spawnSync('sh', ['-c', mi.kitUpload(entries, mi.kitPath(), true)
+        .split('/var/opt').join(root.p('var/opt')).split('/proc/mounts').join(root.p('proc/mounts'))
+        .split('/run/mgu-first-install').join(root.p('run/first-install'))],
+    { input, env, encoding: 'utf8' });
+    const clean = () => !fs.existsSync(root.p('run/first-install')) &&
+        !fs.readdirSync(root.p('var/opt')).some((n) => /^mgu-deploy-kit-/.test(n));
+    const kit = mi.tgz(entries, 0);
+    const tool = ['install', '--artifact', toolArtifact('0.2.0'), '--yes'];
+    const app = ['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes'];
+    for (const [stat, msg] of [['0 4096 3000', 'MiB'], ['300000 4096 4', 'inodes'], ['unknown', 'measure']]) {
+        setSpace(stat);
+        const first = upload(kit);
+        check(`first install: refuses ${stat} before unpacking`, first.status === 2 && first.stderr.includes(msg) && clean(), first.stderr);
+        for (const args of [tool, app]) {
+            const r = root.run(args, env);
+            check(`deploy: refuses ${args[2]} with ${stat}`, r.status !== 0 && r.out.includes(msg) &&
+                !fs.existsSync(root.entry('fixture_app')) && !fs.existsSync(root.tool('fixture-tool')), r.out);
+        }
+    }
+    setSpace('131072 4096 5000');
+    const exact = root.run(tool, env);
+    check('storage: the unpacked copy must fit above the reserve', exact.status !== 0 && exact.out.includes('MiB'), exact.out);
+    setSpace('400000 4096 5000');
+    const lock = root.p('run/first-install');
+    fs.mkdirSync(lock);
+    check('first install: a second upload leaves the first install alone', upload(kit).status === 2 && fs.existsSync(lock));
+    fs.rmdirSync(lock);
+    write(root.p('var/opt/mgu-deploy-kit-12/.install-boot'), 'past-boot\n');
+    write(root.p('var/opt/mgu-deploy-kit-13/.install-boot'), '');
+    const broken = upload(kit.subarray(0, kit.length - 10));
+    check('first install: a power cut and a truncated tar leave no kit or lock after a retry',
+        broken.status === 1 && clean(), broken.stderr);
+    const failed = upload(kit);
+    check('first install: run.sh failure survives cleanup', failed.status === 7 && clean(), failed.stderr);
+    write(path.join(bin, 'stat'), '#!/bin/sh\nkill -TERM "$PPID"\n', 0o755);
+    const interrupted = upload(kit);
+    check('first install: a signal during the space check releases the slot', interrupted.status !== 0 && clean(), interrupted.stderr);
+    write(root.p('proc/mounts'), 'rootfs / ext4 rw,relatime 0 0\n');
+    check('first install: never stages on the root filesystem under a missing mount', upload(kit).status === 2 && clean());
+}
+
 function testScratch() {
     const root = fakeRoot();
     const left = () => ['run/mgu-deploy', 'var/opt/mgu-deploy'].map((d) => root.p(d))
@@ -837,12 +885,32 @@ function testAppUids() {
     const blocked = JSON.parse(root.run(['status', '--json', '--read-only'], env).stdout).app_uids;
     check('app uids: while a registry entry cannot be read, no home is reclaimable',
         blocked && blocked.held.length === 9 && !blocked.held.some((h) => h.reclaimable), JSON.stringify(blocked));
+    const full = root.run(['install', '--artifact', appArtifact('blocked_app', '1.0.0', true), '--yes'], env);
+    check('app uids: with no free or safely reclaimable uid no app is added',
+        full.status !== 0 && full.out.includes('no free app uid') && !fs.existsSync(root.entry('blocked_app')), full.out);
     fs.unlinkSync(root.entry('half_app'));
+    for (const claim of [13010, '13010', null, 0, 13005.5]) {
+        write(root.entry('other_app'), JSON.stringify({ userId: claim }));
+        const invalid = JSON.parse(root.run(['status', '--json'], env).stdout).app_uids;
+        check('app uids: an ambiguous or malformed claim blocks automatic cleanup: ' + JSON.stringify(claim),
+            invalid.registry_valid === false && !invalid.held.some((h) => h.reclaimable) &&
+            fs.existsSync(path.join(root.home(13001), 'data/app.log')), JSON.stringify(invalid));
+        if (claim === 13010) check('app uids: both claims visible',
+            invalid.registered[13010].join(',') === 'other_app,ours_app', JSON.stringify(invalid));
+    }
+    fs.unlinkSync(root.entry('other_app'));
+    // Two unrelated registrations share the stock app's uid, as in #387.
+    write(root.entry('unrelated_app'), JSON.stringify({ userId: 13000 }));
     let st = JSON.parse(root.run(['status', '--json', '--read-only'], env).stdout).app_uids;
     check('app uids: status counts the range, no free uid, the held ones and whose; only the Store app\'s old homes are reclaimable',
         st && st.min === 13000 && st.max === 13010 && st.free === 0 && st.held.length === 9 &&
         JSON.stringify(st.held.filter((h) => h.reclaimable).map((h) => h.uid)) === '[13001,13002,13003,13004,13005]' &&
         st.held.find((h) => h.uid === 13007).ours === false, JSON.stringify(st));
+    const temp = st.held.find((h) => h.uid === 13002);
+    check('app uids: inventory links old BMW and unfinished Store homes to their registrations without removing either',
+        st.registry_valid === false && Date.parse(st.sampled_at) > 0 && st.registered[13000].join(',') === 'stock_app,unrelated_app' &&
+        st.held.some((h) => h.uid === 13007 && h.id === 'stock_app' && !h.temporary && !h.reclaimable) &&
+        temp.id === 'ours_app' && temp.temporary && fs.existsSync(root.home(13002)), JSON.stringify(st));
     const r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes'], env);
     const entry = readJsonOrNull(root.entry('fixture_app')) || {};
     check('app uids: the install frees the Store app\'s old homes and the app gets the lowest uid',
@@ -1085,6 +1153,21 @@ function testRecoverUpdate() {
 
     // the head unit went off while MainApp wrote the entry again: half of it
     write(root.entry('fixture_app'), '{"userId":', 0o660);
+    // A tool install sweeps dead pids and prunes snapshots. Even with the clock
+    // set back, this update still needs its own snapshot and saved folders.
+    for (let i = 0; i < 10; i++) fs.mkdirSync(path.join(backups, '99999999-install-' + i));
+    const maintenance = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    check('recover: tool maintenance preserves both halves of a pending app rollback',
+        maintenance.status === 0 && fs.existsSync(saved) && fs.existsSync(backup) && root.state().inflight?.uid === uid, maintenance.out);
+    write(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`), JSON.stringify({ other_app: { keep: true } }));
+    write(root.entry('another_app'), JSON.stringify({ userId: String(uid) }));
+    const ambiguous = root.run(['recover-update']);
+    check('recover: an ambiguous claim on the old uid blocks restoring the entry or replacing source',
+        ambiguous.status === 0 && !readJsonOrNull(root.entry('fixture_app')) && fs.existsSync(saved) &&
+        readJson(path.join(root.home(uid), 'source/package.json')).version === '1.1.0', ambiguous.out);
+    fs.unlinkSync(root.entry('another_app'));
+    // Keep an unrelated duplicate through rollback and the later move to a new uid.
+    write(root.entry('unrelated_app'), JSON.stringify({ userId: 13000 }));
     const r = root.run(['recover-update']);
     const entry = readJsonOrNull(root.entry('fixture_app')) || {};
     check('recover: the app is registered again under its uid, its half-written entry as before the update',
@@ -1095,7 +1178,7 @@ function testRecoverUpdate() {
         fs.readFileSync(path.join(root.home(uid), 'data/note.txt'), 'utf8') === 'saved\n');
     check("recover: the update's package goes, the one before it is listed again",
         fs.existsSync(root.preinstalled('fixture_app', '1.0.0')) && !fs.existsSync(root.preinstalled('fixture_app', '1.1.0')) &&
-        'fixture_app' in custom(), JSON.stringify(custom()));
+        'fixture_app' in custom() && custom().other_app?.keep === true, JSON.stringify(custom()));
     check('recover: the record of the update and its copy go',
         !('inflight' in root.state()) && !fs.existsSync(saved), JSON.stringify(root.state()));
 
@@ -1125,6 +1208,12 @@ function testRecoverUpdate() {
         write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s3, null, 2) + '\n');
     };
     moving();
+    write(root.entry('other_app'), JSON.stringify({ userId: v }));
+    const conflict = root.run(['recover-update']);
+    check('recover: a duplicate destination uid leaves both data folders intact and the move pending',
+        conflict.status === 0 && root.state().homes_moving?.[uid] === 'fixture_app' &&
+        fs.existsSync(path.join(root.home(uid), 'data/note.txt')) && fs.existsSync(path.join(root.home(v), 'data/fresh.txt')), conflict.out);
+    fs.unlinkSync(root.entry('other_app'));
     // a new home the move refuses (a link, not a folder), root or not
     fs.renameSync(root.home(v), `${root.home(v)}.real`);
     fs.symlinkSync(`${root.home(v)}.real`, root.home(v));
@@ -1557,6 +1646,7 @@ function testUninstallUidReused() {
     // MainApp installing into the uid, its entry not written yet
     fs.unlinkSync(root.entry('bmw_app'));
     fs.renameSync(path.join(root.home(uid), 'source'), path.join(root.home(uid), 'source_tmp'));
+    write(path.join(root.home(uid), 'source/package.json'), JSON.stringify({ name: 'fixture_app' }));
     const rs = root.run(['restore', update, '--yes']);
     check("uid reuse: a restore does not put back an entry whose uid another app holds, and succeeds",
         rs.status === 0 && !fs.existsSync(root.entry('fixture_app')) &&
@@ -2996,6 +3086,7 @@ function testCodeCache() {
     check('code cache: no data folder, no cache, nothing said', first.status === 0 && !fs.existsSync(cache) &&
         !first.out.includes('code cache'), first.out);
     fs.mkdirSync(data);
+    write(cache + '.mgu-deploy-999998-abcdefabcdef', 'partial');
     const BODY = 'function add(a, b) { return a + b; }\nvar total = add(1, 2);\n';
     const r = root.run(['install', '--artifact', art('1.1.0', BODY), '--yes']);
     check('code cache: an update makes it, the app\'s to read and write (0660)', r.status === 0 && fs.existsSync(cache) &&
@@ -4331,6 +4422,14 @@ function testAppRollback() {
         r.status === 0 && !fs.existsSync(kept('1.0.0')) && fs.existsSync(kept('1.1.0')) && fs.existsSync(kept('1.2.0')) &&
         app().previous === '1.1.0', fs.readdirSync(root.p('var/opt/mgu-deploy/kept/fixture_app')).join(' '));
 
+    const { bin } = installBin(root);
+    const original = fs.readFileSync(kept('1.2.0'));
+    fs.copyFileSync(appArtifact('fixture_app', '1.2.0', true, { description: 'x'.repeat(1048576) }), kept('1.2.0'));
+    write(path.join(bin, 'stat'), '#!/bin/sh\necho "131328 4096 6000"\n', 0o755);
+    const short = root.run(['rollback', 'fixture_app', '--yes'], { PATH: `${bin}:${root.env.PATH}` });
+    check('app rollback: the current package must fit for recovery before uninstall',
+        short.status !== 0 && short.out.includes('MiB') && app().version === '1.2.0', short.out);
+    fs.writeFileSync(kept('1.2.0'), original);
     r = root.run(['rollback', 'fixture_app', '--yes']);
     const now = app();
     check('app rollback: uninstall, then the kept older package installs', r.status === 0 && now.version === '1.1.0' &&
@@ -5804,6 +5903,7 @@ function testStaleFiles() {
     const gone = Number(cp.spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim());
     const dd = root.p('var/opt/mgu-deploy');
     ['stage-', 'window-', 'main.fallback-'].forEach((p, i) => fs.mkdirSync(path.join(dd, `${p}${gone}${['', '.sh', '.js'][i]}`)));
+    write(path.join(dd, `snapshot.tmp-${gone}/files/0`), 'partial');
     fs.writeFileSync(path.join(dd, `write-${gone}-0`), 'x');
     fs.writeFileSync(path.join(dd, `state.json.tmp-${gone}`), 'x');
     fs.mkdirSync(path.join(root.tool('fixture-tool'), 'versions', `0.3.0.partial-${gone}`));
@@ -5812,6 +5912,14 @@ function testStaleFiles() {
     fs.writeFileSync(path.join(dd, `write-${process.pid}-0`), 'live');
     const oldKit = root.p('var/opt/mgu-deploy-kit-11'), newKit = root.p('var/opt/mgu-deploy-kit-12');
     fs.mkdirSync(oldKit); fs.mkdirSync(newKit);
+    const kept = path.join(dd, 'kept/fixture_app/fixture_app@1.2.3.tgz');
+    const temp = `${kept}.tmp-${gone}`;
+    const queued = path.join(dd, `id8/queue/fixture_app@1.2.3.tgz.tmp-${gone}`);
+    const partial = path.join(dd, `kept/fixture-tool/0.1.0.partial-${gone}`);
+    for (const f of [kept, temp, queued, path.join(partial, 'component.json')]) write(f, 'data');
+    const foreign = root.p(`private/1.2.3.partial-${gone}`);
+    write(foreign, 'data');
+    fs.symlinkSync(root.p('private'), path.join(dd, 'kept/other'));
     fs.utimesSync(oldKit, Date.now() / 1000 - 2 * 86400, Date.now() / 1000 - 2 * 86400);
     const r = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
     const left = fs.readdirSync(dd).filter((n) => n.includes(String(gone)))
@@ -5820,7 +5928,14 @@ function testStaleFiles() {
         .concat(fs.readdirSync(root.p('var/opt')).filter((n) => n.includes(String(gone))));
     check('stale: a killed run\'s staging, window, write, temp, probe and partial files go (a never-finished tool\'s too); a live run\'s stay',
         r.status === 0 && left.length === 0 && fs.existsSync(path.join(dd, `write-${process.pid}-0`)), `${r.out}\n${left.join(' ')}`);
+    check('stale: a killed package copy goes, finished copies and symlink targets stay',
+        [temp, queued, partial].every((p) => !fs.existsSync(p)) && fs.existsSync(kept) && fs.existsSync(foreign));
     check('stale: a day-old deploy/hu kit folder goes, a fresh one stays', !fs.existsSync(oldKit) && fs.existsSync(newKit));
+    // exec keeps the pid, as if the next boot assigned the interrupted snapshot's pid again.
+    const reused = cp.spawnSync('sh', ['-c', 'mkdir "$MGU_DEPLOY_VAR_OPT/mgu-deploy/snapshot.tmp-$$" && exec "$@"',
+        'sh', UNIT_NODE, UNIT_JS, 'install', '--artifact', toolArtifact('0.2.0'), '--yes'], { env: root.env, encoding: 'utf8' });
+    check('stale: a snapshot interrupted under the same pid does not block installation',
+        reused.status === 0 && !fs.readdirSync(dd).some((n) => n.startsWith('snapshot.tmp-')), reused.stdout + reused.stderr);
     // an install of a version already on disk, cut short between moving that version's folder aside and putting the new one in
     const versions = path.join(root.tool('fixture-tool'), 'versions');
     fs.renameSync(path.join(versions, '0.2.0'), path.join(versions, `0.2.0.old-${gone}`));
@@ -7088,6 +7203,21 @@ function testSafeMode() {
     const next = () => { start(); return guard('boot'); };
 
     start();
+    up(360);
+    const reserve = gp('var/opt/mgu-deploy/boot-reserve');
+    const room = (blocks) => write(gp('bin/stat'), `#!/bin/sh\nif [ "$2" = -c ]; then echo "${blocks} 4096 6000"; else exec /usr/bin/stat "$@"; fi\n`, 0o755);
+    room(400000);
+    write(reserve, 'interrupted');
+    guard('up');
+    check('safe mode: a healthy start sets aside real blocks', fs.existsSync(reserve) && fs.statSync(reserve).blocks * 512 >= 64 * 1048576);
+    room(0);
+    start();
+    guard('start');
+    up(360);
+    guard('up');
+    check('safe mode: the next start releases blocks at zero available and avoids refilling', !fs.existsSync(reserve) && count() === '0');
+    fs.unlinkSync(countFile);
+    start();
     let r = guard('boot');
     check('safe mode: the boot step records recmgr\'s crash key, and counts this start as failed until it shows otherwise',
         r.status === 0 && fs.readFileSync(gp('var/opt/mgu-deploy/safe-mode-crashes'), 'utf8') === `${bootNow()} 5\n` &&
@@ -7200,6 +7330,27 @@ function testSafeMode() {
     check('safe mode: power cuts and resets in a row count like crash restarts', count() === '3' && !fs.existsSync(flag));
     endAt(320);
     check('safe mode: and a switch-off after 5 minutes clears them', count() === '0');
+    // a restart our tools asked for whose shutdown left no mark (hddmgr remounted /var/opt read-only before the mark)
+    for (let i = 0; i < 3; i += 1) startOnly();
+    write(gp('var/opt/mgu-deploy/restart-requested'), `${bootNow()}\n`);
+    r = startOnly();
+    check('safe mode: a restart our tools asked for, with no mark at its shutdown, does not count, and clears, at the next start step, ' +
+        'also as the third start in a row', r.status === 0 && fs.readFileSync(countFile, 'utf8') === `0 ${bootNow()} 1\n` &&
+        !fs.existsSync(flag), fs.readFileSync(countFile, 'utf8'));
+    for (let i = 0; i < 3; i += 1) {
+        write(gp('var/opt/mgu-deploy/restart-requested'), `${bootNow()}\n`);
+        startOnly();
+    }
+    check('safe mode: three such restarts in a row leave safe mode off', count() === '1' && !fs.existsSync(flag));
+    startOnly();
+    check('safe mode: a start with no mark that restart-requested does not name still counts', count() === '2' && !fs.existsSync(flag));
+    startOnly();
+    write(gp('var/opt/mgu-deploy/restart-requested'), `${bootNow()}\n`);
+    start();
+    endAt(30);
+    check('safe mode: the mark of a start whose start step did not run clears the restart our tools asked for before it, with no mark of its own', fs.readFileSync(countFile, 'utf8') === `0 ${bootNow()} 0\n` &&
+        !fs.existsSync(flag), fs.readFileSync(countFile, 'utf8'));
+    endAt(320);
     // a start up 5 minutes clears the count (the guard's up step)
     startOnly();
     crashAt(30);
@@ -8495,6 +8646,8 @@ function testUpdaterStateRestore() {
 
 const MGU_INSTALL = path.join(DEPLOY, 'mgu-install.js');
 const STORE_REPO = 'robertnisipeanu/mgu-store';
+// the installer's run logs (MGU_INSTALL_LOG_DIR)
+const INSTALL_LOGS = path.join(T, 'install-logs');
 
 function sleepSync(ms) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -8572,6 +8725,7 @@ function installBin(root) {
     fs.writeFileSync(path.join(bin, 'nsm_control'), `#!/bin/sh\necho "$*" >> '${bin}/nsm.log'\ncat '${bin}/nsm.out' 2>/dev/null\nexit 0\n`, { mode: 0o755 });
     const envFile = path.join(bin, 'env.json');
     if (root) {
+        fs.appendFileSync(root.p('proc/mounts'), 'data ' + root.p('var/opt') + ' ext4 rw,relatime 0 0\n');
         fs.writeFileSync(envFile, JSON.stringify(Object.assign({}, root.env, { PATH: `${bin}:${root.env.PATH}` })));
     }
     return { bin, envFile };
@@ -8598,14 +8752,16 @@ function nsmCalls(bin) {
 
 /* mgu-install in a terminal (a pseudo-terminal from python3's pty): answer
  * typed once "[y/N]" shows ('' for Enter, null for nothing; the run then
- * ends without input), after writing file.text to file.path when given.
- * { status, out, calls } */
+ * ends without input), after writing file.text to file.path when given;
+ * an array: one answer each time the prompt shows, prompt (or "[y/N]")
+ * marking it. { status, out, calls } */
 const IN_TERMINAL = `import json, os, pty, select, sys
-argv, answer, file = json.loads(sys.argv[1]), json.loads(sys.argv[2]), json.loads(sys.argv[3])
+argv, answer, file, prompt = json.loads(sys.argv[1]), json.loads(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4].encode()
+answers = answer if isinstance(answer, list) else [] if answer is None else [answer]
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(argv[0], argv)
-out, sent = b'', False
+out, sent = b'', 0
 while True:
     if not select.select([fd], [], [], 120)[0]:
         break
@@ -8616,43 +8772,177 @@ while True:
     if not d:
         break
     out += d
-    if not sent and answer is not None and b'[y/N]' in out:
-        if file:
+    if sent < len(answers) and out.count(prompt) > sent:
+        if file and not sent:
             open(file['path'], 'w').write(file['text'])
-        os.write(fd, answer.encode() + b'\\r')
-        sent = True
+        os.write(fd, answers[sent].encode() + b'\\r')
+        sent += 1
 st = os.waitpid(pid, 0)[1]
 sys.stdout.buffer.write(out)
 sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128)
 `;
-function mguInstallTerminal(args, opts, answer, file) {
+function mguInstallTerminal(args, opts, answer, file, prompt = '[y/N]') {
     const log = path.join(fs.mkdtempSync(path.join(T, 'ssh-')), 'log');
     fs.writeFileSync(log, '');
     const env = Object.assign({}, process.env, { PATH: `${opts.bin.bin}:${process.env.PATH}`, FAKE_SSH_LOG: log,
-        FAKE_SSH_ENV: opts.bin.envFile, MGU_INSTALL_GITHUB_API: opts.api, FAKE_GH_TOKEN: '' }, opts.env || {});
+        FAKE_SSH_ENV: opts.bin.envFile, MGU_INSTALL_GITHUB_API: opts.api, FAKE_GH_TOKEN: '', MGU_INSTALL_LOG_DIR: INSTALL_LOGS }, opts.env || {});
     if (!(opts.env && 'CI' in opts.env)) {
         delete env.CI;
     }
     // opts.command: the whole command line instead of mgu-install with args
     const argv = opts.command || (process.env.MGU_TEST_INSTALL_EXE ? [process.env.MGU_TEST_INSTALL_EXE] : [process.execPath, MGU_INSTALL]).concat(args);
-    const r = cp.spawnSync('python3', ['-c', IN_TERMINAL, JSON.stringify(argv), JSON.stringify(answer), JSON.stringify(file || null)], { encoding: 'utf8', env });
-    r.out = String(r.stdout).replace(/\r\n/g, '\n');
+    const r = cp.spawnSync('python3', ['-c', IN_TERMINAL, JSON.stringify(argv), JSON.stringify(answer), JSON.stringify(file || null), prompt], { encoding: 'utf8', env });
+    r.out = withoutLogLines(r, String(r.stdout).replace(/\r\n/g, '\n'));
     r.calls = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((a) => a[0] !== '-V');
     return r;
+}
+
+/* The run's own lines about its log, set aside: r.log the path "Log:"
+ * names, r.logHint the path "Send this log ..." names; out without them. */
+const LOG_LINE = /^Log: (.*)\n/m;
+const LOG_HINT = /^Send this log when you report the problem: (.*)\n/m;
+function withoutLogLines(r, out) {
+    const log = LOG_LINE.exec(out), hint = LOG_HINT.exec(out);
+    r.log = log ? log[1] : null;
+    r.logHint = hint ? hint[1] : null;
+    return out.replace(LOG_LINE, '').replace(LOG_HINT, '');
 }
 
 function mguInstall(args, opts) {
     const log = path.join(fs.mkdtempSync(path.join(T, 'ssh-')), 'log');
     fs.writeFileSync(log, '');
     const env = Object.assign({}, process.env, { PATH: `${opts.bin.bin}:${process.env.PATH}`, FAKE_SSH_LOG: log,
-        FAKE_SSH_ENV: opts.bin.envFile, MGU_INSTALL_GITHUB_API: opts.api, FAKE_GH_TOKEN: '' }, opts.env || {});
+        FAKE_SSH_ENV: opts.bin.envFile, MGU_INSTALL_GITHUB_API: opts.api, FAKE_GH_TOKEN: '', MGU_INSTALL_LOG_DIR: INSTALL_LOGS }, opts.env || {});
     // stdin: the script itself on stdin (node -), with no terminal; MGU_TEST_INSTALL_EXE: a standalone executable of it
     const r = opts.stdin ? cp.spawnSync(process.execPath, ['-'].concat(args), { encoding: 'utf8', env, input: fs.readFileSync(MGU_INSTALL), detached: true }) :
         process.env.MGU_TEST_INSTALL_EXE ? cp.spawnSync(process.env.MGU_TEST_INSTALL_EXE, args, { encoding: 'utf8', env, input: opts.input || '' }) :
         cp.spawnSync(process.execPath, [MGU_INSTALL].concat(args), { encoding: 'utf8', env, input: opts.input || '' });
-    r.out = `${r.stdout}${r.stderr}`;
+    r.out = withoutLogLines(r, `${r.stdout}${r.stderr}`);
     r.calls = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((a) => a[0] !== '-V');
     return r;
+}
+
+/* Each run's log on this computer; first-install against a unit that
+ * stops answering, restarts, or is still busy with an earlier install;
+ * downloads that fail or stall. */
+function testMguInstallRobust() {
+    const gh = fakeGithub({ files: [], repos: {} });
+    try {
+        const rel = fakeRelease(gh.api);
+        const config = { files: rel.files, repos: { [STORE_REPO]: { catalog: rel.catalogIndex } } };
+        gh.set(config);
+        const unit = () => {
+            const root = donorRoot();
+            writeCoding(root, 0x09);
+            return { root, opts: { bin: installBin(root), api: gh.api } };
+        };
+        const args = ['first-install', '--host', '10.0.0.9', '--no-uplink', '--no-renderer'];
+        const quick = { MGU_INSTALL_POLL_MS: '100', MGU_INSTALL_ANSWER_AGAIN_MS: '600', MGU_INSTALL_GET_RETRY_MS: '50' };
+
+        // the log: what the run printed, under its command's name; a token never in it
+        let u = unit();
+        let r = mguInstall(args.concat(['--token']), Object.assign({ input: `${TOKEN}\n` }, u.opts));
+        let text = r.log && fs.existsSync(r.log) ? fs.readFileSync(r.log, 'utf8') : '';
+        check('mgu-install log: a run names its log first, in the logs folder, under its command',
+            r.status === 0 && r.log && path.dirname(r.log) === INSTALL_LOGS && /^mgu-install-\d{8}-\d{6}-first-install\.log$/.test(path.basename(r.log)) &&
+            r.stderr.startsWith(`Log: ${r.log}\n`), r.out.slice(-1500));
+        check('mgu-install log: holds the command, what the run printed and how each step on the unit ended; no token',
+            text.startsWith(`mgu-install ${args.concat(['--token']).join(' ')}\n`) && text.includes('installing on 10.0.0.9:22') &&
+            text.includes('built robertn_store') && /\[ssh: .*: exit 0\]/.test(text) && !text.includes(TOKEN), text.slice(0, 2000));
+        check('mgu-install log: a run that succeeds does not point at it again', r.logHint === null, r.out.slice(-500));
+        const old = fs.mkdtempSync(path.join(T, 'logs-'));
+        for (let i = 0; i < 25; i += 1) {
+            fs.writeFileSync(path.join(old, `mgu-install-20200101-0000${String(i).padStart(2, '0')}-status.log`), 'old\n');
+        }
+        fs.writeFileSync(path.join(old, 'notes.txt'), 'kept\n');
+        r = mguInstall(['status', '--host', '10.0.0.9'], Object.assign({}, u.opts, { env: { MGU_INSTALL_LOG_DIR: old } }));
+        const left = fs.readdirSync(old);
+        check('mgu-install log: the newest 20 logs are kept, other files left alone',
+            left.filter((n) => n.endsWith('.log')).length === 20 && left.includes(path.basename(r.log || '')) &&
+            !left.includes('mgu-install-20200101-000005-status.log') && left.includes('mgu-install-20200101-000006-status.log') &&
+            left.includes('notes.txt'), left.join(' '));
+
+        // the connection lost during the install: ssh ends 255 for the kit; after it the lock and boot id read
+        // answer FAKE_AFTER (none: no answer)
+        const lostSsh = (bin) => fs.writeFileSync(path.join(bin.bin, 'ssh'), `#!/bin/sh
+for a; do last=$a; done
+case "$last" in
+*mgu-deploy-kit-*) cat > /dev/null; touch "$FAKE_LOST"; exit 255;;
+*/var/opt/mgu-deploy/lock*) if [ -e "$FAKE_LOST" ]; then [ "$FAKE_AFTER" = none ] && exit 255; printf '%s\\n' "$FAKE_AFTER"; exit 0; fi;;
+esac
+exec '${process.execPath}' '${path.join(HERE, 'fake_ssh_exec.js')}' "$@"
+`, { mode: 0o755 });
+        [['the head unit restarted', () => 'other-boot', 'The head unit restarted during the install. Check that it starts normally, then run the same command again to finish.'],
+            ['a deploy tool run holds the lock', (b) => `4242\n${b}`, 'The install continues on the head unit by itself. Run the same command again to finish setup; it waits for that install first.'],
+            ['no deploy tool run', (b) => b, 'The install on the head unit may not have finished. Run the same command again to finish setup.'],
+            ['no answer', () => 'none', 'The head unit has not answered for 0 s. Check that it starts normally and is still connected, then run the same command again.']]
+            .forEach(([what, after, line]) => {
+                u = unit();
+                lostSsh(u.opts.bin);
+                const b = fs.readFileSync(u.root.p('proc/boot_id'), 'utf8').trim();
+                r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ FAKE_AFTER: after(b), FAKE_LOST: path.join(u.opts.bin.bin, 'lost') }, quick) }));
+                check(`mgu-install first-install, connection lost during the install, then ${what}: says so, exit 1, points at the log`,
+                    r.status === 1 && r.stdout.includes('The connection to the head unit was lost during the install.\n') &&
+                    r.stdout.endsWith(`\n${line}\n`) && r.logHint === r.log && r.log, r.out.slice(-800));
+            });
+
+        // an earlier install holds the deploy tool's lock: first-install waits for it, saying so
+        u = unit();
+        const boot = fs.readFileSync(u.root.p('proc/boot_id'), 'utf8').trim();
+        const lock = u.root.p('var/opt/mgu-deploy/lock');
+        fs.mkdirSync(path.dirname(lock), { recursive: true });
+        // the earlier run: this process, until a helper of its own removes the lock 1.5 s in (this one blocks meanwhile)
+        fs.writeFileSync(lock, `${process.pid} ${boot}\n`);
+        cp.spawn(process.execPath, ['-e', 'setTimeout(() => require(`fs`).unlinkSync(process.argv[1]), 1500)', lock],
+            { detached: true, stdio: 'ignore' }).unref();
+        r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ MGU_INSTALL_EARLIER_RUN_MS: '20000' }, quick) }));
+        check('mgu-install first-install while an earlier install runs: waits for it, saying so, then installs',
+            r.status === 0 && r.out.includes('An earlier install is still running on the head unit; waiting for it to finish.\n') &&
+            r.out.indexOf('waiting for it to finish') < r.out.indexOf('installing on 10.0.0.9') && u.root.status().components.some((c) => c.id === 'robertn_store'),
+            r.out.slice(-1500));
+        // another first-install's kit holds its slot in /run (between deploy tool runs, no lock held): waited for the same way
+        u = unit();
+        // the unit's /run/mgu-first-install, as fake_ssh_exec.js maps it
+        const slot = path.join(u.root.env.MGU_DEPLOY_RUN, 'first-install');
+        fs.mkdirSync(slot, { recursive: true });
+        cp.spawn(process.execPath, ['-e', 'setTimeout(() => require(`fs`).rmdirSync(process.argv[1]), 1500)', slot],
+            { detached: true, stdio: 'ignore' }).unref();
+        r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ MGU_INSTALL_EARLIER_RUN_MS: '20000' }, quick) }));
+        check('mgu-install first-install while another first-install holds its slot: waits for it, saying so, then installs',
+            r.status === 0 && r.out.includes('An earlier install is still running on the head unit; waiting for it to finish.\n') &&
+            !fs.existsSync(slot) && u.root.status().components.some((c) => c.id === 'robertn_store'), r.out.slice(-1500));
+        u = unit();
+        fs.mkdirSync(path.dirname(u.root.p('var/opt/mgu-deploy/lock')), { recursive: true });
+        fs.writeFileSync(u.root.p('var/opt/mgu-deploy/lock'), `${process.pid} ${fs.readFileSync(u.root.p('proc/boot_id'), 'utf8').trim()}\n`);
+        r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ MGU_INSTALL_EARLIER_RUN_MS: '800' }, quick) }));
+        check('mgu-install first-install while an earlier install runs too long: stops saying so, exit 1, nothing sent',
+            r.status === 1 && r.stdout.endsWith('\nAn earlier install has been running on the head unit for over 0 s. Restart the head unit, then run the same command again.\n') &&
+            !r.calls.some((a) => a[a.length - 1].includes('mgu-deploy-kit-')) && r.logHint === r.log, r.out.slice(-800));
+
+        // downloads: one that fails or gets no answer is tried again; one that keeps failing stops after three tries
+        u = unit();
+        gh.set(Object.assign({}, config, { fail: { '/blob/': 1 } }));
+        r = mguInstall(args, Object.assign({}, u.opts, { env: quick }));
+        check('mgu-install first-install: a download the server fails is tried again',
+            r.status === 0 && /\/blob\/\d+: HTTP 503; trying again \(2 of 3\)\n/.test(r.out), r.out.slice(0, 1500));
+        u = unit();
+        gh.set(Object.assign({}, config, { stall: { '/blob/': 1 } }));
+        r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ MGU_INSTALL_GET_IDLE_MS: '700' }, quick) }));
+        check('mgu-install first-install: a download that gets no answer is given up and tried again',
+            r.status === 0 && /\/blob\/\d+: no answer for 1 s; trying again \(2 of 3\)\n/.test(r.out), r.out.slice(0, 1500));
+        u = unit();
+        gh.set(Object.assign({}, config, { fail: { '/blob/': 99 } }));
+        r = mguInstall(args, Object.assign({}, u.opts, { env: quick }));
+        check('mgu-install first-install: a download that keeps failing stops the run after three tries, nothing sent, the log named',
+            r.status === 1 && (r.out.match(/trying again/g) || []).length === 2 && /mgu-install: .*\/blob\/\d+: HTTP 503\n/.test(r.out) &&
+            !r.calls.some((a) => a[a.length - 1].includes('mgu-deploy-kit-')) && r.logHint === r.log, r.out.slice(-800));
+        gh.set(Object.assign({}, config, { fail: { '/repos/': 99 } }));
+        r = mguInstall(args, Object.assign({}, unit().opts, { env: quick }));
+        check('mgu-install first-install: GitHub answering 503 is tried three times',
+            r.status === 1 && (r.out.match(/HTTP 503; trying again/g) || []).length === 2, r.out.slice(-800));
+    } finally {
+        gh.stop();
+    }
 }
 
 /* first-install on a unit whose coding keeps MainApp from starting: it
@@ -8746,7 +9036,7 @@ function testMguInstall() {
             r.calls.every((a) => (a[a.length - 1].match(/mgu-deploy\.sh status\b/g) || []).length <= 1),
             r.calls.map((a) => a[a.length - 1]).join('\n'));
         check('mgu-install first-install: the kit runs under umask 022, in a folder made root\'s alone by its mode',
-            r.calls.some((a) => /^rm -rf '\/var\/opt\/mgu-deploy-kit-\d+' && umask 022 && mkdir -m 700 -p '\/var\/opt\/mgu-deploy-kit-\d+' && tar /.test(a[a.length - 1])),
+            r.calls.some((a) => /umask 022; mkdir -m 700 .*trap .*tar -xzf/.test(a[a.length - 1])),
             r.calls.map((a) => a[a.length - 1]).join('\n'));
         // again, the updater running since the next start, the manager on the fallback copy, the token from the GitHub CLI
         fs.writeFileSync(root.unitFile('mgu-updater.service.active'), 'active\n');
@@ -9418,7 +9708,7 @@ function testMguInstallUninstall() {
             r.status === 0 && !r.out.includes('[y/N]') && gh.requests().some((x) => x.path.startsWith('/blob/')) &&
             JSON.stringify(fs.readdirSync(root.p('var/opt'))) === '["public"]', r.out.slice(-3000));
         check('mgu-install uninstall: the published deploy tool runs under umask 022, in a folder made root\'s alone by its mode',
-            r.calls.some((a) => /^rm -rf '\/var\/opt\/mgu-deploy-kit-\d+' && umask 022 && mkdir -m 700 -p '\/var\/opt\/mgu-deploy-kit-\d+' && tar .* remove-all /.test(a[a.length - 1])),
+            r.calls.some((a) => /K='\/var\/opt\/mgu-deploy-kit-\d+'; umask 022; mkdir -m 700 \$K .*tar .* remove-all /.test(a[a.length - 1])),
             r.calls.map((a) => a[a.length - 1]).join('\n'));
         check('mgu-install uninstall: uploads and unpacks the fallback deploy tool kit once',
             r.calls.filter((a) => a[a.length - 1].includes('tar -xzf -')).length === 1,
@@ -9429,6 +9719,11 @@ function testMguInstallUninstall() {
         r = mguInstall(['uninstall', '--host', '10.0.0.9'], opts);
         check('mgu-install uninstall: an aborted fallback uninstall removes the staged kit folder',
             r.status === 2 && !fs.readdirSync(root.p('var/opt')).some((n) => /^mgu-deploy-kit-/.test(n)), r.out);
+        write(path.join(bin.bin, 'stat'), '#!/bin/sh\necho "0 4096 5000"\n', 0o755);
+        r = mguInstall(['uninstall', '--host', '10.0.0.9', '--yes'], opts);
+        check('mgu-install uninstall: a refused upload reports storage pressure and leaves the setup',
+            r.status === 2 && r.out.includes('MiB required') && !r.out.includes('has no uninstall') &&
+            fs.existsSync(root.p('var/opt/mgu-deploy/current')), r.out);
     } finally {
         gh.stop();
     }
@@ -9469,7 +9764,8 @@ function testMguInstallStatus() {
         fs.rmSync(root.p('var/opt/mgu-deploy'), { recursive: true });
         r = mguInstall(['status', '--host', '10.0.0.9'], opts);
         check('mgu-install status: without a deploy tool, says the Store is not installed', r.status === 1 &&
-            r.stdout === 'The Store is not installed on this head unit: it has no deploy tool.\n', r.out);
+            r.stdout.includes('The Store is not installed on this head unit: it has no deploy tool.') &&
+            r.calls.some((a) => a[a.length - 1] === 'df -Pk /var/opt'), r.out);
     } finally {
         gh.stop();
     }
@@ -9495,7 +9791,7 @@ c.on('close', (code, signal) => process.stdout.write(JSON.stringify({ code, sign
     const argv = installArgv();
     ['SIGINT', 'SIGTERM'].forEach((signal) => {
         const x = cp.spawnSync(process.execPath, ['-e', SIGNAL_AFTER, argv[0], JSON.stringify(argv.slice(1).concat(['status', '--host', '10.0.0.9'])), signal],
-            { encoding: 'utf8', env: Object.assign({}, process.env, { PATH: `${bin.bin}:${process.env.PATH}` }), timeout: 30000 });
+            { encoding: 'utf8', env: Object.assign({}, process.env, { PATH: `${bin.bin}:${process.env.PATH}`, MGU_INSTALL_LOG_DIR: INSTALL_LOGS }), timeout: 30000 });
         let r = {};
         try {
             r = JSON.parse(x.stdout);
@@ -9520,6 +9816,61 @@ function testMguInstallClosed() {
             r.stderr.includes(`found the head unit at 127.0.0.1:${port}, but its SSH is closed: enable root SSH first, then run this again`) &&
             !r.stderr.includes('no head unit answered') && !r.calls.length, r.out);
     });
+}
+
+/* root's key, asked for at a terminal when the unit refuses this
+ * computer's own keys or --identity names no file: the SSH root tool's
+ * folder (or a file in it, or the key) dragged onto the prompt. */
+function testMguInstallKey() {
+    const root = donorRoot();
+    writeCoding(root, 0x09);
+    const bin = installBin(root);
+    const tool = path.join(fs.mkdtempSync(path.join(T, 'key-')), 'SSH root tool');
+    const key = path.join(tool, 'data', 'enrollments', 'WBS1234ABCDX12345', 'id_rsa');
+    fs.mkdirSync(path.dirname(key), { recursive: true });
+    fs.writeFileSync(key, '-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(tool, 'MGU-SSH'), 'the tool\n');
+    const empty = fs.mkdtempSync(path.join(T, 'nokey-'));
+    const opts = { bin, env: { FAKE_SSH_KEY: key } };
+    const PROMPT = 'press Enter: ';
+    // the head unit answers (status: no deploy tool) only through ssh signed in with the key
+    const signedIn = (r) => r.out.includes('The Store is not installed on this head unit') &&
+        r.calls.filter((a) => !a.includes('PreferredAuthentications=publickey')).every((a) => a[a.indexOf('-i') + 1] === key);
+    [['the folder, in quotes', `'${tool}' `], ['the folder, backslash-escaped', tool.replace(/ /g, '\\ ')],
+        ['a file in it', `"${path.join(tool, 'MGU-SSH')}"`], ['the key itself', `'${key}'`]].forEach(([what, answer]) => {
+        const r = mguInstallTerminal(['status', '--host', '10.0.0.9'], opts, [answer], null, PROMPT);
+        check(`mgu-install: a refused key asks for the SSH root tool; ${what} signs in with the key in it`, r.status === 1 && signedIn(r) &&
+            r.out.includes(`signing in with ${key}; next time add --identity "${key}"`), r.out);
+    });
+    let r = mguInstallTerminal(['status', '--host', '10.0.0.9'], opts, [empty, `'${tool}'`], null, PROMPT);
+    check('mgu-install: a folder without a key says so and asks again', signedIn(r) &&
+        r.out.includes(`no SSH key at ${empty}: run Flash + Enable in the SSH root tool first, then select it again.`) &&
+        r.out.split(PROMPT).length === 3, r.out);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9'], opts, [''], null, PROMPT);
+    check('mgu-install: nothing selected stops, naming --identity, exit 1', r.status === 1 &&
+        r.out.includes('no SSH key selected; give root\'s key with --identity <key file>') && r.calls.length === 1, r.out);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9', '--identity', path.join(empty, 'mgu_root_key')], opts, [`'${tool}'`], null, PROMPT);
+    check('mgu-install: --identity naming no file says so and asks', signedIn(r) &&
+        r.out.includes(`no file at ${path.join(empty, 'mgu_root_key')}`) && !r.calls.some((a) => a.includes('PreferredAuthentications=publickey') && !a.includes('-i')), r.out);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9'], { bin, env: { FAKE_SSH_KEY: '' } }, null, null, PROMPT);
+    check('mgu-install: keys ssh finds itself that sign in: nothing asked', r.status === 1 && !r.out.includes(PROMPT) &&
+        r.out.includes('The Store is not installed on this head unit'), r.out);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9', '--identity', key], opts, null, null, PROMPT);
+    check('mgu-install: --identity naming a file: used as given, nothing asked', signedIn(r) && !r.out.includes(PROMPT) &&
+        !r.calls.some((a) => a.includes('PreferredAuthentications=publickey')), r.out);
+    fs.chmodSync(key, 0o644);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9'], opts, [`'${tool}'`, ''], null, PROMPT);
+    check('mgu-install: a key ssh will not use is refused with what ssh said about it, and asked again', r.status === 1 &&
+        r.out.includes(`the head unit refused ${key}:\nPermissions 0644 for '${key}' are too open.`) && r.out.split(PROMPT).length === 3, r.out);
+    fs.chmodSync(key, 0o600);
+    const home = path.dirname(path.dirname(tool));
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9', '--identity', `~/${path.relative(home, key)}`], { bin, env: { HOME: home, FAKE_SSH_KEY: `~/${path.relative(home, key)}` } },
+        null, null, PROMPT);
+    check('mgu-install: --identity ~/<file> naming a file: used as given, nothing asked', r.status === 1 && !r.out.includes(PROMPT) &&
+        r.out.includes('The Store is not installed on this head unit'), r.out);
+    r = mguInstall(['status', '--host', '10.0.0.9'], Object.assign({ api: 'http://127.0.0.1:9' }, opts));
+    check('mgu-install: without a terminal a refused key fails as ssh does, nothing asked', r.status === 1 &&
+        r.out.includes('Permission denied (publickey)') && !r.out.includes(PROMPT) && !r.calls.some((a) => a.includes('PreferredAuthentications=publickey')), r.out);
 }
 
 /* usb-repo copies each listed icon beside the stick's catalog.json,
@@ -11752,6 +12103,24 @@ function testKeepApps() {
         fs.copyFileSync(x.status().lost_apps[0].package, x.copy);
         return x;
     };
+    const short = lostRoot();
+    const repair = ['install', '--artifact', short.copy, '--yes', '--repair'];
+    const bin = installBin(short).bin;
+    write(path.join(bin, 'stat'), '#!/bin/sh\necho "131072 4096 6000"\n', 0o755);
+    const low = short.run(repair, { PATH: `${bin}:${short.env.PATH}` });
+    const waiting = short.status();
+    check('keep apps: no room for an expanded repair leaves it eligible for another start',
+        low.status === 1 && low.out.includes('MiB') && waiting.lost_apps.length === 1 && !waiting.lost_held.length, low.out);
+    write(short.p('proc/boot_id'), 'boot-2\n');
+    const retried = short.run(repair);
+    check('keep apps: the repair installs once storage is available', retried.status === 0 && fs.existsSync(short.entry('fixture_app')), retried.out);
+    const noUid = lostRoot();
+    for (let uid = 13001; uid <= 13010; uid++) fs.mkdirSync(noUid.home(uid), { recursive: true });
+    const denied = noUid.run(['install', '--artifact', noUid.copy, '--yes', '--repair'],
+        { MGU_DEPLOY_REPQUOTA: path.join(HERE, 'fake_repquota.sh') });
+    const laterBoot = noUid.status();
+    check('keep apps: no uid for a repair leaves it eligible after rollback',
+        denied.status === 1 && denied.out.includes('no free app uid') && laterBoot.lost_apps.length === 1 && !laterBoot.lost_held.length, denied.out);
     const safe = lostRoot();
     write(safe.p('var/opt/mgu-deploy/safe-mode'), JSON.stringify({ at: 'now', reason: 'test' }));
     const ss = safe.status();
@@ -12947,6 +13316,7 @@ const SUITES = [
     testPendingReboot,
     testStatusInputs,
     testApps,
+    testStorage,
     testScratch,
     testAppUids,
     testAppHomes,
@@ -13030,6 +13400,7 @@ const SUITES = [
     testMguInstall,
     testMguInstallTiles,
     testMguInstallCoding,
+    testMguInstallRobust,
     testMguInstallUsb,
     testMguInstallFrom,
     testConnect,
@@ -13082,6 +13453,7 @@ const SUITES = [
     testReadOnlyOnlyStatus,
     testMguInstallStop,
     testMguInstallClosed,
+    testMguInstallKey,
     testMguInstallUsbIcons,
     testKeepApps,
     testDeactivatedReset,

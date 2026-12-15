@@ -57,6 +57,73 @@ func (w *wearUnit) child(pid, ppid int, comm string, start, uid int, cgroup stri
 
 func (w *wearUnit) gone(pid int) { os.RemoveAll(filepath.Join(w.dir, fmt.Sprintf("proc/%d", pid))) }
 
+func (w *wearUnit) link(rel, target string) {
+	w.t.Helper()
+	p := filepath.Join(w.dir, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	os.Remove(p)
+	if err := os.Symlink(target, p); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// the sysfs paths of the head unit's eMMC, its HDD on the ATA bus and a USB drive
+var busPath = map[string]string{
+	"mmc": "devices/pci0000:00/0000:00:1c.0/mmc_host/mmc0/mmc0:0001/block/",
+	"ata": "devices/pci0000:00/0000:00:12.0/ata1/host0/target0:0:0/0:0:0:0/block/",
+	"usb": "devices/pci0000:00/0000:00:15.0/usb1/1-2/1-2:1.0/host2/target2:0:0/2:0:0:0/block/",
+}
+
+// block: a disk's /sys/block link and its partitions' /sys/dev/block links (major:minor -> partition).
+func (w *wearUnit) block(disk, bus string, parts map[string]string) {
+	w.link("sys/block/"+disk, "../"+busPath[bus]+disk)
+	for dev, part := range parts {
+		w.link("sys/dev/block/"+dev, "../../"+busPath[bus]+disk+"/"+part)
+	}
+}
+
+// disks: /proc/diskstats with each disk's sectors written, a partition of each too.
+func (w *wearUnit) disks(sectors map[string]int) {
+	text := ""
+	for _, d := range sortedKeys(toAny(sectors)) {
+		text += fmt.Sprintf("   8       0 %s 2328 188 464284 35798 1687 162150 %d 120828 0 44146 156496\n", d, sectors[d])
+		text += fmt.Sprintf("   8       1 %s1 2328 188 464284 35798 1687 162150 %d 120828 0 44146 156496\n", d, sectors[d]/2)
+	}
+	w.file("proc/diskstats", text)
+}
+
+func toAny(m map[string]int) O {
+	o := O{}
+	for k, v := range m {
+		o[k] = v
+	}
+	return o
+}
+
+// fd: a file a process holds open: what it points to, its position, flags (octal) and mount id.
+func (w *wearUnit) fd(pid, fd int, target string, pos float64, flags string, mnt int) {
+	w.link(fmt.Sprintf("proc/%d/fd/%d", pid, fd), target)
+	w.file(fmt.Sprintf("proc/%d/fdinfo/%d", pid, fd), fmt.Sprintf("pos:\t%.0f\nflags:\t%s\nmnt_id:\t%d\n", pos, flags, mnt))
+}
+
+// mounts: the head unit's mounts (the updater's mountinfo) and the disks under them.
+func (w *wearUnit) mounts() {
+	w.file("proc/self/mountinfo", strings.Join([]string{
+		"25 1 179:3 / / ro,relatime shared:1 - ext4 /dev/root ro",
+		"30 25 179:10 / /var/opt rw,noatime shared:5 - ext4 /dev/mmcblk0p10 rw,data=ordered",
+		"31 30 0:40 / /var/opt/public rw,relatime shared:6 - ecryptfs /var/opt/.public rw,ecryptfs_sig=0123",
+		"40 25 8:1 / /mnt/data ro,noatime shared:9 - ext4 /dev/sda1 ro",
+		"41 25 8:2 / /mnt/share rw,noatime shared:10 master:3 - ext4 /dev/sda2 rw",
+		"50 25 8:17 / /media/usb0 rw,nosuid shared:11 - texfat /dev/sdb1 rw",
+		"60 25 0:22 / /tmp rw shared:2 - tmpfs tmpfs rw",
+	}, "\n")+"\n")
+	w.block("mmcblk0", "mmc", map[string]string{"179:3": "mmcblk0p3", "179:10": "mmcblk0p10"})
+	w.block("sda", "ata", map[string]string{"8:1": "sda1", "8:2": "sda2"})
+	w.block("sdb", "usb", map[string]string{"8:17": "sdb1"})
+}
+
 func v1(unit string) string {
 	return "3:cpu,cpuacct:/\n2:memory:/\n1:name=systemd:" + unit + "\n0::/\n"
 }
@@ -86,21 +153,31 @@ func TestReadWear(t *testing.T) {
 	w.child(77, 3901, "a) b", 50, 0, v1("/system.slice/odd.service"), 1)
 	w.file("proc/78/stat", "78 (gone) S 1")
 	w.file("proc/self/io", "write_bytes: 1\n")
-	r := readWear(w.conf, 42.5, map[int]string{620: "10", 3901: "1"})
+	r := readWear(w.conf, 42.5, map[int]wearProc{620: {start: "10", uid: 7, unit: "jbd.service"}, 3901: {start: "1"}}, nil)
 	if r.boot != "boot-1" || r.mono != 42.5 || r.disk != 2045544 {
 		t.Errorf("readWear: boot, mono, disk: %q %v %v", r.boot, r.mono, r.disk)
 	}
 	want := map[int]wearProc{
 		3901: {start: "700", ppid: 1, uid: 12239, unit: "oapcontroller.service", bytes: 24723456},
 		9673: {start: "900", ppid: 1, uid: 0, unit: "robertn-ampel.service", bytes: 948404224},
-		620:  {start: "10", ppid: 1, uid: -1, bytes: 17575936},
+		620:  {start: "10", ppid: 1, uid: 7, unit: "jbd.service", bytes: 17575936},
 		77:   {start: "50", ppid: 3901, uid: 0, unit: "odd.service", bytes: 1},
 	}
 	if !reflect.DeepEqual(r.procs, want) {
 		t.Errorf("readWear: the processes (uid and unit read only for one not known by its start):\n%+v\nwant\n%+v", r.procs, want)
 	}
+	if len(r.devs) != 0 {
+		t.Errorf("readWear: a disk whose bus is not known is not counted: %v", r.devs)
+	}
+	// the HDD and a USB drive, by the bus they are on; the eMMC; partitions and other disks passed over
+	w.block("sda", "ata", nil)
+	w.block("sdb", "usb", nil)
+	w.disks(map[string]int{"mmcblk0": 900, "sda": 1475728, "sdb": 64, "loop0": 5})
+	if r := readWear(w.conf, 1, nil, nil); r.disk != 900 || !reflect.DeepEqual(r.devs, map[string]wearDev{"sda": {"hdd", 1475728}, "sdb": {"usb", 64}}) {
+		t.Errorf("readWear: the disks: %v %v", r.disk, r.devs)
+	}
 	os.Remove(filepath.Join(w.dir, "proc/diskstats"))
-	if r := readWear(w.conf, 1, nil); r.disk != -1 || len(r.procs) != 4 {
+	if r := readWear(w.conf, 1, nil, nil); r.disk != -1 || len(r.devs) != 0 || len(r.procs) != 4 {
 		t.Errorf("readWear: no diskstats: %v %d", r.disk, len(r.procs))
 	}
 }
@@ -137,7 +214,7 @@ func TestWear(t *testing.T) {
 	uids := map[int]wearRef{12239: game}
 	units := map[string]wearRef{"mgu-updater.service": updater}
 	sample := func(s *stats, mono float64) {
-		s.wear(readWear(w.conf, mono, nil), uids, units)
+		s.wear(readWear(w.conf, mono, nil, nil), uids, units)
 	}
 	counts := func(s *stats) (written, secs, other float64, by map[string]float64) {
 		st := s.d.Storage
@@ -253,7 +330,7 @@ func TestWearReaped(t *testing.T) {
 	updater := wearRef{"mgu-updater", "installer"}
 	units := map[string]wearRef{"mgu-updater.service": updater}
 	sample := func(mono float64) map[string]float64 {
-		s.wear(readWear(w.conf, mono, nil), nil, units)
+		s.wear(readWear(w.conf, mono, nil, nil), nil, units)
 		by := map[string]float64{"other": s.d.Storage.Other}
 		for _, x := range s.d.Storage.Writes {
 			by[x.ID] = x.Bytes
@@ -302,15 +379,15 @@ func TestStorageBody(t *testing.T) {
 		t.Errorf("storage: only the life values that are bytes: %v", got)
 	}
 	s.d.Storage = &statsStorage{Boot: "b", Disk: 10, Mono: 100, Written: 1234.6e6, Secs: 5*3600 + 200, Other: 10e6,
-		Writes: []storageWrite{{"doom", "owner/games", 948.4e6}, {"hidden", "owner/games", 50e6}, {"mgu-updater", "installer", 0.4e6}}}
+		Writes: []storageWrite{{ID: "doom", Src: "owner/games", Bytes: 948.4e6}, {ID: "hidden", Src: "owner/games", Bytes: 50e6}, {ID: "mgu-updater", Src: "installer", Bytes: 0.4e6}}}
 	for i := 0; i < 60; i++ {
-		s.d.Storage.Writes = append(s.d.Storage.Writes, storageWrite{fmt.Sprintf("app%02d", i), "owner/many", float64(100-i) * 1e6})
+		s.d.Storage.Writes = append(s.d.Storage.Writes, storageWrite{ID: fmt.Sprintf("app%02d", i), Src: "owner/many", Bytes: float64(100-i) * 1e6})
 		named = append(named, O{"id": fmt.Sprintf("app%02d", i), "src": "owner/many"})
 	}
 	got := s.storageBody(O{"life_a": 2.0, "life_b": 1.0, "pre_eol": 1.0}, named)
 	list := got["writes"].([]any)
-	if len(list) != storageMaxWrites || !reflect.DeepEqual(list[0], O{"id": "doom", "src": "owner/games", "mb": 948.0}) ||
-		!reflect.DeepEqual(list[1], O{"id": "app00", "src": "owner/many", "mb": 100.0}) {
+	if len(list) != storageMaxWrites || !reflect.DeepEqual(list[0], O{"id": "doom", "src": "owner/games", "mb": 948.0, "emmc": 0.0, "hdd": 0.0, "usb": 0.0}) ||
+		!reflect.DeepEqual(list[1], O{"id": "app00", "src": "owner/many", "mb": 100.0, "emmc": 0.0, "hdd": 0.0, "usb": 0.0}) {
 		t.Errorf("storage: the largest %d, in MB: %v", storageMaxWrites, list)
 	}
 	// other: its own, one not named now (50), one under 1 MB (0.4), the 11 past the 50th (51..41 MB)
@@ -326,7 +403,7 @@ func TestStorageBody(t *testing.T) {
 	s.d.Storage.Writes = nil
 	for i := 0; i < 50; i++ {
 		id, src := fmt.Sprintf("%s%02d", long, i), "owner/"+strings.Repeat("r", 90)
-		s.d.Storage.Writes = append(s.d.Storage.Writes, storageWrite{id, src, float64(200-i) * 1e6})
+		s.d.Storage.Writes = append(s.d.Storage.Writes, storageWrite{ID: id, Src: src, Bytes: float64(200-i) * 1e6})
 		named = append(named, O{"id": id, "src": src})
 	}
 	s.d.Storage.Other = 0
@@ -354,21 +431,21 @@ func TestStorageSent(t *testing.T) {
 	dir := t.TempDir()
 	s := newStats(filepath.Join(dir, "stats.json"), writeDurable, func(string) {})
 	s.d.Storage = &statsStorage{Boot: "b", Disk: 10, Mono: 100, Written: 100e6, Secs: 3600, Other: 5e6,
-		Writes: []storageWrite{{"doom", "owner/games", 20e6}}}
+		Writes: []storageWrite{{ID: "doom", Src: "owner/games", Bytes: 20e6}}}
 	body := s.body(O{"named": []any{O{"id": "doom", "src": "owner/games"}}}, 1764504000000)
-	if !reflect.DeepEqual(body["storage"], O{"written_mb": 100.0, "hours": 1.0, "writes": []any{O{"id": "doom", "src": "owner/games", "mb": 20.0}}, "other_mb": 5.0}) {
+	if !reflect.DeepEqual(body["storage"], O{"written_mb": 100.0, "hours": 1.0, "writes": []any{O{"id": "doom", "src": "owner/games", "mb": 20.0, "emmc": 0.0, "hdd": 0.0, "usb": 0.0}}, "other_mb": 5.0}) {
 		t.Errorf("storage in the ping: %v", body["storage"])
 	}
 	// while it is on its way: another minute
 	st := s.d.Storage
 	st.Written += 3e6
 	st.Secs += 60
-	st.add(&wearRef{"doom", "owner/games"}, 1e6)
-	st.add(&wearRef{"other", "owner/games"}, 2e6)
-	st.add(nil, 1e6)
+	st.add(&wearRef{"doom", "owner/games"}, 1e6, nil)
+	st.add(&wearRef{"other", "owner/games"}, 2e6, nil)
+	st.add(nil, 1e6, nil)
 	s.sent(body, 1764504000000)
 	if st := s.d.Storage; st.Written != 3e6 || st.Secs != 60 || st.Other != 1e6 ||
-		!reflect.DeepEqual(st.Writes, []storageWrite{{"doom", "owner/games", 1e6}, {"other", "owner/games", 2e6}}) {
+		!reflect.DeepEqual(st.Writes, []storageWrite{{ID: "doom", Src: "owner/games", Bytes: 1e6}, {ID: "other", Src: "owner/games", Bytes: 2e6}}) {
 		t.Errorf("storage: what got through taken off, what came after kept: %+v", st)
 	}
 	// kept as written, read back the same
@@ -379,7 +456,7 @@ func TestStorageSent(t *testing.T) {
 	bad := readStorage(map[string]any{"disk": -1.0, "written": -5.0, "secs": "x", "writes": []any{
 		map[string]any{"id": "ok", "src": "installer", "bytes": 1.0}, map[string]any{"id": "../x", "src": "a/b", "bytes": 1.0},
 		map[string]any{"id": "x", "src": "https://example.com", "bytes": 1.0}, map[string]any{"id": "y", "src": "a/b", "bytes": -1.0}}})
-	if bad.Disk != -1 || bad.Written != 0 || bad.Secs != 0 || !reflect.DeepEqual(bad.Writes, []storageWrite{{"ok", "installer", 1}}) {
+	if bad.Disk != -1 || bad.Written != 0 || bad.Secs != 0 || !reflect.DeepEqual(bad.Writes, []storageWrite{{ID: "ok", Src: "installer", Bytes: 1}}) {
 		t.Errorf("readStorage: checked: %+v", bad)
 	}
 }
@@ -418,5 +495,221 @@ func TestWearNames(t *testing.T) {
 	if !reflect.DeepEqual(units, map[string]wearRef{"mgu-updater.service": {"mgu-updater", "installer"},
 		"mgu-render.service": {"mgu-render", "robertnisipeanu/mgu-store"}, "pub-tool.service": {"pub-tool", "owner/games"}}) {
 		t.Errorf("wearNames: tool units (none of a private source's): %v", units)
+	}
+}
+
+func TestDiskKind(t *testing.T) {
+	for _, c := range []struct{ target, want string }{
+		{"../" + busPath["mmc"] + "mmcblk0", "emmc"},
+		{"../../" + busPath["mmc"] + "mmcblk0/mmcblk0p10", "emmc"},
+		{"../" + busPath["ata"] + "sda", "hdd"},
+		{"../../" + busPath["ata"] + "sda/sda2", "hdd"},
+		{"../../" + busPath["usb"] + "sdb/sdb1", "usb"},
+		{"../" + busPath["mmc"] + "mmcblk1", ""},
+		{"../devices/virtual/block/loop0", ""},
+		{"../devices/platform/scsi/host9/target9:0:0/9:0:0:0/block/sdc", "hdd"},
+		{"", ""},
+	} {
+		if got := diskKind(c.target); got != c.want {
+			t.Errorf("diskKind(%q) = %q, want %q", c.target, got, c.want)
+		}
+	}
+}
+
+// TestReadWearOpenFiles: the files a named component's process holds
+// open for writing, each on its kind of disk, looked at only when it wrote.
+func TestReadWearOpenFiles(t *testing.T) {
+	w := newWearUnit(t)
+	w.mounts()
+	app := v1("/oap.slice/oap-foreground.slice/oapcontroller.service")
+	named := func(uid int, unit string) bool { return uid == 12239 || unit == "pub-tool.service" }
+	// a recorder: its clip on the USB drive, a log under /var/opt/public (ecryptfs over the eMMC), a file only read,
+	// one in /tmp (not a disk), a socket and a pipe
+	w.proc(100, "node", 700, 12239, app, 30e6)
+	w.fd(100, 3, "/media/usb0/BimmerVision/clip.mp4", 21e6, "0101001", 50)
+	w.fd(100, 4, "/var/opt/public/oap/x/db.sqlite", 4096, "0100000", 31)
+	w.fd(100, 6, "/var/opt/public/oap/x/log.txt", 300, "02102001", 31)
+	w.fd(100, 7, "/tmp/x", 10, "01", 60)
+	w.link("proc/100/fd/8", "socket:[1234]")
+	w.link("proc/100/fd/9", "pipe:[99]")
+	// another process of no named component that wrote: not looked at
+	w.proc(101, "Telematics", 50, 0, v1("/system.slice/telematics.service"), 9e6)
+	w.fd(101, 3, "/mnt/share/tm/dumm/x", 10, "01", 41)
+	// a named one that wrote nothing since: not looked at, what it had kept
+	w.proc(102, "pub-tool", 60, 0, v1("/system.slice/pub-tool.service"), 2e6)
+	w.fd(102, 3, "/mnt/share/x", 10, "01", 41)
+	// one in its own mount namespace: a mount the updater does not have
+	w.proc(103, "pub-tool", 61, 0, v1("/system.slice/pub-tool.service"), 1e6)
+	w.fd(103, 3, "/data/rec.ts", 500, "02", 70)
+	w.file("proc/103/mountinfo", "70 1 8:2 /rec /data rw shared:1 - ext4 /dev/sda2 rw\n")
+	known := map[int]wearProc{
+		100: {start: "700", uid: 12239, unit: "oapcontroller.service", bytes: 10e6,
+			fds: map[string]float64{"3 /media/usb0/BimmerVision/clip.mp4": 1e6, "6 /var/opt/public/oap/x/log.txt": 100}},
+		102: {start: "60", unit: "pub-tool.service", bytes: 2e6, fds: map[string]float64{"3 /mnt/share/x": 5}},
+	}
+	r := readWear(w.conf, 1, known, named)
+	if p := r.procs[100]; !reflect.DeepEqual(p.on, map[string]float64{"usb": 20e6, "emmc": 200}) ||
+		!reflect.DeepEqual(p.fds, map[string]float64{"3 /media/usb0/BimmerVision/clip.mp4": 21e6, "6 /var/opt/public/oap/x/log.txt": 300}) {
+		t.Errorf("readWear: the recorder's files open for writing: %v %v", p.on, p.fds)
+	}
+	if p := r.procs[101]; p.on != nil || p.fds != nil {
+		t.Errorf("readWear: a process of no named component is not looked at: %v", p.on)
+	}
+	if p := r.procs[102]; p.on != nil || !reflect.DeepEqual(p.fds, known[102].fds) {
+		t.Errorf("readWear: one that wrote nothing is not looked at: %v %v", p.on, p.fds)
+	}
+	if p := r.procs[103]; !reflect.DeepEqual(p.on, map[string]float64{"hdd": 500}) {
+		t.Errorf("readWear: a mount of its own namespace; a file not seen before moved its position: %v", p.on)
+	}
+}
+
+// TestWearKinds: a component's writes shared among the kinds of disk.
+func TestWearKinds(t *testing.T) {
+	w := newWearUnit(t)
+	w.mounts()
+	s := newStats(filepath.Join(w.dir, "stats.json"), func(string, string) error { return nil }, func(string) {})
+	game := wearRef{"rec", "owner/games"}
+	uids := map[int]wearRef{12239: game}
+	sample := func(mono float64) storageWrite {
+		s.wear(readWear(w.conf, mono, s.pids, wearNamed(uids, nil)), uids, nil)
+		for _, x := range s.d.Storage.Writes {
+			if x.ID == "rec" {
+				return x
+			}
+		}
+		return storageWrite{}
+	}
+	const M = 1e6
+	app := v1("/oap.slice/oap-foreground.slice/oapcontroller.service")
+	w.disks(map[string]int{"mmcblk0": 0})
+	w.proc(100, "node", 700, 12239, app, 10*M)
+	w.fd(100, 3, "/media/usb0/clip1.mp4", 1*M, "0101001", 50)
+	sample(60)
+	// all to the USB drive, the only disk it holds a file open for writing on
+	w.proc(100, "node", 700, 12239, app, 30*M)
+	w.fd(100, 3, "/media/usb0/clip1.mp4", 21*M, "0101001", 50)
+	if got := sample(120); got.Bytes != 20*M || got.Usb != 20*M || got.Emmc != 0 {
+		t.Errorf("wear: one kind of disk: %+v", got)
+	}
+	// on two kinds: by how far each moved
+	w.proc(100, "node", 700, 12239, app, 40*M)
+	w.fd(100, 3, "/media/usb0/clip1.mp4", 27*M, "0101001", 50)
+	w.fd(100, 6, "/var/opt/public/oap/x/log.txt", 2*M, "02102001", 31)
+	if got := sample(180); got.Bytes != 30*M || got.Usb != 27.5*M || got.Emmc != 2.5*M {
+		t.Errorf("wear: on two kinds, a file new since the last look by its position: %+v", got)
+	}
+	w.proc(100, "node", 700, 12239, app, 50*M)
+	w.fd(100, 3, "/media/usb0/clip1.mp4", 33*M, "0101001", 50)
+	w.fd(100, 6, "/var/opt/public/oap/x/log.txt", 4*M, "02102001", 31)
+	if got := sample(240); got.Bytes != 40*M || got.Usb != 35*M || got.Emmc != 5*M {
+		t.Errorf("wear: two kinds, by how far each moved: %+v", got)
+	}
+	// none open: the kind the component last wrote to alone, for any of its processes
+	os.RemoveAll(filepath.Join(w.dir, "proc/100/fd"))
+	w.proc(100, "node", 700, 12239, app, 55*M)
+	if got := sample(300); got.Bytes != 45*M || got.Usb != 40*M {
+		t.Errorf("wear: none open, the kind the component last wrote to alone: %+v", got)
+	}
+	w.proc(101, "node", 800, 12239, app, 3*M)
+	if got := sample(360); got.Bytes != 48*M || got.Usb != 43*M || got.Emmc != 5*M {
+		t.Errorf("wear: a new process holding none: %+v", got)
+	}
+	// a component that never wrote to one kind alone: a disk not known
+	uids[12240] = wearRef{"tool", "owner/games"}
+	w.proc(102, "node", 900, 12240, app, 2*M)
+	sample(420)
+	tool := storageWrite{}
+	for _, x := range s.d.Storage.Writes {
+		if x.ID == "tool" {
+			tool = x
+		}
+	}
+	if tool.Bytes != 2*M || tool.Emmc+tool.Hdd+tool.Usb != 0 {
+		t.Errorf("wear: no disk known: %+v", tool)
+	}
+}
+
+// TestWearDisks: what is written to the HDD and USB drives.
+func TestWearDisks(t *testing.T) {
+	w := newWearUnit(t)
+	file := filepath.Join(w.dir, "stats.json")
+	s := newStats(file, writeDurable, func(string) {})
+	w.block("sda", "ata", nil)
+	w.block("sdb", "usb", nil)
+	w.block("sdc", "usb", nil)
+	sample := func(s *stats, mono float64, sectors map[string]int) *statsStorage {
+		w.disks(sectors)
+		s.wear(readWear(w.conf, mono, nil, nil), nil, nil)
+		return s.d.Storage
+	}
+	st := sample(s, 60, map[string]int{"mmcblk0": 1000, "sda": 100, "sdb": 50})
+	if st.Hdd != 0 || st.Usb != 0 || !st.HddSeen || !st.UsbSeen {
+		t.Errorf("wear: the first sample counts no disk, sees them: %+v", st)
+	}
+	// a USB drive plugged in since counts from nothing
+	st = sample(s, 120, map[string]int{"mmcblk0": 1100, "sda": 300, "sdb": 70, "sdc": 10})
+	if st.Written != 100*512 || st.Hdd != 200*512 || st.Usb != 30*512 {
+		t.Errorf("wear: a minute's writes to each disk: %+v", st)
+	}
+	// one pulled out; another in sdc's place, counting less
+	st = sample(s, 180, map[string]int{"mmcblk0": 1100, "sda": 300, "sdc": 5})
+	if st.Usb != 35*512 || !reflect.DeepEqual(st.Devs, map[string]float64{"sda": 300, "sdc": 5}) {
+		t.Errorf("wear: a drive pulled out and another in its place: %+v", st)
+	}
+	body := s.storageBody(O{}, nil)
+	if body["written_mb"] != 0.0 || body["hdd_mb"] != 0.0 || body["usb_mb"] != 0.0 {
+		t.Errorf("storage: the HDD and USB amounts: %v", body)
+	}
+	st.Hdd, st.Usb = 1234.6e6, 15e6
+	body = s.storageBody(O{}, nil)
+	if body["hdd_mb"] != 1235.0 || body["usb_mb"] != 15.0 {
+		t.Errorf("storage: the HDD and USB amounts in MB: %v", body)
+	}
+	st.Hdd, st.Usb = st.Hdd+1e6, st.Usb+2e6
+	s.wearSentOff()
+	if st.Hdd != 1e6 || st.Usb != 2e6 || st.HddSeen || st.UsbSeen {
+		t.Errorf("storage: what got through taken off; the disks seen again by the next sample: %+v", st)
+	}
+	sample(s, 240, map[string]int{"mmcblk0": 1100, "sda": 300})
+	if body := s.storageBody(O{}, nil); body["hdd_mb"] != 1.0 || body["usb_mb"] != nil {
+		t.Errorf("storage: no USB drive since: %v", body)
+	}
+	// kept as written, read back the same
+	s.save()
+	again := newStats(file, writeDurable, func(string) {})
+	if !reflect.DeepEqual(again.d.Storage, s.d.Storage) {
+		t.Errorf("storage read back:\n%+v\n%+v", again.d.Storage, s.d.Storage)
+	}
+	// counters an updater without the disks kept: none counted until the next sample
+	again.d.Storage.Devs = nil
+	st = sample(again, 300, map[string]int{"mmcblk0": 1100, "sda": 900})
+	if st.Hdd != 1e6 || !reflect.DeepEqual(st.Devs, map[string]float64{"sda": 900}) {
+		t.Errorf("wear: counters without the disks: %+v", st)
+	}
+	st = sample(again, 360, map[string]int{"mmcblk0": 1100, "sda": 1000})
+	if st.Hdd != 1e6+100*512 {
+		t.Errorf("wear: then counted: %+v", st)
+	}
+	// a new boot: everything since it
+	w.file("boot_id", "boot-2\n")
+	st = sample(again, 30, map[string]int{"mmcblk0": 10, "sda": 40, "sdb": 2})
+	if st.Hdd != 1e6+140*512 || st.Usb != 2e6+2*512 {
+		t.Errorf("wear: a new boot: %+v", st)
+	}
+}
+
+func TestStorageBodyKinds(t *testing.T) {
+	s := newStats(filepath.Join(t.TempDir(), "stats.json"), func(string, string) error { return nil }, func(string) {})
+	s.d.Storage = &statsStorage{Disk: 10, Secs: 3600, Writes: []storageWrite{{"rec", "owner/games", 10.6e6, 5.5e6, 0, 5.1e6}}}
+	got := arr(s.storageBody(O{}, []any{O{"id": "rec", "src": "owner/games"}})["writes"])
+	if !reflect.DeepEqual(got, []any{O{"id": "rec", "src": "owner/games", "mb": 11.0, "emmc": 5.0, "hdd": 0.0, "usb": 5.0}}) {
+		t.Errorf("storage: each kind rounded down: %v", got)
+	}
+	st := readStorage(map[string]any{"writes": []any{
+		map[string]any{"id": "a", "src": "installer", "bytes": 10.0, "emmc": 4.0, "usb": 6.0},
+		map[string]any{"id": "b", "src": "installer", "bytes": 10.0, "emmc": 8.0, "hdd": 8.0}}, "devs": map[string]any{"sda": 5.0, "../x": 1.0}})
+	if !reflect.DeepEqual(st.Writes, []storageWrite{{"a", "installer", 10, 4, 0, 6}, {"b", "installer", 10, 5, 5, 0}}) ||
+		!reflect.DeepEqual(st.Devs, map[string]float64{"sda": 5}) {
+		t.Errorf("readStorage: the kinds, together at most the bytes: %+v %v", st.Writes, st.Devs)
 	}
 }

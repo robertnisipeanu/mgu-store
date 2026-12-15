@@ -55,7 +55,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const VERSION = '1.8.0';
+const VERSION = '1.8.1';
 const MARKER_KEY = 'mguLocalOnly';
 const OAP_ROOT = '/var/opt/public/oap/';
 const OVERRIDE_FILE = OAP_ROOT + 'oap_12201/data/local-only-apps.json';
@@ -492,6 +492,162 @@ function freshInstallCleanup(control) {
 }
 const FRESH_INSTALL_CLEANUP_EDIT = freshInstallCleanup('this._appFolderControl');
 
+/* Included in the worker as source. MainApp's parent may start a new
+ * worker immediately after a stop, before any boot service can intervene.
+ * Only the worker that saw the live registration can authorize a retry. */
+function updateHomes(fs, root, local) {
+    const data = root + 'oap_12201/data/';
+    const keep = { preservePackageFolder: true, preserveAppData: true, preserveUserData: true,
+        preserveSecurityData: true, preserveAppShareFolder: true };
+    function file(id) { return data + '.mgu-update-' + id; }
+    function json(name) {
+        try { return JSON.parse(fs.readFileSync(name, 'utf8')); }
+        catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
+    function sync(dir) {
+        const fd = fs.openSync(dir, 'r');
+        try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    }
+    function forget(id) {
+        if (!/^[\w.-]+$/.test(id)) return;
+        try { fs.unlinkSync(file(id)); sync(data); }
+        catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
+    // A failure here must not send a registered app through failed-install cleanup.
+    function complete(id) {
+        try { forget(id); } catch (e) { /* the live registration takes precedence */ }
+    }
+    function identity(id, uid, first) {
+        const home = root + 'oap_' + uid;
+        // eCryptfs can get a different device number on each mount.
+        const device = fs.lstatSync(data).dev;
+        const dirs = ['', '/data', '/kvs', '/security'].map(s => {
+            const st = fs.lstatSync(home + s);
+            if (!st.isDirectory() || st.dev !== device || st.uid !== 12201 || st.gid !== uid) throw Error('App home ownership');
+            return st.ino;
+        });
+        for (const dir of ['source', 'source_tmp']) {
+            let st;
+            try { st = fs.lstatSync(home + '/' + dir); }
+            catch (e) { if (e.code === 'ENOENT' && !(first && dir === 'source')) continue; throw e; }
+            const pkg = json(home + '/' + dir + '/package.json');
+            if (!st.isDirectory() || st.dev !== device || st.uid !== 12201 || st.gid !== uid ||
+                (pkg ? pkg.name !== id || pkg.mguLocalOnly : first && dir === 'source')) throw Error('App source identity');
+        }
+        return { id, uid, dirs };
+    }
+    function before(id, options, uid) {
+        if (!/^[\w.-]+$/.test(id)) return;
+        if (!options || !options.preserveUserId) return forget(id);
+        if (local(id)) return;
+        const app = json(data + 'apps/' + id + '.json');
+        if (!app || app.userId !== uid || !Number.isSafeInteger(uid)) throw Error('App registration changed');
+        save(id, identity(id, uid, true));
+    }
+    function save(id, record) {
+        const tmp = file(id) + '.new';
+        try { fs.unlinkSync(tmp); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+        fs.writeFileSync(tmp, JSON.stringify(record), { flag: 'wx', mode: 384 });
+        sync(tmp);
+        fs.renameSync(tmp, file(id));
+        sync(data);
+    }
+    // A worker-local marker bounds the extra install even if the attempt
+    // counter could not be saved. Only staging proves the home unusable.
+    const retry = Symbol();
+    function reinstall(manager, id, options, stageFailed) {
+        if (retry in options) return;
+        return manager.install(id, Object.assign({}, options, { [retry]: stageFailed, ignoreCurrentlyInstalled: false }));
+    }
+    // A home can exist without any files charged to its UID. The fresh
+    // installer clears its destination, so skip such homes too.
+    async function vacant(ids, old) {
+        const skipped = [];
+        try {
+            for (;;) {
+                const uid = await ids.getFreeUserId();
+                if (uid === old) throw Error('Reserved update UID');
+                try { fs.lstatSync(root + 'oap_' + uid); }
+                catch (e) {
+                    if (e.code === 'ENOENT') return uid;
+                    ids.releaseUserId(uid);
+                    throw e;
+                }
+                skipped.push(uid);
+            }
+        } finally { skipped.forEach(uid => ids.releaseUserId(uid)); }
+    }
+    // Count before staging so a power cut counts too. Network and package
+    // size errors give no reason to switch homes and reset the count.
+    function attempts(record, tries) {
+        try { save(record.id, Object.assign({}, record, { tries })); }
+        catch (e) { /* the original record still allows a safe retry */ }
+    }
+    async function choose(id, ids, options) {
+        const record = /^[\w.-]+$/.test(id) && json(file(id));
+        if (!record) return { uid: await ids.getFreeUserId() };
+        const uid = record.uid;
+        if (record.id !== id || local(id) || !Number.isSafeInteger(uid) ||
+            uid < ids._lowestUserId || uid > ids._highestUserId) throw Error('Unsafe update home');
+        for (const name of fs.readdirSync(data + 'apps')) {
+            if (!/\.json$/.test(name)) continue;
+            const app = json(data + 'apps/' + name);
+            if (!app || !Number.isSafeInteger(app.userId) || app.userId === uid || name === id + '.json') {
+                throw Error('Conflicting app registration');
+            }
+        }
+        const mappings = fs.readFileSync(root + 'oap_12201/security/uids.txt', 'utf8');
+        for (const line of mappings.trim().split('\n')) {
+            if (line.indexOf(uid + '=') === 0 && line !== uid + '=' + id) throw Error('Conflicting app mapping');
+        }
+        if (ids._usedUserIds.indexOf(uid) < 0) ids._usedUserIds.push(uid);
+        const tries = record.tries || 0;
+        delete record.tries;
+        let safe = false;
+        try { safe = JSON.stringify(identity(id, uid, false)) === JSON.stringify(record); }
+        catch (e) { /* an incomplete home must stay untouched */ }
+        if (!safe || options[retry] || tries >= 2) {
+            // A second interruption may be another power cut. Prefer a new
+            // slot, but a full pool still allows an intact home to resume.
+            try {
+                return { uid: await vacant(ids, uid) };
+            } catch (e) {
+                if (!safe || options[retry]) throw e;
+            }
+        } else {
+            attempts(record, tries + 1);
+        }
+        return { uid, resetAttempts: () => attempts(record, 0) };
+    }
+    return { before, choose, keep, complete, reinstall };
+}
+
+// These edits form one operation. In particular a retry must never reach
+// the fresh-install failure handler, which deletes the entire home.
+const UPDATE_EDITS = [
+    ['journal', ins('', 'const mguHomes=(' + updateHomes.toString() + ')(require("fs"),' +
+        JSON.stringify(OAP_ROOT) + ',' + CALL_EXPR + ');', 'module.exports=AppManager;', 1)],
+    ['save', ins('uninstall(appId,uninstallOptions,appUserId){',
+        'mguHomes.before(appId,uninstallOptions,appUserId);', 'uninstallOptions=', 1)],
+    ['attempt', ins('install(appId,options){', 'let mguRetry,mguRegistered,mguStageFailed;', 'options=', 1)],
+    ['reserve', ['updatedApp?updatedApp.getUserId():this._userIdManager.getFreeUserId()',
+        'updatedApp?updatedApp.getUserId():mguHomes.choose(appId,this._userIdManager,options)' +
+        '.then(r=>(mguRetry=r.resetAttempts,r.uid))', 1]],
+    ['stage', ins('', '(()=>{if(updatedApp||mguRetry){mguStageFailed=true;throw err}})(),', 'updatedApp=void 0,this.uninstall', 1)],
+    ['preserve', ins('this._cleanUpAppFolders(userId,', 'mguRetry?mguHomes.keep:', '{preservePackageFolder:!0})', 1)],
+    ['data', ins('updatedApp||', 'mguRetry||', 'this._appFolderControl.createApp', 3)],
+    ['registered', ['.then(()=>updatedApp||this._appRegistry.getByIdAsync(appId))',
+        '.then(()=>(mguRegistered=true,updatedApp||this._appRegistry.getByIdAsync(appId)))', 1]],
+    ['failure', ['if(userId&&!updatedApp&&"E_APP_MANAGER_MAX_DISK_USAGE_EXCEEDED"!==err.code)',
+        'if(mguRegistered)throw err;if(userId&&!updatedApp&&!mguRetry)', 1]],
+    ['fallback', ins('this._appDiskSpaceManager.free(allocatedDiskSpace)}).then(()=>{',
+        'if(mguRetry){if(Object.values(ERROR_CODES).includes(err.code)||err.code==="E_APP_MANAGER_MAX_DISK_USAGE_EXCEEDED")' +
+        'mguRetry();else{const next=mguHomes.reinstall(this,appId,options,mguStageFailed);if(next)return next}}',
+        'const e=new OAPError(', 1)],
+    ['complete', ins('this._appRegistry.register(appId)', '.then(r=>(mguHomes.complete(appId),r))', ').then(', 2)]
+].map(([id, patch]) => edit('update-home-' + id, 'helper:AppManager', patch));
+UPDATE_EDITS.forEach(p => { EDIT_TITLES[EDIT_INFO.get(p).id] = 'interrupted app update'; });
+
 const FIX_EDITS = {
     main: [ATOMIC_WRITE_EDIT, PKG_FOLDER_RETRY_EDIT],
     appmanagement: [FRESH_INSTALL_CLEANUP_EDIT]
@@ -500,7 +656,8 @@ function withFixes(sets, fixes) {
     return { main: sets.main.concat(fixes.main), appmanagement: sets.appmanagement.concat(fixes.appmanagement) };
 }
 
-const PATCH_SETS = withFixes({ main: MAIN_PATCHES, appmanagement: APPMANAGEMENT_PATCHES }, FIX_EDITS);
+const UPDATE_FIXES = { main: FIX_EDITS.main, appmanagement: FIX_EDITS.appmanagement.concat(UPDATE_EDITS) };
+const PATCH_SETS = withFixes({ main: MAIN_PATCHES, appmanagement: APPMANAGEMENT_PATCHES }, UPDATE_FIXES);
 
 // Patch sets of earlier releases whose edits differ from PATCH_SETS, as
 // { version, main, appmanagement }, newest first. A release that changes the
@@ -657,7 +814,7 @@ const KNOWN_SHA256_8_2_10 = {
 const MAIN_PATCHES_8_2_10 = MAIN_PATCHES.map((p) => p[0] === 'this.appRegistry.getAll(),app=>{const appId' ?
     edit('update-availability-sweep', 'helper:AppsAutoupdater',
         ins('this._appRegistry.getAll()', KEEP_APP, ',app=>{const appId', 1)) : p);
-const PATCH_SETS_8_2_10 = withFixes({ main: MAIN_PATCHES_8_2_10, appmanagement: APPMANAGEMENT_PATCHES }, FIX_EDITS);
+const PATCH_SETS_8_2_10 = withFixes({ main: MAIN_PATCHES_8_2_10, appmanagement: APPMANAGEMENT_PATCHES }, UPDATE_FIXES);
 const EARLIER_PATCH_SETS_8_2_10 = [
     {
         version: '1.7.6',
@@ -692,7 +849,7 @@ const MAIN_EDITS_8_2_0 = {
 };
 const MAIN_PATCHES_8_2_0 = MAIN_PATCHES.filter((p) => ['analytics-install', 'helper:AppManagementController'].indexOf(EDIT_INFO.get(p).id) < 0)
     .map((p) => MAIN_EDITS_8_2_0[EDIT_INFO.get(p).id] || p);
-const PATCH_SETS_8_2_0 = withFixes({ main: MAIN_PATCHES_8_2_0, appmanagement: APPMANAGEMENT_PATCHES }, FIX_EDITS);
+const PATCH_SETS_8_2_0 = withFixes({ main: MAIN_PATCHES_8_2_0, appmanagement: APPMANAGEMENT_PATCHES }, UPDATE_FIXES);
 const HELPERS_8_2_0 = HELPERS_8_3_2.filter((h) => h !== 'class AppManagementController{');
 const EARLIER_PATCH_SETS_8_2_0 = [
     {
@@ -1136,6 +1293,10 @@ function plan(edits) {
         e.plan = e.found === e.patch[2] ? 'apply' : e.found === 0 ? 'missing' : 'refused-ambiguous';
         e.required = e.untagged || REQUIRED_EDITS.indexOf(e.id) >= 0;
     });
+    const update = edits.filter(e => UPDATE_EDITS.indexOf(e.patch) >= 0);
+    if (update.some(e => e.plan !== 'apply') || edits.some(e => e.id === 'helper:AppManager' && e.plan !== 'apply')) {
+        update.forEach(e => { if (e.plan === 'apply') e.plan = 'missing'; });
+    }
     const untagged = edits.filter((e) => e.untagged);
     const helpers = edits.filter(isHelper);
     edits.filter((e) => !isHelper(e)).forEach((e) => {
@@ -2063,7 +2224,7 @@ module.exports = {
     PREINSTALLED_DIR_21, HELPER_JS_21, PATCH_SETS_21, KNOWN_SHA256_21,
     PATCH_SETS_21_9_2_15, KNOWN_SHA256_21_9_2_15,
     UNITS, unitOf, bundlePathFor, resolveBundlePaths,
-    ATOMIC_WRITE_JS, ATOMIC_WRITE_SUFFIX, MAINAPP_DATA_DIR, PKG_FOLDER_RETRY_JS, FIX_EDITS, FIX_EDITS_21,
+    updateHomes, UPDATE_EDITS, ATOMIC_WRITE_JS, ATOMIC_WRITE_SUFFIX, MAINAPP_DATA_DIR, PKG_FOLDER_RETRY_JS, FIX_EDITS, FIX_EDITS_21,
     EDIT_INFO, REQUIRED_EDITS, EDIT_TITLES, RECORD_FILE, RECORD_FINGERPRINTS, RECORD_HISTORY, BOOT_STAMP,
     classify, applyPatches, removePatches, writeText, writeInPlace, run, stampPackage, checkApps, main
 };

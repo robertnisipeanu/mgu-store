@@ -219,6 +219,34 @@ registry writes take another path; on 6.5.5 each where its code matches
 | `pkg-folder-retry` | When MainApp cannot remove an app's home (`oap_<uid>`) because the app made a folder only it may enter, it deletes the app's own files as the app and then reports the uninstall failed, so the uid is never freed. With it, MainApp removes the home again after deleting the app's files: the uninstall goes on to free the uid, its disk space and its trigger_service permissions. On 9.3.4 it is in both bundles. |
 | `fresh-install-cleanup` | When an install of a new app fails, MainApp removes its home without deleting the app's own files first, and a home it cannot remove keeps its uid. With it, the cleanup removes the home as an uninstall does (with `pkg-folder-retry`) and frees the uid once the home is gone. |
 
+### Interrupted BMW updates
+
+On MainApp 8.3.2, 8.2.10 and 8.2.0 the `update-home-*` edits apply as
+one group. Before MainApp removes a registration for an update, the
+worker records the app, UID and directory identities in a private
+`.mgu-update-<id>` file in the manager's data folder. This also covers a
+rebuild from installed source. The next install of that app checks the
+record before asking for a free UID, even if the worker restarts during
+the same boot. A matching home keeps its data, settings, security files,
+share and driver profiles while MainApp installs and registers the package.
+A conflicting registration or UID mapping stops the retry.
+
+If the home is incomplete or has changed, MainApp can install into an
+unused slot. If staging fails in the original home, MainApp tries a fresh
+slot once. Network and package size errors reset the attempt count. Other
+errors allow one immediate retry, giving a matching home a second chance.
+After two failed or interrupted attempts MainApp prefers a fresh slot
+but can still resume an intact home when none is free.
+A fresh install leaves the old data in place and starts with default
+settings. With an unusable home and no free slot, the app cannot install.
+
+Registration or explicit removal clears the
+record. Store apps use the deploy tool's own update recovery.
+
+A staging error during an update stops the install before it can fall back
+to a full uninstall. A failed fresh install releases its own UID after
+cleanup even when the package exceeds its disk limit.
+
 ## Record
 
 After every `apply`, `check` and `revert` of the unit's own bundles, and

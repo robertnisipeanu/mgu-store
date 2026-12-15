@@ -1,0 +1,14 @@
+[Unit]
+Description=Archive a confirmed orphaned BMW app home
+RequiresMountsFor=/var/opt
+After=persod.service
+Before=oapcontroller.service mgu-app-fallback.service mgu-updater.service
+ConditionPathExists=/var/opt/mgu-updater/uid-recovery/pending.json
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30
+ExecStart=/var/opt/mgu-updater/current/mgu-updaterd recover-home
+
+[Install]
+WantedBy=multi-user.target

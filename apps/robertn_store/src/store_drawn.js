@@ -37,6 +37,9 @@ const png = require('./kit_png.js');
 const { setPicture, setPictureSource } = require('./am_widgets.js');
 const { frame, layoutOf, dragOf, dragFrame, hit, placement, toward } = require('./store_frame.js');
 
+const { repositories } = require('./store_view.js');
+const { TABS, FILTERS } = require('./store_ui.js');
+const SELECTOR = TABS.length + 1 + FILTERS.length;   // after the optional header button and filters
 const DEPTHS = 3;
 const ICON_BYTES = 128 * 1024;          // a package picture: at most this big
 const ICONS_KEPT = 48;                  // decoded pictures kept, the most recently shown
@@ -211,6 +214,10 @@ class Drawn extends EventEmitter {
         this.focus = 0;
         this.scroll = {};
         this.items = [];
+        this.proxyItems = [];
+        this.sourceIds = [];
+        this.sourceFilter = [];
+        this.storeHeader = null;
         this.regions = [];
         this.lists = null;                  // the Installed lists' rows as drawn: { apps, services } (ids) and restart (Restart now shown), kept under its pages
         this.listsItems = [];               // and the Installed screen's items then
@@ -372,7 +379,12 @@ class Drawn extends EventEmitter {
             return null;
         }
         const top = this.top();
-        top.focus = this.focus;                 // where the HMI's focus comes back to
+        top.focus = this.focus;
+        if (page.name === 'repositories') {
+            delete this.scroll['store.sourceList'];
+            top.focus = this.storeHeader.funnel;
+        }
+        this.focus = 0;
         let replaced = null;
         if (this.stack.length >= DEPTHS) {
             replaced = top;
@@ -381,7 +393,6 @@ class Drawn extends EventEmitter {
             this.stack.push(page);
             this.host.openState(this.hostOf(this.stack.length));
         }
-        this.focus = 0;
         this._page();
         this.render();
         return replaced;
@@ -422,6 +433,11 @@ class Drawn extends EventEmitter {
         while (this.stack.length > 1) {
             this.pop();
         }
+        if (tab !== this.tab && this.focus >= TABS.length) {
+            this.focus = -1;
+        }
+        this.storeHeader = null;
+        if (tab === 'sources' && this.tab !== tab) delete this.scroll['sources.repos'];
         this.tab = tab;
         this._page();
         this.render();
@@ -430,6 +446,41 @@ class Drawn extends EventEmitter {
     setFilter(filter) {
         this.filter = filter;
         this._page();
+        this.render();
+    }
+
+    setSources(sources) {
+        const ids = repositories(sources).map((s) => s.id);
+        const moved = this.sourceIds.some((id, i) => ids[i] !== id);
+        this.sourceIds = ids;
+        if (moved) {
+            if (this.sourceFilter.length) {
+                this._filterSources(this.sourceFilter.filter((id) => ids.includes(id)));
+            }
+            // A press in flight must not select the successor of a removed row.
+            this.closePage((p) => p.name === 'repositories');
+        }
+    }
+
+    _filterSources(ids) {
+        this.sourceFilter = ids.length === this.sourceIds.length ? [] : ids;
+        delete this.scroll['store.grid'];
+    }
+
+    _press(act, index = 0) {
+        if (act && (act.do === 'repository-page' || act.do === 'branch-page')) {
+            // The HMI keeps focus on the pressed button while its host stays open.
+            this.top().start = act.start;
+            this.focus = index;
+            this._page();
+        } else if (act && act.do === 'repository') {
+            const ids = this.sourceFilter;
+            const next = ids.includes(act.id) ? ids.filter((id) => id !== act.id) : ids.concat(act.id);
+            this._filterSources(act.id ? next : []);
+        } else {
+            this.host.act(act);
+            return;
+        }
         this.render();
     }
 
@@ -475,17 +526,19 @@ class Drawn extends EventEmitter {
     }
 
     proxyFocus(depth, i, value) {
-        if (depth === this.stack.length && value) {
-            this.focus = i;
+        const index = this.proxyItems[i];
+        if (depth === this.stack.length && this.proxyPage === this.top() && value && this.items[index]) {
+            this.focus = index;
             this.render();
         }
     }
 
     proxyPress(depth, i) {
-        this._proxyInput();
-        if (depth === this.stack.length && this.items[i]) {
-            this.focus = i;
-            this.host.act(this.items[i].act);
+        const index = this.proxyItems[i];
+        if (depth === this.stack.length && this.proxyPage === this.top() && this.items[index]) {
+            this._proxyInput();
+            this.focus = index;
+            this._press(this.items[index].act, index);
         }
     }
 
@@ -554,9 +607,26 @@ class Drawn extends EventEmitter {
         this.drawnFocus = this.focus;
         const tm = t0 ? msNow() : 0;
         let r = frame(m, { textScale: this.scale, focus: this.focus, scroll: this.scroll, layout: this.layout });
-        // a page whose items shrank under the focus (a button hidden): the focus on its last item
+        // Optional header controls can appear while a tile or the funnel has focus.
+        if (r.screen === 'store' && !r.values.sourceList) {
+            const button = !r.values.restartNow.hidden || !r.values.safeModeOff.hidden;
+            const afterTabs = button ? SELECTOR : SELECTOR - 1;
+            const funnel = r.values.sourceFilter.hidden ? null : afterTabs;
+            const grid = funnel === null ? afterTabs : afterTabs + 1;
+            const old = this.storeHeader;
+            if (old && this.focus >= old.grid) {
+                this.focus += grid - old.grid;
+            } else if (old && this.focus === old.funnel) {
+                this.focus = grid - 1;
+            } else if (old && this.focus >= TABS.length && old.button !== button) {
+                this.focus = Math.max(TABS.length, this.focus + (button ? 1 : -1));
+            }
+            this.storeHeader = { button, funnel, grid };
+        }
         if (this.focus >= r.items.length && r.items.length) {
-            this.focus = r.items.length - 1;
+            this.focus = r.values.sourceList ? 0 : r.items.length - 1;
+        }
+        if (this.drawnFocus !== this.focus) {
             this.drawnFocus = this.focus;
             r = frame(m, { textScale: this.scale, focus: this.focus, scroll: this.scroll, layout: this.layout });
         }
@@ -646,7 +716,8 @@ class Drawn extends EventEmitter {
     }
 
     _model() {
-        return Object.assign(this.host.model(), { stack: this.stack, tab: this.tab, filter: this.filter, held: this._held() });
+        return Object.assign(this.host.model(), { stack: this.stack, tab: this.tab, filter: this.filter, sourceFilter: this.sourceFilter,
+            held: this._held() });
     }
 
     /* The Installed lists' rows and its Restart now as drawn while the focus
@@ -799,9 +870,28 @@ class Drawn extends EventEmitter {
     _proxies() {
         const depth = this.stack.length;
         const n = this.host.proxies[depth - 1] || 0;
+        // A delayed chooser press must never reach an app's Install button.
+        // Each half of the second host belongs to one set of pages.
+        let order = this.items.map((it, i) => i);
+        if (depth === 2) {
+            order = order.slice(0, n / 2);
+            if (this.top().name === 'repositories') {
+                order = new Array(n / 2).concat(order);
+            }
+        } else if (depth === 1) {
+            // Keep the funnel's button reserved even when it or the header button is hidden.
+            if (this.tab === 'store' && !this.storeHeader.button) {
+                order.splice(TABS.length, 0, null);
+            }
+            if (this.tab !== 'store' || this.storeHeader.funnel === null) {
+                order.splice(SELECTOR, 0, null);
+            }
+        }
+        this.proxyPage = this.top();
+        this.proxyItems = order;
         for (let i = 0; i < n; i++) {
             const name = this.host.proxyName(this.mode, depth, i);
-            const it = this.items[i];
+            const it = this.items[order[i]];
             if (it) {
                 this.host.set(name, it.label);
             }
@@ -859,8 +949,10 @@ class Drawn extends EventEmitter {
             this.touch = null;
             if (t.drag) {
                 this._settle(t);
+            } else if (!t.region && this.top().name === 'repositories') {
+                this.pop();
             } else if (t.item >= 0 && hit(this.items, x, y) === t.item) {
-                this.host.act(this.items[t.item].act);
+                this._press(this.items[t.item].act);
             }
         }
     }
@@ -1083,7 +1175,7 @@ class Drawn extends EventEmitter {
             this.render();
         }
         if (pushed && this.items[this.focus]) {
-            this.host.act(this.items[this.focus].act);
+            this._press(this.items[this.focus].act);
         }
     }
 }

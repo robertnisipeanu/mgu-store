@@ -31,9 +31,9 @@ Installed: the apps and tools on the head unit.
 
 ![The Installed page, listing the installed apps and head-unit tools with their versions](docs/screenshots/installed.png)
 
-Settings: sources, Wi-Fi, accounts and phone access.
+Settings puts Wi-Fi, accounts and phone access within reach.
 
-![Settings, with the default sources, Wi-Fi, Accounts and Check now](docs/screenshots/settings.png)
+![Settings with Wi-Fi, Accounts and Check now](docs/screenshots/settings.png)
 
 Adding a GitHub repository: pick its releases, tags or a branch.
 
@@ -53,19 +53,23 @@ Adding a GitHub repository: pick its releases, tags or a branch.
 ## Install
 
 Connect the computer to the head unit (the car's Wi-Fi hotspot or an ENET
-cable), then run the installer with root's SSH key:
+cable), then run the installer:
 
 ```sh
 # macOS, Linux
-curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- first-install --identity ~/.ssh/mgu_root_key
+curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- first-install
 ```
 
 ```powershell
 # Windows PowerShell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) first-install --identity $HOME\.ssh\mgu_root_key
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) first-install
 ```
 
 It finds the head unit by itself and says which connection it used.
+When the head unit needs root's SSH key, the installer asks for the SSH
+root tool you enabled SSH with, or the key itself: on Windows in a file
+window (select the tool's `MGU-SSH.exe`), on macOS and Linux by dragging
+the tool's folder onto the terminal and pressing Enter.
 The other commands below (`token`, `usb-repo`, `first-install --from`) run
 the same way, in place of `first-install …` in the one-liner.
 When the installer asks `Restart the head unit now? [y/N]`, answer `y`
@@ -74,7 +78,7 @@ car's apps, and every later update comes through the Store.
 
 | Option | What it does |
 |---|---|
-| `--identity <file>` | root's private SSH key |
+| `--identity <file>` | root's private SSH key, instead of being asked for it |
 | `--host <address>`, `--port <n>` | reach the head unit at this SSH address instead (port 22 unless given); for an SSH config alias, give its port with `--port` |
 | `--user <name>` | SSH user (default `root`) |
 | `--ssh-opt <option>` | an extra `ssh -o` option, e.g. `ConnectTimeout=30`; repeatable. Through a jump host, give `--host` too: `--host <head unit> --ssh-opt ProxyJump=<jump host>` |
@@ -87,11 +91,11 @@ With [Node.js](https://nodejs.org) 18 or newer, the installer also runs as
 a script:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/mgu-install.js | node - first-install --identity ~/.ssh/mgu_root_key
+curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/mgu-install.js | node - first-install
 ```
 
 ```powershell
-irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/mgu-install.js -OutFile mgu-install.js; if ($?) { node mgu-install.js first-install --identity $HOME\.ssh\mgu_root_key }
+irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/mgu-install.js -OutFile mgu-install.js; if ($?) { node mgu-install.js first-install }
 ```
 
 ## Uninstall
@@ -101,12 +105,12 @@ in place of `first-install`:
 
 ```sh
 # macOS, Linux
-curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- uninstall --identity ~/.ssh/mgu_root_key
+curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- uninstall
 ```
 
 ```powershell
 # Windows PowerShell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) uninstall --identity $HOME\.ssh\mgu_root_key
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) uninstall
 ```
 
 It lists the apps and tools installed through the Store, including other
@@ -126,8 +130,8 @@ The side menu has four pages:
 - **Store**: apps and tools from your sources, with their state (installed,
   update available, restart pending, …).
 - **Installed**: what is installed, with **Update** and **Update all**.
-- **USB**: what a plugged-in USB stick offers.
-- **Settings**: sources, Wi-Fi, accounts, proxy, phone access, **Check now** and
+- **Sources** lists your repositories, web catalogs and connected USB sticks.
+- **Settings** includes Wi-Fi, accounts, network options, phone access, **Check now** and
   **Restart head unit**.
 
 Open an app or tool to install, update or remove it. Updates never install
@@ -146,13 +150,13 @@ tools, most of them for iDrive 8 only, at its newest x.y.z tag),
 [idrive7-system-monitor](https://github.com/hexlay/idrive7-system-monitor)
 (System Monitor, iDrive 7 only) and
 [Paget96-Garage](https://github.com/Paget96/Paget96-Garage) (Paget96 Garage:
-Health, Datalog, Exhaust, Lights and Standby with their renderer, iDrive 7
-only, from its `catalog` release).
+Health, Datalog, Exhaust, Lights, Standby, HUD and more with their renderer,
+iDrive 7 and 8, from its `catalog` release).
 
-To add one: Settings → **Add source**, then type `owner/repo`, a GitHub
+To add one, open **Sources → Add source**, then type `owner/repo`, a GitHub
 link, or the address of a `catalog.json` (`https://` may be left out). For a GitHub
-repository, pick what to follow from what it has: **Releases**, **Tags** or
-one of its branches.
+repository, choose **Releases**, **Tags** or **Branch** when available.
+**Branch** opens a list of branches. **Find branch** filters it by name.
 
 On iDrive 8, Add source and Add token open the Store's on-screen keyboard
 while mgu-render draws the Store. On the Store's widget screens (no
@@ -212,7 +216,7 @@ The Store shows `Online` once connected.
 
 Where GitHub is slow or blocked, the updater can download through a proxy
 on the same network, such as Clash on a computer or a router: Settings →
-**Proxy**, turn it on and type its address, `http://192.168.8.1:7890` or
+**Network options → Proxy**, turn it on and type its address, `http://192.168.8.1:7890` or
 `socks5://192.168.8.1:7891`. A proxy that wants a password takes it as
 `socks5://user:password@192.168.8.1:7891`. Everything the updater
 downloads goes through it, and builds on the unit too. Turn it off to
@@ -242,6 +246,12 @@ is deleted.
   MAC and IP addresses, anything shaped like a VIN and a stick's name
 - whether it is the car's first report ever and its first this month,
   and whether the Store was installed within the last day
+- for a tool from a public source that patches a head-unit program (such
+  as Maps on cluster with CarPlay and Android Auto): the program, its
+  version, a fingerprint of its build (the same on every car with that
+  build), whether the patch applies to it, and for each of the patch's
+  edits whether it applies, with the reason when it doesn't. The reason
+  comes from the tool and is cleaned like an error
 
 **What it never contains**
 
@@ -278,7 +288,9 @@ node mgu-install.js usb-repo <stick> [github:owner/repo | <catalog URL> | <folde
 ```
 
 Without inputs it copies this repository's newest release. Plug the stick
-into the car and use the **USB** page.
+into the car. **Sources** shows the stick automatically when it detects a
+supported catalog or package. Install its apps and tools from **Store**.
+If a repository filter is active, select **All sources** to include the stick.
 
 A car without the Store yet installs it from the same folder, with no
 internet at the car:

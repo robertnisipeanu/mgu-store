@@ -67,11 +67,19 @@
  * A head unit found whose SSH does not answer is named as such.
  *
  * A step that takes over 30 s prints a line about every 30 s; Ctrl+C
- * prints how to finish.
+ * prints how to finish. Every run keeps a log on this computer, named on
+ * its first line ("Log:") and again when the run fails. A head unit that
+ * stops answering during first-install's install is waited for and the
+ * run says whether it restarted; an install still running on the unit is
+ * waited for before anything is sent; a download that fails is tried
+ * again.
  *
  * SSH options: --host <address>, --port <n> (22), --user <name> (root),
  * --identity <key file>, and --ssh-opt <option> (repeatable, passed as
- * ssh -o <option>).
+ * ssh -o <option>). At a terminal, when the head unit refuses the keys
+ * ssh offers by itself (or --identity names no file), it asks for the SSH
+ * root tool (idrive7-8-ssh-root) or root's key: Windows' file dialog,
+ * elsewhere a path dragged onto the terminal.
  *
  * It also runs from stdin: curl -fsSL <url> | node - first-install ...
  *
@@ -129,6 +137,70 @@ const PROGRESS_MS = 30000;
 
 class Usage extends Error {}
 
+/* ---- the run's log ------------------------------------------------------------- */
+
+/* Every run writes what it prints, and how each step on the unit ended, to
+ * a file of its own on this computer, so it can be sent after the terminal
+ * is closed: %LOCALAPPDATA%\mgu-store\logs on Windows, ~/.cache/mgu-store/logs
+ * elsewhere (MGU_INSTALL_LOG_DIR: another folder). The newest LOGS_KEPT
+ * are kept. A log that cannot be written leaves the run as it is. */
+const LOGS_KEPT = 20;
+const LOG = { file: null };
+
+function logDir() {
+    if (process.env.MGU_INSTALL_LOG_DIR) {
+        return process.env.MGU_INSTALL_LOG_DIR;
+    }
+    return process.platform === 'win32' ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'mgu-store', 'logs') :
+        path.join(os.homedir(), '.cache', 'mgu-store', 'logs');
+}
+
+function logLine(text) {
+    if (!LOG.file) {
+        return;
+    }
+    try {
+        fs.appendFileSync(LOG.file, text);
+    } catch (e) {
+        LOG.file = null;
+    }
+}
+
+/* Starts the run's log: a header, then a copy of everything written to
+ * stdout and stderr. Returns its path, or null when it cannot be written. */
+function startLog(command, argv) {
+    const dir = logDir();
+    const pad = (v) => String(v).padStart(2, '0');
+    const d = new Date();
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    try {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        let file = path.join(dir, `mgu-install-${stamp}-${command}.log`);
+        for (let i = 2; fs.existsSync(file); i += 1) {
+            file = path.join(dir, `mgu-install-${stamp}-${command}-${i}.log`);
+        }
+        fs.writeFileSync(file, `mgu-install ${argv.join(' ')}\nstarted ${d.toISOString()}; Node ${process.version}, ` +
+            `${os.platform()} ${os.release()} ${os.arch()}\n\n`, { mode: 0o600 });
+        LOG.file = file;
+    } catch (e) {
+        return null;
+    }
+    [process.stdout, process.stderr].forEach((stream) => {
+        const write = stream.write.bind(stream);
+        stream.write = (chunk, ...rest) => {
+            logLine(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+            return write(chunk, ...rest);
+        };
+    });
+    try {
+        fs.readdirSync(dir).filter((n) => /^mgu-install-\d{8}-\d{6}-.*\.log$/.test(n)).sort().reverse().slice(LOGS_KEPT)
+            .forEach((n) => fs.rmSync(path.join(dir, n), { force: true }));
+    } catch (e) {
+        // an old log that cannot be removed stays
+    }
+    return LOG.file;
+}
+
 function sha256(buf) {
     return crypto.createHash('sha256').update(buf).digest('hex');
 }
@@ -154,6 +226,10 @@ async function waiting(what, fn) {
     } finally {
         clearInterval(tick);
     }
+}
+
+function pause(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function compareVersions(a, b) {
@@ -250,9 +326,29 @@ function checkUrl(u) {
     throw new Usage(`not an https URL: ${u}`);
 }
 
+/* A download that gets no data for this long fails, and one that fails for
+ * the network or the server's sake is tried again, up to GET_TRIES in all. */
+const GET_IDLE_MS = Number(process.env.MGU_INSTALL_GET_IDLE_MS || 30000);
+const GET_TRIES = 3;
+const GET_RETRY_MS = Number(process.env.MGU_INSTALL_GET_RETRY_MS || 3000);
+
 /* GET url's body, at most max bytes. A token goes to the GitHub API host
  * only, never to a host a redirect leads to. */
-async function get(url, { token, accept, max } = {}) {
+async function get(url, opts = {}) {
+    for (let attempt = 1; ; attempt += 1) {
+        try {
+            return await getOnce(url, opts);
+        } catch (e) {
+            if (!e.retry || attempt >= GET_TRIES) {
+                throw e;
+            }
+            process.stderr.write(`${e.message}; trying again (${attempt + 1} of ${GET_TRIES})\n`);
+            await pause(GET_RETRY_MS * attempt);
+        }
+    }
+}
+
+async function getOnce(url, { token, accept, max } = {}) {
     const apiHost = new URL(GITHUB_API).host;
     let u = checkUrl(url);
     for (let hop = 0; hop < 8; hop += 1) {
@@ -260,29 +356,51 @@ async function get(url, { token, accept, max } = {}) {
         if (token && u.host === apiHost) {
             headers.Authorization = `Bearer ${token}`;
         }
-        let res;
+        const where = `${u.origin}${u.pathname}`;
+        const abort = new AbortController();
+        let timer = null;
+        const idle = () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => abort.abort(), GET_IDLE_MS);
+        };
+        const failed = (e) => Object.assign(new Error(`${where}: ${abort.signal.aborted ? `no answer for ${Math.round(GET_IDLE_MS / 1000)} s` :
+            e.cause ? e.cause.message : e.message}`), { retry: true });
+        idle();
         try {
-            res = await fetch(u, { headers, redirect: 'manual' });
-        } catch (e) {
-            throw new Error(`${u.origin}${u.pathname}: ${e.cause ? e.cause.message : e.message}`);
-        }
-        if ([301, 302, 303, 307, 308].includes(res.status) && res.headers.get('location')) {
-            u = checkUrl(new URL(res.headers.get('location'), u));
-            continue;
-        }
-        if (!res.ok) {
-            throw Object.assign(new Error(`${u.origin}${u.pathname}: HTTP ${res.status}`), { status: res.status });
-        }
-        const chunks = [];
-        let total = 0;
-        for await (const chunk of res.body) {
-            total += chunk.length;
-            if (total > (max || MAX_ARTIFACT)) {
-                throw new Error(`${u.origin}${u.pathname}: more than ${max || MAX_ARTIFACT} bytes`);
+            let res;
+            try {
+                res = await fetch(u, { headers, redirect: 'manual', signal: abort.signal });
+            } catch (e) {
+                throw failed(e);
             }
-            chunks.push(Buffer.from(chunk));
+            if ([301, 302, 303, 307, 308].includes(res.status) && res.headers.get('location')) {
+                abort.abort();
+                u = checkUrl(new URL(res.headers.get('location'), u));
+                continue;
+            }
+            if (!res.ok) {
+                abort.abort();
+                throw Object.assign(new Error(`${where}: HTTP ${res.status}`), { status: res.status, retry: res.status === 429 || res.status >= 500 });
+            }
+            const chunks = [];
+            let total = 0;
+            try {
+                for await (const chunk of res.body) {
+                    idle();
+                    total += chunk.length;
+                    if (total > (max || MAX_ARTIFACT)) {
+                        abort.abort();
+                        throw Object.assign(new Error(`${where}: more than ${max || MAX_ARTIFACT} bytes`), { final: true });
+                    }
+                    chunks.push(Buffer.from(chunk));
+                }
+            } catch (e) {
+                throw e.final ? e : failed(e);
+            }
+            return Buffer.concat(chunks);
+        } finally {
+            clearTimeout(timer);
         }
-        return Buffer.concat(chunks);
     }
     throw new Error(`${url}: too many redirects`);
 }
@@ -552,6 +670,9 @@ function rsaOpts() {
 /* The unit's host key is neither asked about nor kept: every car's hotspot
  * has the same address, and a unit's key can change. */
 const HOST_KEY_OPTS = ['-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR'];
+/* A head unit that stops answering (it restarted, the cable came out)
+ * ends the connection within about a minute, as does one that never answers. */
+const ALIVE_OPTS = ['-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4'];
 
 /* ssh's arguments for one remote command: the owner's -o options first
  * (ssh takes the first value of an option). */
@@ -561,38 +682,41 @@ function sshArgs(o, remote) {
     if (o.identity) {
         args.push('-i', o.identity, '-o', 'IdentitiesOnly=yes');
     }
-    return args.concat(HOST_KEY_OPTS, rsaOpts(), [`${o.user}@${o.host}`, remote]);
+    return args.concat(HOST_KEY_OPTS, ALIVE_OPTS, rsaOpts(), [`${o.user}@${o.host}`, remote]);
 }
 
 /* The ssh processes running, stopped with this one (stopOn). */
 const sshRunning = new Set();
 
 /* Runs remote on the unit; input on its stdin; capture: its stdout
- * returned; wait: the progress line's text while it takes long. */
-function ssh(o, remote, { input, capture, wait } = {}) {
+ * returned; wait: the progress line's text while it takes long; lost:
+ * a connection that fails or ends without the command's exit status
+ * resolves as { status: 255 } instead of failing. What the unit prints
+ * goes through this process, so the run's log has it. */
+function ssh(o, remote, { input, capture, wait, lost } = {}) {
     return waiting(wait || 'still waiting for the head unit', () => new Promise((resolve, reject) => {
         const child = cp.spawn('ssh', sshArgs(o, remote), {
-            windowsHide: true, stdio: [input !== undefined ? 'pipe' : 'inherit', capture ? 'pipe' : 'inherit', 'inherit']
+            windowsHide: true, stdio: [input !== undefined ? 'pipe' : 'inherit', 'pipe', 'pipe']
         });
         sshRunning.add(child);
         const out = [];
         const end = (err, value) => {
             sshRunning.delete(child);
+            logLine(`[ssh: ${remote.length > 60 ? `${remote.slice(0, 60)}...` : remote}: ${err ? err.message : `exit ${value.status}`}]\n`);
             if (err) {
                 reject(err);
             } else {
                 resolve(value);
             }
         };
-        if (capture) {
-            child.stdout.on('data', (d) => out.push(d));
-        }
+        child.stdout.on('data', (d) => (capture ? out.push(d) : process.stdout.write(d)));
+        child.stderr.on('data', (d) => process.stderr.write(d));
         if (input !== undefined) {
             child.stdin.on('error', () => {});
             child.stdin.end(input);
         }
         child.on('error', (e) => end(new Error(e.code === 'ENOENT' ? 'no ssh command found; install the OpenSSH client' : `ssh: ${e.message}`)));
-        child.on('close', (code) => (code === 255 ? end(new Error(`ssh to ${o.user}@${o.host}:${o.port} failed`)) :
+        child.on('close', (code) => (code === 255 && !lost ? end(new Error(`ssh to ${o.user}@${o.host}:${o.port} failed`)) :
             end(null, { status: code === null ? 1 : code, stdout: capture ? Buffer.concat(out).toString() : '' })));
     }));
 }
@@ -844,19 +968,192 @@ async function reach(o, d = NET) {
     process.stderr.write(`connecting over ${u.via}\n`);
 }
 
+/* ---- root's SSH key -------------------------------------------------------------------- */
+
+/* Whether the unit lets this computer in with key (ssh's own keys when
+ * null), by key only (a key's passphrase and a jump host's password are
+ * still asked): { ok: true }; ok false when it refuses the key, null when
+ * ssh fails otherwise; said: what ssh printed. */
+function signsIn(o, key) {
+    return new Promise((resolve) => {
+        const child = cp.spawn('ssh', sshArgs(Object.assign({}, o, { identity: key, sshOpts: o.sshOpts.concat('PreferredAuthentications=publickey') }), 'true'),
+            { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+        sshRunning.add(child);
+        const err = [];
+        const end = (code) => {
+            sshRunning.delete(child);
+            const said = Buffer.concat(err).toString().trim();
+            logLine(`[ssh sign-in${key ? ` with ${key}` : ''}: exit ${code}]\n${said ? `${said}\n` : ''}`);
+            resolve({ ok: code === 0 ? true : /Permission denied/.test(said) ? false : null, said });
+        };
+        child.stderr.on('data', (d) => err.push(d));
+        child.on('error', () => end(null));
+        child.on('close', end);
+    });
+}
+
+function isPrivateKey(file) {
+    let fd = null;
+    try {
+        fd = fs.openSync(file, 'r');
+        const head = Buffer.alloc(100);
+        return /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(head.toString('latin1', 0, fs.readSync(fd, head, 0, head.length, 0)));
+    } catch (e) {
+        return false;
+    } finally {
+        if (fd !== null) {
+            fs.closeSync(fd);
+        }
+    }
+}
+
+function subfolders(dir) {
+    try {
+        return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(dir, e.name));
+    } catch (e) {
+        return [];
+    }
+}
+
+/* The private keys at picked: picked itself when it is one; else the key
+ * the SSH root tool (idrive7-8-ssh-root) keeps for each car,
+ * data/enrollments/<VIN>/id_rsa in its folder, looked for in the folder
+ * picked (or holding the file picked), the folders in it, and the four
+ * folders above it. */
+function keysAt(picked) {
+    let stat;
+    try {
+        stat = fs.statSync(picked);
+    } catch (e) {
+        return [];
+    }
+    if (stat.isFile() && isPrivateKey(picked)) {
+        return [picked];
+    }
+    const dir = stat.isDirectory() ? picked : path.dirname(picked);
+    const dirs = [dir].concat(subfolders(dir));
+    for (let d = dir, i = 0; i < 4 && path.dirname(d) !== d; i += 1) {
+        d = path.dirname(d);
+        dirs.push(d);
+    }
+    const keys = [];
+    dirs.forEach((d) => subfolders(path.join(d, 'data', 'enrollments')).forEach((car) => {
+        const key = path.join(car, 'id_rsa');
+        if (!keys.includes(key) && isPrivateKey(key)) {
+            keys.push(key);
+        }
+    }));
+    return keys;
+}
+
+/* A path as a terminal pastes a file dragged onto it: in quotes, with
+ * backslash-escaped characters (macOS), or as a file:// URL. */
+function droppedPath(text) {
+    let p = text.trim();
+    if (/^file:\/\//.test(p)) {
+        try {
+            return require('url').fileURLToPath(p);
+        } catch (e) {
+            return p;
+        }
+    }
+    if (/^(['"]).*\1$/.test(p)) {
+        p = p.slice(1, -1);
+    } else if (process.platform !== 'win32') {
+        p = p.replace(/\\(.)/g, '$1');
+    }
+    return p === '~' || p.startsWith('~/') ? path.join(os.homedir(), p.slice(1)) : p;
+}
+
+/* Windows' file dialog, in front of the console window, opening in Downloads. */
+const PICK_FILE = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; " +
+    '$d = New-Object System.Windows.Forms.OpenFileDialog; ' +
+    "$d.Title = 'Select the SSH root tool (MGU-SSH.exe) or its id_rsa key'; " +
+    "$d.InitialDirectory = Join-Path $HOME 'Downloads'; " +
+    '$w = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }; ' +
+    "if ($d.ShowDialog($w) -eq 'OK') { [Console]::Out.Write($d.FileName) }";
+
+/* The file or folder the owner picks: Windows' file dialog, else a path
+ * dragged onto the terminal. '' when they pick nothing. */
+async function pickKey() {
+    if (process.platform === 'win32') {
+        // no windowsHide: a hidden start hides the first window shown, the dialog;
+        // stdin ended, as PowerShell can wait for its end before it exits
+        const picked = await new Promise((resolve) => cp.execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', PICK_FILE],
+            { encoding: 'utf8' }, (e, out) => resolve(e ? null : out.trim())).stdin.end());
+        if (picked !== null) {
+            return picked;
+        }
+    }
+    const term = terminal();
+    return term ? droppedPath(await promptLine('Drag the SSH root tool\'s folder or its id_rsa key here and press Enter: ', term)) : '';
+}
+
+/* Without a key that works, at a terminal: when the unit refuses this
+ * computer's own keys (or --identity names no file), asks for the SSH root
+ * tool or root's key and signs in with the key found there. */
+async function chooseKey(o) {
+    // ~ as ssh reads it in -i
+    if (o.identity && fs.existsSync(o.identity.replace(/^~(?=$|[\\/])/, os.homedir()))) {
+        return;
+    }
+    const term = terminal();
+    if (!term) {
+        return;
+    }
+    if (term !== process.stdin) {
+        term.destroy();
+    }
+    // stdout may be token --list --json
+    const tell = (line) => process.stderr.write(`${line}\n`);
+    if (o.identity) {
+        tell(`no file at ${o.identity}`);
+        o.identity = null;
+    } else if ((await signsIn(o, null)).ok !== false) {
+        return;
+    }
+    tell('The head unit needs root\'s SSH key. Select the SSH root tool (idrive7-8-ssh-root) or the id_rsa key it saved.');
+    for (;;) {
+        const picked = await pickKey();
+        if (!picked) {
+            throw new Error('no SSH key selected; give root\'s key with --identity <key file>');
+        }
+        const keys = keysAt(picked);
+        if (!keys.length) {
+            tell(`no SSH key at ${picked}: run Flash + Enable in the SSH root tool first, then select it again.`);
+            continue;
+        }
+        for (const key of keys) {
+            const r = await signsIn(o, key);
+            if (r.ok) {
+                o.identity = key;
+                tell(`signing in with ${key}; next time add --identity "${key}"`);
+                return;
+            }
+            // what ssh said beside the refusal names a key it would not use (its file's permissions)
+            const why = r.said.split('\n').filter((l) => l.trim() && !/Permission denied/.test(l)).join('\n');
+            tell(r.ok === false ? `the head unit refused ${key}${why ? `:\n${why}` : ''}` : `could not sign in with ${key}: ${r.said}`);
+        }
+    }
+}
+
 /* ---- first-install ---------------------------------------------------------------------- */
 
+/* On the unit, the deploy tool's lock ("<pid> <boot id>") read into $P and
+ * $I and this start's boot id into $B; LOCK_HELD is true while a deploy
+ * tool run of this boot holds it. Remote commands carry no double quote or
+ * backslash: Windows passes them through its own quoting. */
+const LOCK_READ = 'set -f; L=/var/opt/mgu-deploy/lock; B=; { read B _ < /proc/sys/kernel/random/boot_id; } 2>/dev/null || :; ' +
+    'P=; I=; { read P I _ < $L; } 2>/dev/null || :; ';
+const LOCK_HELD = 'if [ x$B != x ] && [ x$I = x$B ]; then case $P in \'\'|*[!0-9]*) false;; *) kill -0 $P 2>/dev/null;; esac; else false; fi';
 /* The head unit's restart, as the Store's Restart head unit makes it
  * (native/mgu-updater/updater.conf, reboot): the Node State Manager's
  * normal restart, this start's boot id in the deploy tool's
  * restart-requested first, so its safe mode never counts it as a failed
  * start (deploy/README.md, "Safe mode"). Refused (exit 3) while a deploy
  * tool run of this boot holds its lock ("<pid> <boot id>"). nsm_control
- * exits 0 on a refusal too, printing "[Error. <why>]". No double quote or
- * backslash: Windows passes the remote command through its own quoting. */
-const RESTART = 'set -f; L=/var/opt/mgu-deploy/lock; B=; { read B _ < /proc/sys/kernel/random/boot_id; } 2>/dev/null || :; ' +
-    'P=; I=; { read P I _ < $L; } 2>/dev/null || :; ' +
-    'if [ x$B != x ] && [ x$I = x$B ]; then case $P in \'\'|*[!0-9]*) ;; *) kill -0 $P 2>/dev/null && exit 3;; esac; fi; ' +
+ * exits 0 on a refusal too, printing "[Error. <why>]". */
+const RESTART = LOCK_READ + `${LOCK_HELD} && exit 3; ` +
     'R=/var/opt/mgu-deploy/restart-requested; ' +
     '[ -d /var/opt/mgu-deploy ] && [ x$B != x ] && echo $B > $R.tmp.$$ && mv -f $R.tmp.$$ $R; ' +
     '/usr/bin/nsm_control --requestRestart 7 --normal 2>&1';
@@ -899,6 +1196,103 @@ async function offerRestart(o, later = 'restart it from the Store') {
     }
     say('Restarting the head unit.');
     return 0;
+}
+
+/* Read-only, on the unit: what holds an install running, when something
+ * does: the pid of a deploy tool run of this boot that holds its lock, else
+ * "slot" while a first-install's kit holds its slot in /run (from its upload
+ * to the end of its run.sh, the gaps between deploy tool runs included);
+ * then the boot id. */
+const RUN_HELD = LOCK_READ + `{ ${LOCK_HELD} && echo $P; } || { [ -d /run/mgu-first-install ] && echo slot; }; echo $B`;
+/* how long first-install waits for an earlier install still running on the
+ * unit (as long as the deploy tool waits for its own lock), and for the unit
+ * to answer again when it does not */
+const EARLIER_RUN_MS = Number(process.env.MGU_INSTALL_EARLIER_RUN_MS || 60 * 60000);
+const ANSWER_AGAIN_MS = Number(process.env.MGU_INSTALL_ANSWER_AGAIN_MS || 3 * 60000);
+const POLL_MS = Number(process.env.MGU_INSTALL_POLL_MS || 10000);
+
+/* { pid, boot } from RUN_HELD's output (pid: the lock holder's, or "slot"); null when the unit did not answer. */
+async function runHeld(o) {
+    const r = await ssh(o, RUN_HELD, { input: Buffer.alloc(0), capture: true, lost: true });
+    if (r.status !== 0) {
+        return null;
+    }
+    const lines = r.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
+    return { pid: lines.length > 1 ? lines[0] : null, boot: lines[lines.length - 1] || null };
+}
+
+/* Waits while an earlier install (another first-install, the Store's
+ * updater) runs on the unit (RUN_HELD), saying so. The boot
+ * id once it is free; false when it is still running after EARLIER_RUN_MS
+ * or the unit stopped answering, said. */
+async function waitForEarlierRun(o) {
+    const start = Date.now();
+    let held = await runHeld(o);
+    if (held && held.pid) {
+        say('An earlier install is still running on the head unit; waiting for it to finish.');
+        held = await waiting('still waiting for the earlier install to finish', async () => {
+            let silentSince = null;
+            while (Date.now() - start < EARLIER_RUN_MS) {
+                await pause(POLL_MS);
+                const now = await runHeld(o);
+                if (now) {
+                    held = now;
+                    silentSince = null;
+                    if (!held.pid) {
+                        break;
+                    }
+                } else if (silentSince === null) {
+                    silentSince = Date.now();
+                } else if (Date.now() - silentSince >= ANSWER_AGAIN_MS) {
+                    return null;
+                }
+            }
+            return held;
+        });
+    }
+    if (!held) {
+        say('The head unit stopped answering. Check that it starts normally and is still connected, then run the same command again.');
+        return false;
+    }
+    if (held.pid) {
+        say(`An earlier install has been running on the head unit for over ${elapsed(EARLIER_RUN_MS)}. ` +
+            'Restart the head unit, then run the same command again.');
+        return false;
+    }
+    return held.boot || '';
+}
+
+/* After the connection to the unit was lost during an install: waits up to
+ * ANSWER_AGAIN_MS for the unit to answer, then says whether it restarted
+ * (its boot id is not boot), still installs by itself (RUN_HELD names an
+ * install running), may not have finished, or does not answer. Exit
+ * status 1. */
+async function lostDuringInstall(o, boot) {
+    say('The connection to the head unit was lost during the install.');
+    const start = Date.now();
+    const now = await waiting('waiting for the head unit to answer again', async () => {
+        for (;;) {
+            const r = await runHeld(o);
+            if (r && r.boot) {
+                return r;
+            }
+            if (Date.now() - start >= ANSWER_AGAIN_MS) {
+                return null;
+            }
+            await pause(POLL_MS);
+        }
+    });
+    if (now === null) {
+        say(`The head unit has not answered for ${elapsed(ANSWER_AGAIN_MS)}. Check that it starts normally and is still connected, ` +
+            'then run the same command again.');
+    } else if (boot && now.boot !== boot) {
+        say('The head unit restarted during the install. Check that it starts normally, then run the same command again to finish.');
+    } else if (now.pid) {
+        say('The install continues on the head unit by itself. Run the same command again to finish setup; it waits for that install first.');
+    } else {
+        say('The install on the head unit may not have finished. Run the same command again to finish setup.');
+    }
+    return 1;
 }
 
 /* The optional components first-install puts on too, unless told not to:
@@ -990,11 +1384,46 @@ function fromFolder(dir) {
     return d;
 }
 
-/* The start of a remote command that unpacks the kit on stdin into the
- * fresh folder q, root's alone by its mode. umask 022: the hooks the deploy
- * tool runs write stock files their own users run. */
-function unpackKit(q) {
-    return `rm -rf ${q} && umask 022 && mkdir -m 700 -p ${q} && tar -xzf - -C ${q} && `;
+/* Staging precedes the deploy lock. The installer holds a separate slot
+ * in /run through extraction and installation. The slot expires on reboot
+ * even if power goes off. Neither cleanup relies on the PC staying up. */
+function kitUpload(entries, stage, install, listingMarker) {
+    const bytes = entries.reduce((sum, e) => sum + e.data.length + 4096, 0);
+    // Allow for the extracted packages in staging and in their final locations.
+    const expanded = install ? entries.filter((e) => e.name.endsWith('.tgz')).reduce((n, e) =>
+        n + zlib.gunzipSync(e.data, { maxOutputLength: MAX_ARTIFACT }).length, 0) : 0;
+    const mib = Math.ceil((bytes + 2 * expanded) / 1048576) + (install ? 512 : 8);
+    const mounted = 'stop() { echo $* >&2; exit 2; }; ' +
+        'grep -q \' /var/opt [^ ]* rw[, ]\' /proc/mounts || stop /var/opt is not mounted writable; ';
+    const guard = 'set -f; ' +
+        'set -- $(stat -f -c \'%a %s %d\' /var/opt); ' +
+        'case $1$2$3 in *[!0-9]*) stop Cannot measure /var/opt;; esac; ' +
+        '[ $# = 3 ] && [ $2 -gt 0 ] || stop Cannot measure /var/opt; ' +
+        'M=$(($1 * $2 / 1048576)); ' +
+        `[ $M -ge ${mib} ] || stop /var/opt has $M MiB available, ${mib} MiB required including reserve; ` +
+        '[ $3 -ge 2048 ] || stop /var/opt has only $3 free inodes; ';
+    const lock = 'B=; read B _ < /proc/sys/kernel/random/boot_id || stop Cannot read boot id; ' +
+        'P=; I=; { read P I _ < /var/opt/mgu-deploy/lock; } 2>/dev/null || :; ' +
+        'case $P in \'\'|*[!0-9]*) ;; *) if [ x$I = x$B ] && kill -0 $P 2>/dev/null; then stop Another deployment is running; fi;; esac; ' +
+        'mkdir -m 700 /run/mgu-first-install || stop Another installation may still be running; ' +
+        'trap \'rmdir /run/mgu-first-install\' EXIT; trap \'exit 1\' HUP INT TERM; ' +
+        'for D in /var/opt/mgu-deploy-kit-[0-9]*; do ' +
+        'case ${D#/var/opt/mgu-deploy-kit-} in *[!0-9]*) continue;; esac; ' +
+        '[ -d $D ] && [ ! -L $D ] && [ -f $D/.install-boot ] && [ ! -L $D/.install-boot ] || continue; ' +
+        'if [ ! -s $D/.install-boot ] || { read I < $D/.install-boot && [ x$I != x$B ]; }; then rm -rf $D; fi; done; ';
+    const release = install ? '; rmdir /run/mgu-first-install' : '';
+    return mounted + (install ? lock : '') + guard +
+        `K=${shQuote(stage)}; umask 022; mkdir -m 700 $K || exit 1; ` +
+        `trap 'rm -rf $K${release}' EXIT; trap 'exit 1' HUP INT TERM; ` +
+        (install ? 'echo $B > $K/.install-boot || exit 1; ' : '') +
+        (listingMarker ? `touch $K/${listingMarker} || exit 1; ` : '') +
+        'tar -xzf - -C $K || exit 1; ' +
+        (listingMarker ? 'sh $K/mgu-deploy.sh remove-all --json 2>/dev/null || exit 1; ' : '') +
+        (install ? 'sh $K/run.sh' : 'trap - EXIT');
+}
+
+function kitPath() {
+    return `/var/opt/mgu-deploy-kit-${crypto.randomInt(1000000000, 1000000000000)}`;
 }
 
 async function mapLimit(items, limit, fn) {
@@ -1017,6 +1446,7 @@ async function firstInstall(o) {
     const label = from || STORE_REPO;
     const token = o.token ? await readToken('GitHub token for the updater (input hidden): ') : null;
     await reach(o);
+    await chooseKey(o);
     if (!(await checkCoding(o))) {
         return 2;
     }
@@ -1039,13 +1469,16 @@ async function firstInstall(o) {
             data: a.data, mode: 0o644 })))
         .concat([{ name: 'run.sh', data: Buffer.from(RUN_SH), mode: 0o755 },
             { name: 'sources.json', data: Buffer.from(`${JSON.stringify(SOURCES, null, 2)}\n`), mode: 0o644 }]);
-    // named so the deploy tool removes it a day later if this run is cut short
-    const stage = `/var/opt/mgu-deploy-kit-${process.pid}`;
-    const q = shQuote(stage);
+    const boot = await waitForEarlierRun(o);
+    if (boot === false) {
+        return 1;
+    }
     say(`installing on ${o.host}:${o.port}`);
-    const run = await ssh(o, unpackKit(q) +
-        `{ sh ${q}/run.sh; st=$?; rm -rf ${q}; exit $st; }`,
-    { input: tgz(entries, Math.floor(Date.now() / 1000)), wait: 'the head unit is still installing' });
+    const run = await ssh(o, kitUpload(entries, kitPath(), true),
+        { input: tgz(entries, Math.floor(Date.now() / 1000)), wait: 'the head unit is still installing', lost: true });
+    if (run.status === 255) {
+        return lostDuringInstall(o, boot);
+    }
     if (run.status !== 0) {
         say(`first-install: the install on the unit ended with status ${run.status}`);
         return run.status === 2 ? 2 : 1;
@@ -1142,6 +1575,7 @@ async function tokenCommand(o) {
     }
     const token = o.list || o.remove !== null ? null : await readToken('GitHub token for the updater (input hidden): ');
     await reach(o);
+    await chooseKey(o);
     if (o.list) {
         return (await ssh(o, `${TOKENS_DEPLOY}sh ${DEPLOY} updater-token --list${o.json ? ' --json' : ''}`, { input: Buffer.alloc(0) })).status;
     }
@@ -1162,17 +1596,18 @@ const DEPLOY_HAS = `if [ ! -e ${DEPLOY} ]; then echo absent; elif sh ${DEPLOY} h
 /* Runs the deploy tool's remove-all with args: the unit's own, or kit (the
  * published deploy tool's files) unpacked into q on the first call and
  * removed after --yes (or in uninstall's cleanup). */
-function removeAllRun(o, kit, args, q) {
+function removeAllRun(o, kit, args, stage, marker) {
+    const q = stage && shQuote(stage);
     const wait = args === '--yes' ? 'the head unit is still removing the setup' : undefined;
     if (!kit) {
         return ssh(o, `sh ${DEPLOY} remove-all ${args}`, { input: Buffer.alloc(0), capture: true, wait });
     }
     if (args === '--json') {
         // a published deploy tool without remove-all answers the listing with its whole usage
-        return ssh(o, `${unpackKit(q)}sh ${q}/mgu-deploy.sh remove-all --json 2>/dev/null`,
+        return ssh(o, kitUpload(kit, stage, false, marker),
             { input: tgz(kit, Math.floor(Date.now() / 1000)), capture: true, wait });
     }
-    return ssh(o, `{ sh ${q}/mgu-deploy.sh remove-all ${args}; st=$?; rm -rf ${q}; exit $st; }`,
+    return ssh(o, `K=${q}; [ ! -L $K ] && [ -f $K/${marker} ] || exit 1; trap 'rm -rf $K' EXIT; trap 'exit 1' HUP INT TERM; sh $K/mgu-deploy.sh remove-all ${args}`,
         { input: Buffer.alloc(0), capture: true, wait });
 }
 
@@ -1215,6 +1650,7 @@ const AFTER_UNINSTALL = 'restart the head unit later';
 async function uninstall(o) {
     const from = o.from ? fromFolder(o.from) : null;
     await reach(o);
+    await chooseKey(o);
     const has = await ssh(o, DEPLOY_HAS, { input: Buffer.alloc(0), capture: true });
     const which = has.status === 0 ? has.stdout.trim() : '';
     if (which === 'absent') {
@@ -1231,22 +1667,32 @@ async function uninstall(o) {
         }
         kit = deployToolFiles(await c.fetch());
     }
-    const q = kit ? shQuote(`/var/opt/mgu-deploy-kit-${process.pid}`) : null;
-    let kitStaged = false;
+    const stage = kit && kitPath();
+    const q = stage && shQuote(stage);
+    // During the listing the PC may be interrupted before it learns
+    // whether the remote mkdir succeeded. Only this upload owns the marker.
+    const marker = kit && '.listing-' + crypto.randomBytes(12).toString('hex');
+    const cleanup = q && `if [ ! -L ${q} ] && [ -f ${q}/${marker} ]; then rm -rf ${q}; fi`;
+    let kitStaged = !!q;
     let run;
-    const onSigint = () => {
+    const cleanListing = () => {
         if (!kitStaged) {
             return;
         }
         kitStaged = false;
-        cp.spawnSync('ssh', sshArgs(o, `rm -rf ${q}`), { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+        cp.spawnSync('ssh', sshArgs(o, cleanup), { windowsHide: true, stdio: 'ignore', timeout: 5000 });
     };
     if (q) {
-        process.prependOnceListener('SIGINT', onSigint);
+        process.prependOnceListener('SIGINT', cleanListing);
+        process.prependOnceListener('SIGTERM', cleanListing);
     }
     try {
-        kitStaged = !!q;
-        const plan = lastJson((await removeAllRun(o, kit, '--json', q)).stdout);
+        const listing = await removeAllRun(o, kit, '--json', stage, marker);
+        if (listing.status !== 0) {
+            say(`Could not list the installed setup (exit ${listing.status}). Nothing was removed.`);
+            return listing.status === 2 ? 2 : 1;
+        }
+        const plan = lastJson(listing.stdout);
         if (!plan || !Array.isArray(plan.apps) || !Array.isArray(plan.tools)) {
             say(kit ? 'The published deploy tool has no uninstall yet; nothing was removed.' :
                 'The deploy tool on the head unit did not say what is installed; nothing was removed.');
@@ -1264,13 +1710,15 @@ async function uninstall(o) {
                 return 0;
             }
         }
-        process.removeListener('SIGINT', onSigint);
-        run = await removeAllRun(o, kit, '--yes', q);
+        process.removeListener('SIGINT', cleanListing);
+        process.removeListener('SIGTERM', cleanListing);
+        run = await removeAllRun(o, kit, '--yes', stage, marker);
         kitStaged = false;
     } finally {
-        process.removeListener('SIGINT', onSigint);
+        process.removeListener('SIGINT', cleanListing);
+        process.removeListener('SIGTERM', cleanListing);
         if (kitStaged) {
-            await ssh(o, `rm -rf ${q}`, { input: Buffer.alloc(0), capture: true }).catch(() => {});
+            await ssh(o, cleanup, { input: Buffer.alloc(0), capture: true }).catch(() => {});
         }
     }
     const result = lastJson(run.stdout);
@@ -1317,10 +1765,13 @@ function plainText(s) {
  * its exit status. */
 async function statusCommand(o) {
     await reach(o);
+    await chooseKey(o);
     const has = await ssh(o, STATUS_HAS, { input: Buffer.alloc(0), capture: true });
     const which = has.status === 0 ? has.stdout.trim() : '';
     if (which === 'absent') {
         say('The Store is not installed on this head unit: it has no deploy tool.');
+        const disk = await ssh(o, 'df -Pk /var/opt', { input: Buffer.alloc(0), capture: true });
+        if (disk.status === 0) process.stdout.write(plainText(disk.stdout));
         return 1;
     }
     if (which !== 'read-only' && which !== 'plain') {
@@ -1800,6 +2251,7 @@ function parse(argv) {
 function stopOn(signal) {
     process.once(signal, () => {
         process.stderr.write(`${process.stderr.isTTY ? os.EOL : ''}stopped; run the same command again to finish${os.EOL}`);
+        logFailure();
         sshRunning.forEach((c) => c.kill(signal));
         if (process.platform === 'win32') {
             // STATUS_CONTROL_C_EXIT, as a console's Ctrl+C ends a program
@@ -1817,6 +2269,10 @@ async function main(argv) {
     }
     stopOn('SIGINT');
     stopOn('SIGTERM');
+    const log = startLog(o.command, argv);
+    if (log) {
+        process.stderr.write(`Log: ${log}\n`);
+    }
     if (Number(process.versions.node.split('.')[0]) < 18) {
         throw new Usage(`Node 18 or newer is needed (this is ${process.version})`);
     }
@@ -1836,14 +2292,26 @@ async function main(argv) {
     throw new Usage(`unknown command ${o.command}\n${USAGE}`);
 }
 
+function logFailure() {
+    if (LOG.file) {
+        process.stderr.write(`Send this log when you report the problem: ${LOG.file}\n`);
+    }
+}
+
 if (require.main === module || FROM_STDIN) {
     main(process.argv.slice(2)).then((code) => {
+        if (code) {
+            logFailure();
+        }
         process.exitCode = code;
     }, (e) => {
         process.stderr.write(`mgu-install: ${e.message}\n`);
+        if (!(e instanceof Usage)) {
+            logFailure();
+        }
         process.exitCode = e instanceof Usage ? 2 : 1;
     });
 }
 
-module.exports = { tgz, untgz, sshArgs, folderName, plainName, parse, SOURCES, sshBanner, enetInterfaces, hsfzFrame, hsfzFrames,
+module.exports = { kitPath, kitUpload, tgz, untgz, sshArgs, folderName, plainName, parse, SOURCES, sshBanner, enetInterfaces, hsfzFrame, hsfzFrames,
     didAddress, linkLocalHost, hsfzGateway, hsfzHuAddress, findUnit, reach, tilesShow, STATUS_HAS };

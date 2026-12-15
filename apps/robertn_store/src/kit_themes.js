@@ -4,8 +4,8 @@
  */
 const THEMES = {
     m_tricolour: {
-        bg: '#04060a', panelTop: '#141a24', panelBottom: '#0a0d13', panelEdge: '#242c39',
-        track: '#1b212b', text: '#f4f7fb', dim: '#8a95a6', accent: '#f4f7fb',
+        bg: '#060a10', panelTop: '#192332', panelBottom: '#101722', panelEdge: '#293547',
+        track: '#1b212b', text: '#f4f7fb', dim: '#a4b4c9', accent: '#f4f7fb',
     },
 };
 

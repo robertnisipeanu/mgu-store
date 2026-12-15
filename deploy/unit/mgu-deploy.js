@@ -58,7 +58,7 @@ var os = require('os');
 process.umask(0o022);
 
 /* deploy/component.json's version; the release sets both. */
-var VERSION = '0.8.42';
+var VERSION = '0.8.45';
 var HERE = __dirname;
 var MGR_UID = Number(process.env.MGU_DEPLOY_MAINAPP_UID || 12201);
 
@@ -1030,6 +1030,7 @@ function removeDisplaced(state, id) {
 /* An app removed for good: no home of it waits for its data to move or
  * stays for it. */
 function forgetMoves(state, id) {
+    endAppRecord(state, id);
     removeDisplaced(state, id);
     ['homes_moving', 'homes_kept'].forEach(function (key) {
         Object.keys(state[key] || {}).forEach(function (u) { if (state[key][u] === id) unmarkHome(state, key, u); });
@@ -2173,8 +2174,24 @@ function storedLike(sha, size, p, idx) {
 /* Stored copies and manifests are root's alone. A file an earlier snapshot
  * or kept package holds already is linked to it, not written again. */
 function writeSnapshot(dir, command, paths) {
+    // An interrupted stock snapshot must not stand in for the first
+    // complete one. cleanStale also knows this temporary name.
+    var tmp = path.join(DEPLOY_DIR, 'snapshot.tmp-' + process.pid);
+    rmrf(tmp); // cleanStale skips our pid, even when reused after a reboot.
+    fs.mkdirSync(tmp, 0o700);
+    try {
+        fillSnapshot(tmp, command, paths);
+        fs.renameSync(tmp, dir);
+        return dir;
+    } catch (e) {
+        rmrf(tmp);
+        throw e;
+    }
+}
+function fillSnapshot(dir, command, paths) {
     var filesDir = path.join(dir, 'files'), manifest = [], n = 0, idx = storedIndex();
     var mainPath = mainJs(), mainEntry = null, touchesMain = paths.indexOf(mainPath) >= 0;
+    if (command === 'install') installSpace(paths);
     mkdirp(filesDir, 0o700);
     paths.forEach(function (p) {
         /* the copy bound over main.js is not main.js: a snapshot copies
@@ -2201,7 +2218,6 @@ function writeSnapshot(dir, command, paths) {
     }
     writeAtomic(path.join(dir, 'manifest.json'), JSON.stringify({ command: command, created: new Date().toISOString(),
         firmware: unitInfo().firmware, entries: manifest }, null, 2) + '\n');
-    return dir;
 }
 /* Every snapshot also records the files any command may leave changed:
  * this tool's state, the fallback's unit, link and app list, the
@@ -2411,8 +2427,9 @@ function verifySnapshot(dir) {
  * names. */
 var snapshotsTaken = [];
 function pruneBackups() {
+    var fl = loadState().inflight;
     var older = fs.readdirSync(BACKUPS_DIR).filter(function (n) {
-        return n !== 'stock' && snapshotsTaken.indexOf(n) < 0;
+        return n !== 'stock' && snapshotsTaken.indexOf(n) < 0 && !(fl && fl.backup === path.join(BACKUPS_DIR, n));
     }).sort();
     older.slice(0, Math.max(0, older.length - Math.max(0, KEEP_BACKUPS - snapshotsTaken.length))).forEach(function (n) {
         rmrf(path.join(BACKUPS_DIR, n));
@@ -2473,10 +2490,32 @@ function pidAlive(pid) {
     if (pid === process.pid) return true;
     try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
+/* Only the upload names created by copyFileMode and keepToolCopy.
+ * Final packages may still be needed to repair or roll back an app. */
+function cleanStalePackages() {
+    function directory(p) {
+        var st = lstatOrNull(p);
+        return st && st.isDirectory();
+    }
+    function sweep(dir, id) {
+        if (!directory(dir)) return;
+        fs.readdirSync(dir).forEach(function (name) {
+            var m = /^([a-zA-Z0-9_.-]+)@\d+\.\d+\.\d+(\.recover)?\.tgz\.tmp-(\d+)$/.exec(name);
+            if (m && (!id || (m[1] === id && !m[2])) && !pidAlive(Number(m[3]))) rmrf(path.join(dir, name));
+            var partial = id && /^\d+\.\d+\.\d+\.partial-(\d+)$/.exec(name);
+            if (partial && !pidAlive(Number(partial[1]))) rmrf(path.join(dir, name));
+        });
+    }
+    if (directory(KEPT_DIR)) fs.readdirSync(KEPT_DIR).forEach(function (id) { sweep(keptDir(id), id); });
+    if (directory(ID8_DIR)) sweep(ID8_QUEUE, null);
+}
 function cleanStale() {
+    // The folders and snapshot of a cut-short update belong to recover-update, even after its pid exits.
+    var fl = loadState().inflight;
     var dirs = [CFG.varOpt, DEPLOY_DIR, INPLACE_DIR, updaterDir(), credentialsDir(), path.dirname(customAppsFile()), appsDir(), CFG.run];
     rmrf(INPLACE_REQUEST);
     settleSafeMode(false);
+    cleanStalePackages();
     fs.readdirSync(CFG.varOpt).forEach(function (n) {
         if (n !== 'public' && fs.existsSync(path.join(CFG.varOpt, n, 'versions'))) dirs.push(path.join(CFG.varOpt, n, 'versions'));
     });
@@ -2485,6 +2524,7 @@ function cleanStale() {
         fs.readdirSync(d).forEach(function (n) {
             var m = RUN_TEMP.exec(n), pid = m && Number(m[1] || m[2] || m[3] || m[4]);
             if (!pid || pidAlive(pid)) return;
+            if (d === DEPLOY_DIR && fl && fl.uid && fl.backup && n === 'app-home-' + fl.pid) return;
             /* a version folder a killed install moved aside (placeVersion)
              * and did not replace: back in place, where current may point */
             var aside = /^(.+)\.old-\d+$/.exec(n);
@@ -2677,6 +2717,36 @@ function freeBytes(dir) {
     var f = (r.stdout || '').trim().split('\n').pop().split(/\s+/);
     return r.status === 0 && Number(f[3]) >= 0 ? Number(f[3]) * 1024 : 0;
 }
+/* Space available to the car's services. Root can still write when
+ * other users have no blocks left. The reserve is separate from the
+ * temporary and final copies charged to each install. */
+var MIB = 1048576, DISK_RESERVE = 512 * MIB;
+function storage(dir) {
+    var r = run('stat', ['-f', '-c', '%a %s %d', dir], { allowFail: true });
+    var m = /^(\d+) (\d+) (\d+)$/.exec(r.stdout.trim());
+    if (r.status !== 0 || !m || !Number(m[2])) return null;
+    return { available: Number(m[1]) * Number(m[2]), inodes: Number(m[3]) };
+}
+/* A capacity check that stops a repair before MainApp takes it
+ * leaves that repair eligible at the next boot. */
+function noCapacity(msg) { return Object.assign(fail(msg), { noCapacity: true }); }
+function requireStorage(dir, bytes, files) {
+    var s = storage(dir), system = dir === CFG.rootfs;
+    var need = bytes + (system ? 5 * MIB : DISK_RESERVE), nodes = files + (system ? 64 : 2048);
+    if (!s || !Number.isSafeInteger(need)) throw noCapacity('cannot measure storage for ' + dir);
+    if (s.available < need || s.inodes < nodes) {
+        throw noCapacity(dir + ': ' + Math.floor(s.available / MIB) + ' MiB and ' + s.inodes + ' inodes available, ' +
+            Math.ceil(need / MIB) + ' MiB and ' + nodes + ' inodes required including reserve');
+    }
+}
+function installSpace(files) {
+    var bytes = 0, count = 0;
+    files.forEach(function (file) {
+        var st = lstatOrNull(file);
+        if (st && st.isFile()) { bytes += st.size + 4096; count++; }
+    });
+    requireStorage(CFG.varOpt, bytes, count);
+}
 function memAvailable() {
     try { return Number(/^MemAvailable:\s+(\d+) kB/m.exec(fs.readFileSync(path.join(CFG.proc, 'meminfo'), 'utf8'))[1]) * 1024; }
     catch (e) { return 0; }
@@ -2692,27 +2762,19 @@ function safeRel(p) {
     return typeof p === 'string' && p && p[0] !== '/' && p !== '.' &&
         p.split('/').indexOf('..') < 0 && p.indexOf('\\') < 0;
 }
-/* Checks archive paths and member kinds in one tar -tvzf pass and returns
- * the unpacked tar stream byte count (null when a line format falls back to
- * tar -tzf). */
+/* Bound unpacked bytes and inodes before extracting, including the
+ * directories created for members with no directory entries. */
 function inspectTgz(file) {
     var list = run(CFG.tar, ['-tvzf', file], { allowFail: true });
     if (list.status !== 0) throw refuse('unreadable tgz: ' + file);
     var gnu = /^([\-dlhcbps])\S+\s+\S+\s+(\d+|\d+,\s*\d+)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})? (.+)$/;
     var bsd = /^([\-dlhcbps])\S+\s+\d+\s+\S+\s+\S+\s+(\d+|\d+,\s*\d+)\s+\S+\s+\d+\s+\S+ (.+)$/;
-    var lines = list.stdout.split('\n'), total = 0, i, line, m, kind, raw, name;
+    var lines = list.stdout.split('\n'), total = 0, nodes = new Set(), i, line, m, kind, raw, name;
     for (i = 0; i < lines.length; i++) {
         line = lines[i];
         if (!line) continue;
         m = gnu.exec(line) || bsd.exec(line);
-        if (!m) {
-            var plain = run(CFG.tar, ['-tzf', file], { allowFail: true });
-            if (plain.status !== 0) throw refuse('unreadable tgz: ' + file);
-            plain.stdout.split('\n').forEach(function (n) {
-                if (n && n !== './' && !safeRel(n.replace(/\/$/, ''))) throw refuse('unsafe path in ' + file + ': ' + n);
-            });
-            return null;
-        }
+        if (!m) throw refuse('cannot determine unpacked size: ' + file);
         kind = m[1];
         raw = m[3];
         name = kind === 'l' ? raw.replace(/ -> .*$/, '') : kind === 'h' ? raw.replace(/(?: link to | -> ).*$/, '') : raw;
@@ -2721,9 +2783,15 @@ function inspectTgz(file) {
         if (kind === 'l') throw refuse('symlink in artifact: ' + name);
         if (kind === 'h') throw refuse('hardlink in artifact: ' + name);
         if (kind !== '-' && kind !== 'd') throw refuse('special file in artifact: ' + name);
-        total += 512 + Math.ceil((Number(m[2]) || 0) / 512) * 512;
+        var member = path.normalize(name).replace(/\/$/, '');
+        while (member && member !== '.' && !nodes.has(member)) {
+            nodes.add(member);
+            member = path.dirname(member);
+        }
+        total += Number(m[2]);
     }
-    return total > 0 ? total + 1024 : null;
+    if (!Number.isSafeInteger(total)) throw refuse('cannot determine unpacked size: ' + file);
+    return { bytes: total + nodes.size * 4096, files: nodes.size };
 }
 /* Extracts and validates one artifact without changing anything outside
  * the staging directory. Returns a tool or app descriptor. */
@@ -2731,12 +2799,14 @@ function validateArtifact(file, stage) {
     if (!fs.existsSync(file)) throw refuse('artifact not found: ' + file);
     var inRam = path.dirname(stage) === CFG.run, size = inspectTgz(file);
     /* in RAM with room for it unpacked, prepared and unpacked again; else on disk */
-    var need = !inRam || size === null ? 0 : 2 * (size + fs.statSync(file).size), ram = inRam && size !== null && ramRoom(need);
+    var need = 2 * (size.bytes + fs.statSync(file).size), ram = inRam && ramRoom(need);
+    if (!ram) requireStorage(CFG.varOpt, need, 2 * size.files);
     var name = 'a' + Math.floor(Math.random() * 1e9), dir = path.join(inRam && !ram ? diskStage() : stage, name);
     mkdirp(dir);
     var x = run(CFG.tar, ['-xzf', file, '-C', dir], { allowFail: true });
     if (x.status !== 0 && ram) {
         rmrf(dir);
+        requireStorage(CFG.varOpt, need, 2 * size.files);
         dir = path.join(diskStage(), name);
         mkdirp(dir);
         x = run(CFG.tar, ['-xzf', file, '-C', dir], { allowFail: true });
@@ -4320,7 +4390,10 @@ function keepToolCopy(a) {
         fs.readdirSync(keptDir(c.id)).forEach(function (n) {
             if (semverParts(n) && !fs.existsSync(path.join(CFG.varOpt, c.id, 'versions', n))) rmrf(path.join(keptDir(c.id), n));
         });
-    } catch (e) { warn(c.id + ' ' + c.version + "'s units are not kept: " + e.message); }
+    } catch (e) {
+        warn(c.id + ' ' + c.version + "'s units are not kept: " + e.message);
+        try { rmrf(tmp); } catch (e2) { /* cleanStalePackages */ }
+    }
 }
 /* Lays again from tool t's kept copy the units, enablement links and
  * drop-ins its version lists that are missing (ones a change to another
@@ -4904,28 +4977,48 @@ function quotaListed() {
     });
     return out;
 }
-/* { min, max, free, held }: held lists the range's uids repquota lists
- * that no registry entry holds, with the app whose home holds each. Only
- * the old home of a Store app is reclaimable, as status judges one
- * (supersededHomes), and not one changed within leftoverAgeS (an install
- * under way) or one a process runs from. null when the range or repquota
- * cannot be read. */
+/* An unreadable claim could hold any uid. A duplicate holds a known
+ * uid, so it blocks only the apps sharing it. */
+function registryUids(entries) {
+    var claims = {}, complete = true, valid = entries.length > 0;
+    entries.forEach(function (r) {
+        var uid = r.entry && r.entry.userId;
+        if (typeof uid === 'string' && /^\d+$/.test(uid)) { valid = false; uid = Number(uid); }
+        if (!Number.isSafeInteger(uid) || uid <= 0) { complete = false; return; }
+        if (claims[uid]) valid = false;
+        (claims[uid] || (claims[uid] = [])).push(r.id);
+    });
+    return { claims: claims, complete: complete, valid: complete && valid };
+}
+function soleClaim(registry, app) {
+    var ids = registry.claims[app.uid];
+    return registry.complete && Number.isSafeInteger(app.uid) && ids && ids.length === 1 && ids[0] === app.id;
+}
+/* A package in source_tmp alone identifies an unfinished install. Never
+ * use it to identify a home whose installed source cannot be read. */
+function homePackage(home) {
+    var source = path.join(home, 'source');
+    return readJsonOrNull(path.join(source, 'package.json')) ||
+        (lstatOrNull(source) ? null : readJsonOrNull(path.join(home, 'source_tmp', 'package.json')));
+}
+/* held lists quota entries without a registry claim. A matching name
+ * under another uid alone is never permission to remove a home. */
 function appUids() {
     var range = appUidRange(), listed = range && quotaListed();
     if (!listed) return null;
-    var registered = {}, superseded = {};
-    registryEntries().forEach(function (r) { if (!r.unreadable && r.entry.userId) registered[r.entry.userId] = true; });
-    supersededHomes().forEach(function (h) { superseded[h.uid] = h; });
-    var out = { min: range.min, max: range.max, free: 0, held: [] }, now = Date.now();
+    var registry = registryUids(registryEntries()), superseded = {};
+    supersededHomes(registry).forEach(function (h) { superseded[h.uid] = h; });
+    var now = Date.now(), out = { min: range.min, max: range.max, free: 0, held: [],
+        sampled_at: new Date(now).toISOString(), registered: registry.claims, registry_valid: registry.valid };
     for (var uid = range.min; uid <= range.max; uid++) {
-        if (registered[uid]) continue;
+        if (registry.claims[uid]) continue;
         if (!listed[uid]) { out.free++; continue; }
-        var pkg = readJsonOrNull(path.join(appHome(uid), 'source', 'package.json'));
-        // a superseded home's app, also from the source of an unfinished install
-        var id = superseded[uid] ? superseded[uid].id : pkg && typeof pkg.name === 'string' ? pkg.name : null;
-        var ours = !!superseded[uid] || (!!pkg && pkg.mguLocalOnly === true);
+        var home = appHome(uid), pkg = homePackage(home);
+        var id = pkg && typeof pkg.name === 'string' ? pkg.name : null;
+        var ours = !!pkg && pkg.mguLocalOnly === true;
         var recent = Math.max.apply(null, homeParents().map(function (d) { return homeSettledAt(path.join(d, 'oap_' + uid)); })) > now;
-        out.held.push({ uid: uid, id: id, ours: ours, reclaimable: !!superseded[uid] && !recent && !appRunning(uid) });
+        out.held.push({ uid: uid, id: id, ours: ours, temporary: !!pkg && !lstatOrNull(path.join(home, 'source')),
+            reclaimable: !!superseded[uid] && !recent && !appRunning(uid) });
     }
     return out;
 }
@@ -4948,9 +5041,9 @@ function freeAppUids() {
     try { freeAppUidsNow(); } finally { psSnapshot = null; }
 }
 function freeAppUidsNow() {
-    if (workerRunning()) { warn('the app manager is installing: no app uid is freed now'); return; }
     var u = appUids();
     if (!u || u.free) return;
+    if (workerRunning()) throw noCapacity('no free app uid while the app manager is installing');
     var gone = [], stop = false;
     sweepHomeBackups();
     u.held.forEach(function (h) {
@@ -4964,11 +5057,8 @@ function freeAppUidsNow() {
     gone = gone.length;
     if (gone) say('removed ' + gone + ' old homes of Store apps in ' + CFG.oap + ' (no app runs from them), freeing their uids');
     var after = gone ? appUids() : u;
-    if (after && !after.free && after.held.length) {
-        warn('the app manager has no free app uid (' + u.min + '-' + u.max + '): ' + after.held.length + ' are held by no app (' +
-            after.held.slice(0, 5).map(function (h) { return h.uid + (h.id ? ' ' + h.id : ''); }).join(', ') +
-            (after.held.length > 5 ? ', ...' : '') + ')');
-    }
+    if (after && !after.free) throw noCapacity('the app manager has no free app uid (' + u.min + '-' + u.max + '): ' +
+        after.held.length + ' held by no app');
 }
 /* ---- homes of apps installed again under another uid (iDrive 7) ------------ */
 /* MainApp installs an app again under a new uid when it finds the app's
@@ -5012,22 +5102,19 @@ function homeParents() {
         return path.join(personal, pr, 'oap');
     }).filter(function (d) { var st = lstatOrNull(d); return st && st.isDirectory(); }));
 }
-function supersededHomes() {
-    var range = appUidRange(), entries = registryEntries(), held = {}, apps = {}, out = [], state = loadState();
-    // nothing while the registry or a driver profiles' folder is not there to judge by (storage not mounted)
-    if (!range || !entries.length || entries.some(function (r) { return r.unreadable; }) || !storageReady()) return out;
-    entries.forEach(function (r) { if (r.entry.userId) held[r.entry.userId] = true; });
-    Object.keys(keptHomeUids(state)).forEach(function (u) { held[u] = true; });
+function supersededHomes(registry) {
+    var range = appUidRange(), apps = {}, out = [], state = loadState(), kept = keptHomeUids(state);
+    registry = registry || registryUids(registryEntries());
+    if (!range || !registry.complete || !storageReady()) return out;
     installedApps().forEach(function (a) { apps[a.id] = a; });
     fs.readdirSync(CFG.oap).sort().forEach(function (n) {
         var m = /^oap_(\d+)$/.exec(n), uid = m ? Number(m[1]) : 0;
-        if (!m || uid < range.min || uid > range.max || held[uid]) return;
+        if (!m || uid < range.min || uid > range.max || registry.claims[uid] || kept[uid]) return;
         var home = appHome(uid), hs = lstatOrNull(home);
         if (!hs || !hs.isDirectory()) return;
-        var pkg = readJsonOrNull(path.join(home, 'source', 'package.json')) ||
-            (lstatOrNull(path.join(home, 'source')) ? null : readJsonOrNull(path.join(home, 'source_tmp', 'package.json')));
+        var pkg = homePackage(home);
         var app = pkg && typeof pkg.name === 'string' && Object.prototype.hasOwnProperty.call(apps, pkg.name) ? apps[pkg.name] : null;
-        if (app && app.uid !== uid && storeApp(state, app, pkg)) out.push({ id: app.id, uid: uid, home: home });
+        if (app && app.uid !== uid && soleClaim(registry, app) && storeApp(state, app, pkg)) out.push({ id: app.id, uid: uid, home: home });
     });
     return out;
 }
@@ -5108,9 +5195,10 @@ function goneHomes() {
 function stillLeftover(h) {
     psSnapshot = null;
     psSnapshot = psLines();
-    var entries = registryEntries();
-    return !workerRunning() && !appRunning(h.uid) && entries.length > 0 &&
-        !entries.some(function (r) { return r.unreadable || r.entry.userId === h.uid; }) && !uidTakenBy(h.uid, h.id);
+    var registry = registryUids(registryEntries()), app = installedApp(h.id), state = loadState();
+    return app && soleClaim(registry, app) && !registry.claims[h.uid] && storageReady() && !keptHomeUids(state)[h.uid] &&
+        storeApp(state, app, homePackage(appHome(h.uid))) &&
+        !workerRunning() && !appRunning(h.uid) && !uidTakenBy(h.uid, h.id);
 }
 /* status, as root, on iDrive 7: data waiting to move goes to the app's new
  * install, then superseded homes go. */
@@ -5171,6 +5259,23 @@ function removeHomeCopies(uid) {
     });
     if (!FAKE) run(CFG.setquota, ['-u', String(uid), '0', '0', '0', '0', CFG.varOpt], { allowFail: true });
 }
+function folderSpace(parts) {
+    var bytes = 0, files = 0;
+    function count(p, st) { files++; if (st.isFile()) bytes += st.size; }
+    parts.forEach(function (p) {
+        var st = lstatOrNull(p), fd, w;
+        if (!st) return;
+        count(p, st);
+        if (!st.isDirectory()) return;
+        fd = openDir(p);
+        try {
+            w = { dev: fs.fstatSync(fd).dev, deadline: Infinity, whole: true, visit: count };
+            atWalk(fd, w);
+        } finally { fs.closeSync(fd); }
+        if (!w.whole) throw fail(p + ' could not be read whole');
+    });
+    return { bytes: bytes, files: files };
+}
 /* beside the homes, in the same encrypted storage */
 var HOME_BACKUPS = path.join(path.dirname(CFG.oap), 'mgu-deploy-home-backups');
 /* The data of superseded home h (dataFolders), archived before it goes:
@@ -5179,24 +5284,19 @@ var HOME_BACKUPS = path.join(path.dirname(CFG.oap), 'mgu-deploy-home-backups');
  * keep or the archive holds it; a home whose data is larger than that,
  * cannot be read or cannot be archived stays. */
 function backUpHome(h) {
-    var parts = dataFolders(h.uid).filter(function (p) { return lstatOrNull(p); }), size = 0;
+    var parts = dataFolders(h.uid).filter(function (p) { return lstatOrNull(p); }), size, space;
     if (!parts.length) return true;
     try {
-        parts.forEach(function (p) {
-            var st = fs.lstatSync(p), fd, w;
-            if (!st.isDirectory()) { size += st.size; return; }
-            fd = openDir(p);
-            try {
-                w = { dev: fs.fstatSync(fd).dev, deadline: Infinity, whole: true, visit: function (q, e) { if (e.isFile()) size += e.size; } };
-                atWalk(fd, w);
-            } finally { fs.closeSync(fd); }
-            if (!w.whole) throw fail(p + ' could not be read whole');
-        });
+        space = folderSpace(parts);
+        size = space.bytes;
     } catch (e) { warn((h.home || appHome(h.uid)) + ' stays: its data could not be read: ' + e.message); return false; }
     if (size > CFG.homeBackupMax) {
         warn((h.home || appHome(h.uid)) + ' stays: its data (' + size + ' bytes) is more than its archive may hold (' + CFG.homeBackupMax + ')');
         return false;
     }
+    // The staging copy and its archive coexist with the original home.
+    try { requireStorage(CFG.varOpt, size * 2 + space.files * 8192 + MIB, space.files + 1); }
+    catch (e) { warn('home stays: ' + e.message); return false; }
     mkdirp(HOME_BACKUPS, 0o700);
     var file = path.join(HOME_BACKUPS, timestamp() + '-' + (h.id || 'unknown') + '-' + h.uid + '.tar.gz'), tmp = file + '.tmp-' + process.pid;
     /* tar reads root's own copy of the data (copyTree), under the data's own paths */
@@ -5391,6 +5491,7 @@ function customAppsRemove(id) {
     return true;
 }
 function placePreinstalled(a) {
+    requireStorage(CFG.rootfs, fs.statSync(a.file).size, 1);
     var dest = path.join(preinstalledDir(), a.id + '@' + a.version + '.tgz');
     var sha = sha256File(a.file), ops = [];
     preinstalledFor(a.id).forEach(function (p) {
@@ -5851,7 +5952,7 @@ function putBackUpdate(state, fl) {
     var saved = path.join(DEPLOY_DIR, 'app-home-' + fl.pid), home = appHome(fl.uid);
     var man = readJsonOrNull(path.join(fl.backup, 'manifest.json'));
     var hs = lstatOrNull(home), ss = lstatOrNull(path.join(saved, 'source'));
-    if (!hs || !hs.isDirectory()) return false;
+    if (!hs || !hs.isDirectory() || !mgrDataReady()) return false;
     /* An entry that names a uid: MainApp's update ended (under this uid or
      * another, whose data homes_moving takes there). One that does not read
      * or names no uid (written when the head unit went off) is none: the
@@ -5862,8 +5963,18 @@ function putBackUpdate(state, fl) {
         return e.path === appEntryFile(fl.id) && e.kind === 'file';
     })[0];
     if (!entry || !ss || !ss.isDirectory() || uidTakenBy(fl.uid, fl.id)) return false;
+    // Only the entry being restored may be half written.
+    var others = registryUids(registryEntries().filter(function (r) { return r.id !== fl.id; }));
+    if (!others.complete || others.claims[fl.uid]) return false;
+    // Maintenance and removals can change other listings before this boot.
+    var list = man.entries.filter(function (e) { return e.path === customAppsFile(); })[0];
+    var before = list && list.kind === 'file' ? readJson(path.join(fl.backup, list.stored)) : {};
+    var current = readJsonOrNull(customAppsFile());
+    if (!current || typeof current !== 'object' || Array.isArray(current)) current = before;
+    else if (Object.prototype.hasOwnProperty.call(before, fl.id)) current[fl.id] = before[fl.id];
+    else delete current[fl.id];
     var rest = man.entries.filter(function (e) {
-        return e.path === customAppsFile() || (path.dirname(e.path) === preinstalledDir() && isPackageOf(fl.id, path.basename(e.path)));
+        return path.dirname(e.path) === preinstalledDir() && isPackageOf(fl.id, path.basename(e.path));
     }).map(function (e) { return e.path; });
     say('the update of ' + fl.id + ' to ' + fl.version + ' was cut short: putting ' + fl.id + ' back as it was before (uid ' + fl.uid + ')');
     /* the folders, the packages and the app list first, the entry last: until
@@ -5872,6 +5983,7 @@ function putBackUpdate(state, fl) {
     var acl = (!FAKE || FAKE_ACL) && fs.existsSync(path.join(saved, 'acl.txt')) ? path.join(saved, 'acl.txt') : null;
     UPDATE_REMOVES.forEach(function (n) { putBackFolder(path.join(home, n), path.join(saved, n), acl); });
     if (rest.length) restoreSnapshot(fl.backup, rest);
+    if (!writeCustomApps(current)) return false;
     // on the flash before the entry that makes MainApp load them
     run(CFG.sync, [], { allowFail: true });
     restoreSnapshot(fl.backup, [entry.path]);
@@ -5919,8 +6031,11 @@ function dataFolders(uid) {
 function carryFromUid(state, id, oldUid) {
     var app = installedApp(id), moved = true, hs = app && lstatOrNull(appHome(app.uid));
     if (!app || app.uid === oldUid || app.pkg.mguLocalOnly !== true || !storageReady()) return false;
+    var registry = registryUids(registryEntries());
+    if (!soleClaim(registry, app) || uidTakenBy(app.uid, id)) return false;
+    if (registry.claims[oldUid] && registry.claims[oldUid].length > 1) return false;
     // a uid MainApp gave to another app holds nothing of this one's any more
-    if (uidTakenBy(oldUid, id)) {
+    if (registry.claims[oldUid] || uidTakenBy(oldUid, id)) {
         var a = unmarkHome(state, 'homes_moving', oldUid), b = unmarkHome(state, 'homes_kept', oldUid);
         return a || b;
     }
@@ -6040,7 +6155,7 @@ function entryPresent(id) {
     try { fs.lstatSync(appEntryFile(id)); return true; } catch (e) { return e.code !== 'ENOENT'; }
 }
 function endAppRecord(state, id) {
-    delete state.inflight;
+    if (state.inflight && state.inflight.id === id) delete state.inflight;
     if (state.placed) delete state.placed[id];
     if (state.placed && !Object.keys(state.placed).length) delete state.placed;
 }
@@ -6125,6 +6240,13 @@ function clearCodeCache(id, uid) {
     try {
         fd = openDir(appHome(uid));
         parts.forEach(function (n) { var sub = openDir(atPath(fd, Buffer.from(n))); fs.closeSync(fd); fd = sub; });
+        var prefix = name.toString() + '.mgu-deploy-';
+        fs.readdirSync(SELF_FD + fd).forEach(function (n) {
+            var m = n.indexOf(prefix) === 0 && /^(\d+)-[0-9a-f]{12}$/.exec(n.slice(prefix.length));
+            if (!m || pidAlive(Number(m[1]))) return;
+            var tmp = atPath(fd, Buffer.from(n)), t = lstatOrNull(tmp);
+            if (t && t.isFile() && (t.uid === process.geteuid() || t.uid === uid)) fs.unlinkSync(tmp);
+        });
         var p = atPath(fd, name), st = lstatOrNull(p);
         if (!st || !st.isFile()) return;
         fs.unlinkSync(p);
@@ -6190,6 +6312,7 @@ function buildCodeCache(id, uid) {
         });
         if (!r.error && r.status === 0 && r.stdout && r.stdout.length) {
             /* the app's folder: a new file only (O_EXCL takes no link), set up through its descriptor */
+            requireStorage(CFG.varOpt, r.stdout.length, 1);
             fd = fs.openSync(tmp, 'wx', 0o600);
             made = true;
             for (var off = 0; off < r.stdout.length;) off += fs.writeSync(fd, r.stdout, off, r.stdout.length - off);
@@ -6541,6 +6664,7 @@ function settleStashes(state) {
 function reinstallApp(app, file, again, version) {
     var id = app.id, id8 = isId8();
     preflightApp(file);
+    if (again && again !== file && fs.existsSync(again)) preflightApp(again);
     /* in root's own folder beside the homes: the same filesystem as the data folder */
     var data = path.join(appHome(app.uid), 'data'), aside = rootDirMade(asideDir()), stash = path.join(aside, id + '-' + process.pid), n = 1;
     /* a name of its own beside the folders kept from earlier runs */
@@ -6638,13 +6762,15 @@ function reinstallApp(app, file, again, version) {
  * anything changes when it would not install. */
 function preflightApp(file) {
     var dir = path.join(CFG.run, 'preflight-' + process.pid), twin = path.join(DEPLOY_DIR, 'stage-' + process.pid);
-    var twinThere = fs.existsSync(twin);
+    var twinThere = fs.existsSync(twin), staged = ramStaged;
     rmrf(dir);
     mkdirp(dir);
     try {
         var a = validateArtifact(file, dir);
-        if (a.kind === 'app' && !isId8()) checkSomeip(prepareApp(a));
+        if (a.kind === 'app' && !isId8()) a = checkSomeip(prepareApp(a));
+        checkInstallSpace([a]);
     } finally {
+        ramStaged = staged;
         rmrf(dir);
         if (!twinThere) rmrf(twin);
     }
@@ -6766,9 +6892,10 @@ function uidTakenBy(uid, id, leaving) {
     var out = (leaving || []).concat([id]);
     var r = registryEntries().filter(function (x) { return out.indexOf(x.id) < 0 && x.entry && x.entry.userId === uid; })[0];
     if (r) return r.id;
-    var pkg = readJsonOrNull(path.join(appHome(uid), 'source', 'package.json')) ||
-        readJsonOrNull(path.join(appHome(uid), 'source_tmp', 'package.json'));
-    if (pkg && typeof pkg.name === 'string' && out.indexOf(pkg.name) < 0) return pkg.name;
+    for (var dir of ['source', 'source_tmp']) {
+        var pkg = readJsonOrNull(path.join(appHome(uid), dir, 'package.json'));
+        if (pkg && typeof pkg.name === 'string' && out.indexOf(pkg.name) < 0) return pkg.name;
+    }
     var line = (fs.existsSync(uidsFile()) ? fs.readFileSync(uidsFile(), 'utf8').split('\n') : []).filter(function (l) {
         var f = l.split('=');
         return Number(f[0]) === uid && f[1] && out.indexOf(f[1].trim()) < 0;
@@ -7572,7 +7699,7 @@ function rollbackAppId8(backup, state, tx) {
  * entry after them; what they replace is in the install's snapshot. */
 function placeId8(a) {
     var dest = path.join(preinstalledDir(), a.id + '@' + a.version + '.tgz'), sha = sha256File(a.file);
-    if (rootFreeKB() < fs.statSync(a.file).size / 1024 + 5120) throw fail('not enough space on the system partition');
+    requireStorage(CFG.rootfs, fs.statSync(a.file).size, 1);
     var ops = preinstalledFor(a.id).filter(function (p) { return p !== dest; }).map(function (p) { return { type: 'delete', path: p }; });
     ops.push({ type: 'copy', src: a.file, path: dest, mode: 0o644, uid: 0, gid: 0 });
     rootfsWindow(ops.concat(dasOps(dasEdits(a.id, true))));
@@ -7945,12 +8072,6 @@ function dasOps(edits) {
         return { type: 'copy', data: e.text, path: e.path, mode: e.st.mode & 0o7777, uid: e.st.uid, gid: e.st.gid };
     });
 }
-function rootFreeKB() {
-    if (FAKE) return Infinity;
-    var r = run(CFG.df, ['-k', '/'], { allowFail: true });
-    var f = (r.stdout || '').trim().split('\n').pop().split(/\s+/);
-    return r.status === 0 && Number(f[3]) >= 0 ? Number(f[3]) : Infinity;
-}
 function uidsFile() { return path.join(mgrHome(), 'security', 'uids.txt'); }
 /* One queued change, at boot with MainApp not running. The das edits are
  * worked out before anything moves, so a das file without its anchors
@@ -7963,7 +8084,9 @@ function applyId8(c, bin, log) {
     if (!install && c.action !== 'remove') throw fail('unknown action ' + c.action);
     if (install) {
         if (!fs.existsSync(c.file) || sha256File(c.file) !== c.sha256) throw fail('the queued package is missing or changed');
-        if (rootFreeKB() < fs.statSync(c.file).size / 1024 + 5120) throw fail('not enough space on the system partition');
+        requireStorage(CFG.rootfs, fs.statSync(c.file).size, 1);
+        var size = inspectTgz(c.file);
+        requireStorage(CFG.varOpt, 2 * size.bytes, 2 * size.files);
         dest = path.join(preinstalledDir(), c.id + '@' + c.version + '.tgz');
     }
     edits = dasEdits(c.id, install);
@@ -9121,6 +9244,7 @@ function collectStatusNow(state) {
         lost_held: lost.held,
         hmi_parts: id7PartsReport(),
         app_uids: appUids(),
+        storage: storage(CFG.varOpt),
         stock_backup: fs.existsSync(path.join(BACKUPS_DIR, 'stock')) };
 }
 /* status --json's inputs (README.md, "status"): the files this run read,
@@ -9268,6 +9392,7 @@ function cmdStatus(args, crashList, live, limits, listing) {
     if (s.safe_mode) say('safe mode: on' + (s.safe_mode.at ? ' since ' + s.safe_mode.at : '') + "; our tools' units do not start");
     s.lost_apps.forEach(function (a) { say('not registered: ' + a.id + ' ' + a.version + ' (its package is at ' + a.package + ')'); });
     s.lost_held.forEach(function (a) { say('not registered, not installed again automatically: ' + a.id + ' ' + a.version + ' (' + a.why + ')'); });
+    if (s.storage) say('/var/opt: ' + Math.floor(s.storage.available / MIB) + ' MiB and ' + s.storage.inodes + ' inodes available');
     if (s.app_uids) {
         var ourHeld = s.app_uids.held.filter(function (h) { return h.ours; }).length;
         say('app uids ' + s.app_uids.min + '-' + s.app_uids.max + ': ' + s.app_uids.free + ' free' +
@@ -9589,12 +9714,12 @@ function cmdInstall(args) {
         if (outerInstall) return installAll(args);
         return asOuterInstall(function () { return installAll(args); }, function (code) { return code === 0; }, args.keepSafeMode);
     } catch (e) {
-        if (args.repair && !e.notLost) holdFailedRepair(args.artifacts, e);
+        if (args.repair && !e.notLost && !e.noCapacity) holdFailedRepair(args.artifacts, e);
         throw e;
     }
 }
-/* A repair that failed anywhere, its package unreadable included: each
- * lost app it was for (named <id>@<version>.tgz) is held. */
+/* A failed repair, an unreadable package included, holds each lost
+ * app it was for (named <id>@<version>.tgz). */
 function holdFailedRepair(files, e) {
     try {
         var s = loadState(), held = false;
@@ -9628,7 +9753,9 @@ function asOuterInstall(run, through, keep) {
 function installAll(args) {
     if (args.leave) leaveIds = args.leave;
     var afresh = [], failed = [];
-    var code = installRun(args, afresh);
+    var code;
+    try { code = installRun(args, afresh); }
+    catch (e) { afresh.forEach(function (r) { rmrf(r.file); }); throw e; }
     afresh.forEach(function (r) {
         try {
             var app = installedApp(r.id);
@@ -9642,12 +9769,34 @@ function installAll(args) {
     if (failed.length) throw fail('installing afresh failed: ' + failed.join('; '));
     return code;
 }
+/* Charge the final copy, the package kept for rollback and an app's
+ * working copy. A previous version still occupies its own space. */
+function checkInstallSpace(work) {
+    var bytes = 0, nodes = 0, root = 0, units = 0;
+    work.forEach(function (a) {
+        var entries = walk(a.dir, '', []), app = a.kind === 'app';
+        entries.forEach(function (e) {
+            bytes += (e.stat.size + 4096) * (app ? 2 : 1);
+            nodes += app ? 2 : 1;
+            if (!app && /^(units|dropins)\//.test(e.rel)) { root += e.stat.size + 4096; units++; }
+        });
+        if (app) {
+            var n = fs.statSync(a.file).size;
+            root += n;
+            bytes += n * 2;
+            units++;
+        }
+    });
+    requireStorage(CFG.varOpt, bytes, nodes);
+    if (units) requireStorage(CFG.rootfs, root, units);
+}
 /* Each artifact is its own transaction: its own snapshot, and on failure
  * only its own changes are undone. Artifacts installed before it in the
  * same call stay installed. */
 function installRun(args, afresh) {
     var files = args.artifacts.length ? args.artifacts.map(function (f) { return path.resolve(f); })
         : args.setup ? [] : kitArtifacts();
+    requireStorage(CFG.varOpt, 0, 0);
     var stage = stageDir(), state = loadState(), done = [], attempted = false, id8 = isId8(), elsewhere = {};
     /* an install after a remove-all keeps the deploy tool */
     rmrf(REMOVE_ALL_FILE);
@@ -9763,15 +9912,12 @@ function installRun(args, afresh) {
                 }
             });
         }
-        work.forEach(function (a) {
-            if (a.kind !== 'app') return;
-            if (args.repair) holdApp(state, a.id, a.version, 'installed again automatically once (' + new Date().toISOString() + '); ' +
-                'not again until it is installed from the Store');
-            else if (state.held) delete state.held[a.id];
+        if (!args.repair && state.held) work.forEach(function (a) {
+            if (a.kind === 'app') delete state.held[a.id];
         });
-        if (args.repair) saveState(state);
         var apps = work.some(function (a) { return a.kind === 'app'; }), migrated = id8;
         if (apps || Object.keys(elsewhere).length) guardRefuse('an app install');
+        checkInstallSpace(work);
         if (apps && !id8) preflightFallback();
         /* every app current, the fallback lost: listed again after the
          * tools, with the one bounce app-privacy's waits for */
@@ -9808,6 +9954,12 @@ function installRun(args, afresh) {
                 }
             }
             var tx = {}, backup = takeSnapshot('install', artifactTouched(a));
+            checkInstallSpace([a]);
+            if (args.repair && a.kind === 'app') {
+                holdApp(state, a.id, a.version, 'installed again automatically once (' + new Date().toISOString() + '); ' +
+                    'not again until it is installed from the Store');
+                saveState(state);
+            }
             var others = a.kind === 'app' && !id8 ? registeredApps(a.id) : null;
             attempted = true;
             if (a.kind === 'app' && !id8) {
@@ -9861,6 +10013,7 @@ function installRun(args, afresh) {
                 done.push(a.id + ' ' + a.version);
             } catch (e) {
                 process.stderr.write(a.id + ' ' + a.version + ' failed: ' + e.message + '\n');
+                if (args.repair && e.noCapacity && a.kind === 'app') delete state.held[a.id];
                 try {
                     if (a.kind === 'tool') rollbackTool(a, tx, backup, e, state);
                     else if (id8) rollbackAppId8(backup, state, tx);
@@ -9905,7 +10058,9 @@ function installRun(args, afresh) {
         /* out of the staging folder, which goes before they install */
         Object.keys(elsewhere).forEach(function (id) {
             var src = elsewhere[id].artifact.file, size = fs.statSync(src).size;
-            var file = path.join(ramRoom(size) ? CFG.run : DEPLOY_DIR, id + '.afresh.tmp-' + process.pid);
+            var ram = ramRoom(size);
+            if (!ram) requireStorage(CFG.varOpt, size, 1);
+            var file = path.join(ram ? CFG.run : DEPLOY_DIR, id + '.afresh.tmp-' + process.pid);
             ramStaged += size;
             copyFileMode(src, file, 0o600);
             afresh.push({ id: id, why: elsewhere[id].why, file: file });
@@ -9956,6 +10111,8 @@ function folderDigest(dir) {
  * cannot read the tile's icon) in getfacl's record. */
 function saveAppFolders(tx, a, existing) {
     var home = appHome(existing.uid), present = [];
+    var space = folderSpace(UPDATE_REMOVES.map(function (n) { return path.join(home, n); }));
+    requireStorage(CFG.varOpt, space.bytes + space.files * 8192, space.files);
     tx.saved = { id: a.id, uid: existing.uid, version: existing.version,
         dir: path.join(DEPLOY_DIR, 'app-home-' + process.pid), digests: {} };
     rmrf(tx.saved.dir);
@@ -10729,11 +10886,12 @@ function keepPackage(a) {
  * installs as without --older (a tool takes an older version as it is). */
 function installOlder(args) {
     if (args.artifacts.length !== 1) throw refuse('--older takes one --artifact');
-    var file = path.resolve(args.artifacts[0]), a;
+    var file = path.resolve(args.artifacts[0]), a, staged = ramStaged;
     var dir = path.join(CFG.run, 'older-' + process.pid), twin = path.join(DEPLOY_DIR, 'stage-' + process.pid), twinThere = fs.existsSync(twin);
     rmrf(dir);
     mkdirp(dir);
-    try { a = validateArtifact(file, dir); } finally {
+    try { a = validateArtifact(file, dir); checkInstallSpace([a]); } finally {
+        ramStaged = staged;
         rmrf(dir);
         if (!twinThere) rmrf(twin);
     }
@@ -11115,8 +11273,7 @@ function runCommand() {
         }
         if (args.command === 'help' || args.command === '--help') { say(HELP); return 0; }
         /* at boot, before MainApp: never waits for the lock, so the boot unit
-         * never holds up the start; no cleanStale, which removes the copy a
-         * cut-short run left */
+         * never holds up the start */
         if (args.command === 'recover-update') {
             if (!FAKE && typeof process.getuid === 'function' && process.getuid() !== 0) throw refuse('run as root');
             if (!statusLock()) { say('another run of the deploy tool holds its lock: nothing put back'); return 0; }
