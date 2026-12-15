@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.47
+
 - iDrive 8: oapcontroller's wipe of every app after three MainApp-21 crashes in a row keeps our apps (registry entries, uids, homes and data, driver-profile data, ACLs and tiles); BMW's apps are wiped and installed again. Only the first wipe of a crash row keeps them, and the deletion at the next start after a wipe cut short only when that wipe kept them; a factory reset and every uninstall remove them. The deploy tool sets the guard up on iDrive 8 at its install and at `status` as root, active from the next start; it loads only when the head unit has everything it relies on, is off in safe mode, and `remove-all` takes it out. `status --json` reports it as `wipe_guard` (`state`: `active`, `off` or `pending`, and `reason`).
 - A `status` that puts several names back in recmgr's list (the tools', the safe mode guard's, the crash wipe guard's, after a firmware update gave the stock list back) adds them all in one go; none drops another.
 
