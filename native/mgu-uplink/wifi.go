@@ -485,6 +485,7 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		// its Wi-Fi is switched off) or reloaded the driver (suspend): the
 		// supplicant can't scan until the interface is taken again
 		logf("wifi: taking %s again: %s", p.iface, why)
+		p.backAt = time.Now()
 		stable := p.wpa.upFor() >= wifiStable
 		p.release(errors.New(why), false)
 		if !stable {

@@ -564,11 +564,13 @@ func TestCarWiFiBackWaitsForP2P(t *testing.T) {
 	p.start()
 	defer p.stop()
 	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" })
-	f.do(func() { f.has, f.p2p = false, "off" })
+	f.do(func() { f.has, f.p2p = false, "absent" })
 	waitWiFi(t, p, "the car's Wi-Fi off", func(st wifiStatus) bool {
 		return st.Link == "unavailable" && st.Error != nil && *st.Error == carWiFiOff
 	})
 	f.do(func() { f.has = true })
+	waitP2P(t, p, f, "the car's Wi-Fi on, no P2P yet")
+	f.do(func() { f.p2p = "off" })
 	waitP2P(t, p, f, "the car's Wi-Fi on, P2P off")
 	f.do(func() { f.p2p = "on" })
 	waitWiFi(t, p, "joined once P2P is powered", func(st wifiStatus) bool { return st.Link == "connected" })
@@ -600,8 +602,15 @@ func TestCarWiFiWakeWaitsForP2P(t *testing.T) {
 		t.Fatal("the hold outlived a wake that kept the car's Wi-Fi")
 	}
 
-	// the car's supplicant let wlan0 go and took it again while asleep
+	// the car's supplicant let wlan0 go and took it again between two
+	// looks, with no wake seen
 	f.do(func() { f.path = "/fi/w1/wpa_supplicant1/Interfaces/14" })
+	waitP2P(t, p, f, "the interface lost, P2P off")
+	f.do(func() { f.p2p = "on" })
+	waitWiFi(t, p, "joined once P2P is powered", func(st wifiStatus) bool { return st.Link == "connected" })
+
+	// the same while asleep
+	f.do(func() { f.path, f.p2p = "/fi/w1/wpa_supplicant1/Interfaces/15", "off" })
 	p.reqMu.Lock()
 	p.auto.boot -= time.Hour
 	p.reqMu.Unlock()
@@ -629,15 +638,31 @@ func TestCarWiFiP2PNeverStuck(t *testing.T) {
 	waitWiFi(t, p, "joined after wifiBackMax", func(st wifiStatus) bool { return st.Link == "connected" })
 }
 
+// The ceiling counts from the end of the wait at start-up.
+func TestCarWiFiP2PCeilingAfterStart(t *testing.T) {
+	p, _, f := carProvider(t)
+	f.do(func() { f.p2p = "off" })
+	p.reqMu.Lock()
+	defer p.reqMu.Unlock()
+	p.wpa = p.car
+	p.backAt = time.Now().Add(-time.Hour)
+	if why := p.carStarting(); why != "" {
+		t.Fatalf("started: %q", why)
+	}
+	if why := p.carBack(); why != carWiFiStarting {
+		t.Fatalf("P2P off right after the start-up wait: %q", why)
+	}
+}
+
 func TestConnmanP2PPowered(t *testing.T) {
 	_, _, f := carProvider(t)
 	if _, err := connmanP2PPowered(); err == nil {
 		t.Fatal("no connman on the bus: no error")
 	}
-	for _, want := range []bool{false, true} {
-		f.do(func() { f.p2p = map[bool]string{false: "off", true: "on"}[want] })
+	for p2p, want := range map[string]bool{"absent": false, "off": false, "on": true} {
+		f.do(func() { f.p2p = p2p })
 		if on, err := connmanP2PPowered(); err != nil || on != want {
-			t.Fatalf("P2P %v: %v %v", want, on, err)
+			t.Fatalf("P2P %s: %v %v", p2p, on, err)
 		}
 	}
 	f.do(func() {
