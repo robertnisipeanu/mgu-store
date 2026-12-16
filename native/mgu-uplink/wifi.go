@@ -492,12 +492,7 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		// the car blocked the radio (connman blocks every WLAN rfkill when
 		// its Wi-Fi is switched off) or reloaded the driver (suspend): the
 		// supplicant can't scan until the interface is taken again
-		logf("wifi: taking %s again: %s", p.iface, why)
-		stable := p.wpa.upFor() >= wifiStable
-		p.release(errors.New(why), false)
-		if !stable {
-			p.failed(st, errors.New(why), false)
-		}
+		p.retake(st, why)
 		return
 	}
 	st.Networks, st.Saved, p.bands = p.wpa.networks()
@@ -786,6 +781,18 @@ func (p *wifiProvider) failed(st *wifiStatus, err error, lockout bool) {
 	}
 	p.failMsg = msg
 	st.Link, st.Error = "failed", &msg
+}
+
+// retake lets the interface go, lost under the supplicant, for the next
+// tick to take again; one lost within wifiStable of the supplicant's start
+// waits as a failure does. With reqMu held.
+func (p *wifiProvider) retake(st *wifiStatus, why string) {
+	logf("wifi: taking %s again: %s", p.iface, why)
+	stable := p.wpa.upFor() >= wifiStable
+	p.release(errors.New(why), false)
+	if !stable {
+		p.failed(st, errors.New(why), false)
+	}
 }
 
 // humanDuration: "30 s", "2 min".
@@ -1191,9 +1198,9 @@ func (p *wifiProvider) scan() error {
 		return nil
 	}
 	if why := p.lost(p.wpa.status()); why != "" {
-		// the next tick looks at the car's use first, and takes it again
+		// the next take looks at the car's use first
 		p.usedAt = time.Time{}
-		p.release(errors.New(why), false)
+		p.retake(&wifiStatus{}, why)
 		return fmt.Errorf("%s; taking it again", why)
 	}
 	return err
