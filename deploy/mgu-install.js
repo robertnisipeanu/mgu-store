@@ -6,7 +6,7 @@
  * no dependencies: Node 18 or newer and the system's OpenSSH client, on
  * Windows, macOS or Linux (deploy/README.md, "mgu-install").
  *
- *   node mgu-install.js first-install [--from <folder>] [--no-renderer] [--no-uplink] [--token] [--no-restart-prompt] [<ssh options>]
+ *   node mgu-install.js first-install [--from <folder>] [--no-renderer] [--no-uplink] [--token] [--no-restart] [--no-restart-prompt] [<ssh options>]
  *   node mgu-install.js token [--list [--json] | --remove <id>] [<ssh options>]
  *   node mgu-install.js uninstall [--yes] [--from <folder>] [--no-restart-prompt] [<ssh options>]
  *   node mgu-install.js status [<ssh options>]
@@ -1176,6 +1176,91 @@ function promptLine(question, input) {
     });
 }
 
+/* Shared contract with bimmer-remote's tools/mgu_root/hu_ip.py: the HU's
+ * primary SSH IP is DID 22 17 2A on logical address 0x63, no retry storm
+ * on no answer. hsfzHuAddress above is this installer's side of the same
+ * contract. huIpLookup is a thin named re-export so external callers (and
+ * the bench harness) can refer to the same function by its shared name.
+ * On no answer this returns null; callers decide whether to retry. */
+async function huIpLookup(gw, local, opts = {}) {
+    return hsfzHuAddress(gw, local, opts);
+}
+
+/* ECUReset hard (UDS 0x11 subfunction 0x01) over HSFZ to HU at 0x63. On a
+ * positive response (51 01 ...) returns true; on no answer or any negative
+ * response returns false. Does not retry. The unit will drop the TCP
+ * session as part of the reset, which is normal. */
+async function hsfzEcuReset(gw, local, { port = HSFZ_DIAG_PORT, timeout = 8000 } = {}) {
+    return new Promise((resolve) => {
+        const s = net.connect(Object.assign({ host: gw, port, timeout }, local ? { localAddress: local } : {}));
+        let buf = Buffer.alloc(0);
+        let settled = false;
+        const timer = setTimeout(() => done(false), timeout);
+        function done(v) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            s.destroy();
+            resolve(v);
+        }
+        s.on('error', () => done(false));
+        s.on('close', () => done(false));
+        s.on('connect', () => s.write(hsfzFrame(Buffer.from([0x11, 0x01]))));
+        s.on('data', (d) => {
+            const r = hsfzFrames(Buffer.concat([buf, d]));
+            buf = r.rest;
+            for (const f of r.frames) {
+                const p = f.payload;
+                if (f.control !== 0x0001 || !p.length) continue;
+                if (p.length >= 3 && p[0] === 0x7f && p[2] === 0x78) continue; // response pending
+                done(p[0] === 0x51 && p[1] === 0x01);
+                return;
+            }
+        });
+    });
+}
+
+/* Wait for the HU to answer 22 17 2A again, re-probing every interval.
+ * Mirrors the upstream post-flash wait in mgu7/ (one probe at a time, no
+ * flood). Returns the IP it answered with, or null on timeout. */
+async function waitHuAnswersAgain(gw, local, { totalMs = 120000, intervalMs = 5000 } = {}) {
+    const start = Date.now();
+    while (Date.now() - start < totalMs) {
+        const ip = await hsfzHuAddress(gw, local, { timeout: Math.max(500, Math.min(4000, intervalMs - 500)) });
+        if (ip) return ip;
+        await pause(intervalMs);
+    }
+    return null;
+}
+
+/* Restart the head unit over UDS: ECUReset hard (11 01) via HSFZ, then
+ * wait for it to answer 22 17 2A again. Preferred over the SSH + NSM
+ * path: it does not need an SSH session to the unit (works during a
+ * fresh flash cycle) and matches the upstream mgu7 post-flash wait.
+ *
+ * Returns { ok, ip, reason }. On ok=true, ip is the HU's primary IP
+ * once it answered again. Honours o.noRestart (returns ok=true with
+ * reason='skipped'). */
+async function restartViaUds(o) {
+    if (o && o.noRestart) {
+        return { ok: true, ip: null, reason: 'skipped' };
+    }
+    const gw = o && o.unit && o.unit.gw;
+    const local = o && o.unit && o.unit.local;
+    if (!gw) {
+        return { ok: false, ip: null, reason: 'no cached ENET gateway; discover first' };
+    }
+    const sent = await hsfzEcuReset(gw, local);
+    if (!sent) {
+        return { ok: false, ip: null, reason: 'HU did not accept 11 01 ECUReset' };
+    }
+    const ip = await waitHuAnswersAgain(gw, local);
+    if (!ip) {
+        return { ok: false, ip: null, reason: 'HU did not answer 22 17 2A again within the wait window' };
+    }
+    return { ok: true, ip, reason: 'uds' };
+}
+
 /* Asks whether to restart the head unit now, at a terminal only; on yes
  * restarts it. Its exit status. */
 async function offerRestart(o, later = 'restart it from the Store') {
@@ -1506,6 +1591,22 @@ async function firstInstall(o) {
         return 0;
     }
     say('Restart the head unit to finish setup.');
+    if (o.noRestart) {
+        say('Restart skipped (--no-restart). The Store finishes setting up at the next head-unit restart.');
+        return 0;
+    }
+    /* Default: UDS 11 01 ECUReset via HSFZ, then wait for the HU to
+     * answer 22 17 2A again. This matches the upstream mgu7/ post-flash
+     * wait and does not depend on the install's SSH session surviving.
+     * If the UDS path cannot run (no ENET cache) or fails, fall back to
+     * the terminal prompt + NSM restart over SSH. */
+    const r = await restartViaUds(o);
+    if (r.ok) {
+        if (r.reason === 'skipped') return 0;
+        say(`Head unit restarted and answered at ${r.ip}.`);
+        return 0;
+    }
+    say(`UDS restart did not complete (${r.reason}); falling back to the terminal restart prompt.`);
     return offerRestart(o);
 }
 
@@ -2191,7 +2292,7 @@ const USAGE = SOURCE === null ? 'usage: deploy/README.md, "mgu-install"' : SOURC
 
 function parse(argv) {
     const o = { command: argv[0], host: null, port: '22', bind: null, given: false, user: 'root', identity: null, sshOpts: [],
-        noRenderer: false, noUplink: false, token: false, noRestartPrompt: false, yes: false, list: false, json: false, remove: null, from: null, rest: [], split: null };
+        noRenderer: false, noUplink: false, token: false, noRestartPrompt: false, noRestart: false, yes: false, list: false, json: false, remove: null, from: null, rest: [], split: null };
     const value = (i, flag) => {
         if (i >= argv.length) {
             throw new Usage(`${flag} needs a value`);
@@ -2213,6 +2314,7 @@ function parse(argv) {
         else if (a === '--no-uplink' && o.command === 'first-install') o.noUplink = true;
         else if (a === '--token' && o.command === 'first-install') o.token = true;
         else if (a === '--no-restart-prompt' && ['first-install', 'uninstall'].includes(o.command)) o.noRestartPrompt = true;
+        else if (a === '--no-restart' && ['first-install', 'uninstall'].includes(o.command)) o.noRestart = true;
         else if (a === '--from' && ['first-install', 'uninstall'].includes(o.command)) pathOf = { flag: a, words: [o.from = value(++i, a)] };
         else if (a === '--yes' && o.command === 'uninstall') o.yes = true;
         else if (a === '--list' && o.command === 'token') o.list = true;
@@ -2313,4 +2415,4 @@ if (require.main === module || FROM_STDIN) {
 }
 
 module.exports = { kitPath, kitUpload, tgz, untgz, sshArgs, folderName, plainName, parse, SOURCES, sshBanner, enetInterfaces, hsfzFrame, hsfzFrames,
-    didAddress, linkLocalHost, hsfzGateway, hsfzHuAddress, findUnit, reach, tilesShow, STATUS_HAS };
+    didAddress, linkLocalHost, hsfzGateway, hsfzHuAddress, huIpLookup, hsfzEcuReset, waitHuAnswersAgain, restartViaUds, findUnit, reach, tilesShow, STATUS_HAS };

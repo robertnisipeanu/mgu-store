@@ -28,7 +28,7 @@ Windows 10/11, macOS and Linux). It runs from a file or from stdin
 (`curl -fsSL <raw URL> | node - first-install ...`).
 
 ```sh
-node mgu-install.js first-install [--from <folder>] [--no-renderer] [--no-uplink] [--token] [--no-restart-prompt] [ssh options]
+node mgu-install.js first-install [--from <folder>] [--no-renderer] [--no-uplink] [--token] [--no-restart] [--no-restart-prompt] [ssh options]
 node mgu-install.js token [--list [--json] | --remove <id>] [ssh options]
 node mgu-install.js uninstall [--yes] [--from <folder>] [--no-restart-prompt] [ssh options]
 node mgu-install.js status [ssh options]
@@ -149,10 +149,18 @@ kept when the unit has its own). With `--token` a GitHub token is added
 afterwards (`token`, below).
 
 It ends with `Setup is done`, or `Restart the head unit to finish setup.`
-and, at a terminal, `Restart the head unit now? [y/N]`; `y` restarts the
-head unit the way the Store's **Restart head unit** does. The question is
-not asked under CI or with `--no-restart-prompt`. When the Store's
-tile cannot show, it says `The Store's tile cannot show:` and why.
+The default from here is a UDS ECUReset (`11 01` on logical address
+`0x63`) sent over the HSFZ session the installer already holds, followed
+by a readiness wait that re-probes `22 17 2A` every few seconds until
+the head unit answers again (matching the upstream `mgu7/` post-flash
+wait). `--no-restart` skips that step: the head unit's next natural
+restart finishes setup. If the UDS restart cannot run (no cached ENET
+gateway, head unit refuses `11 01`, or it does not answer within the
+window), the installer falls back to the terminal question `Restart the
+head unit now? [y/N]`; `y` runs the SSH + NSM restart the Store's
+**Restart head unit** button uses. The question is not asked under CI
+or with `--no-restart-prompt`. When the Store's tile cannot show, it
+says `The Store's tile cannot show:` and why.
 
 It stops before any download (exit 2) when the head unit's coding is
 missing or holds the default values while no app manager runs: the head
