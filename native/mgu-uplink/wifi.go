@@ -174,6 +174,8 @@ type wifiProvider struct {
 	linkKeep func(iface string) (linkState, error)
 	// booted asks whether the unit's start-up is over (carStarting).
 	booted func() (bool, error)
+	// p2pPowered asks connman whether its P2P technology is powered (carBack).
+	p2pPowered func() (bool, error)
 	// notify, when set, is called once the provider takes or gives back the
 	// interface (the service's firewall guards it meanwhile).
 	notify func()
@@ -224,6 +226,8 @@ type wifiProvider struct {
 	startWait bool      // carStarting held it back
 	startErr  bool      // carStarting logged that systemd can't be asked
 	wakeScan  bool      // the unit woke: our wpa_supplicant scans once (woke)
+	backAt    time.Time // carBack holds the radio from then; zero: no hold
+	backWait  bool      // carBack held it back
 
 	mu        sync.Mutex
 	iface     string // the interface in use
@@ -261,10 +265,10 @@ func newWiFiProvider(c config, bin string) *wifiProvider {
 		bands: map[string]int{}, dropped: map[string]bool{},
 		auto:  newAutoScan(c.wifiFreqsFile()),
 		iface: c.WiFiIf, sys: sysClassNet, proc: "/proc", record: c.wifiFile(), linkUp: wifiLinkUp, linkKeep: wifiLinkKeep,
-		booted: systemdBooted,
+		booted: systemdBooted, p2pPowered: connmanP2PPowered,
 		iftype: nl80211Iftype, dbusHas: dbusSupplicantHas, connmanConf: "/etc/connman/main.conf",
 		mgu: mgu, car: car, wpa: mgu,
-		wake: make(chan struct{}, 1), stopc: make(chan struct{}), done: make(chan struct{}), created: time.Now(),
+		wake: make(chan struct{}, 1), stopc: make(chan struct{}), done: make(chan struct{}), created: time.Now(), backAt: time.Now(),
 		enabled: c.WiFi, allow5: c.WiFi5,
 		st: wifiStatus{Enabled: c.WiFi, Allow5: c.WiFi5, Link: "off", Networks: []wifiNetwork{}, Saved: []string{}},
 	}
@@ -444,6 +448,12 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		p.unavailable(st, why)
 		return
 	}
+	if !owned {
+		if why := p.carBack(); why != "" {
+			p.unavailable(st, why)
+			return
+		}
+	}
 	err := p.own()
 	if err == nil {
 		err = p.wpa.ensure(p.proc)
@@ -482,6 +492,8 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		}
 		return
 	}
+	// kept through a wake: the car's Wi-Fi did not start again
+	p.backAt, p.backWait = time.Time{}, false
 	st.Networks, st.Saved, p.bands = p.wpa.networks()
 	switch ws["wpa_state"] {
 	case "COMPLETED":
@@ -628,6 +640,7 @@ func (p *wifiProvider) woke() {
 	p.fails, p.retryAt = 0, time.Time{}
 	p.mu.Unlock()
 	p.retakeAt, p.usedAt, p.wakeScan = time.Time{}, time.Time{}, true
+	p.backAt = time.Now()
 }
 
 // scanOnce runs the scan that switching Wi-Fi on asks for, the same as a
@@ -797,6 +810,7 @@ func (p *wifiProvider) stockUse(owned bool) (string, bool) {
 	}
 	p.used, p.usedSure = p.findStockUse()
 	p.usedAt = time.Now()
+	p.carOff()
 	return p.used, p.usedSure
 }
 
@@ -839,6 +853,7 @@ func (p *wifiProvider) carUseNow() (string, bool) {
 	}
 	p.used, p.usedSure = p.car.carUse()
 	p.usedAt = time.Now()
+	p.carOff()
 	return p.used, p.usedSure
 }
 

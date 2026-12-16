@@ -539,3 +539,110 @@ func TestWiFiSleepLeavesCarSupplicant(t *testing.T) {
 		t.Fatal("released the car's station")
 	}
 }
+
+// waitP2P checks that the provider holds the car's radio, adding nothing to
+// the car's supplicant and asking for no scan, while connman's P2P is off.
+func waitP2P(t *testing.T, p *wifiProvider, f *fakeCar, what string) {
+	t.Helper()
+	waitWiFi(t, p, what, func(st wifiStatus) bool {
+		return st.Link == "unavailable" && st.Error != nil && *st.Error == carWiFiStarting
+	})
+	adds, scans := f.called("AddNetwork"), f.called("Scan")
+	time.Sleep(10 * wifiEvery)
+	if p.guarding() || f.called("AddNetwork") != adds || f.called("Scan") != scans {
+		t.Fatalf("%s: took the radio (%v), %d AddNetwork, %d Scan", what, p.guarding(), f.called("AddNetwork")-adds, f.called("Scan")-scans)
+	}
+}
+
+// The car's Wi-Fi switched off and on again, as around the unit's sleep:
+// the radio is taken again once connman reports P2P powered.
+func TestCarWiFiBackWaitsForP2P(t *testing.T) {
+	p, _, f := carProvider(t)
+	f.do(func() { f.p2p = "on" })
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" })
+	f.do(func() { f.has, f.p2p = false, "off" })
+	waitWiFi(t, p, "the car's Wi-Fi off", func(st wifiStatus) bool {
+		return st.Link == "unavailable" && st.Error != nil && *st.Error == carWiFiOff
+	})
+	f.do(func() { f.has = true })
+	waitP2P(t, p, f, "the car's Wi-Fi on, P2P off")
+	f.do(func() { f.p2p = "on" })
+	waitWiFi(t, p, "joined once P2P is powered", func(st wifiStatus) bool { return st.Link == "connected" })
+}
+
+// A wake that finds the car's interface gone holds the radio until
+// connman reports P2P powered; one that finds it kept holds nothing.
+func TestCarWiFiWakeWaitsForP2P(t *testing.T) {
+	p, _, f := carProvider(t)
+	f.do(func() { f.p2p = "on" })
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" })
+
+	f.do(func() { f.p2p = "off" })
+	p.reqMu.Lock()
+	p.auto.boot -= time.Hour
+	p.reqMu.Unlock()
+	time.Sleep(10 * wifiEvery)
+	if st := p.status(); st.Link != "connected" || !p.guarding() {
+		t.Fatalf("a wake with the car's Wi-Fi kept: %s", st.Link)
+	}
+	p.reqMu.Lock()
+	back := p.backAt
+	p.reqMu.Unlock()
+	if !back.IsZero() {
+		t.Fatal("the hold outlived a wake that kept the car's Wi-Fi")
+	}
+
+	// the car's supplicant let wlan0 go and took it again while asleep
+	f.do(func() { f.path = "/fi/w1/wpa_supplicant1/Interfaces/14" })
+	p.reqMu.Lock()
+	p.auto.boot -= time.Hour
+	p.reqMu.Unlock()
+	waitP2P(t, p, f, "woke, P2P off")
+	f.do(func() { f.p2p = "on" })
+	waitWiFi(t, p, "joined once P2P is powered", func(st wifiStatus) bool { return st.Link == "connected" })
+}
+
+// At start-up too; and P2P that connman never powers holds the radio for
+// wifiBackMax at most.
+func TestCarWiFiP2PNeverStuck(t *testing.T) {
+	old := wifiBackMax
+	t.Cleanup(func() { wifiBackMax = old })
+	wifiBackMax = time.Hour
+	p, _, f := carProvider(t)
+	f.do(func() { f.p2p = "off" })
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitP2P(t, p, f, "started, P2P off")
+	p.reqMu.Lock()
+	wifiBackMax = 0
+	p.reqMu.Unlock()
+	waitWiFi(t, p, "joined after wifiBackMax", func(st wifiStatus) bool { return st.Link == "connected" })
+}
+
+func TestConnmanP2PPowered(t *testing.T) {
+	_, _, f := carProvider(t)
+	if _, err := connmanP2PPowered(); err == nil {
+		t.Fatal("no connman on the bus: no error")
+	}
+	for _, want := range []bool{false, true} {
+		f.do(func() { f.p2p = map[bool]string{false: "off", true: "on"}[want] })
+		if on, err := connmanP2PPowered(); err != nil || on != want {
+			t.Fatalf("P2P %v: %v %v", want, on, err)
+		}
+	}
+	f.do(func() {
+		if len(f.autoStart) != 0 {
+			t.Errorf("calls that could start a service: %v", f.autoStart)
+		}
+	})
+}

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- After the uplink starts, the unit wakes or the car's Wi-Fi is switched back on, a radio the car also uses is not taken until connman has powered the car's P2P. Joining or scanning during that start could leave P2P off, and the car would then save its Wi-Fi switched off, so wireless CarPlay stopped after a drive.
+
 ## 0.7.29
 
 - The Store and phone page can select a DNS server for apps without restarting. The default uses the servers supplied by the network.

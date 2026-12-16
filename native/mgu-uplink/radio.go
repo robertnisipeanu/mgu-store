@@ -26,6 +26,13 @@ import (
 // carWiFiStarting is the reason Wi-Fi shows while the car sets its Wi-Fi up.
 const carWiFiStarting = "waiting for the car's Wi-Fi to start"
 
+const connmanDBus = "net.connman"
+
+// wifiBackMax: Wi-Fi is not held back by carBack longer than this after
+// the car's Wi-Fi was last seen off, or the unit woke, even when connman
+// never reports its P2P powered (replaced by tests).
+var wifiBackMax = 2 * time.Minute
+
 // wifiStartMax: Wi-Fi is not held back by carStarting once the unit has been
 // up this long (the service this long, when the uptime can't be read), even
 // when neither of the car's signs came (replaced by tests).
@@ -185,5 +192,71 @@ func (p *wifiProvider) carStarting() string {
 		logf("wifi: taking %s: %s", p.iface, why)
 	}
 	p.started = true
+	return ""
+}
+
+// connmanP2PPowered asks connman whether its P2P technology is powered.
+func connmanP2PPowered() (bool, error) {
+	b, err := dialBus(dbusTimeout)
+	if err != nil {
+		return false, err
+	}
+	defer b.close()
+	r, err := b.call(connmanDBus, "/net/connman/technology/p2p", connmanDBus+".Technology", "GetProperties", "")
+	if err != nil {
+		return false, err
+	}
+	if len(r) == 0 {
+		return false, errors.New("connman: GetProperties: no reply value")
+	}
+	m, _ := r[0].(map[string]any)
+	on, ok := prop[bool](m, "Powered")
+	if !ok {
+		return false, errors.New("connman: P2P technology without Powered")
+	}
+	return on, nil
+}
+
+// carOff restarts carBack's hold while a fresh check finds the car's Wi-Fi
+// switched off. With reqMu held.
+func (p *wifiProvider) carOff() {
+	if p.used == carWiFiOff && p.usedSure {
+		p.backAt = time.Now()
+	}
+}
+
+// carBack says why the radio is not taken yet ("" when it may be) after the
+// provider started, the unit woke or the car's Wi-Fi was switched off: on
+// each Wi-Fi power-on the car's devicemanager checks that connman powered
+// its Wi-Fi and P2P, and saves the car's Wi-Fi switched off when it finds
+// them off. Joining and scanning on the radio while connman powers P2P can
+// keep it off. carBack holds back only a radio the car shares, until connman
+// reports P2P powered or for wifiBackMax at most; when connman can't be
+// asked, or has no P2P, it holds nothing back. With reqMu held.
+func (p *wifiProvider) carBack() string {
+	if p.backAt.IsZero() {
+		return ""
+	}
+	why := ""
+	if p.wpa != wifiBackend(p.car) && len(radioMates(p.sys, p.iface)) == 0 {
+		why = "nothing of the car's on this radio"
+	} else if on, err := p.p2pPowered(); err != nil {
+		why = fmt.Sprintf("can't ask connman about P2P: %v", err)
+	} else if on {
+		why = "the car's P2P is powered"
+	} else if d := time.Since(p.backAt); d >= wifiBackMax {
+		why = fmt.Sprintf("Wi-Fi has waited %s for the car's P2P", humanDuration(d))
+	}
+	if why == "" {
+		if !p.backWait {
+			logf("wifi: %s: waiting for connman to power P2P", carWiFiStarting)
+			p.backWait = true
+		}
+		return carWiFiStarting
+	}
+	if p.backWait {
+		logf("wifi: taking %s: %s", p.iface, why)
+	}
+	p.backAt, p.backWait = time.Time{}, false
 	return ""
 }
