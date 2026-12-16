@@ -10,7 +10,8 @@ package main
 // the unit's start-up is over (systemd's boot job queue has emptied). A
 // phone does not have to be connected. Joining and scanning on the radio
 // while the car is still setting its groups up can keep them from coming
-// up. Once taken, the radio is never held back again by this.
+// up. Once taken, the radio is never held back again by this; carBack
+// holds every take of it until the car's P2P is powered.
 
 import (
 	"bufio"
@@ -248,6 +249,7 @@ func (p *wifiProvider) carBack() string {
 			logf("wifi: %s: waiting for connman to power P2P", carWiFiStarting)
 			p.backWait = true
 		}
+		p.backHeld = true
 		return carWiFiStarting
 	}
 	if p.backWait {

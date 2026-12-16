@@ -619,8 +619,9 @@ func TestCarWiFiWakeWaitsForP2P(t *testing.T) {
 	waitWiFi(t, p, "joined once P2P is powered", func(st wifiStatus) bool { return st.Link == "connected" })
 }
 
-// At start-up too; and P2P that connman never powers holds the radio for
-// wifiBackMax at most.
+// At start-up the radio is held for P2P too, and P2P that connman never
+// powers holds it for wifiBackMax at most, counted from a hold that ran
+// tick after tick.
 func TestCarWiFiP2PNeverStuck(t *testing.T) {
 	old := wifiBackMax
 	t.Cleanup(func() { wifiBackMax = old })
@@ -632,6 +633,17 @@ func TestCarWiFiP2PNeverStuck(t *testing.T) {
 	p.start()
 	defer p.stop()
 	waitP2P(t, p, f, "started, P2P off")
+	// the car's Wi-Fi off past the ceiling: the hold starts over
+	p.reqMu.Lock()
+	wifiBackMax = 60 * wifiEvery
+	p.reqMu.Unlock()
+	f.do(func() { f.has = false })
+	waitWiFi(t, p, "the car's Wi-Fi off", func(st wifiStatus) bool {
+		return st.Link == "unavailable" && st.Error != nil && *st.Error == carWiFiOff
+	})
+	time.Sleep(80 * wifiEvery)
+	f.do(func() { f.has = true })
+	waitP2P(t, p, f, "the car's Wi-Fi on again, P2P off")
 	p.reqMu.Lock()
 	wifiBackMax = 0
 	p.reqMu.Unlock()

@@ -226,8 +226,9 @@ type wifiProvider struct {
 	startWait bool      // carStarting held it back
 	startErr  bool      // carStarting logged that systemd can't be asked
 	wakeScan  bool      // the unit woke: our wpa_supplicant scans once (woke)
-	backAt    time.Time // carBack has held the radio since then; zero: not holding
+	backAt    time.Time // carBack has held the radio since then, tick after tick; zero: not holding
 	backWait  bool      // carBack held it back
+	backHeld  bool      // carBack held it back this tick
 
 	mu        sync.Mutex
 	iface     string // the interface in use
@@ -368,6 +369,13 @@ func (p *wifiProvider) initialStatus() wifiStatus {
 func (p *wifiProvider) tick() {
 	p.reqMu.Lock()
 	defer p.reqMu.Unlock()
+	// a tick that does not hold the radio for P2P ends carBack's hold
+	defer func() {
+		if !p.backHeld {
+			p.backAt, p.backWait = time.Time{}, false
+		}
+		p.backHeld = false
+	}()
 	// a bad reply never ends the uplink
 	defer func() {
 		if r := recover(); r != nil {
