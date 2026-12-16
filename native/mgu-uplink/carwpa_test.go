@@ -46,6 +46,7 @@ type fakeCar struct {
 	handshake    bool                 // a network in range with another password stays in its 4-way handshake
 	signals      []dbusProps          // property changes not sent yet, to connections subscribed to the interface's path
 	refuseMatch  bool                 // AddMatch answers with an error
+	p2p          string               // connman's P2P technology: "on", "off", "absent", "" no connman on the bus
 }
 
 // fakeGroup is a P2P group interface of the car's supplicant.
@@ -211,6 +212,20 @@ func (f *fakeCar) reply(m dbusMsg) (string, string, []any) {
 		}
 		return "", "v", []any{dbusVariant{"t", done}}
 	}
+	if strings.HasPrefix(string(m.path), "/net/connman") {
+		if m.flags&dbusNoAutoStart == 0 {
+			f.autoStart = append(f.autoStart, "connman "+m.member)
+		}
+		switch {
+		case f.p2p == "":
+			return "org.freedesktop.DBus.Error.ServiceUnknown", "", nil
+		case f.p2p == "absent":
+			return "org.freedesktop.DBus.Error.UnknownObject", "", nil
+		case m.path != "/net/connman/technology/p2p" || m.iface != connmanDBus+".Technology" || m.member != "GetProperties":
+			return "org.freedesktop.DBus.Error.UnknownMethod", "", nil
+		}
+		return "", "a{sv}", []any{dbusProps{{"Powered", dbusVariant{"b", f.p2p == "on"}}, {"Type", dbusVariant{"s", "p2p"}}}}
+	}
 	if m.flags&dbusNoAutoStart == 0 {
 		f.autoStart = append(f.autoStart, m.member)
 	}
@@ -341,6 +356,9 @@ func (f *fakeCar) reply(m dbusMsg) (string, string, []any) {
 		f.current, f.disconnected = "", true
 		return "", "", nil
 	case "Scan":
+		if m.path != f.path || !f.has {
+			return unknown()
+		}
 		f.scans = append(f.scans, fmt.Sprint(m.body))
 		return "", "", nil
 	}

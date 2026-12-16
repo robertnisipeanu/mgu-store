@@ -10,7 +10,8 @@ package main
 // the unit's start-up is over (systemd's boot job queue has emptied). A
 // phone does not have to be connected. Joining and scanning on the radio
 // while the car is still setting its groups up can keep them from coming
-// up. Once taken, the radio is never held back again by this.
+// up. Once taken, the radio is never held back again by this; carBack
+// holds every take of it until the car's P2P is powered.
 
 import (
 	"bufio"
@@ -25,6 +26,12 @@ import (
 
 // carWiFiStarting is the reason Wi-Fi shows while the car sets its Wi-Fi up.
 const carWiFiStarting = "waiting for the car's Wi-Fi to start"
+
+const connmanDBus = "net.connman"
+
+// wifiBackMax: carBack holds the radio no longer than this, even when
+// connman never reports its P2P powered (replaced by tests).
+var wifiBackMax = 2 * time.Minute
 
 // wifiStartMax: Wi-Fi is not held back by carStarting once the unit has been
 // up this long (the service this long, when the uptime can't be read), even
@@ -185,5 +192,69 @@ func (p *wifiProvider) carStarting() string {
 		logf("wifi: taking %s: %s", p.iface, why)
 	}
 	p.started = true
+	return ""
+}
+
+// connmanP2PPowered asks connman whether its P2P technology is powered; one
+// not there yet is not.
+func connmanP2PPowered() (bool, error) {
+	b, err := dialBus(dbusTimeout)
+	if err != nil {
+		return false, err
+	}
+	defer b.close()
+	r, err := b.call(connmanDBus, "/net/connman/technology/p2p", connmanDBus+".Technology", "GetProperties", "")
+	switch dbusErrorName(err) {
+	case "org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.DBus.Error.UnknownMethod":
+		// connman registers P2P once the car's supplicant has a P2P device
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if len(r) == 0 {
+		return false, errors.New("connman: GetProperties: no reply value")
+	}
+	m, _ := r[0].(map[string]any)
+	on, ok := prop[bool](m, "Powered")
+	if !ok {
+		return false, errors.New("connman: P2P technology without Powered")
+	}
+	return on, nil
+}
+
+// carBack says why the radio is not taken yet ("" when it may be): on each
+// Wi-Fi power-on (start-up, wake, the car's Wi-Fi switched on) the car's
+// devicemanager checks that connman powered its Wi-Fi and P2P, and saves
+// the car's Wi-Fi switched off when it finds them off. Joining and scanning
+// on the radio while connman powers P2P can keep it off. So a radio the car
+// shares is taken only once connman reports P2P powered, or after
+// wifiBackMax of holding it; when connman can't be asked it is taken at
+// once. With reqMu held.
+func (p *wifiProvider) carBack() string {
+	why := ""
+	if p.wpa != wifiBackend(p.car) && len(radioMates(p.sys, p.iface)) == 0 {
+		why = "nothing of the car's on this radio"
+	} else if on, err := p.p2pPowered(); err != nil {
+		why = fmt.Sprintf("can't ask connman about P2P: %v", err)
+	} else if on {
+		why = "the car's P2P is powered"
+	} else if p.backAt.IsZero() {
+		p.backAt = time.Now()
+	} else if d := time.Since(p.backAt); d >= wifiBackMax {
+		why = fmt.Sprintf("Wi-Fi has waited %s for the car's P2P", humanDuration(d))
+	}
+	if why == "" {
+		if !p.backWait {
+			logf("wifi: %s: waiting for connman to power P2P", carWiFiStarting)
+			p.backWait = true
+		}
+		p.backHeld = true
+		return carWiFiStarting
+	}
+	if p.backWait {
+		logf("wifi: taking %s: %s", p.iface, why)
+	}
+	p.backAt, p.backWait = time.Time{}, false
 	return ""
 }

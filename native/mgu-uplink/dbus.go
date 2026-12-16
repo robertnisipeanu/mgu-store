@@ -217,9 +217,10 @@ func dbusMessage(serial uint32, dest string, path objPath, iface, member, sig st
 	}
 	m := h.b
 	var flags byte
-	if dest == wpaDBus || strings.HasPrefix(dest, ":") {
+	if dest == wpaDBus || dest == connmanDBus || strings.HasPrefix(dest, ":") {
 		// a call must never start the car's wpa_supplicant (the firmware
-		// has a D-Bus activation file for it); a unique name starts nothing
+		// has a D-Bus activation file for it) or connman; a unique name
+		// starts nothing
 		flags = dbusNoAutoStart
 	}
 	copy(m, []byte{'l', dbusMethodCall, flags, 1})

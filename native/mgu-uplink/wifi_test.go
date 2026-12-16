@@ -48,6 +48,7 @@ func testProvider(t *testing.T, scan string) (*wifiProvider, config, string) {
 	p.linkUp = func(string) (linkState, error) { return linkState{}, nil }
 	p.iftype = func(string) (uint32, error) { return nl80211Station, nil }
 	p.dbusHas = func(string) (bool, error) { return false, nil }
+	p.p2pPowered = func() (bool, error) { return false, errors.New("no connman") }
 	t.Setenv(fakeWPAEnv, scan)
 	return p, c, soft
 }
