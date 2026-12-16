@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- After the uplink starts, the unit wakes, or the car's Wi-Fi is switched back on or takes its interface again, a radio the car also uses is not taken until connman has powered the car's P2P. Joining or scanning during that start could leave P2P off, and the car would then save its Wi-Fi switched off, so wireless CarPlay stopped after a drive.
+- A radio the car also uses is taken only once connman has powered the car's P2P (for 2 minutes at most). Joining or scanning while the car starts its Wi-Fi, at start-up or after sleep, could leave P2P off, and the car would then save its Wi-Fi switched off, so wireless CarPlay stopped after a drive.
 
 ## 0.7.29
 

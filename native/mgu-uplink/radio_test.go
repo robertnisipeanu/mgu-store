@@ -638,20 +638,75 @@ func TestCarWiFiP2PNeverStuck(t *testing.T) {
 	waitWiFi(t, p, "joined after wifiBackMax", func(st wifiStatus) bool { return st.Link == "connected" })
 }
 
-// The ceiling counts from the end of the wait at start-up.
-func TestCarWiFiP2PCeilingAfterStart(t *testing.T) {
+// The car's supplicant starting again, and wlan0 gone and back: the radio
+// is taken again once connman reports P2P powered.
+func TestCarWiFiRestartWaitsForP2P(t *testing.T) {
 	p, _, f := carProvider(t)
+	f.do(func() { f.p2p = "on" })
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" })
+	f.do(func() {
+		f.owner, f.nets, f.current, f.next, f.p2p = ":1.99", map[objPath]map[string]string{}, "", 0, "off"
+	})
+	waitP2P(t, p, f, "the supplicant started again, P2P off")
+	f.do(func() { f.p2p = "on" })
+	waitWiFi(t, p, "joined again", func(st wifiStatus) bool { ours, _ := f.count(); return st.Link == "connected" && ours == 1 })
+
 	f.do(func() { f.p2p = "off" })
-	p.reqMu.Lock()
-	defer p.reqMu.Unlock()
-	p.wpa = p.car
-	p.backAt = time.Now().Add(-time.Hour)
-	if why := p.carStarting(); why != "" {
-		t.Fatalf("started: %q", why)
+	dev := filepath.Join(p.sys, "wlanc0")
+	if err := os.Rename(dev, dev+".gone"); err != nil {
+		t.Fatal(err)
 	}
-	if why := p.carBack(); why != carWiFiStarting {
-		t.Fatalf("P2P off right after the start-up wait: %q", why)
+	waitWiFi(t, p, "wlan0 gone", func(st wifiStatus) bool { return st.Link == "unavailable" && !p.guarding() })
+	if err := os.Rename(dev+".gone", dev); err != nil {
+		t.Fatal(err)
 	}
+	waitP2P(t, p, f, "wlan0 back, P2P off")
+	f.do(func() { f.p2p = "on" })
+	waitWiFi(t, p, "joined once P2P is powered", func(st wifiStatus) bool { return st.Link == "connected" })
+}
+
+// A scan request that finds the car's supplicant started again lets the
+// radio go, so the next tick waits for P2P as well. The ticks are run here,
+// one at a time.
+func TestCarWiFiScanFindsRestart(t *testing.T) {
+	p, _, f := carProvider(t)
+	f.do(func() { f.p2p = "on" })
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	defer func() {
+		p.reqMu.Lock()
+		p.release(errors.New("Wi-Fi stopped"), false)
+		p.reqMu.Unlock()
+	}()
+	tickUntil := func(what string, ok func(wifiStatus) bool) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(wifiEvery) {
+			if p.tick(); ok(p.status()) {
+				return
+			}
+		}
+		t.Fatalf("%s: %+v", what, p.status())
+	}
+	tickUntil("joined", func(st wifiStatus) bool { return st.Link == "connected" })
+	f.do(func() {
+		f.owner, f.path, f.nets, f.current, f.next, f.p2p = ":1.99", "/fi/w1/wpa_supplicant1/Interfaces/20", map[objPath]map[string]string{}, "", 0, "off"
+	})
+	adds := f.called("AddNetwork")
+	if err := p.scan(); err == nil || !strings.Contains(err.Error(), "taking it again") {
+		t.Fatalf("a scan on the old supplicant: %v", err)
+	}
+	for i := 0; i < 10; i++ {
+		p.tick()
+	}
+	if p.guarding() || f.called("AddNetwork") != adds {
+		t.Fatalf("took the radio (%v), %d AddNetwork, with P2P off", p.guarding(), f.called("AddNetwork")-adds)
+	}
+	f.do(func() { f.p2p = "on" })
+	tickUntil("joined again", func(st wifiStatus) bool { return st.Link == "connected" })
 }
 
 func TestConnmanP2PPowered(t *testing.T) {

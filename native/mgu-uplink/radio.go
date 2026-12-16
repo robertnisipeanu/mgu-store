@@ -28,9 +28,8 @@ const carWiFiStarting = "waiting for the car's Wi-Fi to start"
 
 const connmanDBus = "net.connman"
 
-// wifiBackMax: carBack holds the radio no longer than this from the start
-// of its hold, even when connman never reports its P2P powered (replaced
-// by tests).
+// wifiBackMax: carBack holds the radio no longer than this, even when
+// connman never reports its P2P powered (replaced by tests).
 var wifiBackMax = 2 * time.Minute
 
 // wifiStartMax: Wi-Fi is not held back by carStarting once the unit has been
@@ -192,10 +191,6 @@ func (p *wifiProvider) carStarting() string {
 		logf("wifi: taking %s: %s", p.iface, why)
 	}
 	p.started = true
-	// carBack's hold, if any, starts now (a radio kept since holds none)
-	if !p.backAt.IsZero() {
-		p.backAt = time.Now()
-	}
 	return ""
 }
 
@@ -227,26 +222,15 @@ func connmanP2PPowered() (bool, error) {
 	return on, nil
 }
 
-// carOff restarts carBack's hold while a fresh check finds the car's Wi-Fi
-// switched off. With reqMu held.
-func (p *wifiProvider) carOff() {
-	if p.used == carWiFiOff && p.usedSure {
-		p.backAt = time.Now()
-	}
-}
-
-// carBack says why the radio is not taken yet ("" when it may be) after
-// the provider started, the unit woke, or the car's Wi-Fi was switched off
-// or let the interface go: on each Wi-Fi power-on the car's devicemanager
-// checks that connman powered its Wi-Fi and P2P, and saves the car's Wi-Fi
-// switched off when it finds them off. Joining and scanning on the radio
-// while connman powers P2P can keep it off. carBack holds back only a radio
-// the car shares, until connman reports P2P powered or for wifiBackMax at
-// most; when connman can't be asked it holds nothing back. With reqMu held.
+// carBack says why the radio is not taken yet ("" when it may be): on each
+// Wi-Fi power-on (start-up, wake, the car's Wi-Fi switched on) the car's
+// devicemanager checks that connman powered its Wi-Fi and P2P, and saves
+// the car's Wi-Fi switched off when it finds them off. Joining and scanning
+// on the radio while connman powers P2P can keep it off. So a radio the car
+// shares is taken only once connman reports P2P powered, or after
+// wifiBackMax of holding it; when connman can't be asked it is taken at
+// once. With reqMu held.
 func (p *wifiProvider) carBack() string {
-	if p.backAt.IsZero() {
-		return ""
-	}
 	why := ""
 	if p.wpa != wifiBackend(p.car) && len(radioMates(p.sys, p.iface)) == 0 {
 		why = "nothing of the car's on this radio"
@@ -254,6 +238,8 @@ func (p *wifiProvider) carBack() string {
 		why = fmt.Sprintf("can't ask connman about P2P: %v", err)
 	} else if on {
 		why = "the car's P2P is powered"
+	} else if p.backAt.IsZero() {
+		p.backAt = time.Now()
 	} else if d := time.Since(p.backAt); d >= wifiBackMax {
 		why = fmt.Sprintf("Wi-Fi has waited %s for the car's P2P", humanDuration(d))
 	}

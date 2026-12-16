@@ -356,6 +356,9 @@ func (f *fakeCar) reply(m dbusMsg) (string, string, []any) {
 		f.current, f.disconnected = "", true
 		return "", "", nil
 	case "Scan":
+		if m.path != f.path || !f.has {
+			return unknown()
+		}
 		f.scans = append(f.scans, fmt.Sprint(m.body))
 		return "", "", nil
 	}

@@ -226,7 +226,7 @@ type wifiProvider struct {
 	startWait bool      // carStarting held it back
 	startErr  bool      // carStarting logged that systemd can't be asked
 	wakeScan  bool      // the unit woke: our wpa_supplicant scans once (woke)
-	backAt    time.Time // carBack holds the radio from then; zero: no hold
+	backAt    time.Time // carBack has held the radio since then; zero: not holding
 	backWait  bool      // carBack held it back
 
 	mu        sync.Mutex
@@ -268,7 +268,7 @@ func newWiFiProvider(c config, bin string) *wifiProvider {
 		booted: systemdBooted, p2pPowered: connmanP2PPowered,
 		iftype: nl80211Iftype, dbusHas: dbusSupplicantHas, connmanConf: "/etc/connman/main.conf",
 		mgu: mgu, car: car, wpa: mgu,
-		wake: make(chan struct{}, 1), stopc: make(chan struct{}), done: make(chan struct{}), created: time.Now(), backAt: time.Now(),
+		wake: make(chan struct{}, 1), stopc: make(chan struct{}), done: make(chan struct{}), created: time.Now(),
 		enabled: c.WiFi, allow5: c.WiFi5,
 		st: wifiStatus{Enabled: c.WiFi, Allow5: c.WiFi5, Link: "off", Networks: []wifiNetwork{}, Saved: []string{}},
 	}
@@ -485,7 +485,6 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		// its Wi-Fi is switched off) or reloaded the driver (suspend): the
 		// supplicant can't scan until the interface is taken again
 		logf("wifi: taking %s again: %s", p.iface, why)
-		p.backAt = time.Now()
 		stable := p.wpa.upFor() >= wifiStable
 		p.release(errors.New(why), false)
 		if !stable {
@@ -493,8 +492,6 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		}
 		return
 	}
-	// kept through a wake: the car's Wi-Fi did not start again
-	p.backAt, p.backWait = time.Time{}, false
 	st.Networks, st.Saved, p.bands = p.wpa.networks()
 	switch ws["wpa_state"] {
 	case "COMPLETED":
@@ -641,7 +638,6 @@ func (p *wifiProvider) woke() {
 	p.fails, p.retryAt = 0, time.Time{}
 	p.mu.Unlock()
 	p.retakeAt, p.usedAt, p.wakeScan = time.Time{}, time.Time{}, true
-	p.backAt = time.Now()
 }
 
 // scanOnce runs the scan that switching Wi-Fi on asks for, the same as a
@@ -811,7 +807,6 @@ func (p *wifiProvider) stockUse(owned bool) (string, bool) {
 	}
 	p.used, p.usedSure = p.findStockUse()
 	p.usedAt = time.Now()
-	p.carOff()
 	return p.used, p.usedSure
 }
 
@@ -854,7 +849,6 @@ func (p *wifiProvider) carUseNow() (string, bool) {
 	}
 	p.used, p.usedSure = p.car.carUse()
 	p.usedAt = time.Now()
-	p.carOff()
 	return p.used, p.usedSure
 }
 
@@ -1189,8 +1183,10 @@ func (p *wifiProvider) scan() error {
 		return nil
 	}
 	if why := p.lost(p.wpa.status()); why != "" {
-		p.usedAt = time.Time{}                        // the next tick looks at the car's use first
-		return fmt.Errorf("%s; taking it again", why) // the next tick does
+		// the next tick looks at the car's use first, and takes it again
+		p.usedAt = time.Time{}
+		p.release(errors.New(why), false)
+		return fmt.Errorf("%s; taking it again", why)
 	}
 	return err
 }
