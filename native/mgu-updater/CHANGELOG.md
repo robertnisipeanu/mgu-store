@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.87
+
 - Usage statistics carry the eMMC's trims (`trim_mb`): the blocks of deleted files that the head unit's kernel counts as written. Needs the statistics server that takes them.
 
 ## 0.8.86
