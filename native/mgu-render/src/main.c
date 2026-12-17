@@ -205,7 +205,8 @@ static uint64_t show_counter;
 static client *embed_owner;
 /* The page templates the running HMI loaded, by layout (pages.h): published by template_loaded() from a marker the
    HMI started after, so never one it did not load; until then the page layout's from the conf. The embed connection's
-   surface is for want_layout's template: the shown app's, else the page layout's. */
+   surface is for want_layout's template: the shown app's, else the last one shown while its template is loaded,
+   else the page layout's. */
 static struct page pages[LAYOUTS];
 static int want_layout;
 static int touch_on;
@@ -524,7 +525,8 @@ static void embed_update(void) {
     }
     /* the surface for its template's box, over buffers of that size: made again on the connection when the one
        there is another template's (the buffers before freed) */
-    want_layout = best ? best->layout : LAYOUT_PAGE;
+    if (best) want_layout = best->layout;                   /* with none shown, the buffers there stay */
+    else if (!pages[want_layout].on) want_layout = LAYOUT_PAGE;
     const struct page *p = &pages[want_layout];
     int remade = embed_want(p->id, p->box[2], p->box[3]);
     if (best && !embed_for(p->id, p->box[2], p->box[3])) best = NULL;

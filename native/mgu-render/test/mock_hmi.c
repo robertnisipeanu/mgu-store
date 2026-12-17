@@ -4,11 +4,10 @@
  *   mock_hmi SOCKET [--drm] [--no-prime] [--refuse] [--refuse-w W]
  * Prints one line per commit: "commit shm|drm W H CRC" (CRC-32 of each pixel's B G R bytes, rows top-down), one per
  * connection ("client"), per ivi surface made ("surface ID buffers N": N the wl_buffers its client has then) and per
- * dmabuf wrapped ("prime W H"), and "VIOLATION <what>" when a client attaches or destroys a buffer the compositor
- * still holds or wraps a dmabuf that does not fit its size. A buffer is held from its commit until the next commit
- * or until its surface goes (then released). --refuse answers
- * create_prime_buffer with wl_drm's invalid_name error, as Mesa does for a dmabuf it cannot import, once; --refuse-w W
- * every time for a dmabuf W wide.
+ * dmabuf wrapped ("prime W H"), and "VIOLATION <what>" when a client attaches a buffer the compositor still holds,
+ * destroys a dmabuf it still holds, or wraps a dmabuf that does not fit its size. A buffer is held from its commit
+ * until the next commit or until its surface goes (then released). --refuse answers create_prime_buffer with wl_drm's
+ * invalid_name error, as Mesa does for a dmabuf it cannot import, once; --refuse-w W every time for a dmabuf W wide.
  */
 #define _GNU_SOURCE
 #include <errno.h>

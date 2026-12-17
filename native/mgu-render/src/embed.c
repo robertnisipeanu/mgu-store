@@ -68,8 +68,8 @@ static struct {
     int want_w, want_h;
     uint32_t wrapped;             /* the surface id of the GPU buffers wrapped last: a wl_drm refusal is for it */
     int pending;                  /* wanted while dispatching: made again before the next poll */
-    int remake;                   /* the surface is gone for another id and size: its set taken (made the first
-                                     time) once the compositor has answered, the surface then too when show_after */
+    int remake;                   /* the surface is gone for another id and size: once the compositor has answered,
+                                     the buffers before freed and new ones made, the surface then too when show_after */
     int show_after;
     int dispatching;              /* the connection's events are being dispatched */
     unsigned gen, polled;         /* the connection's number; the one embed_prepare gave a pollfd for */

@@ -6,10 +6,10 @@
  * levels on under 1% of the pixels: a triangle rasterised the other way up).
  * Layout changes: the surface and buffers made again for another surface id and size on the same connection, back and
  * forth while shown (the first and last frame at each size as drawn, a frame drawn and not committed and one whose
- * callback is outstanding dropped; the buffers of the size before destroyed once its surface is gone and freed, so
- * each surface is made with one set of buffers and the descriptors stay as before the first change), asked for while the
- * connection's events are dispatched (made before the next poll), refused GPU buffers at one size reading back at that
- * size only, and the compositor gone after a change.
+ * callback is outstanding dropped; the buffers of the size before freed, the GPU ones checked destroyed only once
+ * their surface is gone, so each surface is made with one set of buffers and the descriptors stay as before the first
+ * change), asked for while the connection's events are dispatched (made before the next poll), refused GPU buffers at
+ * one size reading back at that size only, and the compositor gone after a change.
  *   EGL_PLATFORM=surfaceless build/host/test_embed build/host/mock_hmi
  */
 #define _GNU_SOURCE

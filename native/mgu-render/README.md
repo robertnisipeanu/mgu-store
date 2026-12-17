@@ -118,7 +118,7 @@ An embed app's frames reach the HMI's compositor one of two ways, decided when m
 mgu-render holds the buffers of one layout's size at a time. Switching to a layout of another size destroys the
 surface, and once the HMI's compositor has let go of it, frees that size's buffers (their `wl_buffer`s first, then
 the GPU memory or shared memory and the readback target) and makes a new surface over buffers of the new size.
-They stay while the layout's surface comes and goes with its page.
+They stay while the layout's surface comes and goes with its page, and while no in-page app is shown.
 
 Both give the same picture. The journal names the path (`embed: zero-copy` or `embed: readback fallback (<why>)`);
 apps see it in X_READY's caps (32) and STATS' fourth word.

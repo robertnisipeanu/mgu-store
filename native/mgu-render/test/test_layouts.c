@@ -298,9 +298,15 @@ int main(void)
     CHECK(st_id == 0x501 && st_w == 1920, "connecting again: for the shown app's layout");
     embed_changed();
     CHECK(embed_owner == c, "connected: drawn");
+    int before = st_wants;
     drop_app(c);
     update_all();
-    CHECK(st_id == 0x500 && st_w == 1796, "no app shown: the page layout's surface and size");
+    CHECK(st_id == 0x501 && st_w == 1920 && st_wants == before,
+          "no app shown: the last layout's surface and size kept, nothing made again");
+    write_marker(PAGE, 1);
+    template_loaded();
+    update_all();
+    CHECK(st_id == 0x500 && st_w == 1796, "no app shown and the wide template gone: the page layout's");
 
     unlink(marker);
     printf("test_layouts: %d checks pass\n", pass);
