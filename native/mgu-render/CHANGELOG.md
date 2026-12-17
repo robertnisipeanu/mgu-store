@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In-page apps can have the whole width of the screen under the title bar, with or without BMW's back arrow (`wide` and `wide-noback` layouts); every other app keeps its page as it is.
+
 ## 0.6.34
 
 - On iDrive 8, apps can use the controller gate in Hmi8 and hold individual controls when the gate supports it.

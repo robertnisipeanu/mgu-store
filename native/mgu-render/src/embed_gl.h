@@ -13,10 +13,15 @@
 /* the context to draw with (current), made current by each call below; pbo: read back through a pixel buffer
    (GLES 3) */
 void embed_gl_init(EGLDisplay d, EGLSurface s, EGLContext ctx, int pbo, int finish);
-/* n dmabufs of w x h XRGB8888 (linear), each with an FBO: their fds and strides (kept open, owned here, made once
-   and kept for later connections); 0, or -1 with the reason in why */
+/* n dmabufs of w x h XRGB8888 (linear), each with an FBO: their fds and strides (kept open, owned here, and kept
+   for later connections until embed_gl_release or buffers of another size, which take their place); 0, or -1 with
+   the reason in why (a failure is not tried again for that size) */
 int embed_gl_buffers(int n, int w, int h, int fd[], uint32_t stride[], char *why, size_t len);
-/* binds the target for a frame: dmabuf gpu (0..n-1), or the readback FBO (gpu < 0); returns gfx_draw's flags */
+/* the dmabufs and the readback target are freed (embed.c: their wl_buffers are gone and the compositor has let go of
+   the surface that showed them) */
+void embed_gl_release(void);
+/* binds the target for a frame: dmabuf gpu (0..n-1) of the w x h set, or the readback FBO (gpu < 0); returns
+   gfx_draw's flags */
 int embed_gl_begin(int gpu, int w, int h);
 /* the frame is drawn: a dmabuf is finished (the compositor may sample it once committed); a readback either reads
    it into px (w*4 bytes a row) now or, with a pixel buffer, starts reading and leaves px to embed_gl_resolve */

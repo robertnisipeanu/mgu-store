@@ -55,6 +55,7 @@
 #include "dbr.h"
 #include "dialect.h"
 #include "embed.h"
+#include "pages.h"
 #include "embed_gl.h"
 #include "gate.h"
 #include "gfx.h"
@@ -137,6 +138,7 @@ typedef struct client {
     int parked;             /* a layer app without its buffers while it does not ask for the screen (park_tick) */
     uint64_t idle_at;       /* since when it has not asked for the screen, 0 while it does */
     uint64_t left_at;       /* when it was last on screen (0: never) */
+    int layout;             /* embed: the template its page names (LAYOUT_*, X_MODE), whose box it is drawn in */
     /* wayland (layer mode) */
     int slot;
     struct wl_surface *ws;
@@ -176,7 +178,7 @@ typedef struct client {
        takes no input (DEAF_US); its last controller input */
     uint32_t unanswered; uint64_t unanswered_t, unanswered_hash, deaf_until, ccu_t;
     /* native: the last X_STATE sent */
-    int st_mode, st_on, st_front, st_sent;
+    int st_mode, st_on, st_front, st_layout, st_sent;
     int on_screen;          /* shown at the last update: the watchdog counts silence from the moment it shows */
     FILE *rec;
     int started;            /* a message has come: a DBR1 session is told by its first four bytes */
@@ -201,6 +203,12 @@ static struct pools pools;
 static int listen_fd = -1, own_socket;
 static uint64_t show_counter;
 static client *embed_owner;
+/* The page templates the running HMI loaded, by layout (pages.h): published by template_loaded() from a marker the
+   HMI started after, so never one it did not load; until then the page layout's from the conf. The embed connection's
+   surface is for want_layout's template: the shown app's, else the last one shown while its template is loaded,
+   else the page layout's. */
+static struct page pages[LAYOUTS];
+static int want_layout;
 static int touch_on;
 static int ccu_fd = -1, ctl_gate_on;
 static uint64_t ctl_gate_t, ccu_retry;
@@ -473,7 +481,7 @@ static int listed(const char *list, const char *app) {
 
 /* where the app's logical (0, 0) + placement offset sits on the screen */
 static void origin(const client *c, float *x, float *y) {
-    if (c->mode == MODE_EMBED) { *x = (float)cfg.embed_area[0]; *y = (float)cfg.embed_area[1]; }
+    if (c->mode == MODE_EMBED) { *x = (float)pages[c->layout].box[0]; *y = (float)pages[c->layout].box[1]; }
     else { *x = (float)c->x; *y = (float)c->y; }
 }
 
@@ -493,11 +501,16 @@ static void apply_visibility(client *c) {
 
 static void send_state(client *c) {
     if (c->dialect != DIALECT_NATIVE) return;
-    int on = shown(c), front = in_front(c);
-    if (c->st_sent && c->st_mode == c->mode && c->st_on == on && c->st_front == front) return;
-    c->st_sent = 1; c->st_mode = c->mode; c->st_on = on; c->st_front = front;
-    uint32_t p[3] = { (uint32_t)c->mode, (uint32_t)on, (uint32_t)front };
+    int on = shown(c), front = in_front(c), layout = c->mode == MODE_EMBED ? c->layout : LAYOUT_PAGE;
+    if (c->st_sent && c->st_mode == c->mode && c->st_on == on && c->st_front == front && c->st_layout == layout) return;
+    c->st_sent = 1; c->st_mode = c->mode; c->st_on = on; c->st_front = front; c->st_layout = layout;
+    uint32_t p[4] = { (uint32_t)c->mode, (uint32_t)on, (uint32_t)front, (uint32_t)layout };
     send_msg(c, X_STATE, p, sizeof p);
+}
+
+static void embed_open(void) {
+    const struct page *p = &pages[want_layout];
+    embed_connect(cfg.hmi_display, p->id, p->box[2], p->box[3], cfg.embed_zero_copy);
 }
 
 /* the newest shown embed app that is in front and has a frame holds the HMI's box */
@@ -507,9 +520,22 @@ static void embed_update(void) {
         client *c = clients[i];
         if (!c || c->mode != MODE_EMBED || !c->visible || !c->frame_words || !in_front(c) || c->stale) continue;
         if (c != embed_owner && !pools_may_take_screen(&c->g)) continue;
+        if (!pages[c->layout].on) continue;                 /* its page's template is not loaded in this HMI run */
         if (!best || c->show_seq > best->show_seq) best = c;
     }
-    if (!embed_connected()) best = NULL;
+    /* the surface for its template's box, over buffers of that size: made again on the connection when the one
+       there is another template's (the buffers before freed) */
+    if (best) want_layout = best->layout;                   /* with none shown, the buffers there stay */
+    else if (!pages[want_layout].on) want_layout = LAYOUT_PAGE;
+    const struct page *p = &pages[want_layout];
+    int remade = embed_want(p->id, p->box[2], p->box[3]);
+    if (best && !embed_for(p->id, p->box[2], p->box[3])) best = NULL;
+    if (best == embed_owner && best && remade) {            /* the same app, another template: its frame, drawn again */
+        embed_discard();
+        embed_gl_cancel();
+        log_info("%s: drawn in the %s layout's box", best->app, pages_name(best->layout));
+        best->dirty = best->frame_words > 0;
+    }
     if (best != embed_owner) {
         embed_discard();                                    /* what was drawn for the app before */
         embed_gl_cancel();
@@ -836,7 +862,8 @@ static void render_embed(void) {
         c->drawn_changes = c->changes;
         c->tr_drawn = c->tr_frames;
         if (trace_on()) trace(t0, "draw-start", c->app, c->tr_drawn);
-        int w = cfg.embed_area[2], h = cfg.embed_area[3];
+        int w = 0, h = 0;
+        if (!embed_size(&w, &h)) return;
         if (dbr) {
             int img[4] = { (int)c->dbr.img[0], (int)c->dbr.img[1], (int)c->dbr.img[2], (int)c->dbr.img[3] };
             int gpu = embed_gpu_index(b), pw = (int)c->dbr.w, ph = (int)c->dbr.h;
@@ -880,7 +907,12 @@ void embed_frame_done(void) {
     if (c && c->want_tick && !cfg.tick_early) send_tick(c);
 }
 
-void embed_changed(void) { update_all(); }
+static int template_loaded(void);
+/* set up, made again for another template, or lost (an HMI restart: the templates it loaded are looked at again) */
+void embed_changed(void) {
+    template_loaded();
+    update_all();
+}
 
 static int proc_named(int pid, const char *process) {
     char p[64], name[64] = "";
@@ -914,14 +946,45 @@ static int hmi_pid(struct hmi *h) {
     return h->pid;
 }
 
-/* the HMI started after mgu-render-hmi.sh mounted the template (its marker) */
+static int same_file(const struct stat *a, const struct stat *b) {
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size && a->st_mtime == b->st_mtime;
+}
+
+/* The marker's templates (ms: the marker as stat saw it) become the ones published, logged when they change. -1 when
+   the file opened is not that one (replaced meanwhile): nothing published. */
+static int publish_pages(const struct stat *ms) {
+    char text[1024];
+    struct stat fs;
+    FILE *f = fopen(cfg.embed_marker, "r");
+    if (!f) return -1;
+    if (fstat(fileno(f), &fs) < 0 || !same_file(&fs, ms)) { fclose(f); return -1; }
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    struct page next[LAYOUTS];
+    pages_parse(text, cfg.embed_surface_id, cfg.embed_area, next);
+    if (!memcmp(next, pages, sizeof next)) return 0;
+    memcpy(pages, next, sizeof pages);
+    char list[256] = "";
+    for (int l = 0; l < LAYOUTS; l++) {
+        const struct page *p = &pages[l];
+        size_t k = strlen(list);
+        if (p->on) snprintf(list + k, sizeof list - k, "%s%s %d,%d %dx%d (surface %#x)", k ? ", " : "", pages_name(l),
+                            p->box[0], p->box[1], p->box[2], p->box[3], p->id);
+    }
+    log_info("embed: the HMI's templates: %s", list);
+    return 0;
+}
+
+/* The HMI started after mgu-render-hmi.sh mounted the templates (its marker): it loaded them, and they are published.
+   Looked at again when the marker or the HMI run changes; a marker the HMI did not load leaves those published. */
 static int template_loaded(void) {
     static int cached_pid = -1, cached_val;
-    static time_t cached_mtime;
+    static struct stat cached;
     struct stat ms;
     int pid;
     if (stat(cfg.embed_marker, &ms) < 0 || (pid = hmi_pid(&configured_hmi)) < 0) { cached_pid = -1; return 0; }
-    if (pid == cached_pid && ms.st_mtime == cached_mtime) return cached_val;
+    if (pid == cached_pid && same_file(&ms, &cached)) return cached_val;
     char p[64], buf[1024];
     snprintf(p, sizeof p, "/proc/%d/stat", pid);
     FILE *f = fopen(p, "r");
@@ -939,7 +1002,8 @@ static int template_loaded(void) {
     if (f) fclose(f);
     long hz = sysconf(_SC_CLK_TCK);
     int val = btime && hz > 0 && btime + start / hz + 1 >= (long long)ms.st_mtime;
-    cached_pid = pid; cached_mtime = ms.st_mtime; cached_val = val;
+    if (val && publish_pages(&ms) < 0) { cached_pid = -1; return 0; }   /* replaced since stat: looked at again */
+    cached_pid = pid; cached = ms; cached_val = val;
     return val;
 }
 
@@ -947,6 +1011,8 @@ static uint64_t t_listen;
 static int embed_settling(uint64_t t) { return cfg.embed && embed_connecting() && t - t_listen < 3000000; }
 
 static int embed_available(void) { return cfg.embed && embed_connected() && template_loaded(); }
+/* an embed layout offered now: embed is, and the running HMI loaded the layout's template */
+static int layout_offered(uint32_t layout) { return layout < LAYOUTS && embed_available() && pages[layout].on; }
 
 /* ---------------- touch (touch.c asks) ---------------- */
 int touch_owner_at(int x, int y, int in_area) {
@@ -954,7 +1020,7 @@ int touch_owner_at(int x, int y, int in_area) {
         client *c = clients[k % MAX_CLIENTS];
         if (!c || !takes_input(c) || c->overlay != (k < MAX_CLIENTS) || (!c->overlay && !in_area)) continue;
         if (c->mode == MODE_EMBED) {                      /* only in the HMI's box */
-            const int *b = cfg.embed_area;
+            const int *b = pages[c->layout].box;
             if (x < b[0] || y < b[1] || x >= b[0] + b[2] || y >= b[1] + b[3]) continue;
         }
         float bx, by; origin(c, &bx, &by);
@@ -1178,10 +1244,15 @@ static void hello(client *c, const uint8_t *p, uint32_t len) {
                         (touch_on ? CAP_FINGERS : 0);
         /* a gate that cannot tell which app is in front would never show the app: no mode, the app keeps its own screens */
         uint32_t modes = gate_applies(c) && gate_unavailable() ? 0 : (1u << (MODE_LAYER - 1)) | (emb ? 1u << (MODE_EMBED - 1) : 0);
-        uint32_t x[15] = { MGU_NATIVE_VERSION, modes, caps };
-        for (int k = 0; k < 4; k++) { x[3 + k] = emb ? (uint32_t)cfg.embed_area[k] : 0; x[7 + k] = (uint32_t)area[k]; }
-        x[11] = GFX_PIXMAP_SIDE; x[12] = (uint32_t)refresh_mhz;
-        send_msg(c, X_READY, x, 13 * 4);
+        uint32_t x[X_READY_WORDS] = { MGU_NATIVE_VERSION, modes, caps }, layouts = 0;
+        for (int l = 0; emb && l < LAYOUTS; l++) if (pages[l].on) layouts |= 1u << l;
+        for (int k = 0; k < 4; k++) {
+            x[3 + k] = emb ? (uint32_t)pages[LAYOUT_PAGE].box[k] : 0; x[7 + k] = (uint32_t)area[k];
+            x[14 + k] = layouts & (1u << LAYOUT_WIDE) ? (uint32_t)pages[LAYOUT_WIDE].box[k] : 0;
+            x[18 + k] = layouts & (1u << LAYOUT_WIDE_NOBACK) ? (uint32_t)pages[LAYOUT_WIDE_NOBACK].box[k] : 0;
+        }
+        x[11] = GFX_PIXMAP_SIDE; x[12] = (uint32_t)refresh_mhz; x[13] = layouts;
+        send_msg(c, X_READY, x, sizeof x);
     }
     pools_hello(&pools, &c->pa, c->uid, c->app, now_us());
     int listed_root = c->uid == 0 && listed(cfg.overlay_apps, c->app);
@@ -1198,22 +1269,36 @@ static void set_dialect(client *c, int d) {
     log_info("%s: speaks the %s dialect", c->app, dialect_name(d));
 }
 
-static int set_mode(client *c, uint32_t mode) {
+/* X_MODE: layer, or embed in a layout's box (an unknown or unoffered one refused with ERROR and X_STATE) */
+static int set_mode(client *c, uint32_t mode, uint32_t layout) {
     if (mode != MODE_LAYER && mode != MODE_EMBED) return -1;
-    if ((int)mode == c->mode) return 0;
-    if (mode == MODE_EMBED && !embed_available()) {
-        send_error(c, "embed: not available (the HMI's page template is not loaded)");
+    if (mode == MODE_LAYER) layout = LAYOUT_PAGE;
+    if ((int)mode == c->mode && (int)layout == c->layout) return 0;
+    if (mode == MODE_EMBED && !layout_offered(layout)) {
+        if (layout == LAYOUT_PAGE || !embed_available())
+            send_error(c, "embed: not available (the HMI's page template is not loaded)");
+        else if (layout < LAYOUTS)
+            send_error(c, layout == LAYOUT_WIDE ? "embed: the wide layout is not available (its page template is not loaded)"
+                                                : "embed: the wide-noback layout is not available (its page template is not loaded)");
+        else
+            send_error(c, "embed: no such layout");
+        c->st_sent = 0;                                  /* answered even when nothing changed */
         send_state(c);
         return 0;
     }
+    int was = c->mode;
     c->mode = (int)mode;
-    c->frames_shown = 0;
+    c->layout = (int)layout;
     c->dirty = c->frame_words > 0;
-    if (dpy) {
-        if (mode == MODE_EMBED) surface_destroy(c);
-        else if (c->placed && surface_create(c) < 0) { send_error(c, "surface"); return -1; }
+    if (was != (int)mode) {
+        c->frames_shown = 0;
+        if (dpy) {
+            if (mode == MODE_EMBED) surface_destroy(c);
+            else if (c->placed && surface_create(c) < 0) { send_error(c, "surface"); return -1; }
+        }
     }
-    log_info("%s: %s mode", c->app, mode == MODE_EMBED ? "embed" : "layer");
+    if (mode == MODE_EMBED) log_info("%s: embed mode, the %s layout", c->app, pages_name(c->layout));
+    else log_info("%s: layer mode", c->app);
     if (c->placed) { c->want_tick = 1; if (!c->frame_cb) send_tick(c); }
     update_all();
     return 0;
@@ -1475,7 +1560,7 @@ static int handle(client *c, uint32_t type, const uint8_t *p, uint32_t len) {
     switch (type) {
     case X_MODE:
         if (nw < 1) return -1;
-        return set_mode(c, w[0]);
+        return set_mode(c, w[0], nw > 1 ? w[1] : LAYOUT_PAGE);
     case X_GRAB:
         return grab(c, w, nw);
     case X_FINGERS:
@@ -1538,7 +1623,7 @@ static int dbr_hello(client *c, const uint8_t *p) {
     if (!emb && (gfx_pixmap_def(&c->g, DBR_PIXMAP, (int)h.width, (int)h.height, pix, 0) < 0 ||
                  (pix == PIX_INDEX8 && gfx_pixmap_palette(&c->g, DBR_PIXMAP, gray) < 0)))
         return dbr_fail(c, DBR_ERR_DISPLAY, gfx_error());
-    if (emb) memcpy(area, cfg.embed_area, sizeof area);
+    if (emb) memcpy(area, pages[LAYOUT_PAGE].box, sizeof area);
     else app_area(area);
     if (!emb && h.dst_w && h.dst_h && h.dst_x >= area[0] && h.dst_y >= area[1] &&
         h.dst_x + h.dst_w <= area[0] + area[2] && h.dst_y + h.dst_h <= area[1] + area[3]) {
@@ -1562,7 +1647,7 @@ static int dbr_hello(client *c, const uint8_t *p) {
     c->nclaim = 1;                                       /* touch on the picture is the app's */
     memcpy(c->claim[0], img, sizeof img);
     struct dbr_ready rd = { DBR_VERSION, DBR_MAX_IN_FLIGHT, (unsigned)screen_w, (unsigned)screen_h, (uint32_t)refresh_mhz,
-                            emb ? cfg.embed_surface_id : SURF_BASE + c->slot, emb ? 0 : LAYER_BASE + c->slot,
+                            emb ? pages[LAYOUT_PAGE].id : SURF_BASE + c->slot, emb ? 0 : LAYER_BASE + c->slot,
                             (emb ? DBR_READY_HMI : DBR_READY_CONTROLLER) | (touch_on ? DBR_READY_TOUCH : 0),
                             { r[0], r[1], r[2], r[3] } };
     uint8_t out[DBR_READY_SIZE];
@@ -2016,7 +2101,8 @@ int main(int argc, char **argv) {
     if (cfg.foreground_gate[0] && gate_start(cfg.foreground_gate) < 0) return 1;
     if ((listen_fd = open_listener()) < 0) return 1;
     t_listen = now_us();
-    if (cfg.embed) embed_connect(cfg.hmi_display, cfg.embed_surface_id, cfg.embed_area[2], cfg.embed_area[3], cfg.embed_zero_copy);
+    pages_parse(NULL, cfg.embed_surface_id, cfg.embed_area, pages);
+    if (cfg.embed) embed_open();
     share_tick();
 
     uint64_t gate_retry = 0, embed_retry = 0, share_next = 0;
@@ -2068,7 +2154,7 @@ int main(int argc, char **argv) {
         }
         if (cfg.embed && tnow >= embed_retry) {               /* (no-op while connected or connecting) */
             embed_retry = tnow + 5000000;
-            embed_connect(cfg.hmi_display, cfg.embed_surface_id, cfg.embed_area[2], cfg.embed_area[3], cfg.embed_zero_copy);
+            embed_open();
         }
         while (wl_display_prepare_read(dpy) != 0) wl_display_dispatch_pending(dpy);
         wl_display_flush(dpy);

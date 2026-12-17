@@ -79,7 +79,8 @@ struct mgu_video_head {
 
 /* client -> daemon, native only ("MR" + n: clear of every number the other dialects use) */
 enum {
-    X_MODE = 0x4d520001,    /* u32 mode (MODE_*): where the surface goes; before PLACE, or again to move it */
+    X_MODE = 0x4d520001,    /* u32 mode (MODE_*)[, u32 layout (LAYOUT_*, embed; none: LAYOUT_PAGE)]: where the surface
+                               goes; before PLACE, or again to move it. A layout only while X_READY offers it */
     X_GRAB = 0x4d520002,    /* u32 on[, u32 hold (HOLD_*)]: as MU_GRAB, events come as X_CCU; hold: the parts the HMI
                                doesn't get meanwhile, 0 or none = all three (the gate's file names them) */
     X_PIXMAP = 0x4d520003,  /* u32 id, u32 w, u32 h (1..GFX_PIXMAP_SIDE), u32 format (PIX_*), u32 filter (0 nearest,
@@ -96,8 +97,15 @@ enum {
 /* pixmap formats */
 enum { PIX_RGBA_PREMUL = 1, PIX_RGBA_OPAQUE = 2, PIX_INDEX8 = 3 };
 
+#define X_READY_WORDS 22
+
 /* placement modes */
 enum { MODE_LAYER = 1, MODE_EMBED = 2 };
+/* embed layouts: which page template the app's own page names (js/hmi_template.js, LAYOUTS). LAYOUT_PAGE: the HMI's
+   regular app page, the box right of its back column; LAYOUT_WIDE: that page with the box the whole width (the back
+   arrow over the app); LAYOUT_WIDE_NOBACK: a full-screen page, the box the whole width, no back arrow. The two wide
+   ones share a surface and a size. */
+enum { LAYOUT_PAGE = 0, LAYOUT_WIDE = 1, LAYOUT_WIDE_NOBACK = 2, LAYOUTS = 3 };
 
 /* daemon -> client, all dialects */
 enum {
@@ -126,8 +134,10 @@ enum {
 enum {
     X_READY = 0x4d520101,   /* before E_READY: u32 native version, u32 modes (bit per MODE_*), u32 caps (CAP_*),
                                i32 embed box x y w h (0 0 0 0: no embed), i32 app area x y w h, u32 pixmap side,
-                               u32 refresh mHz */
-    X_STATE = 0x4d520102,   /* u32 mode, u32 on screen, u32 in front (the HMI shows the app's screen): on change */
+                               u32 refresh mHz, u32 layouts offered now (bit per LAYOUT_*), i32 x y w h of
+                               LAYOUT_WIDE's box, of LAYOUT_WIDE_NOBACK's (0 0 0 0 when not offered): X_READY_WORDS */
+    X_STATE = 0x4d520102,   /* u32 mode, u32 on screen, u32 in front (the HMI shows the app's screen), u32 layout
+                               (LAYOUT_*, embed): on change, and after a refused X_MODE */
     X_CCU = 0x4d520103,     /* as EU_CCU */
     X_FINGER = 0x4d520104,  /* u32 phase (1 down, 2 move, 3 up, 4 cancel: its UP was lost, not a tap), u32 finger id
                                (0..15), f32 x, f32 y logical px: one finger of a gesture that began in a claim

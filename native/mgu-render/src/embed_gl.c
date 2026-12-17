@@ -53,19 +53,22 @@ static int pend_w, pend_h;
 static void *(*map_range)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
 static GLboolean (*unmap)(GLenum);
 
-/* zero-copy */
+/* zero-copy: one set of buffers, of one size: kept for later connections, freed for another size or when released */
 #ifndef MGU_FAKE_DMABUF
 struct gbm_device;
 struct gbm_bo;
 #endif
-static struct {
+struct gbuf {
     int fd; uint32_t stride; GLuint tex, fbo; EGLImageKHR img; uint8_t *map;
 #ifndef MGU_FAKE_DMABUF
     struct gbm_bo *bo;
 #endif
-} B[MAXBUF];
-static int nbuf, bw, bh;
-static char failed[160];                        /* making the buffers failed: why (not tried again) */
+};
+static struct gset { int n, w, h; struct gbuf B[MAXBUF]; } G;
+static char failed[160];                        /* making buffers of fail_w x fail_h failed: why (not tried again) */
+static int fail_w, fail_h;
+
+static struct gset *gset_of(int w, int h) { return G.n && G.w == w && G.h == h ? &G : NULL; }
 
 static void current(void) { eglMakeCurrent(dpy, surf, surf, ctx); }
 
@@ -104,7 +107,7 @@ static PFNEGLDESTROYIMAGEKHRPROC destroy_image;
 #define GBM_BO_USE_RENDERING (1 << 2)
 #define GBM_BO_USE_LINEAR (1 << 4)
 
-static int alloc_bo(int i, int w, int h, char *why, size_t len)
+static int alloc_bo(struct gbuf *b, int w, int h, char *why, size_t len)
 {
     static struct gbm_device *dev;
     if (!dev) {
@@ -130,10 +133,10 @@ static int alloc_bo(int i, int w, int h, char *why, size_t len)
     }
     struct gbm_bo *bo = gbm.bo_create(dev, (uint32_t)w, (uint32_t)h, FOURCC_XRGB8888, GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
     if (!bo) { snprintf(why, len, "gbm_bo_create %dx%d XRGB8888 linear failed", w, h); return -1; }
-    B[i].bo = bo;
-    B[i].fd = gbm.bo_get_fd(bo);               /* kept, with the bo and the image, for later connections */
-    B[i].stride = gbm.bo_get_stride(bo);
-    if (B[i].fd < 0) { snprintf(why, len, "gbm_bo_get_fd failed"); return -1; }
+    b->bo = bo;
+    b->fd = gbm.bo_get_fd(bo);                 /* kept, with the bo and the image, until the set is freed */
+    b->stride = gbm.bo_get_stride(bo);
+    if (b->fd < 0) { snprintf(why, len, "gbm_bo_get_fd failed"); return -1; }
     static PFNEGLCREATEIMAGEKHRPROC create_image;
     static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC target_tex;
     if (!create_image) {
@@ -145,83 +148,115 @@ static int alloc_bo(int i, int w, int h, char *why, size_t len)
         if (!create_image || !target_tex) { create_image = NULL; snprintf(why, len, "no eglCreateImageKHR / glEGLImageTargetTexture2DOES"); return -1; }
     }
     EGLint a[] = { EGL_WIDTH, w, EGL_HEIGHT, h, EGL_LINUX_DRM_FOURCC_EXT, (EGLint)FOURCC_XRGB8888,
-                   EGL_DMA_BUF_PLANE0_FD_EXT, B[i].fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
-                   EGL_DMA_BUF_PLANE0_PITCH_EXT, (EGLint)B[i].stride, EGL_NONE };
-    B[i].img = create_image(dpy, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, a);
-    if (B[i].img == EGL_NO_IMAGE_KHR) { snprintf(why, len, "eglCreateImageKHR(dmabuf) failed 0x%x", eglGetError()); return -1; }
-    glGenTextures(1, &B[i].tex);
-    glBindTexture(GL_TEXTURE_2D, B[i].tex);
-    target_tex(GL_TEXTURE_2D, (GLeglImageOES)B[i].img);
+                   EGL_DMA_BUF_PLANE0_FD_EXT, b->fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
+                   EGL_DMA_BUF_PLANE0_PITCH_EXT, (EGLint)b->stride, EGL_NONE };
+    b->img = create_image(dpy, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, a);
+    if (b->img == EGL_NO_IMAGE_KHR) { snprintf(why, len, "eglCreateImageKHR(dmabuf) failed 0x%x", eglGetError()); return -1; }
+    glGenTextures(1, &b->tex);
+    glBindTexture(GL_TEXTURE_2D, b->tex);
+    target_tex(GL_TEXTURE_2D, (GLeglImageOES)b->img);
     return 0;
 }
 #else
-static int alloc_bo(int i, int w, int h, char *why, size_t len)
+static int alloc_bo(struct gbuf *b, int w, int h, char *why, size_t len)
 {
-    B[i].stride = (uint32_t)w * 4;
-    B[i].fd = (int)syscall(SYS_memfd_create, "fake-dmabuf", 1u);
-    if (B[i].fd < 0 || ftruncate(B[i].fd, (off_t)B[i].stride * h) < 0 ||
-        (B[i].map = mmap(NULL, (size_t)B[i].stride * h, PROT_READ | PROT_WRITE, MAP_SHARED, B[i].fd, 0)) == MAP_FAILED) {
-        B[i].map = NULL;
+    b->stride = (uint32_t)w * 4;
+    b->fd = (int)syscall(SYS_memfd_create, "fake-dmabuf", 1u);
+    if (b->fd < 0 || ftruncate(b->fd, (off_t)b->stride * h) < 0 ||
+        (b->map = mmap(NULL, (size_t)b->stride * h, PROT_READ | PROT_WRITE, MAP_SHARED, b->fd, 0)) == MAP_FAILED) {
+        b->map = NULL;
         snprintf(why, len, "memfd: %s", strerror(errno));
         return -1;
     }
-    glGenTextures(1, &B[i].tex);
-    glBindTexture(GL_TEXTURE_2D, B[i].tex);
+    glGenTextures(1, &b->tex);
+    glBindTexture(GL_TEXTURE_2D, b->tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     return 0;
 }
 #endif
 
-static void free_bo(int i, int h)
+static void free_bo(struct gbuf *b, int h)
 {
-    if (B[i].fbo) { glDeleteFramebuffers(1, &B[i].fbo); B[i].fbo = 0; }
-    if (B[i].tex) { glDeleteTextures(1, &B[i].tex); B[i].tex = 0; }
+    if (b->fbo) { glDeleteFramebuffers(1, &b->fbo); b->fbo = 0; }
+    if (b->tex) { glDeleteTextures(1, &b->tex); b->tex = 0; }
 #ifndef MGU_FAKE_DMABUF
-    if (B[i].img != EGL_NO_IMAGE_KHR && destroy_image) destroy_image(dpy, B[i].img);
-    B[i].img = EGL_NO_IMAGE_KHR;
-    if (B[i].bo && gbm.bo_destroy) gbm.bo_destroy(B[i].bo);
-    B[i].bo = NULL;
+    if (b->img != EGL_NO_IMAGE_KHR && destroy_image) destroy_image(dpy, b->img);
+    b->img = EGL_NO_IMAGE_KHR;
+    if (b->bo && gbm.bo_destroy) gbm.bo_destroy(b->bo);
+    b->bo = NULL;
 #else
-    if (B[i].map) { munmap(B[i].map, (size_t)B[i].stride * h); B[i].map = NULL; }
+    if (b->map) { munmap(b->map, (size_t)b->stride * h); b->map = NULL; }
 #endif
-    if (B[i].fd >= 0) { close(B[i].fd); B[i].fd = -1; }
-    B[i].stride = 0;
+    if (b->fd >= 0) { close(b->fd); b->fd = -1; }
+    b->stride = 0;
+}
+
+static void free_set(struct gset *g, int upto)
+{
+    for (int i = 0; i < upto; i++) free_bo(&g->B[i], g->h);
+    g->n = 0; g->w = 0; g->h = 0;
+}
+
+/* the GPU buffers go, once GL is done with them */
+static void free_gpu(void)
+{
+    if (!G.n) return;
+    current();
+    glFinish();
+    free_set(&G, G.n);
 }
 
 int embed_gl_buffers(int n, int w, int h, int fd[], uint32_t stride[], char *why, size_t len)
 {
     if (n > MAXBUF) n = MAXBUF;
-    if (failed[0]) { snprintf(why, len, "%s", failed); return -1; }
-    if (nbuf && (w != bw || h != bh)) { snprintf(why, len, "buffers made for %dx%d", bw, bh); return -1; }
+    if (failed[0] && w == fail_w && h == fail_h) { snprintf(why, len, "%s", failed); return -1; }
+    if (!gset_of(w, h)) free_gpu();             /* another size's */
+    struct gset *g = &G;
     current();
     setup();
-    for (int i = nbuf; i < n; i++) {
-        B[i].fd = -1;
-        B[i].img = EGL_NO_IMAGE_KHR;
-        if (alloc_bo(i, w, h, why, len) < 0) goto fail;
+    for (int i = g->n; i < n; i++) {
+        struct gbuf *b = &g->B[i];
+        b->fd = -1;
+        b->img = EGL_NO_IMAGE_KHR;
+        if (alloc_bo(b, w, h, why, len) < 0) goto fail;
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glGenFramebuffers(1, &B[i].fbo);
-        glBindFramebuffer(GL_FRAMEBUFFER, B[i].fbo);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, B[i].tex, 0);
+        glGenFramebuffers(1, &b->fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, b->fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b->tex, 0);
         GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         if (st != GL_FRAMEBUFFER_COMPLETE) { snprintf(why, len, "dmabuf framebuffer incomplete 0x%x", st); goto fail; }
-        nbuf = i + 1; bw = w; bh = h;
+        g->n = i + 1; g->w = w; g->h = h;
     }
-    for (int i = 0; i < n; i++) { fd[i] = B[i].fd; stride[i] = B[i].stride; }
+    for (int i = 0; i < n; i++) { fd[i] = g->B[i].fd; stride[i] = g->B[i].stride; }
     return 0;
 fail:
-    for (int j = 0; j <= nbuf; j++) free_bo(j, h);
-    nbuf = 0; bw = 0; bh = 0;
+    g->h = h;
+    free_set(g, g->n + 1);
     snprintf(failed, sizeof failed, "%s", why);
+    fail_w = w; fail_h = h;
     return -1;
 }
 
 /* ---------------- drawing ---------------- */
+static int rb_w, rb_h;                          /* the readback target's size */
+static void free_readback(void)
+{
+    pend_px = NULL;                             /* a started readback was for the target going */
+    if (rb_fbo) glDeleteFramebuffers(1, &rb_fbo);
+    if (rb_tex) glDeleteTextures(1, &rb_tex);
+    if (pbo) glDeleteBuffers(1, &pbo);
+    free(rb_px);
+    rb_fbo = 0; rb_tex = 0; pbo = 0; rb_px = NULL; rb_w = 0; rb_h = 0;
+}
+
+/* the readback target: made for the size drawn at, made again for another */
 static int readback_target(int w, int h)
 {
+    if (rb_fbo && (w != rb_w || h != rb_h)) free_readback();
     if (rb_fbo) { glBindFramebuffer(GL_FRAMEBUFFER, rb_fbo); return 0; }
+    rb_w = w; rb_h = h;
     if (!read_bgra && !(map_range && unmap) && !(rb_px = malloc((size_t)w * h * 4))) return -1;
     glGenTextures(1, &rb_tex); glBindTexture(GL_TEXTURE_2D, rb_tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -248,7 +283,8 @@ int embed_gl_begin(int gpu, int w, int h)
 {
     current();
     setup();
-    if (gpu >= 0 && gpu < nbuf) glBindFramebuffer(GL_FRAMEBUFFER, B[gpu].fbo);
+    struct gset *g = gset_of(w, h);
+    if (g && gpu >= 0 && gpu < g->n) glBindFramebuffer(GL_FRAMEBUFFER, g->B[gpu].fbo);
     else if (readback_target(w, h) < 0) return -1;
     return GFX_CLEAR | GFX_TOP_DOWN;
 }
@@ -273,10 +309,11 @@ static void read_into(uint8_t *dst, int w, int h)
 
 void embed_gl_end(int gpu, uint8_t *px, int w, int h)
 {
-    if (gpu >= 0 && gpu < nbuf) {
+    struct gset *g = gset_of(w, h);
+    if (g && gpu >= 0 && gpu < g->n) {
 #ifdef MGU_FAKE_DMABUF
-        glReadPixels(0, 0, w, h, read_bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, B[gpu].map);
-        if (!read_bgra) convert(B[gpu].map, B[gpu].map, w, h, 0);
+        glReadPixels(0, 0, w, h, read_bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, g->B[gpu].map);
+        if (!read_bgra) convert(g->B[gpu].map, g->B[gpu].map, w, h, 0);
 #else
         if (want_finish) glFinish();
         else glFlush();
@@ -297,7 +334,8 @@ void embed_gl_end(int gpu, uint8_t *px, int w, int h)
    dmabuf, so it need not be mappable, and the compositor gets a finished frame as from a GL draw */
 int embed_gl_picture(gfx_client *g, int gpu, const uint8_t *rgba, int pw, int ph, const int img[4], int w, int h)
 {
-    if (gpu < 0 || gpu >= nbuf) return -1;
+    struct gset *gs = gset_of(w, h);
+    if (!gs || gpu < 0 || gpu >= gs->n) return -1;
     current();
     setup();
     for (int k = 0; k < 8 && glGetError() != GL_NO_ERROR; k++) {}   /* only this picture's errors count below */
@@ -306,7 +344,7 @@ int embed_gl_picture(gfx_client *g, int gpu, const uint8_t *rgba, int pw, int ph
     float f[4] = { (float)img[0], (float)img[1], (float)img[2], (float)img[3] };
     uint32_t ops[9] = { OP_CLEAR, 0x000000ffu, OP_IMAGE, 1, 0 };
     memcpy(&ops[5], f, sizeof f);
-    glBindFramebuffer(GL_FRAMEBUFFER, B[gpu].fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, gs->B[gpu].fbo);
     gfx_xf xf = { 1, 0, 0 };
     gfx_draw(g, &xf, w, h, ops, 9, GFX_TOP_DOWN);
     embed_gl_end(gpu, NULL, w, h);
@@ -329,3 +367,9 @@ void embed_gl_resolve(void)
 }
 
 void embed_gl_cancel(void) { pend_px = NULL; }
+
+void embed_gl_release(void)
+{
+    free_gpu();
+    if (rb_fbo || rb_px) { current(); free_readback(); }
+}
