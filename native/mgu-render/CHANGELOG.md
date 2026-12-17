@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0
+
 - In-page apps can have the whole width of the screen under the title bar, with or without BMW's back arrow (`wide` and `wide-noback` layouts); every other app keeps its page as it is.
 
 ## 0.6.34
