@@ -135,7 +135,7 @@ func TestReadSavedLog(t *testing.T) {
 // The Store's Save logs through the socket's request: the state says
 // saving, then saved with the name; the archive holds the state, the
 // updater's log and each log the phone page offers; the phone page's read
-// takes only names the folder lists.
+// takes only a saved archive's name.
 func TestLogsSaveRequest(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "logs")

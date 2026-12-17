@@ -138,7 +138,7 @@ func writeLogParts(w io.Writer, parts []logPart) error {
 // readSavedLog: the archive name in dir, base64, at most savedLogMax bytes;
 // only a name savedLogRe matches.
 func readSavedLog(dir, name string) (string, error) {
-	if !savedLogRe.MatchString(name) {
+	if dir == "" || !savedLogRe.MatchString(name) {
 		return "", errors.New("no saved log " + jsStr(name))
 	}
 	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
