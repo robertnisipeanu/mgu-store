@@ -1,53 +1,56 @@
 #!/usr/bin/env node
 /*
- * Writes the HMI page template that shows mgu-render's embed surface, for the
+ * Writes the HMI page templates that show mgu-render's embed surfaces, for the
  * HmiMain3D it is given.
  *
- *   node hmi_template.js [--hmi /usr/bin/HmiMain3D] [--surface-id 0x500] [--full-surface-id 0x501] --out DIR
+ *   node hmi_template.js [--hmi /usr/bin/HmiMain3D] [--surface-id 0x500] [--widgets DIR[:DIR...]] [--own DIR] --out DIR
  *
  * HmiMain3D builds its pages from widget definitions it reads from the *.pbw
  * files of its widget directories (protobuf; every name is an index into an
  * identifier table compiled into the binary, so the numbers belong to one
  * build). The binary names seven page templates that no file defines; this
- * defines two of them, each a state with the stock title bar and an
- * embedded-surface widget that samples an ivi surface from the HMI's embedded
- * compositor (wayland-1), stretched to the template's box:
- * - LT_State_A4A_WelcomeApp, the page box: under the title bar, over the content
- *   area (104,88 1796x632), surface `surface-id`. The template every in-page
- *   app's page uses unless it asks for the whole screen.
- * - FULL_TEMPLATE, the whole screen (0,0 1920x720), surface `full-surface-id`:
- *   the title bar's box is 0 high, so the surface starts at the top and the HMI
- *   draws the title bar's strip and its popups over it, as over BMW's map. Only an
- *   app whose page names this template (and that asks for it with X_MODE) is drawn
- *   there.
- * Writes DIR/<template>.pbw for each, and DIR/boxes, a line per template written:
- * "<layout> <surface id> <x> <y> <w> <h>" (mgu-render-hmi.sh puts it in the marker
- * when it mounts them, and mgu-render takes each box from there). A HmiMain3D
- * without the full-screen template's names gets the page box's template alone.
- * systemd/mgu-render-hmi.sh --build runs it on the unit's Node 8 when mgu-render is
- * installed. An error is one line on stderr: exit status 1 when this HmiMain3D lacks
- * what the page box's template needs, 3 for anything else (memory, disk), which may
- * pass on another try.
+ * defines three of them, one for each layout an app's page can have (LAYOUTS):
+ * a state with the stock title bar and, below it (y 88), an embedded-surface
+ * widget that samples an ivi surface from the HMI's embedded compositor
+ * (wayland-1), stretched to the layout's box.
+ *
+ * - page: LT_State_A4A_WelcomeApp, the HMI's regular app page (PlayerBasic), the
+ *   box 104,88 1796x632 right of the back column, surface `surface id`. Every
+ *   in-page app's page and the Store's.
+ * - wide: the same page with the box 0,88 1920x632: the whole width under the
+ *   title bar, the HMI's back arrow over the app's left edge.
+ * - wide-noback: a full-screen page (FullScreenBasic), box 0,88 1920x632: the
+ *   title bar over the app and nothing else of the HMI's, no back arrow.
+ *
+ * The two wide layouts sample one surface, `surface id` + 1: they have one size.
+ * A wide layout's template is left out, with a line on stderr, when this
+ * HmiMain3D lacks a name it needs, or when a *.pbw file of the --widgets
+ * directories defines its name already (files named as these templates in --own,
+ * mgu-render-hmi.sh's own mount over a widget directory, are ours and skipped).
+ * Writes DIR/<widget>.pbw for each layout, and DIR/layouts, a line each:
+ * "<layout> <surface id> <x> <y> <w> <h> <file>" (mgu-render-hmi.sh puts the lines
+ * of the templates it mounts in the marker, and mgu-render takes each box from
+ * there). systemd/mgu-render-hmi.sh --build runs it on the unit's Node 8 when
+ * mgu-render is installed. An error is one line on stderr, the last: exit status 1
+ * when this HmiMain3D lacks what the page layout's template needs, 3 for anything
+ * else (memory, disk), which may pass on another try.
  */
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 
-const TEMPLATE = 'eGfxIdWidgetType_LT_State_A4A_WelcomeApp';
-// The stream box: the HMI's content area of an app's page on the 1920x720
-// centre display. The layout puts it below the title bar (y 88); x and size
-// are the template's.
-const AREA = { x: 104, w: 1796, h: 632 };
-// The whole screen, for the apps that ask for it. The title bar stays (a state without it shows nothing), its
-// layout box 0 high, so the surface below it starts at the top and the HMI draws the title bar's strip over it. On a
-// G26 a surface 720 high under the stock title bar box still got the 632 px that box leaves (its position only moves
-// it); without the title bar the page is black.
-// Its name is one HmiMain3D knows but no stock widget defines (on P18_23w44.2-1-3, with the A4A WelcomeApp template:
-// A4A_DailyWeather, A4A_NewsDetailsPlayer, A4A_Player_PreviewBar, A4A_StockExchange, A4A_WeatherOverviewPlayer,
-// PopupFullWide). A page that names it gets this layout.
-const FULL_TEMPLATE = 'eGfxIdWidgetType_LT_State_A4A_StockExchange';
-const FULL = { x: 0, w: 1920, h: 720 };
+const TYPE = 'eGfxIdWidgetType_';
+// Each layout's template: its name, the HMI's prototype for the page, the box on the 1920x720 centre display (the
+// layout puts it below the title bar, y 88; x and size are the template's) and its surface (an offset from
+// --surface-id). An app's page names `widget` as its state's widget.
+const LAYOUTS = {
+    page: { widget: 'LT_State_A4A_WelcomeApp', page: 'eWidgetType_PlayerBasic', box: { x: 104, y: 88, w: 1796, h: 632 }, surface: 0 },
+    wide: { widget: 'LT_State_A4A_StockExchange', page: 'eWidgetType_PlayerBasic', box: { x: 0, y: 88, w: 1920, h: 632 }, surface: 1 },
+    'wide-noback': { widget: 'LT_State_A4A_NewsDetailsPlayer', page: 'eWidgetType_FullScreenBasic',
+        box: { x: 0, y: 88, w: 1920, h: 632 }, surface: 1 },
+};
+const TEMPLATE = TYPE + LAYOUTS.page.widget;
 
 /* Identifier name -> number from HmiMain3D's table of pointers to names. */
 function identifiers(data) {
@@ -133,10 +136,8 @@ function varint(n) {
     return Buffer.from(out);
 }
 
-/* the template's .pbw: the page box (full false, the template byte for byte as before the whole-screen one came),
-   or the whole screen */
-function template(ids, surfaceId, full) {
-    const box = full ? FULL : AREA;
+function template(ids, surfaceId, name) {
+    const L = LAYOUTS[name || 'page'];
     const v = (f, n) => Buffer.concat([varint(f * 8), varint(n)]);
     const f32 = (f, x) => {
         const b = Buffer.alloc(4);
@@ -194,62 +195,138 @@ function template(ids, surfaceId, full) {
                     m(4, m(2, m(1, float(1)))),
                     m(5, m(2, m(1, v(41, 1)))),
                     flow)))),
-        m(3, vec3(ref(P('titlebarRegularDynTextW_ID7')), ref(P('defaultD_ID7')), full ? val(0) : ref(P('titlebarH_ID7')))),
+        m(3, vec3(ref(P('titlebarRegularDynTextW_ID7')), ref(P('defaultD_ID7')), ref(P('titlebarH_ID7')))),
         m(5, vec3(ref(P('titlebarX_ID7')), m(3, zero), ref(P('titlebarMB_ID7')))),
         flow,
         m(7, m(2, m(1, v(41, 0)))));
     const streamBox = m(1, id(1, 'eGfxIdWidget_layer'),
-        m(3, vec3(val(box.w), ref(P('defaultD_ID7')), val(box.h))),
-        m(5, vec3(val(box.x), val(0), val(0))),
+        m(3, vec3(val(L.box.w), ref(P('defaultD_ID7')), val(L.box.h))),
+        m(5, vec3(val(L.box.x), val(0), val(0))),
         flow,
         m(7, m(2, m(1, v(41, 0)))));
     const layout = m(9, id(1, 'eGfxIdLayout_content'),
         m(2, m(1, m(2, id(1, 'eGfxIdLayout_spec'), m(2, titlebarBox, streamBox)))));
-    return m(1, id(1, full ? FULL_TEMPLATE : TEMPLATE), id(2, 'eGfxIdWidgetType_eWidgetType_PlayerBasic'),
+    return m(1, id(1, TYPE + L.widget), id(2, TYPE + L.page),
         titlebar, stream, ...params, layout,
         id(14, 'eGfxIdImportDefinition_WID_State_Generic'),
         id(14, 'eGfxIdImportDefinition_StatesWithTitlebarImport'),
         m(20, id(1, 'eGfxIdLayout_default')));
 }
 
-/* writes the templates into dir; returns the lines of DIR/boxes */
-function write(ids, dir, surfaceId, fullSurfaceId) {
-    const name = (t) => path.join(dir, `${t.replace('eGfxIdWidgetType_', '')}.pbw`);
-    const line = (layout, sid, b) => `${layout} 0x${sid.toString(16)} ${b.x} ${b.y || 0} ${b.w} ${b.h}`;
-    fs.writeFileSync(name(TEMPLATE), template(ids, surfaceId, false));
-    const lines = [line('content', surfaceId, { x: AREA.x, y: 88, w: AREA.w, h: AREA.h })];
-    let full = null;
-    try {
-        full = template(ids, fullSurfaceId, true);
-    } catch (e) {
-        if (!e.hmi) throw e;
-        console.error(`no whole-screen template: ${e.message}`);
+/* protobuf fields of b[s..e): { f, wire, v (varint), s, e (length-delimited) } */
+function* fields(b, s, e) {
+    let i = s;
+    const vi = () => {
+        let r = 0, mul = 1, c;
+        do {
+            if (i >= e) throw new Error('truncated');
+            c = b[i++];
+            r += (c & 127) * mul;
+            mul *= 128;
+        } while (c & 128);
+        return r;
+    };
+    while (i < e) {
+        const k = vi(), f = Math.floor(k / 8), w = k % 8;
+        if (w === 0) yield { f, w, v: vi() };
+        else if (w === 2) {
+            const l = vi();
+            if (i + l > e) throw new Error('truncated');
+            yield { f, w, s: i, e: i + l };
+            i += l;
+        } else if (w === 5 || w === 1) i += w === 5 ? 4 : 8;
+        else throw new Error(`wire type ${w}`);
     }
-    if (full) {
-        fs.writeFileSync(name(FULL_TEMPLATE), full);
-        lines.push(line('full', fullSurfaceId, FULL));
+}
+
+/*
+ * The widget types the *.pbw files of dirs (and of their generated/ folders) define: number -> file. A definition is
+ * a top-level message 1 whose message 1 holds the type's number, as template() writes one. Files are read one at a
+ * time. In own, a file named as one of these templates is ours and skipped. unreadable: a file that is no such list.
+ */
+function definedTypes(dirs, own) {
+    const types = new Map(), ours = new Set(Object.keys(LAYOUTS).map((l) => `${LAYOUTS[l].widget}.pbw`));
+    let unreadable = null;
+    const read = (d) => {
+        let names;
+        try { names = fs.readdirSync(d); } catch (e) { return; }
+        for (const n of names) {
+            const p = path.join(d, n);
+            if (n === 'generated') { read(p); continue; }
+            if (!/\.pbw$/.test(n) || (own && path.resolve(d) === path.resolve(own) && ours.has(n))) continue;
+            const b = fs.readFileSync(p);
+            try {
+                for (const top of fields(b, 0, b.length)) {
+                    if (top.f !== 1 || top.w !== 2) continue;
+                    for (const g of fields(b, top.s, top.e)) {
+                        if (g.f !== 1 || g.w !== 2) continue;
+                        for (const h of fields(b, g.s, g.e)) if (h.f === 1 && h.w === 0 && !types.has(h.v)) types.set(h.v, p);
+                        break;
+                    }
+                }
+            } catch (e) {
+                unreadable = unreadable || `${p}: ${e.message}`;
+            }
+        }
+    };
+    dirs.forEach(read);
+    return { types, unreadable };
+}
+
+/*
+ * Writes the templates into dir: the page layout's (an error when this HmiMain3D lacks what it needs), then each wide
+ * one this HmiMain3D and the stock widgets of widgets (directories) allow. Returns the lines of DIR/layouts and the
+ * notes on each layout left out.
+ */
+function write(ids, dir, surfaceId, widgets, own) {
+    const lines = [], notes = [];
+    let defined = null;
+    for (const layout of Object.keys(LAYOUTS)) {
+        const L = LAYOUTS[layout], file = `${L.widget}.pbw`, sid = surfaceId + L.surface;
+        let bytes;
+        if (layout === 'page') {
+            bytes = template(ids, sid, layout);
+        } else {
+            try {
+                bytes = template(ids, sid, layout);
+            } catch (e) {
+                if (!e.hmi) throw e;
+                notes.push(`no ${layout} layout: ${e.message}`);
+                continue;
+            }
+            defined = defined || definedTypes(widgets || [], own);
+            const at = defined.types.get(ids.get(TYPE + L.widget));
+            if (defined.unreadable || at) {
+                notes.push(`no ${layout} layout: ${at ? `${at} defines ${L.widget}` : `${defined.unreadable}, so ${L.widget} may be defined there`}`);
+                continue;
+            }
+        }
+        fs.writeFileSync(path.join(dir, file), bytes);
+        lines.push(`${layout} 0x${sid.toString(16)} ${L.box.x} ${L.box.y} ${L.box.w} ${L.box.h} ${file}`);
     }
-    fs.writeFileSync(path.join(dir, 'boxes'), lines.join('\n') + '\n');
-    return lines;
+    fs.writeFileSync(path.join(dir, 'layouts'), lines.join('\n') + '\n');
+    return { lines, notes };
 }
 
 if (require.main === module) {
-    const opt = { hmi: '/usr/bin/HmiMain3D', 'surface-id': '0x500', 'full-surface-id': '0x501' };
+    const opt = { hmi: '/usr/bin/HmiMain3D', 'surface-id': '0x500' };
     for (let i = 2; i + 1 < process.argv.length; i += 2) {
         opt[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
     }
-    const surfaceId = Number(opt['surface-id']), fullSurfaceId = Number(opt['full-surface-id']);
-    const good = (n) => Number.isInteger(n) && n >= 0;
-    if (!opt.out || !good(surfaceId) || !good(fullSurfaceId) || surfaceId === fullSurfaceId) {
-        console.error('usage: node hmi_template.js [--hmi FILE] [--surface-id ID] [--full-surface-id ID] --out DIR (two ids)');
+    const surfaceId = Number(opt['surface-id']);
+    if (!opt.out || !Number.isInteger(surfaceId) || surfaceId < 0) {
+        console.error('usage: node hmi_template.js [--hmi FILE] [--surface-id ID] [--widgets DIR[:DIR...]] [--own DIR] --out DIR');
         process.exit(2);
     }
     try {
-        write(identifiers(fs.readFileSync(opt.hmi)), opt.out, surfaceId, fullSurfaceId).forEach((l) => console.log(l));
+        const r = write(identifiers(fs.readFileSync(opt.hmi)), opt.out, surfaceId,
+            opt.widgets ? opt.widgets.split(':').filter(Boolean) : [], opt.own);
+        r.notes.forEach((n) => console.error(n));
+        r.lines.forEach((l) => console.log(path.join(opt.out, l.split(' ').pop()) + ': ' + l));
     } catch (e) {
         console.error(e.message);
         process.exit(e.hmi ? 1 : 3);
     }
 }
 
-module.exports = { identifiers, template, write, TEMPLATE, FULL_TEMPLATE, AREA, FULL };
+module.exports = { identifiers, template, write, definedTypes, LAYOUTS, TEMPLATE };

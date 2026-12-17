@@ -21,12 +21,11 @@ either on the app's own layer over the HMI or inside the app's own HMI page.
 - **Two placements**, chosen by the app:
   - `layer`: the app's own Winston surface on its own ivi layer, over the HMI
     (the originals' placement; every legacy app).
-  - `embed`: inside the app's HMI page, on the page template
-    `LT_State_A4A_WelcomeApp`, through the HMI's own compositor (`wayland-1`):
-    the HMI's title bar, popups, camera, BACK and HOME behave as on any stock
-    page (display-bridge's placement). An app that asks for it (`full`) gets
-    the whole screen instead, with the HMI's strip and popups over it, on the
-    whole-screen template its own page names; every other app keeps the page box.
+  - `embed`: inside the app's HMI page, on a page template mgu-render adds to
+    the HMI, through the HMI's own compositor (`wayland-1`): the HMI's title
+    bar, popups, camera, BACK and HOME behave as on any stock page
+    (display-bridge's placement). The app's page picks the layout: the regular
+    page box, or the whole width under the title bar ("Embed layouts").
 - **Only the app in front shows**: a foreground gate reads the HMI's
   `RemoteHmiApplication` (iDrive 8: `RemoteHmiApplication2`) stack and the
   kernel's peer uid of each connection.
@@ -91,18 +90,20 @@ from the installed HmiMain3D.
 An update does not stop a running mgu-render (`keepRunning`): the new
 version runs from its next start, usually the next head-unit start.
 
-## The HMI and the page template
+## The HMI and the page templates
 
-Two templates are made at install: `LT_State_A4A_WelcomeApp`, the page box
-under the title bar, and `LT_State_A4A_StockExchange`, the whole screen,
-for the apps whose own page names it. A HmiMain3D that lacks what the second
-needs gets the first alone. They go into HmiMain3D's widgets before the HMI
-starts, at every boot. After two boots in a row that mounted it and ended in an HMI failure,
-it is no longer mounted: the HMI starts with its stock widgets, apps that
-ask for the embed placement get their layer, and `status.json` gets
-`"hmi": "failed"` with the `problem` `In-page drawing unavailable: the HMI
-failed with the page template`. A firmware update, or a template that comes
-out different, starts the count again.
+The templates are made at install from the unit's HmiMain3D, one for each
+embed layout: the page layout's always, each wide one only when HmiMain3D has
+what it needs and no stock widget file in the HMI's widget folders defines
+its name (the journal says why one is left out). They go into HmiMain3D's
+widgets before the HMI starts, at every boot, the wide ones only with the page
+layout's. After two boots in a row that mounted the wide ones and ended in an
+HMI failure, the page layout's is mounted alone from then on. After two such
+boots with the page layout's alone, it is no longer mounted: the HMI starts
+with its stock widgets, apps that ask for the embed placement get their layer,
+and `status.json` gets `"hmi": "failed"` with the `problem` `In-page drawing
+unavailable: the HMI failed with the page template`. A firmware update, or a
+template that comes out different, starts the count again.
 
 ## Embed buffers
 
@@ -111,8 +112,12 @@ An embed app's frames reach the HMI's compositor one of two ways, decided when m
 - **zero-copy**: drawn straight into GPU buffers the compositor shows (`wl_drm` PRIME dmabufs). Needs `wl_drm` v2
   with PRIME and XRGB8888 on the compositor and dmabuf import in mgu-render's own EGL.
 - **readback**: drawn into an offscreen FBO and read into the compositor's shared memory (`wl_shm`). Used when
-  anything zero-copy needs is missing, with `embed_zero_copy = 0`, and once the compositor refused the GPU buffers,
-  until mgu-render restarts.
+  anything zero-copy needs is missing, with `embed_zero_copy = 0`, and on a surface the compositor refused the GPU
+  buffers for (or at a size they could not be made at), until mgu-render restarts.
+
+A wide layout's buffers are made when a wide app is first shown and kept beside the page layout's for as long as
+the connection lasts: the HMI's compositor holds on to every buffer it has shown, so buffers made again at each
+change would only add to what it holds. Switching layouts makes only a new surface over them.
 
 Both give the same picture. The journal names the path (`embed: zero-copy` or `embed: readback fallback (<why>)`);
 apps see it in X_READY's caps (32) and STATS' fourth word.
@@ -238,14 +243,12 @@ gpu.on('ready', (screen, info) => {
     if (!info) { /* an older renderer: draw in software */ return; }
     if (info.modes.indexOf('embed') < 0) gpu.mode('layer');
     const box = gpu.mode() === 'embed' ? info.embedBox : info.appArea;
-    // the whole screen, on a page that names the whole-screen template:
-    //   gpu.mode(info.modes.indexOf('full') >= 0 ? 'full' : 'layer'), box info.fullBox
     gpu.place({ x: box.x, y: box.y, w: box.w, h: box.h, scale: 1, ox: 0, oy: 0 });
     gpu.show(true);
 });
 gpu.fps(30);                                        // optional: at most 30 frames a second
 gpu.on('tick', () => gpu.frame(recorder));          // kit Recorder, or gpu.frameWords(ops)
-gpu.on('state', (s) => { /* { mode, onScreen, front } */ });
+gpu.on('state', (s) => { /* { mode, onScreen, front, layout } */ });
 gpu.on('touch', (phase, x, y) => { /* in claimed areas: gpu.claim([...]) */ });
 // gpu.fingers(true): every finger instead, as gpu.on('finger', (phase, id, x, y) => ...) (info.fingers);
 //   phase 'cancel': the finger is gone without a lift seen, drop it (not a tap)
@@ -260,9 +263,50 @@ A page for embed mode names the template as its state's widget:
 </container>
 ```
 
-A page for the whole screen (`full`) names `LT_State_A4A_StockExchange` instead.
-The HMI's strip stays over the top 88 px and its `<` arrow over the left 104:
-leave what of them should stay the HMI's unclaimed.
+### Embed layouts
+
+On iDrive 7 an app's page can have the whole width under the HMI's title bar
+instead of the regular page box. The page's state names the layout's template
+as its widget, and the app asks for that layout (PROTOCOL.md, "Embed layouts"):
+
+| Layout | The state's `widget` | Box | The HMI's controls |
+|---|---|---|---|
+| `page` | `LT_State_A4A_WelcomeApp` | 104,88 1796×632 | its back column left of the box |
+| `wide` | `LT_State_A4A_StockExchange` | 0,88 1920×632 | its `<` arrow drawn over the app's left edge; touch there goes back while the app leaves it unclaimed |
+| `wide-noback` | `LT_State_A4A_NewsDetailsPlayer` | 0,88 1920×632 | none over the app, no touch back (BACK, HOME and the OPTION panel work) |
+
+`LAYOUTS` in the client names each layout's widget. A page and its layout go
+together: in another layout's box the page stays black. A wide layout is
+offered only on an mgu-render that has it, on iDrive 7, once the head unit has
+restarted with its template; the app's page stays the one its RHMI names, so
+its fallback is layer mode, never another layout. The client never asks for a
+layout that is not offered, and shows nothing of the app until it picks a mode
+that is:
+
+```xml
+<container id="1" type="state" widget="LT_State_A4A_StockExchange">
+    <layoutGroup id="100" name="Titlebar"><component id="10" type="title"/></layoutGroup>
+</container>
+```
+
+```js
+const gpu = new RenderClient('my_app', log, { mode: 'embed', layout: 'wide' });
+gpu.on('ready', (screen, info) => {
+    if (!info) return;
+    const wide = info.layouts.indexOf('wide') >= 0;
+    gpu.mode(wide ? 'embed' : 'layer', 'wide');     // layer: the page stays the wide one
+    const box = wide ? info.boxes.wide : info.appArea;
+    gpu.place({ x: box.x, y: box.y, w: box.w, h: box.h, scale: 1, ox: 0, oy: 0 });
+    // touch: claim what the app takes; x < 104 of the wide box left unclaimed keeps the HMI's back
+    gpu.claim([{ x: 104, y: 0, w: box.w - 104, h: box.h }]);
+    gpu.show(true);
+});
+gpu.on('state', (s) => { /* s.layout: 'wide' once granted */ });
+```
+
+What an app claims takes those touches from the HMI's controls under it. An
+app whose page names a wide layout declares the mgu-render version that has
+it in `requires`.
 
 Pixel apps: `gpu.pixmap(1, 320, 200, 'index8', 'nearest')`, `gpu.palette(1,
 rgb768)`, `gpu.pixels(1, rects, indices)` for what changed, and

@@ -1,4 +1,4 @@
-/* pages.c: the marker's lines, and the page box's from the conf when it names none */
+/* pages.c: the marker's lines, by layout; the page layout's from the conf when it names none */
 #include <stdio.h>
 #include <string.h>
 
@@ -15,27 +15,34 @@ static int is(const struct page *p, int on, uint32_t id, int x, int y, int w, in
 int main(void)
 {
     static const int conf[4] = { 104, 88, 1796, 632 };
-    struct page pg[2];
-    pages_parse("content 0x500 104 88 1796 632\nfull 0x501 0 0 1920 720\n", 0x500, conf, pg);
-    CHECK(is(&pg[PAGE_BOX], 1, 0x500, 104, 88, 1796, 632) && is(&pg[PAGE_FULL], 1, 0x501, 0, 0, 1920, 720),
-          "both templates: each one's surface and box");
-    pages_parse("content 0x510 100 90 1700 600\n", 0x500, conf, pg);
-    CHECK(is(&pg[PAGE_BOX], 1, 0x510, 100, 90, 1700, 600) && is(&pg[PAGE_FULL], 0, 0, 0, 0, 0, 0),
-          "the page template alone: its box from the marker, not the conf; no whole screen");
+    struct page pg[LAYOUTS];
+    pages_parse("page 0x500 104 88 1796 632 LT_State_A4A_WelcomeApp.pbw\n"
+                "wide 0x501 0 88 1920 632 LT_State_A4A_StockExchange.pbw\n"
+                "wide-noback 0x501 0 88 1920 632 LT_State_A4A_NewsDetailsPlayer.pbw\n", 0x500, conf, pg);
+    CHECK(is(&pg[LAYOUT_PAGE], 1, 0x500, 104, 88, 1796, 632) && is(&pg[LAYOUT_WIDE], 1, 0x501, 0, 88, 1920, 632) &&
+          is(&pg[LAYOUT_WIDE_NOBACK], 1, 0x501, 0, 88, 1920, 632), "every layout: its surface and box");
+    pages_parse("page 0x510 100 90 1700 600 LT_State_A4A_WelcomeApp.pbw\n", 0x500, conf, pg);
+    CHECK(is(&pg[LAYOUT_PAGE], 1, 0x510, 100, 90, 1700, 600) && !pg[LAYOUT_WIDE].on && !pg[LAYOUT_WIDE_NOBACK].on,
+          "the page layout alone: its box from the marker, not the conf; no wide layout");
+    pages_parse("wide-noback 0x501 0 88 1920 632 LT_State_A4A_NewsDetailsPlayer.pbw\n"
+                "page 0x500 104 88 1796 632 LT_State_A4A_WelcomeApp.pbw", 0x500, conf, pg);
+    CHECK(is(&pg[LAYOUT_PAGE], 1, 0x500, 104, 88, 1796, 632) && !pg[LAYOUT_WIDE].on &&
+          is(&pg[LAYOUT_WIDE_NOBACK], 1, 0x501, 0, 88, 1920, 632), "one wide layout, any order, no newline at the end");
     pages_parse("", 0x500, conf, pg);
-    CHECK(is(&pg[PAGE_BOX], 1, 0x500, 104, 88, 1796, 632) && !pg[PAGE_FULL].on,
-          "an empty marker (an older mgu-render-hmi.sh): the page box from the conf");
+    CHECK(is(&pg[LAYOUT_PAGE], 1, 0x500, 104, 88, 1796, 632) && !pg[LAYOUT_WIDE].on && !pg[LAYOUT_WIDE_NOBACK].on,
+          "an empty marker (an older mgu-render-hmi.sh): the page layout from the conf");
     pages_parse(NULL, 0x500, conf, pg);
-    CHECK(is(&pg[PAGE_BOX], 1, 0x500, 104, 88, 1796, 632) && !pg[PAGE_FULL].on, "no marker text: the same");
-    pages_parse("full 0x501 0 0 1920 720", 0x500, conf, pg);
-    CHECK(is(&pg[PAGE_BOX], 1, 0x500, 104, 88, 1796, 632) && is(&pg[PAGE_FULL], 1, 0x501, 0, 0, 1920, 720),
-          "the whole screen without a newline at the end, the page box from the conf");
-    pages_parse("full 0x501 0 0 0 720\nother 0x502 0 0 10 10\ncontent 0x500 1 2 3\nfull 0x501 0 0 1920 720 x\n",
-                0x500, conf, pg);
-    CHECK(is(&pg[PAGE_BOX], 1, 0x500, 104, 88, 1796, 632) && !pg[PAGE_FULL].on,
-          "lines with no size, another name, too few or too many fields are left out");
-    pages_parse("content 0x500 104 88 1796 632\nfull 0x500 0 0 1920 720\n", 0x500, conf, pg);
-    CHECK(!pg[PAGE_FULL].on, "a whole-screen template on the page box's surface is left out");
+    CHECK(is(&pg[LAYOUT_PAGE], 1, 0x500, 104, 88, 1796, 632) && !pg[LAYOUT_WIDE].on, "no marker text: the same");
+    pages_parse("page 0x500 104 88 1796 632\n", 0x500, conf, pg);
+    CHECK(is(&pg[LAYOUT_PAGE], 1, 0x500, 104, 88, 1796, 632), "a line without its file");
+    pages_parse("wide 0x501 0 88 0 632 a.pbw\nfull 0x502 0 0 10 10 b.pbw\npage 0x500 1 2 3\n"
+                "wide 0x501 0 88 1920 632 a.pbw x\nwide-noback 0x501 0 88 99999 632 c.pbw\n", 0x500, conf, pg);
+    CHECK(is(&pg[LAYOUT_PAGE], 1, 0x500, 104, 88, 1796, 632) && !pg[LAYOUT_WIDE].on && !pg[LAYOUT_WIDE_NOBACK].on,
+          "lines with no size, too big a size, another name, too few or too many fields are left out");
+    pages_parse("page 0x500 104 88 1796 632 a.pbw\nwide 0x500 0 88 1920 632 b.pbw\n", 0x500, conf, pg);
+    CHECK(!pg[LAYOUT_WIDE].on, "a wide layout on the page layout's surface is left out");
+    CHECK(!strcmp(pages_name(LAYOUT_PAGE), "page") && !strcmp(pages_name(LAYOUT_WIDE), "wide") &&
+          !strcmp(pages_name(LAYOUT_WIDE_NOBACK), "wide-noback") && !strcmp(pages_name(LAYOUTS), ""), "the layouts' names");
     printf("test_pages: %d checks pass\n", pass);
     return fails != 0;
 }

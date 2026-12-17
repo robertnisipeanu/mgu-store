@@ -1,11 +1,13 @@
 /*
  * A stand-in for the HMI's embedded compositor (wayland-1), for test/test_embed.c: wl_compositor, wl_shm,
  * ivi_application and, with --drm, wl_drm v2 (PRIME, XRGB8888) as Mesa's offers it.
- *   mock_hmi SOCKET [--drm] [--no-prime] [--refuse]
- * Prints one line per commit: "commit shm|drm W H CRC" (CRC-32 of each pixel's B G R bytes, rows top-down), and
+ *   mock_hmi SOCKET [--drm] [--no-prime] [--refuse] [--refuse-w W]
+ * Prints one line per commit: "commit shm|drm W H CRC" (CRC-32 of each pixel's B G R bytes, rows top-down), one per
+ * connection ("client"), per ivi surface made ("surface ID") and per dmabuf wrapped ("prime W H"), and
  * "VIOLATION <what>" when a client attaches a buffer the compositor still holds or wraps a dmabuf that does not fit
  * its size. A buffer is held from its commit until the next commit (then released). --refuse answers
- * create_prime_buffer with wl_drm's invalid_name error, as Mesa does for a dmabuf it cannot import, once.
+ * create_prime_buffer with wl_drm's invalid_name error, as Mesa does for a dmabuf it cannot import, once; --refuse-w W
+ * every time for a dmabuf W wide.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -23,7 +25,7 @@
 #include "ivi-application-server-protocol.h"
 #include "wayland-drm-server-protocol.h"
 
-static int opt_drm, opt_prime = 1, opt_refuse;
+static int opt_drm, opt_prime = 1, opt_refuse, opt_refuse_w;
 
 struct dbuf { struct wl_resource *res; int fd; int w, h; uint32_t stride, format; int held; };
 /* current_gone: the shown buffer destroyed (a client that goes away destroys its buffers before its surface) */
@@ -174,6 +176,8 @@ static const struct wl_compositor_interface comp_impl = { c_surface, c_region };
 static void bind_comp(struct wl_client *c, void *d, uint32_t ver, uint32_t id)
 {
     (void)d;
+    printf("client\n");
+    fflush(stdout);
     struct wl_resource *r = wl_resource_create(c, &wl_compositor_interface, (int)ver, id);
     wl_resource_set_implementation(r, &comp_impl, NULL, NULL);
 }
@@ -182,7 +186,9 @@ static void bind_comp(struct wl_client *c, void *d, uint32_t ver, uint32_t id)
 static const struct ivi_surface_interface isurf_impl = { destroy_res };
 static void ia_create(struct wl_client *c, struct wl_resource *r, uint32_t ivi_id, struct wl_resource *s, uint32_t id)
 {
-    (void)r, (void)ivi_id, (void)s;
+    (void)r, (void)s;
+    printf("surface %#x\n", ivi_id);
+    fflush(stdout);
     struct wl_resource *i = wl_resource_create(c, &ivi_surface_interface, 1, id);
     wl_resource_set_implementation(i, &isurf_impl, NULL, NULL);
 }
@@ -211,7 +217,7 @@ static void d_prime(struct wl_client *c, struct wl_resource *r, uint32_t id, int
                     int32_t o0, int32_t s0, int32_t o1, int32_t s1, int32_t o2, int32_t s2)
 {
     (void)o1, (void)s1, (void)o2, (void)s2;
-    if (opt_refuse) {
+    if (opt_refuse || w == opt_refuse_w) {
         opt_refuse = 0;
         close(fd);
         wl_resource_post_error(r, WL_DRM_ERROR_INVALID_NAME, "invalid name");
@@ -222,6 +228,8 @@ static void d_prime(struct wl_client *c, struct wl_resource *r, uint32_t id, int
         printf("VIOLATION prime buffer %dx%d format %#x offset %d stride %d\n", w, h, format, o0, s0);
         fflush(stdout);
     }
+    printf("prime %d %d\n", w, h);
+    fflush(stdout);
     struct dbuf *b = calloc(1, sizeof *b);
     b->fd = fd; b->w = w; b->h = h; b->stride = (uint32_t)s0; b->format = format;
     b->res = wl_resource_create(c, &wl_buffer_interface, 1, id);
@@ -253,6 +261,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--drm")) opt_drm = 1;
         else if (!strcmp(argv[i], "--no-prime")) opt_prime = 0;
         else if (!strcmp(argv[i], "--refuse")) opt_refuse = 1;
+        else if (!strcmp(argv[i], "--refuse-w") && i + 1 < argc) opt_refuse_w = atoi(argv[++i]);
     }
     signal(SIGTERM, on_term);
     struct wl_display *d = wl_display_create();

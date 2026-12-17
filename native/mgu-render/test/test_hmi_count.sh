@@ -4,6 +4,8 @@
 # confirmed healthy counts one failure only when a restart record names the HMI; two such boots in a row stop
 # the mount until the template changes; a confirmed boot clears the count; switch-offs, restarts asked for,
 # orderly reboots, power cuts, other programs' restarts and slow HMIs count nothing; an unreadable count mounts.
+# The wide layouts' templates are counted with the page layout's: when the HMI fails with them, the page layout's
+# is mounted alone, counted from 0.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPT=$HERE/../systemd/mgu-render-hmi.sh
@@ -25,6 +27,10 @@ cat > "$T/bin/node" <<EOF
 #!/bin/sh
 while [ \$# -gt 1 ]; do [ "\$1" = --out ] && out=\$2; shift; done
 echo template > "\$out/LT_State_A4A_WelcomeApp.pbw"
+if [ -e "$T/wide" ]; then
+	echo wide > "\$out/LT_State_A4A_StockExchange.pbw"
+	printf 'page 0x500 104 88 1796 632 LT_State_A4A_WelcomeApp.pbw\nwide 0x501 0 88 1920 632 LT_State_A4A_StockExchange.pbw\n' > "\$out/layouts"
+fi
 EOF
 cat > "$T/bin/mount" <<EOF
 #!/bin/sh
@@ -285,6 +291,47 @@ touch -d "@$written" "$T/sin/recmgr/restartInfo.xml"
 nsm_down
 boot
 ok 'a restart record rewritten with the same modification time: counted' 'mounted && [ "$(get fails)" = 1 ]'
+
+# the wide layouts' templates with the page layout's: two HMI restarts drop them, the page layout's mounted alone
+rm -f "$ROOT/hmi-boot"
+touch "$T/wide"
+echo 'generator 3' > "$CUR/hmi_template.js"
+build
+newboot
+boot
+wide_key="$(cat "$ROOT/hmi/stamp") $(cat "$ROOT/hmi/LT_State_A4A_WelcomeApp.pbw" "$ROOT/hmi/LT_State_A4A_StockExchange.pbw" | md5sum | cut -d" " -f1)"
+page_key="$(cat "$ROOT/hmi/stamp") $(md5sum < "$ROOT/hmi/LT_State_A4A_WelcomeApp.pbw" | cut -d" " -f1)"
+ok 'wide: mounted with the page layout'"'"'s, counted as one' \
+	'mounted && [ -e "$T/run/hmi-widget/LT_State_A4A_StockExchange.pbw" ] && [ "$(get template)" = "$wide_key" ] &&
+	 [ "$(wc -l < "$T/run/hmi-template")" = 2 ]'
+hmi_crash
+boot
+hmi_crash
+boot
+ok 'wide: two HMI restarts: the page layout'"'"'s mounted alone, counted from 0, the marker names it alone' \
+	'mounted && [ "$(get template)" = "$page_key" ] && [ "$(get fails)" = 0 ] && [ "$(get state)" = mounted ] &&
+	 [ "$(get dropped)" = "$wide_key" ] && [ ! -e "$T/run/hmi-widget/LT_State_A4A_StockExchange.pbw" ] &&
+	 [ "$(cat "$T/run/hmi-template")" = "page 0x500 104 88 1796 632 LT_State_A4A_WelcomeApp.pbw" ] &&
+	 [ "$(field hmi)" = "" ] && grep -q "page layout'"'"'s is mounted alone" "$T/log"'
+healthy
+newboot
+boot
+ok 'wide: later boots keep the page layout'"'"'s alone' \
+	'mounted && [ "$(get template)" = "$page_key" ] && [ "$(get state)" = mounted ] && [ "$(get fails)" = 0 ] &&
+	 [ ! -e "$T/run/hmi-widget/LT_State_A4A_StockExchange.pbw" ]'
+hmi_crash
+boot
+hmi_crash
+boot
+ok 'wide: the page layout'"'"'s alone failing too: not mounted, marked failed' \
+	'! mounted && [ "$(get template)" = "$page_key" ] && [ "$(get state)" = failed ] && [ "$(field hmi)" = failed ]'
+echo 'generator 4' > "$CUR/hmi_template.js"
+build
+newboot
+boot
+ok 'wide: another generator: all mounted again, counted from 0' \
+	'mounted && [ -e "$T/run/hmi-widget/LT_State_A4A_StockExchange.pbw" ] && [ "$(get fails)" = 0 ] && [ "$(get state)" = mounted ]'
+rm "$T/wide"
 
 # iDrive 8: no HmiMain3D, no count
 rm -f "$ROOT/hmi-boot"

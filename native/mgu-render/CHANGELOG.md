@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- An in-page app can ask for the whole screen (`full` in the JS client), with the HMI's title bar strip and pop-ups drawn over it, as over BMW's map. Every other app, the Store included, keeps the page box as before.
+- In-page apps can have the whole width of the screen under the title bar, with or without BMW's back arrow (`wide` and `wide-noback` layouts); every other app keeps its page as it is.
 
 ## 0.6.34
 
