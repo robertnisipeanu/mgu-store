@@ -8,10 +8,23 @@ package main
 //
 //	{ boot, disk (the eMMC's sectors written at the last sample, this boot;
 //	  -1 when it was not read), devs (the same for each HDD and USB disk),
+//	  all (every disk's sectors written; -1 when not read), pgout (the
+//	  sectors of data written, /proc/vmstat's pgpgout; -1 when not read),
 //	  mono (CLOCK_MONOTONIC seconds then), written (the eMMC's bytes),
-//	  hdd, usb (bytes) and secs (the time awake they cover) since the last
-//	  ping that got through, hdd_seen and usb_seen (such a disk was there),
+//	  trim (the bytes of written that were trims), trim_gaps (samples that
+//	  counted the eMMC's bytes but not its trims), hdd, usb (bytes) and
+//	  secs (the time awake they cover) since the last ping that got
+//	  through, hdd_seen and usb_seen (such a disk was there),
 //	  writes: [{ id, src, bytes, emmc, hdd, usb }], other (bytes) }
+//
+// The head units' kernel (4.14) counts a trim (discard: the blocks of a
+// file deleted or cut short on a filesystem mounted with discard, as
+// /var/opt is) as sectors written in /proc/diskstats, and leaves it out of
+// pgpgout, which counts only sectors of data. What every disk counted
+// beyond pgpgout is trims, and they go to the eMMC, the one disk that
+// takes them (at most what it counted). A disk on top of others (dm, md:
+// one with slaves) is left out of every disk's count, as what it writes is
+// counted again on those under it.
 //
 // A process counts for the component whose app uid it runs as or whose
 // systemd unit it runs in, among those the ping may name (statsNamed);
@@ -84,7 +97,11 @@ type statsStorage struct {
 	Disk    float64            `json:"disk"`
 	Devs    map[string]float64 `json:"devs"`
 	Mono    float64            `json:"mono"`
+	All     float64            `json:"all"`
+	Pgout   float64            `json:"pgout"`
 	Written float64            `json:"written"`
+	Trim    float64            `json:"trim"`
+	Gaps    int                `json:"trim_gaps,omitempty"`
 	Hdd     float64            `json:"hdd"`
 	Usb     float64            `json:"usb"`
 	HddSeen bool               `json:"hdd_seen,omitempty"`
@@ -122,11 +139,13 @@ type wearDev struct {
 
 // wearRead: one sample, read without the lock.
 type wearRead struct {
-	boot  string
-	mono  float64
-	disk  float64 // -1: not read
-	devs  map[string]wearDev
-	procs map[int]wearProc
+	boot string
+	mono float64
+	disk float64 // -1: not read
+	devs map[string]wearDev
+	// every disk's sectors written and the sectors of data written (-1: not read)
+	all, pgout float64
+	procs      map[int]wearProc
 }
 
 // readWear: the disks' sectors written and each process's write_bytes.
@@ -136,7 +155,11 @@ type wearRead struct {
 func readWear(conf map[string]string, mono float64, known map[int]wearProc, named func(uid int, unit string) bool) wearRead {
 	proc := confOr(conf, "proc_dir", "/proc")
 	sys := confOr(conf, "sys_dir", "/sys")
-	r := wearRead{boot: bootID(conf), mono: mono, disk: -1, devs: map[string]wearDev{}, procs: map[int]wearProc{}}
+	r := wearRead{boot: bootID(conf), mono: mono, disk: -1, devs: map[string]wearDev{}, procs: map[int]wearProc{}, all: -1, pgout: -1}
+	disks := map[string]bool{}
+	for _, name := range listDir(filepath.Join(sys, "block")) {
+		disks[name] = len(listDir(filepath.Join(sys, "block", name, "slaves"))) == 0
+	}
 	for _, l := range fileLines(filepath.Join(proc, "diskstats")) {
 		f := strings.Fields(l)
 		if len(f) <= 9 {
@@ -146,6 +169,9 @@ func readWear(conf map[string]string, mono float64, known map[int]wearProc, name
 		if err != nil {
 			continue
 		}
+		if disks[f[2]] {
+			r.all = math.Max(r.all, 0) + n
+		}
 		if f[2] == storageDevice {
 			r.disk = n
 		} else if sdRe.MatchString(f[2]) {
@@ -153,6 +179,14 @@ func readWear(conf map[string]string, mono float64, known map[int]wearProc, name
 				if k := diskKind(t); k == "hdd" || k == "usb" {
 					r.devs[f[2]] = wearDev{k, n}
 				}
+			}
+		}
+	}
+	for _, l := range fileLines(filepath.Join(proc, "vmstat")) {
+		if v, ok := strings.CutPrefix(l, "pgpgout "); ok {
+			// in KB: two sectors each
+			if n, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+				r.pgout = n * 2
 			}
 		}
 	}
@@ -430,7 +464,18 @@ func (s *stats) wear(r wearRead, uids map[int]wearRef, units map[string]wearRef)
 			was, from = 0, 0
 		}
 		if r.disk >= 0 && (was >= 0 || newBoot) {
-			st.Written += math.Max(0, r.disk-math.Max(0, was)) * 512
+			emmc := math.Max(0, r.disk-math.Max(0, was))
+			st.Written += emmc * 512
+			// the trims: what every disk counted beyond the data written, at most the eMMC's
+			all, pgout := st.All, st.Pgout
+			if newBoot {
+				all, pgout = 0, 0
+			}
+			if r.all >= 0 && r.pgout >= 0 && all >= 0 && pgout >= 0 {
+				st.Trim += math.Min(emmc, math.Max(0, (r.all-all)-(r.pgout-pgout))) * 512
+			} else if emmc > 0 {
+				st.Gaps++
+			}
 		}
 		st.Secs += math.Max(0, r.mono-from)
 	}
@@ -501,7 +546,7 @@ func (s *stats) wear(r wearRead, uids map[int]wearRef, units map[string]wearRef)
 		s.lastKind[ref] = k
 	}
 	s.pids = r.procs
-	st.Boot, st.Disk, st.Mono = r.boot, r.disk, r.mono
+	st.Boot, st.Disk, st.Mono, st.All, st.Pgout = r.boot, r.disk, r.mono, r.all, r.pgout
 	s.samples++
 	if baseline || s.samples%storageSaveEvery == 0 {
 		s.save()
@@ -552,11 +597,24 @@ func readStorage(v any) *statsStorage {
 		return n
 	}
 	num := func(k string) float64 { return pos(o[k]) }
+	// -1: not read (left out: not kept by an updater without it)
+	read := func(k string) float64 {
+		if n, ok := o[k].(float64); !ok || n == -1 {
+			return -1
+		}
+		return num(k)
+	}
 	disk := num("disk")
 	if o["disk"] == -1.0 {
 		disk = -1
 	}
+	gaps, _ := o["trim_gaps"].(float64)
+	// an updater that kept no trims counted the eMMC's bytes without them
+	if _, ok := o["pgout"]; !ok && num("written") > 0 {
+		gaps = math.Max(gaps, 1)
+	}
 	st := &statsStorage{Boot: str(o, "boot"), Disk: disk, Mono: num("mono"), Written: num("written"), Secs: num("secs"),
+		All: read("all"), Pgout: read("pgout"), Trim: math.Min(num("trim"), num("written")), Gaps: int(math.Max(0, gaps)),
 		Hdd: num("hdd"), Usb: num("usb"), HddSeen: o["hdd_seen"] == true, UsbSeen: o["usb_seen"] == true,
 		Other: num("other"), Writes: []storageWrite{}}
 	if d := obj(o["devs"]); d != nil {
@@ -652,6 +710,10 @@ func (s *stats) storageBody(life O, named []any) O {
 		assign(out, O{"hours": math.Round(st.Secs/360) / 10, "writes": writes, "other_mb": math.Round(other / 1e6)})
 		if st.Disk >= 0 {
 			out["written_mb"] = math.Round(st.Written / 1e6)
+			// only when the trims cover the same time
+			if st.Gaps == 0 {
+				out["trim_mb"] = math.Min(math.Round(st.Trim/1e6), out["written_mb"].(float64))
+			}
 		}
 		if st.HddSeen {
 			out["hdd_mb"] = math.Round(st.Hdd / 1e6)
@@ -676,6 +738,8 @@ func (s *stats) wearSentOff() {
 		return
 	}
 	st.Written = math.Max(0, st.Written-sent.Written)
+	st.Trim = math.Max(0, st.Trim-sent.Trim)
+	st.Gaps = max(0, st.Gaps-sent.Gaps)
 	st.Hdd = math.Max(0, st.Hdd-sent.Hdd)
 	st.Usb = math.Max(0, st.Usb-sent.Usb)
 	st.HddSeen, st.UsbSeen = false, false
