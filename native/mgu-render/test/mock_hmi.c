@@ -3,9 +3,10 @@
  * ivi_application and, with --drm, wl_drm v2 (PRIME, XRGB8888) as Mesa's offers it.
  *   mock_hmi SOCKET [--drm] [--no-prime] [--refuse] [--refuse-w W]
  * Prints one line per commit: "commit shm|drm W H CRC" (CRC-32 of each pixel's B G R bytes, rows top-down), one per
- * connection ("client"), per ivi surface made ("surface ID") and per dmabuf wrapped ("prime W H"), and
- * "VIOLATION <what>" when a client attaches a buffer the compositor still holds or wraps a dmabuf that does not fit
- * its size. A buffer is held from its commit until the next commit (then released). --refuse answers
+ * connection ("client"), per ivi surface made ("surface ID buffers N": N the wl_buffers its client has then) and per
+ * dmabuf wrapped ("prime W H"), and "VIOLATION <what>" when a client attaches or destroys a buffer the compositor
+ * still holds or wraps a dmabuf that does not fit its size. A buffer is held from its commit until the next commit
+ * or until its surface goes (then released). --refuse answers
  * create_prime_buffer with wl_drm's invalid_name error, as Mesa does for a dmabuf it cannot import, once; --refuse-w W
  * every time for a dmabuf W wide.
  */
@@ -45,7 +46,14 @@ static uint32_t crc32_rgb(const uint8_t *p, int w, int h, uint32_t stride)
 static void destroy_res(struct wl_client *c, struct wl_resource *r) { (void)c; wl_resource_destroy(r); }
 
 /* ---- wl_buffer (dmabuf) ---- */
-static const struct wl_buffer_interface dbuf_impl = { destroy_res };
+static int held(struct wl_resource *r);
+static void dbuf_destroy(struct wl_client *c, struct wl_resource *r)
+{
+    (void)c;
+    if (held(r)) { printf("VIOLATION destroy of a held buffer\n"); fflush(stdout); }
+    wl_resource_destroy(r);
+}
+static const struct wl_buffer_interface dbuf_impl = { dbuf_destroy };
 static void dbuf_free(struct wl_resource *r)
 {
     struct dbuf *b = wl_resource_get_user_data(r);
@@ -184,10 +192,38 @@ static void bind_comp(struct wl_client *c, void *d, uint32_t ver, uint32_t id)
 
 /* ---- ivi_application ---- */
 static const struct ivi_surface_interface isurf_impl = { destroy_res };
+/* the wl_buffers of the connected clients (shm and dmabuf) */
+static int live_buffers;
+static void buffer_gone(struct wl_listener *l, void *data)
+{
+    (void)data;
+    live_buffers--;
+    wl_list_remove(&l->link);
+    free(l);
+}
+static void resource_made(struct wl_listener *l, void *data)
+{
+    (void)l;
+    struct wl_resource *r = data;
+    if (strcmp(wl_resource_get_class(r), wl_buffer_interface.name)) return;
+    live_buffers++;
+    struct wl_listener *g = calloc(1, sizeof *g);
+    g->notify = buffer_gone;
+    wl_resource_add_destroy_listener(r, g);
+}
+static void client_made(struct wl_listener *l, void *data)
+{
+    (void)l;
+    struct wl_listener *m = calloc(1, sizeof *m);       /* one for each client: freed with the test */
+    m->notify = resource_made;
+    wl_client_add_resource_created_listener(data, m);
+}
+static struct wl_listener client_made_listener = { .notify = client_made };
+
 static void ia_create(struct wl_client *c, struct wl_resource *r, uint32_t ivi_id, struct wl_resource *s, uint32_t id)
 {
     (void)r, (void)s;
-    printf("surface %#x\n", ivi_id);
+    printf("surface %#x buffers %d\n", ivi_id, live_buffers);
     fflush(stdout);
     struct wl_resource *i = wl_resource_create(c, &ivi_surface_interface, 1, id);
     wl_resource_set_implementation(i, &isurf_impl, NULL, NULL);
@@ -266,6 +302,7 @@ int main(int argc, char **argv)
     signal(SIGTERM, on_term);
     struct wl_display *d = wl_display_create();
     if (wl_display_add_socket(d, argv[1]) < 0) { perror("socket"); return 1; }
+    wl_display_add_client_created_listener(d, &client_made_listener);
     wl_display_init_shm(d);
     wl_global_create(d, &wl_compositor_interface, 4, NULL, bind_comp);
     wl_global_create(d, &ivi_application_interface, 1, NULL, bind_iapp);

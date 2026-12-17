@@ -4,8 +4,9 @@
  * renderer draws the shown app there through buffers of the box's size. The surface exists
  * only while an app is shown, so another app's page with the template shows nothing of ours.
  * One connection serves every template: the surface is made for the one the shown app's page
- * names (embed_want), and made again, on the same connection, when it changes, over the
- * buffers of that template's size (a set for each size, made the first time it is wanted).
+ * names (embed_want), and made again, on the same connection, when it changes, over
+ * buffers of that template's size: the buffers of the one before are freed once the compositor
+ * has let go of its surface, so one set is held at a time.
  *
  * Two kinds of buffer, both XRGB8888 rows top-down, one kind per surface id (the compositor shows a GPU buffer with
  * red and blue swapped once the surface id has shown a shared-memory one in that HMI run):
@@ -27,8 +28,8 @@ void embed_readback(const char *why);
    The surface id and buffer size: as embed_want. zero_copy: make GPU buffers when the compositor takes them */
 int embed_connect(const char *display, uint32_t id, int w, int h, int zero_copy);
 /* The surface id and buffer size wanted. A connection set up for another one makes its surface again for these, on
-   the same connection, over the buffers of that size (made the first time) once the compositor has let go of the
-   surface before: started at once (1), or, asked for while the connection's events are dispatched, before its next
+   the same connection, once the compositor has let go of the surface before: that surface's buffers freed, new ones
+   of this size made. Started at once (1), or, asked for while the connection's events are dispatched, before its next
    poll (0; embed_changed follows then). A connection being set up, and the next one, are made for them. */
 int embed_want(uint32_t id, int w, int h);
 int embed_for(uint32_t id, int w, int h);   /* set up and usable for that surface id and size */

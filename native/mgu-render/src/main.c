@@ -522,8 +522,8 @@ static void embed_update(void) {
         if (!pages[c->layout].on) continue;                 /* its page's template is not loaded in this HMI run */
         if (!best || c->show_seq > best->show_seq) best = c;
     }
-    /* the surface for its template's box, over the buffers of that size: made again on the connection when the one
-       there is another template's */
+    /* the surface for its template's box, over buffers of that size: made again on the connection when the one
+       there is another template's (the buffers before freed) */
     want_layout = best ? best->layout : LAYOUT_PAGE;
     const struct page *p = &pages[want_layout];
     int remade = embed_want(p->id, p->box[2], p->box[3]);

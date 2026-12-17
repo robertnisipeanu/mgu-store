@@ -33,7 +33,6 @@
 #include "proto.h"
 
 #define MAXBUF 4
-#define NGSETS 2                               /* buffer sets kept, one per size (embed.c's sets) */
 #define FOURCC_XRGB8888 0x34325258u            /* 'X' 'R' '2' '4' */
 #ifndef GL_PIXEL_PACK_BUFFER
 #define GL_PIXEL_PACK_BUFFER 0x88EB
@@ -54,7 +53,7 @@ static int pend_w, pend_h;
 static void *(*map_range)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
 static GLboolean (*unmap)(GLenum);
 
-/* zero-copy: a set of buffers for each size, made once and kept for later connections */
+/* zero-copy: one set of buffers, of one size: kept for later connections, freed for another size or when released */
 #ifndef MGU_FAKE_DMABUF
 struct gbm_device;
 struct gbm_bo;
@@ -65,16 +64,11 @@ struct gbuf {
     struct gbm_bo *bo;
 #endif
 };
-static struct gset { int n, w, h; struct gbuf B[MAXBUF]; } G[NGSETS];
-static int g_last;                              /* the set asked for last */
+static struct gset { int n, w, h; struct gbuf B[MAXBUF]; } G;
 static char failed[160];                        /* making buffers of fail_w x fail_h failed: why (not tried again) */
 static int fail_w, fail_h;
 
-static struct gset *gset_of(int w, int h)
-{
-    for (int k = 0; k < NGSETS; k++) if (G[k].n && G[k].w == w && G[k].h == h) return &G[k];
-    return NULL;
-}
+static struct gset *gset_of(int w, int h) { return G.n && G.w == w && G.h == h ? &G : NULL; }
 
 static void current(void) { eglMakeCurrent(dpy, surf, surf, ctx); }
 
@@ -140,7 +134,7 @@ static int alloc_bo(struct gbuf *b, int w, int h, char *why, size_t len)
     struct gbm_bo *bo = gbm.bo_create(dev, (uint32_t)w, (uint32_t)h, FOURCC_XRGB8888, GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
     if (!bo) { snprintf(why, len, "gbm_bo_create %dx%d XRGB8888 linear failed", w, h); return -1; }
     b->bo = bo;
-    b->fd = gbm.bo_get_fd(bo);                 /* kept, with the bo and the image, for later connections */
+    b->fd = gbm.bo_get_fd(bo);                 /* kept, with the bo and the image, until the set is freed */
     b->stride = gbm.bo_get_stride(bo);
     if (b->fd < 0) { snprintf(why, len, "gbm_bo_get_fd failed"); return -1; }
     static PFNEGLCREATEIMAGEKHRPROC create_image;
@@ -203,22 +197,21 @@ static void free_set(struct gset *g, int upto)
     g->n = 0; g->w = 0; g->h = 0;
 }
 
+/* the GPU buffers go, once GL is done with them */
+static void free_gpu(void)
+{
+    if (!G.n) return;
+    current();
+    glFinish();
+    free_set(&G, G.n);
+}
+
 int embed_gl_buffers(int n, int w, int h, int fd[], uint32_t stride[], char *why, size_t len)
 {
     if (n > MAXBUF) n = MAXBUF;
     if (failed[0] && w == fail_w && h == fail_h) { snprintf(why, len, "%s", failed); return -1; }
-    struct gset *g = gset_of(w, h);
-    if (!g) {                                   /* a new size: a free set, else the one not asked for last */
-        for (int k = 0; k < NGSETS && !g; k++) if (!G[k].n) g = &G[k];
-        if (!g) {
-            g = &G[(g_last + 1) % NGSETS];
-            current();
-            glFinish();
-            log_info("embed: the %d GPU buffers %dx%d freed", g->n, g->w, g->h);
-            free_set(g, g->n);
-        }
-    }
-    g_last = (int)(g - G);
+    if (!gset_of(w, h)) free_gpu();             /* another size's */
+    struct gset *g = &G;
     current();
     setup();
     for (int i = g->n; i < n; i++) {
@@ -374,3 +367,9 @@ void embed_gl_resolve(void)
 }
 
 void embed_gl_cancel(void) { pend_px = NULL; }
+
+void embed_gl_release(void)
+{
+    free_gpu();
+    if (rb_fbo || rb_px) { current(); free_readback(); }
+}

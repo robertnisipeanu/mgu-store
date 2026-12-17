@@ -6,8 +6,8 @@
  * levels on under 1% of the pixels: a triangle rasterised the other way up).
  * Layout changes: the surface and buffers made again for another surface id and size on the same connection, back and
  * forth while shown (the first and last frame at each size as drawn, a frame drawn and not committed and one whose
- * callback is outstanding dropped, one set of buffers for each size however often it changes, as many descriptors
- * after the first change as after the last), asked for while the
+ * callback is outstanding dropped; the buffers of the size before destroyed once its surface is gone and freed, so
+ * each surface is made with one set of buffers and the descriptors stay as before the first change), asked for while the
  * connection's events are dispatched (made before the next poll), refused GPU buffers at one size reading back at that
  * size only, and the compositor gone after a change.
  *   EGL_PLATFORM=surfaceless build/host/test_embed build/host/mock_hmi
@@ -222,7 +222,9 @@ static int run(const struct scenario *sc, const char *mock)
     embed_connect("hmi", 0x500, W, H, sc->zero_copy);
     for (int t = 0; t < 100 && !ready_seen; t++) pump(50);
     CHECK(ready_seen, "%s: connected", sc->name);
-    int surfaces_expected[16], nsurf = 0;
+    int surfaces_expected[16], buffers_expected[16], nsurf = 0;
+    /* each surface is made with the one set of buffers of its size: 3 GPU ones (zero-copy) or 4 shared-memory ones */
+#define SURFACE(id, zc) do { buffers_expected[nsurf] = (zc) ? 3 : 4; surfaces_expected[nsurf++] = (id); } while (0)
     int primes_page = 0, primes_wide = 0;               /* the dmabufs the compositor is to get, by size */
     int clients_expected = strstr(sc->mock_flags, "--refuse") && !strstr(sc->mock_flags, "--refuse-w") ? 2 : 1;
     if (sc->relayout == RELAYOUT_IN_CALLBACK) {
@@ -230,7 +232,7 @@ static int run(const struct scenario *sc, const char *mock)
         for (int t = 0; t < 20 && !embed_for(0x501, FW, H); t++) pump(20);
         CHECK(embed_for(0x501, FW, H) && changed >= 2, "%s: made for it before the next poll, embed_changed again", sc->name);
         embed_show(1);
-        surfaces_expected[nsurf++] = 0x501;
+        SURFACE(0x501, 1);
         CHECK(draw(0, FW, H, wref[0]) == 0, "%s: a frame at the wide size", sc->name);
         for (int t = 0; t < 10; t++) pump(20);
         embed_disconnect();
@@ -239,7 +241,8 @@ static int run(const struct scenario *sc, const char *mock)
     CHECK(strncmp(embed_path(), sc->path, strlen(sc->path)) == 0, "%s: path \"%s\"", sc->name, embed_path());
     CHECK((embed_pixels(0) == NULL) == embed_zero_copy(), "%s: shared memory allocated only for readback", sc->name);
     embed_show(1);
-    surfaces_expected[nsurf++] = 0x500;
+    int zc = embed_zero_copy();
+    SURFACE(0x500, zc);
     uint32_t ops[256];
     int drawn = 0;
     for (int k = 0; k < FRAMES; k++) {
@@ -280,8 +283,8 @@ static int run(const struct scenario *sc, const char *mock)
     CHECK(frames_done == drawn, "%s: %d frame callbacks for %d commits", sc->name, frames_done, drawn);
     if (!strcmp(sc->path, "zero-copy")) primes_page = 3;
     if (sc->relayout == RELAYOUT_SWITCH) {
-        int fd0 = -1, ok_all = 1;
-        if (!strcmp(sc->path, "zero-copy")) primes_wide = 3;
+        int fd0 = nfds(), fds_same = 1, ok_all = 1;
+        if (!strcmp(sc->path, "zero-copy")) { primes_page = 3 * (1 + 3); primes_wide = 3 * 3; }
         for (int r = 0; r < 3; r++) {
             int b = -1;                                   /* drawn, not committed: goes with its buffers */
             for (int t = 0; t < 100 && (b = embed_buffer(embed_zero_copy())) < 0; t++) pump(20);
@@ -290,19 +293,25 @@ static int run(const struct scenario *sc, const char *mock)
             embed_gl_end(gpu, embed_pixels(b), W, H);
             embed_filled();
             int to_wide = embed_want(0x501, FW, H);
-            surfaces_expected[nsurf++] = 0x501;
+            SURFACE(0x501, zc);
             ok_all &= to_wide == 1 && embed_for(0x501, FW, H) && !embed_for(0x500, W, H) && embed_ready() < 0;
             ok_all &= draw(0, FW, H, wref[0]) == 0 && draw(FRAMES - 1, FW, H, wref[FRAMES - 1]) == 0;
+            fds_same &= nfds() == fd0;
             int to_page = embed_want(0x500, W, H);       /* its last frame's callback still outstanding */
-            surfaces_expected[nsurf++] = 0x500;
+            SURFACE(0x500, zc);
             ok_all &= to_page == 1 && embed_for(0x500, W, H);
             ok_all &= draw(0, W, H, ref[0]) == 0 && draw(FRAMES - 1, W, H, ref[FRAMES - 1]) == 0;
-            if (r == 0) { for (int t = 0; t < 10; t++) pump(20); fd0 = nfds(); }
+            fds_same &= nfds() == fd0;
         }
         CHECK(ok_all, "%s: three switches each way on the connection, first and last frame at each size", sc->name);
+        CHECK(fds_same, "%s: %d descriptors at each size after each switch, as at the start", sc->name, fd0);
         CHECK(embed_want(0x500, W, H) == 0, "%s: the same surface and size again: nothing made again", sc->name);
+        embed_show(0);                                  /* hidden and shown again: the same buffers */
         for (int t = 0; t < 10; t++) pump(20);
-        CHECK(nfds() == fd0, "%s: %d descriptors after three switches each way, %d after one", sc->name, nfds(), fd0);
+        embed_show(1);
+        SURFACE(0x500, zc);
+        CHECK(draw(1, W, H, ref[1]) == 0, "%s: shown again, drawn into the buffers kept", sc->name);
+        for (int t = 0; t < 10; t++) pump(20);
         kill(pid, SIGTERM);
         for (int t = 0; t < 50 && embed_connected(); t++) pump(20);
         int w = 0, h = 0;
@@ -318,10 +327,10 @@ static int run(const struct scenario *sc, const char *mock)
               !strncmp(embed_path(), "readback (the compositor refused", 32),
               "%s: refused at that size: connected again for it, reading back (%s)", sc->name, embed_path());
         embed_show(1);
-        surfaces_expected[nsurf++] = 0x501;
+        SURFACE(0x501, 0);
         CHECK(draw(FRAMES - 1, FW, H, wref[FRAMES - 1]) == 0, "%s: a frame at the wide size, read back", sc->name);
         CHECK(embed_want(0x500, W, H) == 1, "%s: back to the page surface", sc->name);
-        surfaces_expected[nsurf++] = 0x500;
+        SURFACE(0x500, 1);
         for (int t = 0; t < 20; t++) pump(20);
         CHECK(embed_zero_copy() && !strcmp(embed_path(), "zero-copy"), "%s: the page size zero-copy again (%s)", sc->name, embed_path());
         CHECK(draw(0, W, H, ref[0]) == 0, "%s: a frame at the page size, zero-copy", sc->name);
@@ -332,13 +341,16 @@ done:
     kill(pid, SIGTERM);
     waitpid(pid, NULL, 0);
 
-    int k = 0, bad = 0, viol = 0, clients = 0, surfaces[16], ns = 0, pp = 0, pw = 0;
+    int k = 0, bad = 0, viol = 0, clients = 0, surfaces[16], buffers[16], ns = 0, pp = 0, pw = 0;
     while (fgets(line, sizeof line, mo)) {
         char what[8]; int w, h; unsigned crc;
         if (!strncmp(line, "VIOLATION", 9)) { printf("     %s", line); viol++; continue; }
         if (sscanf(line, "prime %d %d", &w, &h) == 2) { if (w == W) pp++; else pw++; continue; }
         if (!strncmp(line, "client", 6)) { clients++; continue; }
-        if (sscanf(line, "surface %x", &crc) == 1) { if (ns < 16) surfaces[ns++] = (int)crc; continue; }
+        if (sscanf(line, "surface %x buffers %d", &crc, &w) == 2) {
+            if (ns < 16) { surfaces[ns] = (int)crc; buffers[ns++] = w; }
+            continue;
+        }
         if (sscanf(line, "commit %7s %d %d %x", what, &w, &h, &crc) != 4) continue;
         if (k >= nexpect || strcmp(what, expect[k].kind) || w != expect[k].w || h != expect[k].h || crc != expect[k].crc) {
             printf("     commit %d: %s %dx%d %08x, expected %s %dx%d %08x\n", k, what, w, h, crc,
@@ -353,10 +365,13 @@ done:
     CHECK(clients == clients_expected, "%s: %d connection(s) to the compositor", sc->name, clients);
     if (sc->relayout == RELAYOUT_SWITCH || sc->relayout == RELAYOUT_NONE)
         CHECK(pp == primes_page && pw == primes_wide, "%s: %d dmabufs at the page size, %d at the wide size", sc->name, pp, pw);
-    CHECK(ns == nsurf && !memcmp(surfaces, surfaces_expected, sizeof *surfaces * (size_t)ns),
-          "%s: %d surfaces made, each with its id", sc->name, ns);
-    if (ns != nsurf || memcmp(surfaces, surfaces_expected, sizeof *surfaces * (size_t)ns))
-        for (int i = 0; i < ns || i < nsurf; i++) printf("     surface %d: %#x, expected %#x\n", i, i < ns ? surfaces[i] : 0, i < nsurf ? surfaces_expected[i] : 0);
+    int same = ns == nsurf && !memcmp(surfaces, surfaces_expected, sizeof *surfaces * (size_t)ns) &&
+               !memcmp(buffers, buffers_expected, sizeof *buffers * (size_t)ns);
+    CHECK(same, "%s: %d surfaces made, each with its id and only its own size's buffers", sc->name, ns);
+    if (!same)
+        for (int i = 0; i < ns || i < nsurf; i++)
+            printf("     surface %d: %#x with %d buffers, expected %#x with %d\n", i, i < ns ? surfaces[i] : 0,
+                   i < ns ? buffers[i] : 0, i < nsurf ? surfaces_expected[i] : 0, i < nsurf ? buffers_expected[i] : 0);
     fclose(mo);
     rmdir(dir);
     return fails ? 1 : 0;

@@ -10,9 +10,9 @@
  * offered); the GPU buffers accepted (the compositor imports a dmabuf as it is wrapped, and refuses one it cannot
  * import with a protocol error on wl_drm, which ends the connection: the next one reads back on that surface id).
  *
- * Buffers come in a set for each size (each template's box): made when that size is first wanted on the connection,
- * kept until it ends. The HMI's compositor holds on to every buffer it has shown for the rest of its run, so a set
- * made again would only add to what it holds; another size takes a surface of its own over the set of that size.
+ * One set of buffers at a time, for the surface id and size made (a template's box): kept while that surface comes and
+ * goes, freed once the compositor has let go of the surface before another surface id or size is made (the
+ * wl_buffers destroyed, then the memory), and a set for the new one made in their place.
  */
 #define _GNU_SOURCE
 #include "embed.h"
@@ -39,7 +39,6 @@
 #define NB (NSHM + NGPU)          /* buffers 0..NSHM-1 shared memory, then the GPU ones */
 #define SETUP_MS 5000
 #define NREFUSED 4                /* surface ids remembered as reading back */
-#define NSETS 2                   /* buffer sets kept, one per size */
 
 enum { OFF, CONNECTING, READY };
 enum { SYNC_GLOBALS, SYNC_DRM, SYNC_BUFFERS };
@@ -62,7 +61,7 @@ static struct {
     uint64_t commit_us, cb_sum, cb_max;   /* the last commit; commit-to-callback times since embed_callbacks */
     unsigned cb_n;
     int reclaiming;               /* the surface is gone; buffers are ours once the compositor confirms */
-    int w, h, cur, ready, reading;   /* cur: being drawn (in the set in use); ready: drawn, not committed yet (-1: none) */
+    int w, h, cur, ready, reading;   /* cur: being drawn; ready: drawn, not committed yet (-1: none) */
     int failed;                   /* disconnect before the next poll (set inside a callback, or when buffers failed) */
     uint32_t id;                  /* the surface id and buffer size made, then those wanted (embed_want) */
     uint32_t want_id;
@@ -79,9 +78,10 @@ static struct {
     char globals[1024];
 } E = { .cur = -1, .ready = -1 };
 
-/* A set of buffers for one size: shared memory (0..NSHM-1) and GPU ones (NSHM..), one kind each set */
-static struct bset {
+/* The buffers, for one surface id and size: shared memory (0..NSHM-1) or GPU ones (NSHM..) */
+static struct {
     int made, w, h;
+    uint32_t id;
     struct wl_buffer *buf[NB];
     int held[NB];                 /* committed, not released yet */
     int ngpu;                     /* GPU buffers in the set */
@@ -89,7 +89,7 @@ static struct bset {
     size_t map_size;
     char path[200];               /* "zero-copy" or "readback (<why>)" */
     char why[160];                /* why readback */
-} sets[NSETS], *A;                /* A: the set of the size made (E.w x E.h), NULL before one is */
+} S;
 
 /* Surface ids that read back from now on (the compositor refused GPU buffers for it, or drawing into one failed),
    and why: a surface id that showed a shared-memory buffer shows GPU buffers with red and blue swapped */
@@ -150,10 +150,8 @@ static const struct wl_registry_listener reg_listener = { reg_global, reg_remove
 static void release(void *d, struct wl_buffer *b)
 {
     (void)b;
-    intptr_t k = (intptr_t)d;                     /* set * NB + buffer */
-    sets[k / NB].held[k % NB] = 0;
+    S.held[(intptr_t)d] = 0;
 }
-static void *buf_tag(int i) { return (void *)(intptr_t)((A - sets) * NB + i); }
 static const struct wl_buffer_listener buf_listener = { release };
 
 static void lost(const char *what)
@@ -195,30 +193,30 @@ void embed_readback(const char *why)
 static int shm_buffers(void)
 {
     size_t one = (size_t)E.w * E.h * 4;
-    A->map_size = one * NSHM;
+    S.map_size = one * NSHM;
     int fd = (int)syscall(SYS_memfd_create, "mgu-render-embed", 1u /* MFD_CLOEXEC */);
-    if (fd < 0 || ftruncate(fd, (off_t)A->map_size) < 0 ||
-        (A->map = mmap(NULL, A->map_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) == MAP_FAILED) {
-        log_error("embed: %zu bytes of shared memory: %s", A->map_size, strerror(errno));
-        A->map = NULL;
-        A->map_size = 0;
+    if (fd < 0 || ftruncate(fd, (off_t)S.map_size) < 0 ||
+        (S.map = mmap(NULL, S.map_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) == MAP_FAILED) {
+        log_error("embed: %zu bytes of shared memory: %s", S.map_size, strerror(errno));
+        S.map = NULL;
+        S.map_size = 0;
         if (fd >= 0) close(fd);
         return -1;
     }
-    struct wl_shm_pool *pool = wl_shm_create_pool(E.shm, fd, (int32_t)A->map_size);
+    struct wl_shm_pool *pool = wl_shm_create_pool(E.shm, fd, (int32_t)S.map_size);
     for (int i = 0; i < NSHM; i++) {
-        A->buf[i] = wl_shm_pool_create_buffer(pool, (int32_t)(one * i), E.w, E.h, E.w * 4, WL_SHM_FORMAT_XRGB8888);
-        wl_buffer_add_listener(A->buf[i], &buf_listener, buf_tag(i));
-        A->held[i] = 0;
+        S.buf[i] = wl_shm_pool_create_buffer(pool, (int32_t)(one * i), E.w, E.h, E.w * 4, WL_SHM_FORMAT_XRGB8888);
+        wl_buffer_add_listener(S.buf[i], &buf_listener, (void *)(intptr_t)i);
+        S.held[i] = 0;
     }
-    A->made = 1;
+    S.made = 1; S.id = E.id; S.w = E.w; S.h = E.h;
     wl_shm_pool_destroy(pool);
     close(fd);
     return 0;
 }
 
-/* GPU buffers in the set A, when everything for them is there: 1 (wrapped, the compositor's answer pending), else 0
-   with the reason in A->path */
+/* GPU buffers, when everything for them is there: 1 (wrapped, the compositor's answer pending), else 0
+   with the reason in S.path */
 static int gpu_buffers(void)
 {
     char why[160];
@@ -232,56 +230,43 @@ static int gpu_buffers(void)
     else if (!E.drm_xrgb) snprintf(why, sizeof why, "the compositor's wl_drm lacks XRGB8888");
     else if (embed_gl_buffers(NGPU, E.w, E.h, fd, stride, why, sizeof why) == 0) {
         for (int i = 0; i < NGPU; i++) {
-            A->buf[NSHM + i] = wl_drm_create_prime_buffer(E.drm, fd[i], E.w, E.h, WL_DRM_FORMAT_XRGB8888,
+            S.buf[NSHM + i] = wl_drm_create_prime_buffer(E.drm, fd[i], E.w, E.h, WL_DRM_FORMAT_XRGB8888,
                                                           0, (int32_t)stride[i], 0, 0, 0, 0);
-            wl_buffer_add_listener(A->buf[NSHM + i], &buf_listener, buf_tag(NSHM + i));
-            A->held[NSHM + i] = 0;
+            wl_buffer_add_listener(S.buf[NSHM + i], &buf_listener, (void *)(intptr_t)(NSHM + i));
+            S.held[NSHM + i] = 0;
         }
-        A->ngpu = NGPU;
-        A->made = 1;
+        S.ngpu = NGPU;
+        S.made = 1; S.id = E.id; S.w = E.w; S.h = E.h;
         E.wrapped = E.id;
-        snprintf(A->path, sizeof A->path, "zero-copy");
+        snprintf(S.path, sizeof S.path, "zero-copy");
         log_info("embed: %d dmabufs %dx%d XRGB8888 (stride %u) through wl_drm (%s)", NGPU, E.w, E.h, stride[0],
                  E.drm_device[0] ? E.drm_device : "?");
         return 1;
     }
-    snprintf(A->why, sizeof A->why, "%s", why);
-    snprintf(A->path, sizeof A->path, "readback (%s)", why);
+    snprintf(S.why, sizeof S.why, "%s", why);
+    snprintf(S.path, sizeof S.path, "readback (%s)", why);
     return 0;
 }
 
-static void free_set(struct bset *b)
+/* the buffers' wl_buffers and shared memory go (the GPU memory stays with embed_gl) */
+static void free_set(void)
 {
     for (int i = 0; i < NB; i++)
-        if (b->buf[i]) wl_buffer_destroy(b->buf[i]);
-    if (b->map) munmap(b->map, b->map_size);
-    memset(b, 0, sizeof *b);
+        if (S.buf[i]) wl_buffer_destroy(S.buf[i]);
+    if (S.map) munmap(S.map, S.map_size);
+    memset(&S, 0, sizeof S);
 }
 
-/* A: the set for E.w x E.h, a new one when none is (a third size takes the place of the set not in use) */
-static void take_set(void)
-{
-    struct bset *free_one = NULL;
-    for (int k = 0; k < NSETS; k++) {
-        if (sets[k].made && sets[k].w == E.w && sets[k].h == E.h) { A = &sets[k]; return; }
-        if (!sets[k].made && !free_one) free_one = &sets[k];
-    }
-    if (!free_one) {
-        free_one = A == &sets[0] ? &sets[1] : &sets[0];
-        free_set(free_one);
-    }
-    A = free_one;
-    A->w = E.w; A->h = E.h;
-}
-
-/* the set A's buffers, made the first time: 1 GPU ones wrapped (the compositor's answer pending), 0 ready, -1 failed */
+/* the buffers for E.id and E.w x E.h, made when there are none: 1 GPU ones wrapped (the compositor's answer pending),
+   0 ready, -1 failed */
 static int set_buffers(void)
 {
-    if (A->made) {
-        for (int i = 0; i < NB; i++) A->held[i] = 0;   /* its surface went before the compositor's last answer */
+    if (S.made) {
+        for (int i = 0; i < NB; i++) S.held[i] = 0;   /* its surface went before the compositor's last answer */
         return 0;
     }
     if (gpu_buffers()) return 1;
+    embed_gl_release();                           /* GPU buffers kept from an earlier connection are not used */
     return shm_buffers();
 }
 
@@ -296,8 +281,8 @@ static int wanted(void) { return E.id == E.want_id && E.w == E.want_w && E.h == 
 
 static void log_path(void)
 {
-    if (A->ngpu) log_info("embed: zero-copy, surface %#x %dx%d while shown", E.id, E.w, E.h);
-    else log_info("embed: readback fallback (%s), by %s, surface %#x %dx%d while shown", A->why, embed_gl_readback_mode(),
+    if (S.ngpu) log_info("embed: zero-copy, surface %#x %dx%d while shown", E.id, E.w, E.h);
+    else log_info("embed: readback fallback (%s), by %s, surface %#x %dx%d while shown", S.why, embed_gl_readback_mode(),
                   E.id, E.w, E.h);
 }
 
@@ -328,7 +313,6 @@ static void synced(void *d, struct wl_callback *cb, uint32_t t)
             /* fall through */
         case SYNC_DRM:
             adopt();
-            take_set();
             switch (set_buffers()) {
             case 1: E.stage = SYNC_BUFFERS; sync_start(); return;
             case -1: E.failed = 1; return;
@@ -342,8 +326,7 @@ static void synced(void *d, struct wl_callback *cb, uint32_t t)
     }
     if (E.reclaiming) {           /* what the compositor held of the gone surface is released, new buffers accepted */
         E.reclaiming = 0;
-        for (int k = 0; k < NSETS; k++)
-            for (int i = 0; i < NB; i++) sets[k].held[i] = 0;
+        for (int i = 0; i < NB; i++) S.held[i] = 0;
         if (E.remake) remake();
     }
 }
@@ -392,8 +375,8 @@ int embed_size(int *w, int *h)
     return 1;
 }
 int embed_connecting(void) { return E.state == CONNECTING; }
-int embed_zero_copy(void) { return E.state == READY && A && A->ngpu > 0; }
-const char *embed_path(void) { return E.state == READY && A ? A->path : ""; }
+int embed_zero_copy(void) { return E.state == READY && S.ngpu > 0; }
+const char *embed_path(void) { return E.state == READY ? S.path : ""; }
 int embed_visible(void) { return E.surface != NULL || (E.remake && E.show_after); }
 
 static void destroy_surface(void)
@@ -413,21 +396,21 @@ static void create_surface(void)
     E.isurf = ivi_application_surface_create(E.iapp, E.id, E.surface);
 }
 
-/* the connection's buffers go (the compositor keeps what it shows until it lets go of it) */
+/* the connection's buffers go (the compositor keeps what it shows until it lets go of it); GPU memory stays with
+   embed_gl for the next connection */
 static void free_buffers(void)
 {
     embed_gl_cancel();                            /* a started readback would land in buffers that go now */
-    for (int k = 0; k < NSETS; k++) free_set(&sets[k]);
-    A = NULL;
+    free_set();
     E.cur = -1;
     E.ready = -1;
     E.reclaiming = 0;
 }
 
 /* A set-up connection for the surface id and size wanted: its surface goes now, and once the compositor has answered
-   (it has let go of what that surface showed) the set of that size is taken, made the first time (remake), and the
-   surface made again when it is to be shown; new GPU buffers are used once the compositor has answered again (a
-   refusal ends the connection first). */
+   (it has let go of what that surface showed) the buffers before are freed, new ones made (remake), and the surface
+   made again when it is to be shown; new GPU buffers are used once the compositor has answered again (a refusal ends
+   the connection first). */
 static void retarget(void)
 {
     uint32_t was = E.id;
@@ -447,9 +430,12 @@ static void retarget(void)
 static void remake(void)
 {
     E.remake = 0;
-    int made = 0;
-    take_set();
-    made = !A->made;
+    if (S.made && (S.id != E.id || S.w != E.w || S.h != E.h)) {
+        log_info("embed: the buffers %dx%d of surface %#x freed", S.w, S.h, S.id);
+        free_set();
+        embed_gl_release();
+    }
+    int made = !S.made;
     switch (set_buffers()) {
     case 1: E.reclaiming = 1; sync_start(); break;
     case -1: E.failed = 1; return;
@@ -513,18 +499,18 @@ void embed_show(int on)
 
 int embed_buffer(int gpu)
 {
-    if (!E.surface || E.reclaiming || !A || (gpu ? !A->ngpu : !A->map))
+    if (!E.surface || E.reclaiming || !S.made || (gpu ? !S.ngpu : !S.map))
         return -1;
-    int lo = gpu ? NSHM : 0, hi = gpu ? NSHM + A->ngpu : NSHM;
+    int lo = gpu ? NSHM : 0, hi = gpu ? NSHM + S.ngpu : NSHM;
     E.cur = E.ready >= lo && E.ready < hi ? E.ready : -1;  /* a frame not committed yet is drawn over */
     for (int i = lo; E.cur < 0 && i < hi; i++)
-        if (!A->held[i])
+        if (!S.held[i])
             E.cur = i;
     return E.cur;
 }
 
-uint8_t *embed_pixels(int b) { return A && b >= 0 && b < NSHM && A->map ? A->map + (size_t)E.w * E.h * 4 * b : NULL; }
-int embed_gpu_index(int b) { return A && b >= NSHM && b < NSHM + A->ngpu ? b - NSHM : -1; }
+uint8_t *embed_pixels(int b) { return b >= 0 && b < NSHM && S.map ? S.map + (size_t)E.w * E.h * 4 * b : NULL; }
+int embed_gpu_index(int b) { return b >= NSHM && b < NSHM + S.ngpu ? b - NSHM : -1; }
 
 void embed_filled(void)
 {
@@ -571,7 +557,7 @@ void embed_commit(void)
 {
     if (!embed_can_commit())
         return;
-    wl_surface_attach(E.surface, A->buf[E.ready], 0, 0);
+    wl_surface_attach(E.surface, S.buf[E.ready], 0, 0);
     if (wl_proxy_get_version((struct wl_proxy *)E.surface) >= 4)
         wl_surface_damage_buffer(E.surface, 0, 0, E.w, E.h);
     else
@@ -580,7 +566,7 @@ void embed_commit(void)
     wl_callback_add_listener(E.frame_cb, &frame_listener, NULL);
     wl_surface_commit(E.surface);
     E.commit_us = mono_us();
-    A->held[E.ready] = 1;
+    S.held[E.ready] = 1;
     E.ready = -1;
 }
 
