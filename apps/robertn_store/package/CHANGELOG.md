@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Settings → Save logs keeps the Store's logs on the head unit, so they survive a restart. Download them later from the phone page's Logs.
+
 ## 0.9.60
 
 - Names with accented, Cyrillic or Greek letters, like a Slovak Wi-Fi network, are drawn whole when the display language doesn't use those letters. They no longer show "?".

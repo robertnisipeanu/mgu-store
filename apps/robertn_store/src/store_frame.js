@@ -201,7 +201,7 @@ function screenOf(v, scroll, layout) {
             });
         }
         if (shortcuts.length === 1) Object.assign(shortcuts[0], { x: wifi.x, w: wifi.w });
-        const rows = [storage, get('stats'), get('system'), get('restart')].filter((c) => !c.opts.hidden);
+        const rows = [storage, get('stats'), get('system'), get('logs'), get('restart')].filter((c) => !c.opts.hidden);
         const step = (bottom - storage.y + gap) / rows.length;
         rows.forEach((c, i) => { c.y = storage.y + i * step; c.h = step - gap; });
     }

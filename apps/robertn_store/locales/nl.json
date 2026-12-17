@@ -228,6 +228,9 @@
     "Custom": "Aangepast",
     "Test connection": "Verbinding testen",
     "Enter a valid IPv4 address": "Voer een geldig IPv4-adres in",
-    "Cannot connect to GitHub": "Geen verbinding met GitHub"
+    "Cannot connect to GitHub": "Geen verbinding met GitHub",
+    "Save logs": "Logboeken opslaan",
+    "Saving": "Wordt opgeslagen",
+    "Logs saved": "Logboeken opgeslagen"
   }
 }

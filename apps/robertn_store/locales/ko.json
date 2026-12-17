@@ -226,6 +226,9 @@
     "Custom": "사용자 지정",
     "Test connection": "연결 테스트",
     "Enter a valid IPv4 address": "올바른 IPv4 주소를 입력하세요",
-    "Cannot connect to GitHub": "GitHub에 연결할 수 없습니다"
+    "Cannot connect to GitHub": "GitHub에 연결할 수 없습니다",
+    "Save logs": "로그 저장",
+    "Saving": "저장 중",
+    "Logs saved": "로그 저장됨"
   }
 }

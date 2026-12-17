@@ -115,7 +115,7 @@ func (s *linkSampler) sample(h *history, now time.Time, links string, total floa
 	s.slept = total
 }
 
-var driverEvent = regexp.MustCompile(`(?i)wlan|wi-fi|wfd|p2p|moal|mlan|bcmdhd|80211|mwiphy|aw690|9098|woal|bluetooth|rfkill|suspend|resume|sleep|wakeup`)
+var driverEvent = regexp.MustCompile(`(?i)wlan|wi-fi|wfd|p2p|moal|mlan|bcmdhd|dhd|dongle|80211|mwiphy|aw690|9098|woal|bluetooth|rfkill|suspend|resume|sleep|wakeup`)
 
 func keepConnection(line string) bool {
 	if strings.HasPrefix(line, "--") || strings.Contains(line, "Blocking unknown connection:") {

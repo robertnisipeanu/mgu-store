@@ -22,7 +22,7 @@ import (
 )
 
 var privileged = []string{"home-list", "home-preview", "home-queue", "home-cancel", "reboot", "safe-mode-off", "uninstall", "rollback", "setup", "cancel", "source-add", "source-probe", "source-remove", "login-start",
-	"login-cancel", "token-add", "token-remove", "web", "logs", "code-add", "code-remove", "uplink-prefer", "usb-phone", "wifi-enable", "wifi-5ghz",
+	"login-cancel", "token-add", "token-remove", "web", "logs", "logs-save", "logs-read", "code-add", "code-remove", "uplink-prefer", "usb-phone", "wifi-enable", "wifi-5ghz",
 	"wifi-scan", "wifi-connect", "wifi-forget", "proxy-set", "dns-set", "dns-test", "stats"}
 
 var changes = []string{"install", "uninstall", "rollback", "setup"}
@@ -165,6 +165,10 @@ func (u *updater) handle(req O, reply replyFn, c *client) any {
 		return u.homes(req, reply)
 	case "logs":
 		return u.logs(req, reply)
+	case "logs-save":
+		return u.logsSave()
+	case "logs-read":
+		return u.logsRead(req, reply)
 	case "dns-set", "dns-test", "uplink-prefer", "wifi-enable", "wifi-5ghz", "usb-phone", "wifi-scan", "wifi-connect", "wifi-forget":
 		return u.uplinkRequest(req, reply)
 	}

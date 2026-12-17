@@ -226,6 +226,9 @@
     "Custom": "מותאם אישית",
     "Test connection": "בדיקת חיבור",
     "Enter a valid IPv4 address": "יש להזין כתובת IPv4 תקינה",
-    "Cannot connect to GitHub": "לא ניתן להתחבר אל GitHub"
+    "Cannot connect to GitHub": "לא ניתן להתחבר אל GitHub",
+    "Save logs": "שמירת יומנים",
+    "Saving": "שומר",
+    "Logs saved": "היומנים נשמרו"
   }
 }

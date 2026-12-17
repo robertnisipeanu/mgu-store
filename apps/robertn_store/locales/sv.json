@@ -226,6 +226,9 @@
     "Custom": "Anpassad",
     "Test connection": "Testa anslutning",
     "Enter a valid IPv4 address": "Ange en giltig IPv4-adress",
-    "Cannot connect to GitHub": "Kan inte ansluta till GitHub"
+    "Cannot connect to GitHub": "Kan inte ansluta till GitHub",
+    "Save logs": "Spara loggar",
+    "Saving": "Sparar",
+    "Logs saved": "Loggar sparade"
   }
 }

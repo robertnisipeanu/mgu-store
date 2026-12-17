@@ -106,7 +106,7 @@ func TestSystemReport(t *testing.T) {
 		"247 free of 248, 0 held without a registration", "up 2m5s\n", "load 3.10 2.00 1.00", "kernel Linux version 4.14.0-test", "CPUs 2\n",
 		"user 30%, system 10%, irq 0%, iowait 0%, idle 60%, steal 0%",
 		"MemAvailable: 1000000 kB", "wlan1: 0000", `{"wifi":{"state":"joined"}}` + "\n",
-		"\nlo ", "==== out-of-memory kills",
+		"\nlo ", "==== Wi-Fi power (this boot's journal) ====\n-- connman: ", "==== out-of-memory kills",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q:\n%s", want, out)

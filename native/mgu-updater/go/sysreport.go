@@ -4,7 +4,8 @@ package main
 // unit for finding what makes it slow. Uptime and load; CPU use over
 // sysSample; memory; each process's CPU and memory, and their sums per
 // systemd service; free space; the network interfaces with their radios,
-// the uplink's status; and the kernel's out-of-memory kills.
+// the uplink's status; what powered the car's Wi-Fi on and off this boot
+// (wifipower.go); and the kernel's out-of-memory kills.
 
 import (
 	"bufio"
@@ -140,6 +141,9 @@ func systemReport(uplinkStatus, registry string, uids any) string {
 		}
 		b.WriteString("\nuplink status (" + uplinkStatus + ")\n" + st)
 	}
+
+	b.WriteString("\n==== Wi-Fi power (this boot's journal) ====\n")
+	b.WriteString(wifiPower(ctx))
 
 	b.WriteString("\n==== out-of-memory kills (kernel log, last 2 days) ====\n")
 	b.WriteString(oomLines(ctx))

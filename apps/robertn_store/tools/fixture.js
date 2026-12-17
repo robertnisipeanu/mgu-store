@@ -51,6 +51,8 @@ function state() {
         busy: { id: 'doom', op: 'install', phase: 'download', progress: 874512, total: 2080457 },
         rebooting: false,
         rebootError: null,
+        savedLogs: [],
+        logsSave: null,
         components: [
             comp({ id: 'robertn_store', title: 'Store', version: '0.7.0', installed: '0.7.0', status: 'installed', uninstallable: false }),
             comp({ id: 'doom', title: 'DOOM', version: '1.0.1', installed: '1.0.0', status: 'update', size: 2080457, source: 'idrive7-apps' }),
@@ -121,6 +123,11 @@ function screens() {
         ['settings', { tab: 'settings', stack: main }],
         ['store-low', { tab: 'store', stack: main }, low],
         ['settings-low', { tab: 'settings', stack: main }, low],
+        // every row of the right column: storage, statistics, Save logs saved, Restart head unit
+        ['settings-logs-saved', { tab: 'settings', stack: main }, Object.assign({}, low, { stats: { on: true },
+            savedLogs: [{ name: 'mgu-logs-0007-20261217T081500Z.txt.gz', size: 412345 }],
+            logsSave: { status: 'saved', name: 'mgu-logs-0007-20261217T081500Z.txt.gz' } })],
+        ['settings-logs-failed', { tab: 'settings', stack: main }, { logsSave: { status: 'error', error: 'no space left on device' } }],
         ['storage', { tab: 'settings', stack: main.concat([{ name: 'storage' }]) }, low],
         ['confirm-restart', { tab: 'settings', stack: main.concat([{ name: 'confirm', kind: 'restart' }]), focus: 0 }, idleSt(st)],
         ['source', { tab: 'sources', stack: main.concat([{ name: 'source', id: 'idrive7-apps' }]) }],

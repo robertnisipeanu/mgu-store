@@ -15,6 +15,8 @@ package main
 //   GET  /api/state            the updater's last state
 //   GET  /api/logs?src=<s>     {text}; s: "updater" (log_file), one of
 //                              webUnits, or one of webLogs (sysreport.go)
+//   GET  /api/saved?name=<n> a saved log archive (application/gzip): one the
+//                              updater's last state lists in savedLogs
 //   GET  /api/icon?id=<id>     the component's icon (its state's "icon", a PNG
 //                              the web uid may read, 1 MiB at most)
 //   POST /api/op               {op,...}: one of webOps, sent to the updater
@@ -72,7 +74,7 @@ const (
 var (
 	pngMagic   = []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
 	bearerRe   = regexp.MustCompile(`^Bearer ([0-9a-f]{1,128})$`)
-	apiPathRe  = regexp.MustCompile(`^/api/(state|logs|op|icon)$`)
+	apiPathRe  = regexp.MustCompile(`^/api/(state|logs|op|icon|saved)$`)
 	jsonTypeRe = regexp.MustCompile(`^application/json\b`)
 	notHostRe  = regexp.MustCompile(`^(?:0|22[4-9]|2[3-5]\d)\.`)
 )
@@ -676,11 +678,41 @@ func (s *webServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			replyJSON(w, 400, O{"error": "unknown log"})
 		}
+	case path == "/api/saved" && r.Method == "GET":
+		s.saved(w, q.Get("name"))
 	case path == "/api/op" && r.Method == "POST":
 		s.op(w, r)
 	default:
 		replyJSON(w, 405, O{"error": "method not allowed"})
 	}
+}
+
+// saved: a saved log archive the last state lists, from the updater.
+func (s *webServer) saved(w http.ResponseWriter, name string) {
+	s.mu.Lock()
+	st := s.lastState
+	s.mu.Unlock()
+	listed := false
+	if v, err := parseJSON(st); err == nil && savedLogRe.MatchString(name) {
+		for _, l := range arr(obj(v)["savedLogs"]) {
+			listed = listed || obj(l)["name"] == name
+		}
+	}
+	if !listed {
+		replyJSON(w, 404, O{"error": "no saved log"})
+		return
+	}
+	msg, err := s.ask(O{"op": "logs-read", "name": name})
+	if err != nil {
+		replyJSON(w, 502, O{"error": err.Error()})
+		return
+	}
+	data, derr := base64.StdEncoding.DecodeString(str(msg, "data"))
+	if msg["type"] != "logs-file" || msg["name"] != name || derr != nil {
+		replyJSON(w, 502, O{"error": jsStr(orDefault(msg["error"], "no saved log"))})
+		return
+	}
+	reply(w, 200, "application/gzip", data, map[string]string{"Content-Disposition": `attachment; filename="` + name + `"`})
 }
 
 func orDefault(v any, d string) any {

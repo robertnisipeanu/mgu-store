@@ -228,6 +228,9 @@
     "Custom": "自定义",
     "Test connection": "测试连接",
     "Enter a valid IPv4 address": "请输入有效的IPv4地址",
-    "Cannot connect to GitHub": "无法连接到GitHub"
+    "Cannot connect to GitHub": "无法连接到GitHub",
+    "Save logs": "保存记录",
+    "Saving": "正在保存",
+    "Logs saved": "记录已保存"
   }
 }

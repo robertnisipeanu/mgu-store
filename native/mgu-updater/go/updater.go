@@ -206,6 +206,9 @@ type updater struct {
 	safeMode          any
 	secret            string
 	dnsTest           string
+	logsSaving        bool
+	logsSaveState     any
+	savedLogList      []savedLog
 	uplinkText        *string
 	uplink            any
 	storeSecretU      int
@@ -1922,6 +1925,8 @@ func (u *updater) makeState() O {
 	}
 	st["capacity"] = capacity(u.conf["state_dir"], u.appUIDs)
 	st["web"] = u.web.state()
+	st["savedLogs"] = u.savedLogsNow()
+	st["logsSave"] = u.logsSaveState
 	return st
 }
 

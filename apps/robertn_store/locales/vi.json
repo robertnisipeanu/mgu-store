@@ -226,6 +226,9 @@
     "Custom": "Tùy chỉnh",
     "Test connection": "Kiểm tra kết nối",
     "Enter a valid IPv4 address": "Nhập địa chỉ IPv4 hợp lệ",
-    "Cannot connect to GitHub": "Không thể kết nối với GitHub"
+    "Cannot connect to GitHub": "Không thể kết nối với GitHub",
+    "Save logs": "Lưu nhật ký",
+    "Saving": "Đang lưu",
+    "Logs saved": "Đã lưu nhật ký"
   }
 }

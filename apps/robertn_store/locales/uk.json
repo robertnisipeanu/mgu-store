@@ -226,6 +226,9 @@
     "Custom": "Власний",
     "Test connection": "Перевірити підключення",
     "Enter a valid IPv4 address": "Введіть дійсну адресу IPv4",
-    "Cannot connect to GitHub": "Не вдалося підключитися до GitHub"
+    "Cannot connect to GitHub": "Не вдалося підключитися до GitHub",
+    "Save logs": "Зберегти журнали",
+    "Saving": "Збереження",
+    "Logs saved": "Журнали збережено"
   }
 }

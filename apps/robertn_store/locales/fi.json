@@ -226,6 +226,9 @@
     "Custom": "Mukautettu",
     "Test connection": "Testaa yhteys",
     "Enter a valid IPv4 address": "Anna kelvollinen IPv4-osoite",
-    "Cannot connect to GitHub": "Yhteys GitHubiin ei onnistu"
+    "Cannot connect to GitHub": "Yhteys GitHubiin ei onnistu",
+    "Save logs": "Tallenna lokit",
+    "Saving": "Tallennetaan",
+    "Logs saved": "Lokit tallennettu"
   }
 }

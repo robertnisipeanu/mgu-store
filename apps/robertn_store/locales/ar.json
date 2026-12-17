@@ -226,6 +226,9 @@
     "Custom": "مخصص",
     "Test connection": "اختبار الاتصال",
     "Enter a valid IPv4 address": "أدخل عنوان IPv4 صالحًا",
-    "Cannot connect to GitHub": "تعذر الاتصال بـ GitHub"
+    "Cannot connect to GitHub": "تعذر الاتصال بـ GitHub",
+    "Save logs": "حفظ السجلات",
+    "Saving": "جارٍ الحفظ",
+    "Logs saved": "تم حفظ السجلات"
   }
 }

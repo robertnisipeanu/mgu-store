@@ -226,6 +226,9 @@
     "Custom": "Benutzerdefiniert",
     "Test connection": "Verbindung testen",
     "Enter a valid IPv4 address": "Gültige IPv4-Adresse eingeben",
-    "Cannot connect to GitHub": "Keine Verbindung zu GitHub"
+    "Cannot connect to GitHub": "Keine Verbindung zu GitHub",
+    "Save logs": "Protokolle speichern",
+    "Saving": "Wird gespeichert",
+    "Logs saved": "Protokolle gespeichert"
   }
 }

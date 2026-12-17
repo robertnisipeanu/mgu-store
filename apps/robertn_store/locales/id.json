@@ -226,6 +226,9 @@
     "Custom": "Kustom",
     "Test connection": "Uji koneksi",
     "Enter a valid IPv4 address": "Masukkan alamat IPv4 yang valid",
-    "Cannot connect to GitHub": "Tidak dapat terhubung ke GitHub"
+    "Cannot connect to GitHub": "Tidak dapat terhubung ke GitHub",
+    "Save logs": "Simpan log",
+    "Saving": "Menyimpan",
+    "Logs saved": "Log tersimpan"
   }
 }
