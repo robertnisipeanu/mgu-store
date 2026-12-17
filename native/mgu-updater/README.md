@@ -444,7 +444,7 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   "sources": [ "robertnisipeanu/mgu-store", "cauliflowermossgrape/idrive7-apps" ],
   "events": { "installed": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps" } ],
     "failed": [ { "id": "gauges", "reason": "HTTP 404 for gauges-1.2.0.tgz" } ], "sources_added": [], "sources_removed": [] },
-  "storage": { "life_a": 1, "life_b": 2, "pre_eol": 1, "written_mb": 1030, "hdd_mb": 755, "usb_mb": 2100, "hours": 3.5,
+  "storage": { "life_a": 1, "life_b": 2, "pre_eol": 1, "written_mb": 1030, "trim_mb": 480, "hdd_mb": 755, "usb_mb": 2100, "hours": 3.5,
     "writes": [ { "id": "doom", "src": "cauliflowermossgrape/idrive7-apps", "mb": 12, "emmc": 12, "hdd": 0, "usb": 0 },
       { "id": "mgu-updater", "src": "robertnisipeanu/mgu-store", "mb": 9, "emmc": 8, "hdd": 0, "usb": 0 } ], "other_mb": 1188 },
   "first_this_month": true, "first_ever": false, "new_install": false,
@@ -531,13 +531,21 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
     count for it; `usb_mb` to USB drives (`sd` disks on the USB bus) and
     `hdd_mb` to the HDD (any other `sd` disk), each left out
     when no such disk was there. A USB drive plugged in counts from
-    then. `hours`: the time awake that covers, to a tenth (not the time
+    then. `trim_mb`: the MB of `written_mb` that were trims, sent with
+    it unless a sample since could not tell them. The head unit's
+    kernel counts a trim (the blocks of a file deleted or cut short on
+    `/var/opt`, mounted with `discard`) as sectors written; what every
+    disk counted beyond the sectors of data written (`/proc/vmstat`'s
+    `pgpgout`) is trims, counted for the eMMC and sent between 0 and
+    `written_mb`. A disk on top of others (one with `slaves`) and one
+    in memory (`zram`, `ram`) are left out of that sum. `hours`: the time awake that covers, to a tenth (not the time
     the unit slept).
   - `writes`: the MB each component's processes wrote since then
     (`/proc/<pid>/io`'s `write_bytes`: what they caused to be written to
     any disk), the largest first, at most 50, each at least 1 MB, with
     `emmc`, `hdd` and `usb`: the MB of it that went to each kind of disk,
-    each rounded down; the rest went to a disk not known. A process that
+    each rounded, together at most `mb`; the rest went to a disk not
+    known. A process that
     ends counts once, what it wrote after the last sample for the
     process that waited for it. The kernel does not say which disk a
     process wrote to: a component's process that wrote since the last
