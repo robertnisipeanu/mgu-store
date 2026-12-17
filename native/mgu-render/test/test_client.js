@@ -82,6 +82,14 @@ ok('X_MODE: each layout\'s words; layer and the page layout one word', () => {
     assert.throws(() => client({ layout: 'whole' }), /layout/);
 });
 
+ok('mode(\'embed\') without a layout: the one the client was made for', () => {
+    const c = client({ layout: 'wide' });
+    connect(c, ready(8, 7));
+    c.mode('embed'); c.mode('layer'); c.mode('embed');
+    assert.deepStrictEqual(modeMsgs(c), [[1], [2, 1], [1], [2, 1]]);
+    assert.strictEqual(c.layout(), 'wide');
+});
+
 ok('a layout offered, asked for in the ready handler: everything sent after it', () => {
     const c = client({ mode: 'embed', layout: 'wide' });
     app(c);

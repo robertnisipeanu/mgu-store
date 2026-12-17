@@ -306,14 +306,14 @@ class RenderClient extends EventEmitter {
     }
 
     /**
-     * 'layer' or 'embed' (or no argument: the mode asked for); embed in `layout` (LAYOUTS, default 'page'), the one the
-     * app's HMI page names. A layout this connection does not offer (info.layouts) is not asked for: nothing is sent,
+     * 'layer' or 'embed' (or no argument: the mode asked for); embed in `layout` (LAYOUTS; default: the
+     * constructor's opts.layout, else 'page'), the one the app's HMI page names. A layout this connection does not offer (info.layouts) is not asked for: nothing is sent,
      * and until a mode offered is asked for nothing of the app is shown.
      */
     mode(m, layout) {
         if (m === undefined) return this.wantMode;
         if (!MODES[m]) throw new Error('mode: layer or embed');
-        layout = m === 'embed' && layout !== undefined ? layout : 'page';
+        layout = m !== 'embed' ? 'page' : layout !== undefined ? layout : this.opts.layout || 'page';
         if (!LAYOUTS[layout]) throw new Error(`layout: ${LAYOUT_NAMES.join(', ')}`);
         if (m === this.wantMode && layout === this.wantLayout) return m;
         this.wantMode = m;

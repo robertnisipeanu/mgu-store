@@ -254,8 +254,8 @@ function definedTypes(dirs, own) {
             const p = path.join(d, n);
             if (n === 'generated') { read(p); continue; }
             if (!/\.pbw$/.test(n) || (own && path.resolve(d) === path.resolve(own) && ours.has(n))) continue;
-            const b = fs.readFileSync(p);
             try {
+                const b = fs.readFileSync(p);
                 for (const top of fields(b, 0, b.length)) {
                     if (top.f !== 1 || top.w !== 2) continue;
                     for (const g of fields(b, top.s, top.e)) {

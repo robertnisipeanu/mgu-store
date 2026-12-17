@@ -115,9 +115,10 @@ An embed app's frames reach the HMI's compositor one of two ways, decided when m
   anything zero-copy needs is missing, with `embed_zero_copy = 0`, and on a surface the compositor refused the GPU
   buffers for (or at a size they could not be made at), until mgu-render restarts.
 
-A wide layout's buffers are made when a wide app is first shown and kept beside the page layout's for as long as
-the connection lasts: the HMI's compositor holds on to every buffer it has shown, so buffers made again at each
-change would only add to what it holds. Switching layouts makes only a new surface over them.
+A wide layout's buffers are made when a wide app is first shown and kept beside the page layout's (the GPU ones,
+like the page layout's, for the rest of mgu-render's run): the HMI's compositor holds on to every buffer it has
+shown, so buffers made again at each change would only add to what it holds. Switching layouts makes a new surface
+over them, and on the readback path a readback target of the new size.
 
 Both give the same picture. The journal names the path (`embed: zero-copy` or `embed: readback fallback (<why>)`);
 apps see it in X_READY's caps (32) and STATS' fourth word.
@@ -298,7 +299,7 @@ gpu.on('ready', (screen, info) => {
     const box = wide ? info.boxes.wide : info.appArea;
     gpu.place({ x: box.x, y: box.y, w: box.w, h: box.h, scale: 1, ox: 0, oy: 0 });
     // touch: claim what the app takes; x < 104 of the wide box left unclaimed keeps the HMI's back
-    gpu.claim([{ x: 104, y: 0, w: box.w - 104, h: box.h }]);
+    gpu.claim([wide ? { x: 104, y: 0, w: box.w - 104, h: box.h } : { x: 0, y: 0, w: box.w, h: box.h }]);
     gpu.show(true);
 });
 gpu.on('state', (s) => { /* s.layout: 'wide' once granted */ });

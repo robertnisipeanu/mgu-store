@@ -67,6 +67,7 @@ static struct {
     uint32_t id;                  /* the surface id and buffer size made, then those wanted (embed_want) */
     uint32_t want_id;
     int want_w, want_h;
+    uint32_t wrapped;             /* the surface id of the GPU buffers wrapped last: a wl_drm refusal is for it */
     int pending;                  /* wanted while dispatching: made again before the next poll */
     int remake;                   /* the surface is gone for another id and size: its set taken (made the first
                                      time) once the compositor has answered, the surface then too when show_after */
@@ -164,8 +165,8 @@ static void lost(const char *what)
         if (iface == &wl_drm_interface) {
             char why[160];
             snprintf(why, sizeof why, "the compositor refused the GPU buffers: wl_drm error %u", code);
-            refuse(E.id, why);
-            log_warn("embed: %s; surface %#x reads back from now on", why, E.id);
+            refuse(E.wrapped, why);
+            log_warn("embed: %s; surface %#x reads back from now on", why, E.wrapped);
             retry = 1;
         } else {
             log_error("embed: %s: protocol error %u on %s@%u (surface id %#x held by another producer?)", what, code,
@@ -238,6 +239,7 @@ static int gpu_buffers(void)
         }
         A->ngpu = NGPU;
         A->made = 1;
+        E.wrapped = E.id;
         snprintf(A->path, sizeof A->path, "zero-copy");
         log_info("embed: %d dmabufs %dx%d XRGB8888 (stride %u) through wl_drm (%s)", NGPU, E.w, E.h, stride[0],
                  E.drm_device[0] ? E.drm_device : "?");
