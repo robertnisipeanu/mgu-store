@@ -1089,9 +1089,10 @@ pages.homes = {
 /* ---- logs ---- */
 
 function logName(src) { return src === 'updater' ? 'mgu-updater.log' : src + '.log'; }
-function save(name, text) {
+function save(name, text) { saveBlob(name, new Blob([text], { type: 'text/plain' })); }
+function saveBlob(name, blob) {
   var a = el('a');
-  a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+  a.href = URL.createObjectURL(blob);
   a.download = name;
   document.body.appendChild(a);
   a.click();
@@ -1108,6 +1109,23 @@ function copy(text) {
   try { ok = document.execCommand('copy'); } catch (e) { /* none */ }
   document.body.removeChild(t);
   showError(ok ? '' : 'Copy failed: use Download');
+}
+/* A log archive the Store saved on the car. */
+function saveArchive(name) {
+  showError('');
+  fetch('/api/saved?name=' + encodeURIComponent(name), { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+    .then(function (r) {
+      if (r.status === 401) { locked(); throw new Error(''); }
+      if (!r.ok) { return r.json().catch(function () { return {}; }).then(function (j) { throw new Error(j.error || ('HTTP ' + r.status)); }); }
+      return r.blob();
+    })
+    .then(function (b) { saveBlob(name, b); }, function (e) { showError(e.message); });
+}
+function archiveRow(l) {
+  var row = el('div', 'row link');
+  row.onclick = function () { saveArchive(l.name); };
+  add(row, add(el('span', 'glyph'), svg('logs')), add(el('span', 'txt'), el('span', 't', l.name)), el('span', 'val', size(l.size)));
+  return row;
 }
 var logShown = { src: null, text: '' };
 pages.logs = {
@@ -1152,9 +1170,17 @@ pages.logs = {
         tools.hidden = !logShown.text;
       }, function (e) { pre.textContent = e.message; });
     };
-    add(root, all, el('h2', null, 'One log'), pick, tools, pre);
+    var saved = el('div');
+    saved.id = 'logSaved';
+    add(root, all, saved, el('h2', null, 'One log'), pick, tools, pre);
   },
-  update: function () {},
+  update: function () {
+    var saved = Array.isArray(st.savedLogs) ? st.savedLogs : [];
+    if (!changed('logs', saved)) { return; }
+    var box = $('logSaved');
+    box.textContent = '';
+    if (saved.length) { add(box, el('h2', null, 'Saved on the car'), list(saved.map(archiveRow))); }
+  },
   leave: function () { var p = $('logPick'); p.hidden = true; document.body.appendChild(p); }
 };
 

@@ -8,7 +8,8 @@
  * it could not ask about and asks again after a failure; a /tree/ address
  * and a catalog URL are added at once; an app's page sends its actions,
  * Remove through its confirm step; a switch shows what was asked until the
- * state says so; an icon is fetched once. Node 8+.
+ * state says so; an icon is fetched once; Logs lists the archives the Store
+ * saved, each downloaded by its name. Node 8+.
  *
  *   node test/test_page.js
  */
@@ -65,7 +66,8 @@ const listeners = {};
 global.window = { addEventListener(k, fn) { listeners[k] = fn; }, scrollTo() {} };
 let ticker = null;
 global.setInterval = (fn) => { ticker = fn; return 0; };
-global.URL = { createObjectURL: () => 'blob:x', revokeObjectURL() {} };
+const blobs = [];
+global.URL = { createObjectURL: (b) => { blobs.push(b); return 'blob:x'; }, revokeObjectURL() {} };
 byId('sheet').hidden = true;
 byId('logSrc').options = [{ value: 'updater' }];
 ['back', 'logPick', 'logForm'].forEach(byId);
@@ -74,11 +76,16 @@ const sent = [];
 let queued = false;
 const pending = [];
 let iconFetches = 0;
+const archives = [];
 let state = { updater: { version: 'x' }, online: true, catalog: {}, sources: [], tokens: [], components: [] };
 global.fetch = (p, o) => {
     if (/^\/api\/icon/.test(p)) {
         iconFetches++;
         return Promise.resolve({ ok: true, status: 200, blob: () => Promise.resolve({}) });
+    }
+    if (/^\/api\/saved/.test(p)) {
+        archives.push([p, o.headers.Authorization]);
+        return Promise.resolve({ ok: true, status: 200, blob: () => Promise.resolve({ archive: p }) });
     }
     const body = o && o.body ? JSON.parse(o.body) : null;
     if (body) { sent.push(body); }
@@ -358,5 +365,22 @@ const picks = () => els.pickList.children.map((r) => r.textContent);
     tap('Network (recommended)');
     assert.deepStrictEqual(sent, [{ op: 'dns-set', server: 'google' }, { op: 'dns-set', server: '192.168.1.1' },
         { op: 'dns-test' }, { op: 'dns-set', server: 'network' }]);
+
+    // Logs: the saved archives, as the state lists them (newest first), each downloaded with the token
+    els['tab-settings'].onclick();
+    await settle();
+    tap('Logs');
+    await settle();
+    assert(!byText('mgu-logs-'), 'no archives: no list');
+    state = Object.assign({}, state, { savedLogs: [{ name: 'mgu-logs-0012-20261217T081500Z.txt.gz', size: 412345 },
+        { name: 'mgu-logs-0011-20261216T070000Z.txt.gz', size: 2048 }] });
+    await pollNow();
+    const rows = all(els.view).filter((n) => n.onclick && /^mgu-logs-/.test(n.textContent)).map((n) => n.textContent);
+    assert.deepStrictEqual(rows, ['mgu-logs-0012-20261217T081500Z.txt.gz403 KB', 'mgu-logs-0011-20261216T070000Z.txt.gz2 KB']);
+    blobs.length = 0;
+    tap('mgu-logs-0011-');
+    await settle();
+    assert.deepStrictEqual(archives, [['/api/saved?name=mgu-logs-0011-20261216T070000Z.txt.gz', 'Bearer abc']]);
+    assert.deepStrictEqual(blobs, [{ archive: '/api/saved?name=mgu-logs-0011-20261216T070000Z.txt.gz' }], 'saved as a file');
     console.log('page: all pass');
 })().catch((e) => { console.error(e); process.exit(1); });

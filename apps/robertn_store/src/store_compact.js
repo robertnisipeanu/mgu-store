@@ -279,7 +279,7 @@ function management(x, y, w, h, nav, wide) {
     const hero = Math.round((body - gap * 2) * 0.43);
     const shortcuts = Math.round((body - gap * 2) * 0.32);
     const half = (left - gap) / 2;
-    const row = Math.floor((body - gap * 3) / 4);
+    const row = Math.floor((body - gap * 4) / 5);
     const setting = (name, leftEdge, t, width, height) => button(name, leftEdge, t, width, height, '', 'setting', size, { subSize: sub });
     const settings = page('settings', 3, [
         heading('Settings'), note(x + 4.5 * title, right - rw * 0.5 - gap),
@@ -290,8 +290,9 @@ function management(x, y, w, h, nav, wide) {
         setting('storage', rx, top, rw, row),
         setting('stats', rx, top + row + gap, rw, row),
         setting('system', rx, top + 2 * (row + gap), rw, row),
+        setting('logs', rx, top + 3 * (row + gap), rw, row),
         action('checkNow', rw * 0.5),
-        button('restart', rx, top + 3 * (row + gap), rw, row, '', 'outline', size, { vicon: 'power' })
+        button('restart', rx, top + 4 * (row + gap), rw, row, '', 'outline', size, { vicon: 'power' })
     ]);
     const system = page('system', 3, [
         back(), heading('System information', true),

@@ -226,6 +226,9 @@
     "Custom": "Egyéni",
     "Test connection": "Kapcsolat tesztelése",
     "Enter a valid IPv4 address": "Adjon meg érvényes IPv4-címet",
-    "Cannot connect to GitHub": "Nem lehet csatlakozni a GitHubhoz"
+    "Cannot connect to GitHub": "Nem lehet csatlakozni a GitHubhoz",
+    "Save logs": "Naplók mentése",
+    "Saving": "Mentés",
+    "Logs saved": "Naplók mentve"
   }
 }

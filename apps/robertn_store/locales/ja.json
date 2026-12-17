@@ -226,6 +226,9 @@
     "Custom": "カスタム",
     "Test connection": "接続テスト",
     "Enter a valid IPv4 address": "有効なIPv4アドレスを入力してください",
-    "Cannot connect to GitHub": "GitHubに接続できません"
+    "Cannot connect to GitHub": "GitHubに接続できません",
+    "Save logs": "ログを保存",
+    "Saving": "保存中",
+    "Logs saved": "ログを保存しました"
   }
 }

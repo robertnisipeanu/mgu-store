@@ -226,6 +226,9 @@
     "Custom": "Personalizado",
     "Test connection": "Probar conexión",
     "Enter a valid IPv4 address": "Introduce una dirección IPv4 válida",
-    "Cannot connect to GitHub": "No se puede conectar a GitHub"
+    "Cannot connect to GitHub": "No se puede conectar a GitHub",
+    "Save logs": "Guardar registros",
+    "Saving": "Guardando",
+    "Logs saved": "Registros guardados"
   }
 }

@@ -226,6 +226,9 @@
     "Custom": "Personalizat",
     "Test connection": "Testează conexiunea",
     "Enter a valid IPv4 address": "Introdu o adresă IPv4 validă",
-    "Cannot connect to GitHub": "Conectarea la GitHub a eșuat"
+    "Cannot connect to GitHub": "Conectarea la GitHub a eșuat",
+    "Save logs": "Salvează jurnalele",
+    "Saving": "Se salvează",
+    "Logs saved": "Jurnale salvate"
   }
 }

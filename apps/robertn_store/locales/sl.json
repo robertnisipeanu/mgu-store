@@ -226,6 +226,9 @@
     "Custom": "Po meri",
     "Test connection": "Preizkusi povezavo",
     "Enter a valid IPv4 address": "Vnesite veljaven naslov IPv4",
-    "Cannot connect to GitHub": "Povezava z GitHubom ni mogoča"
+    "Cannot connect to GitHub": "Povezava z GitHubom ni mogoča",
+    "Save logs": "Shrani dnevnike",
+    "Saving": "Shranjevanje",
+    "Logs saved": "Dnevniki shranjeni"
   }
 }

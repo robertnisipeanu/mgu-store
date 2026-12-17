@@ -18,7 +18,8 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * updater's answer, null while it looks), tokenNote (Add token's status
  * belongs on its page) }, or null), uplinkNote (the uplink's refusal of the
  * last Wi-Fi or preferred-connection request), removeNote (the updater's
- * refusal of the last Remove: { id, error, by }, on that component's page), held (the Installed lists'
+ * refusal of the last Remove: { id, error, by }, on that component's page), logsNote (the refusal of
+ * the last Save logs), held (the Installed lists'
  * rows to keep in this order: { apps, services } ids, and restart: whether
  * its Restart now shows; or null) }.
  *
@@ -34,7 +35,7 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * { do: 'pick', channel }, { do: 'pick-retry' }, { do: 'pick-add-token' }, { do: 'key', key } (typeKey),
  * { do: 'wifi-power' }, { do: 'wifi-5ghz' }, { do: 'wifi-scan' }, { do: 'wifi-join', ssid }, { do: 'wifi-password', ssid },
  * { do: 'wifi-forget', ssid }, { do: 'uplink-prefer', kind }, { do: 'usb-phone' }, { do: 'proxy-toggle' }, { do: 'proxy-edit' },
- * { do: 'stats-toggle' }, { do: 'code-add', source }, { do: 'code-remove', source, id }.
+ * { do: 'stats-toggle' }, { do: 'logs-save' }, { do: 'code-add', source }, { do: 'code-remove', source, id }.
  *
  * Offers (state.offers: apps a source lists without a download) are tiles
  * on Store tagged Not owned (Pending while it has a status), each opening its page (offer: { source, id }):
@@ -438,6 +439,21 @@ function systemView(m) {
     };
 }
 
+/* Settings' Save logs (state.savedLogs: an updater that saves them), with
+ * how the last save went (state.logsSave), or model.logsNote, the refusal
+ * of the last press; null with an updater that does not save logs. */
+function logsSaveOf(m) {
+    const st = m.connected && m.st;
+    if (!st || !Array.isArray(st.savedLogs)) {
+        return null;
+    }
+    const s = st.logsSave || {};
+    return m.logsNote ? { text: tr("Failed: {0}", m.logsNote), color: AMBER }
+        : s.status === 'saving' ? { text: tr("Saving"), color: DIM }
+            : s.status === 'saved' ? { text: tr("Logs saved"), color: GREEN }
+                : s.status === 'error' ? { text: tr("Failed: {0}", s.error || ''), color: AMBER } : { text: '', color: DIM };
+}
+
 function settingsView(m) {
     const st = m.connected && m.st;
     const checking = !!(st && st.catalog && st.catalog.checking);
@@ -452,6 +468,7 @@ function settingsView(m) {
     const usage = statsOf(m);
     const rows = networkRows(m);
     const unit = st && st.unit;
+    const logs = logsSaveOf(m);
     return {
         note: { text: restartFailed(m) || '' },
         wifi: w ? Object.assign(setting('wifi', 'Wi-Fi', 'wifi', line.text, line.color), {
@@ -465,6 +482,7 @@ function settingsView(m) {
         stats: usage ? setting('stats', tr("Share usage statistics"), 'stats', usage.on ? tr("On") : tr("Off")) : hidden,
         system: setting('system', tr("System information"), 'info',
             [unit && hmiNames([unit.hmi]), m.version && tr("Store {0}", m.version)].filter(Boolean).join(' · ')),
+        logs: logs ? button(tr("Save logs"), { do: 'logs-save' }, { style: 'setting', vicon: 'arrowDown', sub: logs.text, subColor: logs.color }) : hidden,
         checkNow: st ? button(checking ? tr("Checking") : tr("Check now"), { do: 'check' },
             { vicon: 'refresh', style: 'tinted', disabled: checking, keepPlace: true }) : hidden,
         restart: restartShown(m) ? button(tr("Restart head unit"), { do: 'open', page: { name: 'confirm', kind: 'restart' } },
@@ -1106,5 +1124,5 @@ function icons(v, st) {
     return out;
 }
 
-module.exports = { view, icons, typeKey, offerTag, wifiOf, dnsOf, dnsLabel, dnsView, proxyOf, statsOf, TABS, FILTERS, restartShown, canRestart,
+module.exports = { view, icons, typeKey, offerTag, wifiOf, dnsOf, dnsLabel, dnsView, proxyOf, statsOf, logsSaveOf, TABS, FILTERS, restartShown, canRestart,
     wifiLine, wifiNets, netLine, bandNote, scanningOf, GROUPS, groupLabel, groupInUse, preferStatus };

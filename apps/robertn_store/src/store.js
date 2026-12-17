@@ -356,6 +356,7 @@ class Store extends OnlineApp {
         this._uplinkNote = null;        // { text, wifi: true for a refused Wi-Fi request }
         this._wifiLink = null;          // the last link reported, across gaps while the uplink restarts
         this._proxyNote = null;         // why the last proxy change was refused
+        this._logsNote = null;          // why the last Save logs was refused
         this._removeNote = null;        // the updater's refusal of the last Remove: { id, error, by }
         this._offer = null;             // the offer whose widget page is open: { source, id }
         this._codeId = null;            // the code the Remove licence code confirm step names (of _sourceId)
@@ -502,6 +503,9 @@ class Store extends OnlineApp {
                 this._render();
             } else if (forOp === 'proxy-set') {
                 this._proxyNote = String(msg);
+                this._render();
+            } else if (forOp === 'logs-save') {
+                this._logsNote = String(msg);
                 this._render();
             } else if (forOp === 'token-add' && this._tokenAdding) {
                 this._endTokenAdd({ kind: 'refused', error: String(msg) });
@@ -1014,7 +1018,7 @@ class Store extends OnlineApp {
             pick: this._pick && { repo: this._pick.repo, probe: this._pick.probe, query: this._pick.query,
                 selected: this._pick.selected, searchError: this._pick.searchError, tokenNote: !!this._pick.tokenNote },
             uplinkNote: this._uplinkNote && this._uplinkNote.text, dnsNote: this._dnsNote, proxyNote: this._proxyNote, removeNote: this._removeNote,
-            codeNote: this._codeNote, language: i18n.language() };
+            logsNote: this._logsNote, codeNote: this._codeNote, language: i18n.language() };
     }
 
     /* A press on the drawn screens (src/store_ui.js acts). */
@@ -1144,6 +1148,10 @@ class Store extends OnlineApp {
             break;
         }
         case 'proxy-edit': this._editProxy(); break;
+        case 'logs-save':
+            logger.info('save logs');
+            this._logsNote = this._privileged({ op: 'logs-save' }) ? null : readSecret() ? 'updater not running' : 'no updater secret';
+            break;
         case 'stats-toggle': {
             const s = statsOf({ connected: this._connected, st: this._st });
             if (s) {

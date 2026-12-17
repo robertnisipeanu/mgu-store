@@ -4,10 +4,10 @@ package main
 // unit for finding what makes it slow. Uptime and load; CPU use over
 // sysSample; memory; each process's CPU and memory, and their sums per
 // systemd service; free space; the network interfaces with their radios,
-// the uplink's status; and the kernel's out-of-memory kills.
+// the uplink's status; what powered the car's Wi-Fi on and off this boot
+// (wifipower.go); and the kernel's out-of-memory kills.
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -140,6 +140,9 @@ func systemReport(uplinkStatus, registry string, uids any) string {
 		}
 		b.WriteString("\nuplink status (" + uplinkStatus + ")\n" + st)
 	}
+
+	b.WriteString("\n==== Wi-Fi power (this boot's journal) ====\n")
+	b.WriteString(wifiPower(ctx))
 
 	b.WriteString("\n==== out-of-memory kills (kernel log, last 2 days) ====\n")
 	b.WriteString(oomLines(ctx))
@@ -494,45 +497,13 @@ func netTable() string {
 // journal (of this boot when the journal cannot go back by time), the last
 // oomMax; the journal is read line by line, never held whole.
 func oomLines(ctx context.Context) string {
-	hits, err := journalMatches(ctx, "_TRANSPORT=kernel", "--since=-2d")
+	k := &keptLines{last: oomMax}
+	err := matchLines(ctx, oomRe, k, "journalctl", "_TRANSPORT=kernel", "--since=-2d", "--no-pager", "-o", "short-iso")
 	if err != nil && ctx.Err() == nil {
-		hits, err = journalMatches(ctx, "-k")
+		k = &keptLines{last: oomMax}
+		err = matchLines(ctx, oomRe, k, "journalctl", "-k", "--no-pager", "-o", "short-iso")
 	}
-	text := strings.Join(hits, "")
-	if err != nil {
-		return text + "(" + err.Error() + ")\n"
-	}
-	return orWhy(text, "none")
-}
-
-func journalMatches(ctx context.Context, args ...string) ([]string, error) {
-	c := exec.CommandContext(ctx, "journalctl", append(args, "--no-pager", "-o", "short-iso")...)
-	out, err := c.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := c.Start(); err != nil {
-		return nil, err
-	}
-	var hits []string
-	sc := bufio.NewScanner(out)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	for sc.Scan() {
-		if oomRe.Match(sc.Bytes()) {
-			if hits = append(hits, sc.Text()+"\n"); len(hits) > oomMax {
-				hits = hits[1:]
-			}
-		}
-	}
-	serr := sc.Err()
-	if serr != nil {
-		_ = c.Process.Kill()
-	}
-	werr := c.Wait()
-	if serr != nil {
-		return hits, serr
-	}
-	return hits, werr
+	return orNone(k, err)
 }
 
 // bootJournal: this boot's journal, its last bootJournalLines lines and at

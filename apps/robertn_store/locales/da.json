@@ -226,6 +226,9 @@
     "Custom": "Brugerdefineret",
     "Test connection": "Test forbindelse",
     "Enter a valid IPv4 address": "Indtast en gyldig IPv4-adresse",
-    "Cannot connect to GitHub": "Kan ikke oprette forbindelse til GitHub"
+    "Cannot connect to GitHub": "Kan ikke oprette forbindelse til GitHub",
+    "Save logs": "Gem logfiler",
+    "Saving": "Gemmer",
+    "Logs saved": "Logfiler gemt"
   }
 }

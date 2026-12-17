@@ -226,6 +226,9 @@
     "Custom": "Vlastný",
     "Test connection": "Otestovať pripojenie",
     "Enter a valid IPv4 address": "Zadajte platnú adresu IPv4",
-    "Cannot connect to GitHub": "Nedá sa pripojiť k službe GitHub"
+    "Cannot connect to GitHub": "Nedá sa pripojiť k službe GitHub",
+    "Save logs": "Uložiť záznamy",
+    "Saving": "Ukladá sa",
+    "Logs saved": "Záznamy uložené"
   }
 }

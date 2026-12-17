@@ -226,6 +226,9 @@
     "Custom": "Özel",
     "Test connection": "Bağlantıyı test et",
     "Enter a valid IPv4 address": "Geçerli bir IPv4 adresi girin",
-    "Cannot connect to GitHub": "GitHub bağlantısı kurulamadı"
+    "Cannot connect to GitHub": "GitHub bağlantısı kurulamadı",
+    "Save logs": "Günlükleri kaydet",
+    "Saving": "Kaydediliyor",
+    "Logs saved": "Günlükler kaydedildi"
   }
 }

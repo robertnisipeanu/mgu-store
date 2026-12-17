@@ -448,10 +448,20 @@ eq(text(screen('storage', {}, { capacity: { available: 0 } }), 'ids'), '–', 'm
 ok(!screen('settings').labels.includes('Storage'), 'older updater without capacity information');
 
 f = screen('settings');
-eq(f.labels.slice(4), ['Wi-Fi', 'Accounts', 'Phone access', 'Network options', 'System information', 'Check now']);
+eq(f.labels.slice(4), ['Wi-Fi', 'Accounts', 'Phone access', 'Network options', 'System information', 'Save logs', 'Check now']);
+// Save logs: with an updater that saves them (state.savedLogs), how the last save went, no line under it before one
+eq([f.values.logs.act, f.values.logs.sub], [{ do: 'logs-save' }, ''], 'Save logs asks the updater, nothing under it');
+ok(!screen('settings', {}, { savedLogs: undefined }).labels.includes('Save logs'), 'an updater that does not save logs: no row');
+eq(['saving', 'saved'].map((status) => screen('settings', {}, { logsSave: { status } }).values.logs.sub), ['Saving', 'Logs saved']);
+eq(screen('settings-logs-failed').values.logs.sub, 'Failed: no space left on device');
+eq(screen('settings', { logsNote: 'unknown op logs-save' }, { logsSave: { status: 'saved' } }).values.logs.sub, 'Failed: unknown op logs-save',
+    'the refusal of the last press over the last save');
+eq(screen('settings-logs-saved').labels.slice(4), ['Wi-Fi', 'Accounts', 'Phone access', 'Network options', 'Storage', 'Share usage statistics',
+    'System information', 'Save logs', 'Check now', 'Restart head unit'], 'every row of the right column');
 Object.keys(UNITS).forEach((unit) => {
     const p = UNITS[unit];
-    const st = Object.assign(fixture.state(), { capacity: { available: 734003200 }, stats: { on: true } });
+    // every row of the right column there
+    const st = Object.assign(fixture.state(), fixture.screens().find((x) => x[0] === 'settings-logs-saved')[2]);
     const m = fixture.model({ tab: 'settings' }, st);
     const buttons = frame(m, { textScale: p.scale, focus: m.focus, scroll: {}, layout: p.layout }).items.slice(4);
     buttons.forEach((b, n) => {

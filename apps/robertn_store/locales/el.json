@@ -226,6 +226,9 @@
     "Custom": "Προσαρμοσμένο",
     "Test connection": "Έλεγχος σύνδεσης",
     "Enter a valid IPv4 address": "Εισαγάγετε έγκυρη διεύθυνση IPv4",
-    "Cannot connect to GitHub": "Αδυναμία σύνδεσης στο GitHub"
+    "Cannot connect to GitHub": "Αδυναμία σύνδεσης στο GitHub",
+    "Save logs": "Αποθήκευση καταγραφών",
+    "Saving": "Αποθηκεύεται",
+    "Logs saved": "Οι καταγραφές αποθηκεύτηκαν"
   }
 }

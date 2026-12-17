@@ -2130,6 +2130,14 @@ function runDrawn() {
             reset();
             app._act({ do: 'proxy-toggle' });
             eq(sent.map(secretless), [{ op: 'proxy-set', url: '' }], 'proxy: on, the switch turns it off');
+            // Save logs: asked of the updater with the secret; its refusal under the row until the next press
+            reset();
+            app._act({ do: 'logs-save' });
+            eq([sent.map(secretless), !!(sent[0] || {}).secret], [[{ op: 'logs-save' }], true], 'Save logs: asked of the updater, with its secret');
+            app._client.emit('reply-error', 'unknown op logs-save', 'logs-save');
+            eq(app._drawnModel().logsNote, 'unknown op logs-save', 'Save logs: the updater\'s refusal');
+            app._act({ do: 'logs-save' });
+            eq(app._drawnModel().logsNote, null, 'Save logs: pressed again, the refusal goes');
             if (HMI !== 'ID7') {
                 // the keyboard opens on the address there is, unless it has a password, which is not shown
                 app._act({ do: 'proxy-edit' });
