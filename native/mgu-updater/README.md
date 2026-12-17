@@ -536,14 +536,16 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
     kernel counts a trim (the blocks of a file deleted or cut short on
     `/var/opt`, mounted with `discard`) as sectors written; what every
     disk counted beyond the sectors of data written (`/proc/vmstat`'s
-    `pgpgout`) is trims, counted for the eMMC up to what it counted. A
-    disk on top of others (one with `slaves`) is left out of that sum. `hours`: the time awake that covers, to a tenth (not the time
+    `pgpgout`) is trims, counted for the eMMC and sent between 0 and
+    `written_mb`. A disk on top of others (one with `slaves`) and one
+    in memory (`zram`, `ram`) are left out of that sum. `hours`: the time awake that covers, to a tenth (not the time
     the unit slept).
   - `writes`: the MB each component's processes wrote since then
     (`/proc/<pid>/io`'s `write_bytes`: what they caused to be written to
     any disk), the largest first, at most 50, each at least 1 MB, with
     `emmc`, `hdd` and `usb`: the MB of it that went to each kind of disk,
-    each rounded down; the rest went to a disk not known. A process that
+    each rounded, together at most `mb`; the rest went to a disk not
+    known. A process that
     ends counts once, what it wrote after the last sample for the
     process that waited for it. The kernel does not say which disk a
     process wrote to: a component's process that wrote since the last

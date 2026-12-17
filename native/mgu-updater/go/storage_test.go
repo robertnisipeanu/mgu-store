@@ -703,8 +703,18 @@ func TestStorageBodyKinds(t *testing.T) {
 	s := newStats(filepath.Join(t.TempDir(), "stats.json"), func(string, string) error { return nil }, func(string) {})
 	s.d.Storage = &statsStorage{Disk: 10, Secs: 3600, Writes: []storageWrite{{"rec", "owner/games", 10.6e6, 5.5e6, 0, 5.1e6}}}
 	got := arr(s.storageBody(O{}, []any{O{"id": "rec", "src": "owner/games"}})["writes"])
-	if !reflect.DeepEqual(got, []any{O{"id": "rec", "src": "owner/games", "mb": 11.0, "emmc": 5.0, "hdd": 0.0, "usb": 5.0}}) {
-		t.Errorf("storage: each kind rounded down: %v", got)
+	if !reflect.DeepEqual(got, []any{O{"id": "rec", "src": "owner/games", "mb": 11.0, "emmc": 6.0, "hdd": 0.0, "usb": 5.0}}) {
+		t.Errorf("storage: each kind rounded: %v", got)
+	}
+	s.d.Storage.Writes = []storageWrite{{"rec", "owner/games", 2.6e6, 0.9e6, 0.85e6, 0.85e6}}
+	got = arr(s.storageBody(O{}, []any{O{"id": "rec", "src": "owner/games"}})["writes"])
+	if !reflect.DeepEqual(got, []any{O{"id": "rec", "src": "owner/games", "mb": 3.0, "emmc": 1.0, "hdd": 1.0, "usb": 1.0}}) {
+		t.Errorf("storage: the kinds rounded, together at most mb: %v", got)
+	}
+	s.d.Storage.Writes = []storageWrite{{"rec", "owner/games", 2.4e6, 0.8e6, 0.8e6, 0.8e6}}
+	got = arr(s.storageBody(O{}, []any{O{"id": "rec", "src": "owner/games"}})["writes"])
+	if k := obj(got[0]); k["emmc"].(float64)+k["hdd"].(float64)+k["usb"].(float64) != 2 {
+		t.Errorf("storage: the largest kind gives way past mb: %v", got)
 	}
 	st := readStorage(map[string]any{"writes": []any{
 		map[string]any{"id": "a", "src": "installer", "bytes": 10.0, "emmc": 4.0, "usb": 6.0},
@@ -721,8 +731,10 @@ func TestWearTrims(t *testing.T) {
 	s := newStats(file, writeDurable, func(string) {})
 	w.block("mmcblk0", "mmc", nil)
 	w.block("sda", "ata", nil)
+	w.block("sdb", "usb", nil)
 	w.link("sys/block/dm-0", "../devices/virtual/block/dm-0")
 	w.file("sys/devices/virtual/block/dm-0/slaves/sda", "")
+	w.link("sys/block/zram0", "../devices/virtual/block/zram0")
 	// sectors written by disk, and pgpgout's sectors of data (vmstat: KB; < 0: no vmstat)
 	sample := func(s *stats, mono float64, sectors map[string]int, data int) *statsStorage {
 		w.disks(sectors)
@@ -734,24 +746,44 @@ func TestWearTrims(t *testing.T) {
 		s.wear(readWear(w.conf, mono, nil, nil), nil, nil)
 		return s.d.Storage
 	}
-	sample(s, 60, map[string]int{"mmcblk0": 1000, "sda": 100, "dm-0": 30}, 1000)
-	// 300 on the eMMC, 50 on the HDD (40 of it through dm-0, counted again there): 250 of data
-	st := sample(s, 120, map[string]int{"mmcblk0": 1300, "sda": 150, "dm-0": 70}, 1250)
+	sample(s, 60, map[string]int{"mmcblk0": 1000, "sda": 100, "dm-0": 30, "zram0": 8}, 1000)
+	// 300 on the eMMC, 50 on the HDD (40 of it through dm-0, counted again there),
+	// swap to zram0 (not in pgpgout): 250 of data
+	st := sample(s, 120, map[string]int{"mmcblk0": 1300, "sda": 150, "dm-0": 70, "zram0": 48}, 1250)
 	if st.Written != 300*512 || st.Trim != 100*512 || st.Gaps != 0 {
-		t.Errorf("wear: the eMMC's trims, a disk on top of another left out: %+v", st)
+		t.Errorf("wear: the eMMC's trims, disks on top of others and in memory left out: %+v", st)
+	}
+	// 30 sent but not yet done at the sample: counted at the next, the sum the same
+	st = sample(s, 180, map[string]int{"mmcblk0": 1310, "sda": 150, "dm-0": 70, "zram0": 48}, 1290)
+	if st.Trim != 70*512 {
+		t.Errorf("wear: writes under way below 0 for a sample: %+v", st)
+	}
+	st = sample(s, 240, map[string]int{"mmcblk0": 1340, "sda": 150, "dm-0": 70, "zram0": 48}, 1290)
+	if st.Written != 340*512 || st.Trim != 100*512 {
+		t.Errorf("wear: then counted: %+v", st)
+	}
+	// a USB drive plugged in counts from nothing; pulled out, it takes nothing off
+	sample(s, 300, map[string]int{"mmcblk0": 1340, "sda": 150, "sdb": 20, "dm-0": 70}, 1310)
+	st = sample(s, 360, map[string]int{"mmcblk0": 1340, "sda": 150, "dm-0": 70}, 1310)
+	if st.Trim != 100*512 {
+		t.Errorf("wear: a USB drive plugged in and out: %+v", st)
 	}
 	if body := s.storageBody(O{}, nil); body["written_mb"] != 0.0 || body["trim_mb"] != 0.0 {
 		t.Errorf("storage: the trims with the eMMC's MB: %v", body)
 	}
-	// at most what the eMMC counted
-	st = sample(s, 180, map[string]int{"mmcblk0": 1310, "sda": 400, "dm-0": 70}, 1250)
-	if st.Written != 310*512 || st.Trim != 110*512 {
-		t.Errorf("wear: trims at most the eMMC's: %+v", st)
+	st.Written, st.Trim = 10e6, 12e6
+	if body := s.storageBody(O{}, nil); body["trim_mb"] != 10.0 {
+		t.Errorf("storage: trims at most the eMMC's MB: %v", body)
+	}
+	st.Trim = -1e6
+	if body := s.storageBody(O{}, nil); body["trim_mb"] != 0.0 {
+		t.Errorf("storage: trims at least 0: %v", body)
 	}
 	// pgpgout not read: the eMMC's bytes without their trims, at that sample and the next
-	sample(s, 240, map[string]int{"mmcblk0": 1320, "sda": 400, "dm-0": 70}, -1)
-	st = sample(s, 300, map[string]int{"mmcblk0": 1330, "sda": 400, "dm-0": 70}, 1270)
-	if st.Gaps != 2 || st.Trim != 110*512 {
+	st.Written, st.Trim = 0, 0
+	sample(s, 420, map[string]int{"mmcblk0": 1350, "sda": 150}, -1)
+	st = sample(s, 480, map[string]int{"mmcblk0": 1360, "sda": 150}, 1320)
+	if st.Gaps != 2 || st.Trim != 0 {
 		t.Errorf("wear: samples without the trims: %+v", st)
 	}
 	st.Written, st.Trim = 400e6, 150e6
@@ -759,9 +791,9 @@ func TestWearTrims(t *testing.T) {
 	if _, ok := body["trim_mb"]; ok || body["written_mb"] != 400.0 {
 		t.Errorf("storage: no trim_mb while they do not cover the eMMC's MB: %v", body)
 	}
-	st = sample(s, 360, map[string]int{"mmcblk0": 1340, "sda": 400, "dm-0": 70}, 1280)
+	st = sample(s, 540, map[string]int{"mmcblk0": 1370, "sda": 150}, 1326)
 	s.wearSentOff()
-	if st.Gaps != 0 || st.Written != 10*512 || st.Trim != 0 {
+	if st.Gaps != 0 || st.Written != 10*512 || st.Trim != 4*512 {
 		t.Errorf("storage: what got through taken off: %+v", st)
 	}
 	if body := s.storageBody(O{}, nil); body["trim_mb"] != 0.0 {
@@ -775,16 +807,20 @@ func TestWearTrims(t *testing.T) {
 	}
 	// a new boot: everything since it
 	w.file("boot_id", "boot-2\n")
-	st = sample(again, 30, map[string]int{"mmcblk0": 50, "sda": 10, "dm-0": 5}, 40)
-	if st.Written != 60*512 || st.Trim != 20*512 {
+	st = sample(again, 30, map[string]int{"mmcblk0": 50, "sda": 10, "dm-0": 5, "zram0": 3}, 40)
+	if st.Written != 60*512 || st.Trim != 24*512 {
 		t.Errorf("wear: a new boot: %+v", st)
 	}
 	// counters an updater without the trims kept: the eMMC's bytes so far without them
 	old := readStorage(map[string]any{"boot": "b", "disk": 10.0, "written": 5e6, "secs": 60.0})
-	if old.Gaps != 1 || old.All != -1 || old.Pgout != -1 {
+	if old.Gaps != 1 || old.Sects != nil || old.Pgout != -1 {
 		t.Errorf("readStorage: counters without the trims: %+v", old)
 	}
 	if none := readStorage(map[string]any{"boot": "b", "disk": 10.0, "written": 0.0, "secs": 0.0}); none.Gaps != 0 {
 		t.Errorf("readStorage: nothing counted yet: %+v", none)
+	}
+	if odd := readStorage(map[string]any{"pgout": 7.0, "trim": -3.0, "sects": map[string]any{"mmcblk0": 5.0, "../x": 1.0}}); odd.Pgout != 7 ||
+		odd.Trim != -3 || !reflect.DeepEqual(odd.Sects, map[string]float64{"mmcblk0": 5}) {
+		t.Errorf("readStorage: the trims' counters checked: %+v", odd)
 	}
 }

@@ -8,8 +8,9 @@ package main
 //
 //	{ boot, disk (the eMMC's sectors written at the last sample, this boot;
 //	  -1 when it was not read), devs (the same for each HDD and USB disk),
-//	  all (every disk's sectors written; -1 when not read), pgout (the
-//	  sectors of data written, /proc/vmstat's pgpgout; -1 when not read),
+//	  sects (every disk's sectors written; left out when not read), pgout
+//	  (the sectors of data written, /proc/vmstat's pgpgout; -1 when not
+//	  read),
 //	  mono (CLOCK_MONOTONIC seconds then), written (the eMMC's bytes),
 //	  trim (the bytes of written that were trims), trim_gaps (samples that
 //	  counted the eMMC's bytes but not its trims), hdd, usb (bytes) and
@@ -22,9 +23,12 @@ package main
 // /var/opt is) as sectors written in /proc/diskstats, and leaves it out of
 // pgpgout, which counts only sectors of data. What every disk counted
 // beyond pgpgout is trims, and they go to the eMMC, the one disk that
-// takes them (at most what it counted). A disk on top of others (dm, md:
-// one with slaves) is left out of every disk's count, as what it writes is
-// counted again on those under it.
+// takes them. A disk counts a write when it is done and pgpgout when it is
+// sent, so a sample's difference may fall below 0 while writes are under
+// way: it is added as it is, and the sum sent between 0 and the eMMC's
+// bytes. Left out of every disk's count: a disk on top of others (dm, md:
+// one with slaves), as what it writes is counted again on those under it,
+// and one in memory (zram, ram), whose swap writes pgpgout does not count.
 //
 // A process counts for the component whose app uid it runs as or whose
 // systemd unit it runs in, among those the ping may name (statsNamed);
@@ -67,6 +71,9 @@ const (
 // a whole SCSI disk: a USB drive (on the USB bus) or the HDD (any other)
 var sdRe = regexp.MustCompile(`^sd[a-z]+$`)
 
+// a /sys/block name
+var diskNameRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,31}$`)
+
 type wearRef struct{ id, src string }
 
 type storageWrite struct {
@@ -97,7 +104,7 @@ type statsStorage struct {
 	Disk    float64            `json:"disk"`
 	Devs    map[string]float64 `json:"devs"`
 	Mono    float64            `json:"mono"`
-	All     float64            `json:"all"`
+	Sects   map[string]float64 `json:"sects,omitempty"`
 	Pgout   float64            `json:"pgout"`
 	Written float64            `json:"written"`
 	Trim    float64            `json:"trim"`
@@ -143,9 +150,10 @@ type wearRead struct {
 	mono float64
 	disk float64 // -1: not read
 	devs map[string]wearDev
-	// every disk's sectors written and the sectors of data written (-1: not read)
-	all, pgout float64
-	procs      map[int]wearProc
+	// every disk's sectors written (nil: not read) and the sectors of data written (-1: not read)
+	sects map[string]float64
+	pgout float64
+	procs map[int]wearProc
 }
 
 // readWear: the disks' sectors written and each process's write_bytes.
@@ -155,10 +163,11 @@ type wearRead struct {
 func readWear(conf map[string]string, mono float64, known map[int]wearProc, named func(uid int, unit string) bool) wearRead {
 	proc := confOr(conf, "proc_dir", "/proc")
 	sys := confOr(conf, "sys_dir", "/sys")
-	r := wearRead{boot: bootID(conf), mono: mono, disk: -1, devs: map[string]wearDev{}, procs: map[int]wearProc{}, all: -1, pgout: -1}
+	r := wearRead{boot: bootID(conf), mono: mono, disk: -1, devs: map[string]wearDev{}, procs: map[int]wearProc{}, pgout: -1}
 	disks := map[string]bool{}
 	for _, name := range listDir(filepath.Join(sys, "block")) {
-		disks[name] = len(listDir(filepath.Join(sys, "block", name, "slaves"))) == 0
+		disks[name] = !strings.HasPrefix(name, "zram") && !strings.HasPrefix(name, "ram") &&
+			len(listDir(filepath.Join(sys, "block", name, "slaves"))) == 0
 	}
 	for _, l := range fileLines(filepath.Join(proc, "diskstats")) {
 		f := strings.Fields(l)
@@ -170,7 +179,10 @@ func readWear(conf map[string]string, mono float64, known map[int]wearProc, name
 			continue
 		}
 		if disks[f[2]] {
-			r.all = math.Max(r.all, 0) + n
+			if r.sects == nil {
+				r.sects = map[string]float64{}
+			}
+			r.sects[f[2]] = n
 		}
 		if f[2] == storageDevice {
 			r.disk = n
@@ -466,13 +478,21 @@ func (s *stats) wear(r wearRead, uids map[int]wearRef, units map[string]wearRef)
 		if r.disk >= 0 && (was >= 0 || newBoot) {
 			emmc := math.Max(0, r.disk-math.Max(0, was))
 			st.Written += emmc * 512
-			// the trims: what every disk counted beyond the data written, at most the eMMC's
-			all, pgout := st.All, st.Pgout
+			// the trims: what every disk counted beyond the data written (a disk not
+			// there at the last sample, or counting less, counts from nothing)
+			sects, pgout := st.Sects, st.Pgout
 			if newBoot {
-				all, pgout = 0, 0
+				sects, pgout = map[string]float64{}, 0
 			}
-			if r.all >= 0 && r.pgout >= 0 && all >= 0 && pgout >= 0 {
-				st.Trim += math.Min(emmc, math.Max(0, (r.all-all)-(r.pgout-pgout))) * 512
+			if r.sects != nil && r.pgout >= 0 && sects != nil && pgout >= 0 {
+				grew := 0.0
+				for d, n := range r.sects {
+					if was, ok := sects[d]; ok && n >= was {
+						n -= was
+					}
+					grew += n
+				}
+				st.Trim += (grew - (r.pgout - pgout)) * 512
 			} else if emmc > 0 {
 				st.Gaps++
 			}
@@ -546,7 +566,7 @@ func (s *stats) wear(r wearRead, uids map[int]wearRef, units map[string]wearRef)
 		s.lastKind[ref] = k
 	}
 	s.pids = r.procs
-	st.Boot, st.Disk, st.Mono, st.All, st.Pgout = r.boot, r.disk, r.mono, r.all, r.pgout
+	st.Boot, st.Disk, st.Mono, st.Sects, st.Pgout = r.boot, r.disk, r.mono, r.sects, r.pgout
 	s.samples++
 	if baseline || s.samples%storageSaveEvery == 0 {
 		s.save()
@@ -597,13 +617,6 @@ func readStorage(v any) *statsStorage {
 		return n
 	}
 	num := func(k string) float64 { return pos(o[k]) }
-	// -1: not read (left out: not kept by an updater without it)
-	read := func(k string) float64 {
-		if n, ok := o[k].(float64); !ok || n == -1 {
-			return -1
-		}
-		return num(k)
-	}
 	disk := num("disk")
 	if o["disk"] == -1.0 {
 		disk = -1
@@ -614,9 +627,24 @@ func readStorage(v any) *statsStorage {
 		gaps = math.Max(gaps, 1)
 	}
 	st := &statsStorage{Boot: str(o, "boot"), Disk: disk, Mono: num("mono"), Written: num("written"), Secs: num("secs"),
-		All: read("all"), Pgout: read("pgout"), Trim: math.Min(num("trim"), num("written")), Gaps: int(math.Max(0, gaps)),
+		Pgout: -1, Gaps: int(math.Max(0, gaps)),
 		Hdd: num("hdd"), Usb: num("usb"), HddSeen: o["hdd_seen"] == true, UsbSeen: o["usb_seen"] == true,
 		Other: num("other"), Writes: []storageWrite{}}
+	// pgout -1 or left out (not kept by an updater without it): not read; trim may be below 0
+	if _, ok := o["pgout"].(float64); ok && o["pgout"] != -1.0 {
+		st.Pgout = num("pgout")
+	}
+	if n, ok := o["trim"].(float64); ok && !math.IsInf(n, 0) && !math.IsNaN(n) {
+		st.Trim = n
+	}
+	if d := obj(o["sects"]); d != nil {
+		st.Sects = map[string]float64{}
+		for name, n := range d {
+			if diskNameRe.MatchString(name) {
+				st.Sects[name] = pos(n)
+			}
+		}
+	}
 	if d := obj(o["devs"]); d != nil {
 		st.Devs = map[string]float64{}
 		for name, n := range d {
@@ -699,10 +727,19 @@ func (s *stats) storageBody(life O, named []any) O {
 		sort.SliceStable(list, func(i, j int) bool { return list[i].Bytes > list[j].Bytes })
 		writes := []any{}
 		for _, w := range list {
-			// each kind rounded down, so together they never pass mb
 			if mb := math.Round(w.Bytes / 1e6); mb >= 1 && len(writes) < storageMaxWrites {
-				writes = append(writes, O{"id": w.ID, "src": w.Src, "mb": mb,
-					"emmc": math.Floor(w.Emmc / 1e6), "hdd": math.Floor(w.Hdd / 1e6), "usb": math.Floor(w.Usb / 1e6)})
+				// each kind rounded; together never past mb (the largest gives way)
+				kinds := []float64{math.Round(w.Emmc / 1e6), math.Round(w.Hdd / 1e6), math.Round(w.Usb / 1e6)}
+				for over := kinds[0] + kinds[1] + kinds[2] - mb; over > 0; over-- {
+					i := 0
+					for j := range kinds {
+						if kinds[j] > kinds[i] {
+							i = j
+						}
+					}
+					kinds[i]--
+				}
+				writes = append(writes, O{"id": w.ID, "src": w.Src, "mb": mb, "emmc": kinds[0], "hdd": kinds[1], "usb": kinds[2]})
 			} else {
 				other += w.Bytes
 			}
@@ -712,7 +749,7 @@ func (s *stats) storageBody(life O, named []any) O {
 			out["written_mb"] = math.Round(st.Written / 1e6)
 			// only when the trims cover the same time
 			if st.Gaps == 0 {
-				out["trim_mb"] = math.Min(math.Round(st.Trim/1e6), out["written_mb"].(float64))
+				out["trim_mb"] = math.Max(0, math.Min(math.Round(st.Trim/1e6), out["written_mb"].(float64)))
 			}
 		}
 		if st.HddSeen {
@@ -738,7 +775,7 @@ func (s *stats) wearSentOff() {
 		return
 	}
 	st.Written = math.Max(0, st.Written-sent.Written)
-	st.Trim = math.Max(0, st.Trim-sent.Trim)
+	st.Trim -= sent.Trim
 	st.Gaps = max(0, st.Gaps-sent.Gaps)
 	st.Hdd = math.Max(0, st.Hdd-sent.Hdd)
 	st.Usb = math.Max(0, st.Usb-sent.Usb)
