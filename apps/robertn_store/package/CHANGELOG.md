@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.61
+
 - Settings → Save logs keeps the Store's logs on the head unit, so they survive a restart. Download them later from the phone page's Logs.
 
 ## 0.9.60

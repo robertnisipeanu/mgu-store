@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.88
+
 - Save logs in the Store keeps a file on the head unit with everything Download all logs holds, the newest 5. The phone page's Logs lists them for download.
 - The system log shows what turned the car's own Wi-Fi on and off since the head unit started: connman powering Wi-Fi and P2P, Wi-Fi driver failures, and the Internet uplink taking and giving back the car's Wi-Fi.
 
