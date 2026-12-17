@@ -751,7 +751,7 @@ func (s *stats) storageBody(life O, named []any) O {
 			// through, so a sum below 0 (writes under way) stays for the next ping
 			if st.Gaps == 0 {
 				s.wearSent.Trim = math.Max(0, math.Min(st.Trim, st.Written))
-				out["trim_mb"] = math.Min(math.Round(s.wearSent.Trim/1e6), out["written_mb"].(float64))
+				out["trim_mb"] = math.Round(s.wearSent.Trim / 1e6)
 			}
 		}
 		if st.HddSeen {
