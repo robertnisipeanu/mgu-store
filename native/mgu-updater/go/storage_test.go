@@ -779,6 +779,18 @@ func TestWearTrims(t *testing.T) {
 	if body := s.storageBody(O{}, nil); body["trim_mb"] != 0.0 {
 		t.Errorf("storage: trims at least 0: %v", body)
 	}
+	// what was sent taken off: a sum below 0 stays, trims past the eMMC's MB stay
+	st.Trim -= 2e6
+	s.wearSentOff()
+	if st.Trim != -3e6 || st.Written != 0 {
+		t.Errorf("storage: a sum below 0 kept past a ping: %+v", st)
+	}
+	st.Written, st.Trim, st.Secs = 10e6, 12e6, 60
+	s.storageBody(O{}, nil)
+	s.wearSentOff()
+	if st.Trim != 2e6 {
+		t.Errorf("storage: trims past the eMMC's MB kept past a ping: %+v", st)
+	}
 	// pgpgout not read: the eMMC's bytes without their trims, at that sample and the next
 	st.Written, st.Trim = 0, 0
 	sample(s, 420, map[string]int{"mmcblk0": 1350, "sda": 150}, -1)

@@ -487,8 +487,8 @@ func (s *stats) wear(r wearRead, uids map[int]wearRef, units map[string]wearRef)
 			if r.sects != nil && r.pgout >= 0 && sects != nil && pgout >= 0 {
 				grew := 0.0
 				for d, n := range r.sects {
-					if was, ok := sects[d]; ok && n >= was {
-						n -= was
+					if prev, ok := sects[d]; ok && n >= prev {
+						n -= prev
 					}
 					grew += n
 				}
@@ -747,9 +747,11 @@ func (s *stats) storageBody(life O, named []any) O {
 		assign(out, O{"hours": math.Round(st.Secs/360) / 10, "writes": writes, "other_mb": math.Round(other / 1e6)})
 		if st.Disk >= 0 {
 			out["written_mb"] = math.Round(st.Written / 1e6)
-			// only when the trims cover the same time
+			// only when the trims cover the same time; what is sent is taken off when it got
+			// through, so a sum below 0 (writes under way) stays for the next ping
 			if st.Gaps == 0 {
-				out["trim_mb"] = math.Max(0, math.Min(math.Round(st.Trim/1e6), out["written_mb"].(float64)))
+				s.wearSent.Trim = math.Max(0, math.Min(st.Trim, st.Written))
+				out["trim_mb"] = math.Min(math.Round(s.wearSent.Trim/1e6), out["written_mb"].(float64))
 			}
 		}
 		if st.HddSeen {
