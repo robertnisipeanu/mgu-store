@@ -515,8 +515,8 @@ func (s *webServer) askAll(reqs []O) ([]O, error) {
 
 /* -- files the web uid reads -- */
 
-// tail: the last max bytes of file, when it is a regular file of logUid.
-func (s *webServer) tail(file string, max int64) string {
+// ownedTail: the last max bytes of file, when it is a regular file of uid.
+func ownedTail(file string, max int64, uid int) string {
 	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return ""
@@ -526,7 +526,7 @@ func (s *webServer) tail(file string, max int64) string {
 	if err != nil {
 		return ""
 	}
-	if sys, ok := st.Sys().(*syscall.Stat_t); !ok || !st.Mode().IsRegular() || int(sys.Uid) != s.cfg.LogUID {
+	if sys, ok := st.Sys().(*syscall.Stat_t); !ok || !st.Mode().IsRegular() || int(sys.Uid) != uid {
 		return ""
 	}
 	n := min(st.Size(), max)
@@ -535,16 +535,25 @@ func (s *webServer) tail(file string, max int64) string {
 	return string(b[:got])
 }
 
-func (s *webServer) updaterLog() string {
-	if s.cfg.LogFile == nil || *s.cfg.LogFile == "" {
+// updaterLogTail: the end of the updater's log file, with the end of its .1
+// before it, each read only when uid owns it.
+func updaterLogTail(file string, uid int) string {
+	if file == "" {
 		return ""
 	}
-	now := s.tail(*s.cfg.LogFile, webLogTail)
+	now := ownedTail(file, webLogTail, uid)
 	before := ""
 	if len(now) < webLogTail {
-		before = s.tail(*s.cfg.LogFile+".1", int64(webLogTail-len(now)))
+		before = ownedTail(file+".1", int64(webLogTail-len(now)), uid)
 	}
 	return before + now
+}
+
+func (s *webServer) updaterLog() string {
+	if s.cfg.LogFile == nil {
+		return ""
+	}
+	return updaterLogTail(*s.cfg.LogFile, s.cfg.LogUID)
 }
 
 func readIcon(file string) []byte {

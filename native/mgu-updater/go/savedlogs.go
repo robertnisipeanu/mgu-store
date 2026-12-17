@@ -17,7 +17,6 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -136,13 +135,10 @@ func writeLogParts(w io.Writer, parts []logPart) error {
 	return z.Close()
 }
 
-// readSavedLog: an archive savedLogs lists in dir, base64, at most savedLogMax bytes.
+// readSavedLog: the archive name in dir, base64, at most savedLogMax bytes;
+// only a name savedLogRe matches.
 func readSavedLog(dir, name string) (string, error) {
-	listed := false
-	for _, l := range savedLogs(dir) {
-		listed = listed || l.name == name
-	}
-	if !listed {
+	if !savedLogRe.MatchString(name) {
 		return "", errors.New("no saved log " + jsStr(name))
 	}
 	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -167,37 +163,6 @@ func readSavedLog(dir, name string) (string, error) {
 	return base64.StdEncoding.EncodeToString(b), nil
 }
 
-// fileTail: the last max bytes of file, else "".
-func fileTail(file string, max int64) string {
-	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return ""
-	}
-	defer func() { _ = f.Close() }()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
-		return ""
-	}
-	n := min(st.Size(), max)
-	b := make([]byte, n)
-	got, _ := f.ReadAt(b, st.Size()-n)
-	return string(b[:got])
-}
-
-// updaterLogTail: the end of log_file, with the end of its .1 before it, as
-// the phone page shows it.
-func updaterLogTail(file string) string {
-	if file == "" {
-		return ""
-	}
-	now := fileTail(file, webLogTail)
-	before := ""
-	if len(now) < webLogTail {
-		before = fileTail(file+".1", int64(webLogTail-len(now)))
-	}
-	return before + now
-}
-
 // logsSave: the Store's Save logs: an archive with the updater's state, its
 // log, each unit's journal and the phone page's journal and system logs.
 // The state's logsSave says how it went. Locked.
@@ -215,7 +180,7 @@ func (u *updater) logsSave() any {
 	}
 	state := toJSONIndent(u.state(), 1)
 	logFile, uplinkStatus, registry, uids, stub := u.conf["log_file"], u.conf["uplink_status"], registryDir(u.conf), u.appUIDs, u.web.stub != nil
-	parts := []logPart{{"state", func() string { return state }}, {"mgu-updater.log", func() string { return updaterLogTail(logFile) }}}
+	parts := []logPart{{"state", func() string { return state }}, {"mgu-updater.log", func() string { return updaterLogTail(logFile, os.Getuid()) }}}
 	for _, unit := range append(append([]string{}, units...), webLogs...) {
 		parts = append(parts, logPart{unit + ".log", func() string {
 			if stub {
@@ -254,7 +219,7 @@ func (u *updater) logsSave() any {
 			u.savedLogList = savedLogs(dir)
 			if err != nil {
 				u.log("logs not saved: " + err.Error())
-				u.logsSaveState = O{"status": "error", "error": err.Error()}
+				u.logsSaveState = O{"status": "error", "error": errCause(err)}
 			} else {
 				u.log("logs saved: " + filepath.Join(dir, name))
 				u.logsSaveState = O{"status": "saved", "name": name}
@@ -268,9 +233,6 @@ func (u *updater) logsSave() any {
 // logsRead: a saved archive for the phone page, as {"type":"logs-file","name","data"} (base64).
 func (u *updater) logsRead(req O, reply replyFn) any {
 	name, _ := req["name"].(string)
-	if !savedLogRe.MatchString(name) || strings.ContainsAny(name, "/\x00") {
-		return "no saved log " + jsStr(req["name"])
-	}
 	dir := u.conf["saved_logs"]
 	go func() {
 		defer logPanic("logs-read")
@@ -284,6 +246,20 @@ func (u *updater) logsRead(req O, reply replyFn) any {
 		})
 	}()
 	return answeredLater
+}
+
+// errCause: what went wrong, without the file it happened to (a path cut
+// from the Store's row would hide the cause).
+func errCause(err error) string {
+	var pe *os.PathError
+	var le *os.LinkError
+	switch {
+	case errors.As(err, &pe):
+		return pe.Err.Error()
+	case errors.As(err, &le):
+		return le.Err.Error()
+	}
+	return err.Error()
 }
 
 // savedLogsNow: the archives the state lists, read from saved_logs once. Locked.

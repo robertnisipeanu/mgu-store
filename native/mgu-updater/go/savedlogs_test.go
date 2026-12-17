@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -221,5 +224,32 @@ func TestWebSavedRefusesUnlisted(t *testing.T) {
 	s.saved(w, "mgu-logs-0001-20261217T080807Z.txt.gz")
 	if w.Code != 502 || !strings.Contains(w.Body.String(), "not running") {
 		t.Errorf("%d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestErrCauseDropsThePath(t *testing.T) {
+	err := fmt.Errorf("save: %w", &os.PathError{Op: "write", Path: "/var/opt/mgu-updater/logs/.saving.tmp", Err: syscall.ENOSPC})
+	if got := errCause(err); got != "no space left on device" {
+		t.Fatalf("errCause = %q", got)
+	}
+	if got := errCause(errors.New("no folder for saved logs")); got != "no folder for saved logs" {
+		t.Fatalf("errCause = %q", got)
+	}
+}
+
+func TestUpdaterLogTailOnlyItsOwnFiles(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "mgu-updater.log")
+	if err := os.WriteFile(log, []byte("now\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log+".1", []byte("before\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := updaterLogTail(log, os.Getuid()); got != "before\nnow\n" {
+		t.Fatalf("own files: %q", got)
+	}
+	if got := updaterLogTail(log, os.Getuid()+1); got != "" {
+		t.Fatalf("another uid's files: %q", got)
 	}
 }
