@@ -6,6 +6,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,15 +75,24 @@ func localConfFile(conf map[string]string) string {
 	return confOr(conf, "local_conf", "/var/opt/mgu-updater/updater.local.conf")
 }
 
+// withLocal: base, then the local conf over it, but for store_app: the
+// Store this version is made for, whatever the local conf names. A copy of
+// it built beside it from another source, a fork's, gets the secret too
+// (storeUIDs).
+func withLocal(base map[string]string) map[string]string {
+	conf := readConf(localConfFile(base), maps.Clone(base))
+	if v, ok := base["store_app"]; ok {
+		conf["store_app"] = v
+	}
+	return conf
+}
+
 func loadConf() map[string]string {
 	if v := os.Getenv("MGU_UPDATER_BASE_CONF"); v != "" {
-		conf := readConf(v, map[string]string{})
-		readConf(localConfFile(conf), conf)
-		return conf
+		return withLocal(readConf(v, map[string]string{}))
 	}
 	file := filepath.Join(versionDir(), "updater.conf")
-	conf := readConf(file, map[string]string{})
-	readConf(localConfFile(conf), conf)
+	conf := withLocal(readConf(file, map[string]string{}))
 	if c := conf["ca_file"]; c != "" && !filepath.IsAbs(c) {
 		conf["ca_file"] = filepath.Join(filepath.Dir(file), c)
 	}

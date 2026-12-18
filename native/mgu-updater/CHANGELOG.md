@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A copy of the Store that a source builds beside it, such as a contributor's fork, can restart the head unit, remove apps and undo updates as the Store can.
+- The Store gets the updater's secret even when an older setting on the head unit names another Store, so its restart, remove and undo work.
+
 ## 0.8.88
 
 - Save logs in the Store keeps a file on the head unit with everything Download all logs holds, the newest 5. The phone page's Logs lists them for download.

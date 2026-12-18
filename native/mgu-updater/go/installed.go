@@ -435,7 +435,12 @@ func privacyState(conf map[string]string) *privacyAnswer {
 /* ---- the app manager and the Store ---- */
 
 func storeUID(conf map[string]string) int {
-	e, err := readJSONObj(filepath.Join(registryDir(conf), conf["store_app"]+".json"))
+	return appUID(conf, conf["store_app"])
+}
+
+// appUID: the uid MainApp's registry gives app id, 0 while it has none.
+func appUID(conf map[string]string, id string) int {
+	e, err := readJSONObj(filepath.Join(registryDir(conf), id+".json"))
 	if err != nil {
 		return 0
 	}

@@ -211,7 +211,7 @@ type updater struct {
 	savedLogList      []savedLog
 	uplinkText        *string
 	uplink            any
-	storeSecretU      int
+	storeSecretUs     []int // the Store uids this start's secret went to (storeUIDs)
 	webURL            string
 	webEnabled        bool
 	stale             map[string]O
