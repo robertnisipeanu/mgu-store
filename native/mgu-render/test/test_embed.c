@@ -9,7 +9,8 @@
  * callback is outstanding dropped; the buffers of the size before freed, the GPU ones checked destroyed only once
  * their surface is gone, so each surface is made with one set of buffers and the descriptors stay as before the first
  * change), asked for while the connection's events are dispatched (made before the next poll), refused GPU buffers at
- * one size reading back at that size only, and the compositor gone after a change.
+ * one size reading back at that size only, and the compositor gone after a change. Between the wide-noback layout
+ * (1920x632, surface 0x501) and wide-noback-tall (1920x644, 0x502) the same: one set of buffers at a time.
  *   EGL_PLATFORM=surfaceless build/host/test_embed build/host/mock_hmi
  */
 #define _GNU_SOURCE
@@ -34,6 +35,7 @@
 #define W 1796
 #define H 632
 #define FW 1920                   /* the wide layouts' size */
+#define TH 644                    /* wide-noback-tall's height */
 #define FRAMES 5
 
 static int fails, ready_seen, frames_done, changed, want_in_cb, want_ret = -2;
@@ -94,30 +96,30 @@ static void define_layer(void)
     if (gfx_layer_def(&g, 1, 200, 100, 1, o, n) < 0) { printf("FAIL layer: %s\n", gfx_error()); exit(1); }
 }
 
-/* each frame drawn top-down at w x H and read unturned: crc, the bytes every path must commit. Checked against the frame drawn
+/* each frame drawn top-down at w x h and read unturned: crc, the bytes every path must commit. Checked against the frame drawn
    the usual way up and turned on the CPU: at most 1% of the pixels differ, each channel by at most 16. */
-static void reference(uint32_t crc[FRAMES], int w, int check)
+static void reference(uint32_t crc[FRAMES], int w, int h, int check)
 {
     GLuint tex, fbo;
     glGenTextures(1, &tex); glBindTexture(GL_TEXTURE_2D, tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     glGenFramebuffers(1, &fbo); glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
-    size_t np = (size_t)w * H;
+    size_t np = (size_t)w * h;
     uint8_t *td = malloc(np * 4), *up = malloc(np * 4), *x = malloc(np * 4);
     uint32_t ops[256];
     for (int k = 0; k < FRAMES; k++) {
-        gfx_draw(&g, &xf, w, H, ops, frame_ops(k, ops), GFX_CLEAR | GFX_TOP_DOWN);
-        glReadPixels(0, 0, w, H, GL_RGBA, GL_UNSIGNED_BYTE, td);
+        gfx_draw(&g, &xf, w, h, ops, frame_ops(k, ops), GFX_CLEAR | GFX_TOP_DOWN);
+        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, td);
         for (size_t i = 0; i < np; i++) { x[i * 4] = td[i * 4 + 2]; x[i * 4 + 1] = td[i * 4 + 1]; x[i * 4 + 2] = td[i * 4]; }
-        crc[k] = crc32_rgb(x, w, H);
+        crc[k] = crc32_rgb(x, w, h);
         if (!check) continue;
-        gfx_draw(&g, &xf, w, H, ops, frame_ops(k, ops), GFX_CLEAR);
-        glReadPixels(0, 0, w, H, GL_RGBA, GL_UNSIGNED_BYTE, up);
+        gfx_draw(&g, &xf, w, h, ops, frame_ops(k, ops), GFX_CLEAR);
+        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, up);
         size_t nd = 0; int md = 0;
-        for (int y = 0; y < H; y++)
+        for (int y = 0; y < h; y++)
             for (int i = 0; i < w; i++) {
-                const uint8_t *a = td + ((size_t)y * w + i) * 4, *b = up + ((size_t)(H - 1 - y) * w + i) * 4;
+                const uint8_t *a = td + ((size_t)y * w + i) * 4, *b = up + ((size_t)(h - 1 - y) * w + i) * 4;
                 int d = 0;
                 for (int c = 0; c < 3; c++) if (abs(a[c] - b[c]) > d) d = abs(a[c] - b[c]);
                 if (d) { nd++; if (d > md) md = d; }
@@ -177,8 +179,9 @@ static int nfds(void)
 
 /* relayout: RELAYOUT_SWITCH switches to the wide size and back three times while shown, then the compositor goes;
    RELAYOUT_IN_CALLBACK asks for the wide size while the first connection's setup is dispatched; RELAYOUT_REFUSED
-   switches to a size whose GPU buffers the compositor refuses, then back */
-enum { RELAYOUT_NONE, RELAYOUT_SWITCH, RELAYOUT_IN_CALLBACK, RELAYOUT_REFUSED };
+   switches to a size whose GPU buffers the compositor refuses, then back; RELAYOUT_TALL switches to wide-noback, then
+   to wide-noback-tall and back three times while shown */
+enum { RELAYOUT_NONE, RELAYOUT_SWITCH, RELAYOUT_IN_CALLBACK, RELAYOUT_REFUSED, RELAYOUT_TALL };
 struct scenario { const char *name, *mock_flags; int zero_copy, pbo; const char *path; int check, relayout; };
 
 static int run(const struct scenario *sc, const char *mock)
@@ -213,9 +216,10 @@ static int run(const struct scenario *sc, const char *mock)
     EGLSurface pb = eglCreatePbufferSurface(d, cfg, pa);
     if (!eglMakeCurrent(d, pb, pb, ctx) || gfx_init() < 0) { puts("FAIL no GL context"); return 1; }
     define_layer();
-    uint32_t ref[FRAMES], wref[FRAMES];
-    reference(ref, W, sc->check);
-    reference(wref, FW, 0);
+    uint32_t ref[FRAMES], wref[FRAMES], tref[FRAMES];
+    reference(ref, W, H, sc->check);
+    reference(wref, FW, H, 0);
+    if (sc->relayout == RELAYOUT_TALL) reference(tref, FW, TH, 0);
     embed_gl_init(d, pb, ctx, sc->pbo, 0);
 
     want_in_cb = sc->relayout == RELAYOUT_IN_CALLBACK;
@@ -225,7 +229,7 @@ static int run(const struct scenario *sc, const char *mock)
     int surfaces_expected[16], buffers_expected[16], nsurf = 0;
     /* each surface is made with the one set of buffers of its size: 3 GPU ones (zero-copy) or 4 shared-memory ones */
 #define SURFACE(id, zc) do { buffers_expected[nsurf] = (zc) ? 3 : 4; surfaces_expected[nsurf++] = (id); } while (0)
-    int primes_page = 0, primes_wide = 0;               /* the dmabufs the compositor is to get, by size */
+    int primes_page = 0, primes_wide = 0, primes_tall = 0;   /* the dmabufs the compositor is to get, by size */
     int clients_expected = strstr(sc->mock_flags, "--refuse") && !strstr(sc->mock_flags, "--refuse-w") ? 2 : 1;
     if (sc->relayout == RELAYOUT_IN_CALLBACK) {
         CHECK(want_ret == 0, "%s: asked for while dispatched: not at once", sc->name);
@@ -317,6 +321,30 @@ static int run(const struct scenario *sc, const char *mock)
         int w = 0, h = 0;
         CHECK(!embed_connected() && !embed_size(&w, &h) && embed_want(0x501, FW, H) == 0 && !embed_for(0x501, FW, H),
               "%s: the compositor gone: not connected, nothing to make again", sc->name);
+    } else if (sc->relayout == RELAYOUT_TALL) {
+        int ok_all = 1, fds_same = 1, fd0 = nfds();
+        if (!strcmp(sc->path, "zero-copy")) { primes_page = 3; primes_wide = 3 * (1 + 3); primes_tall = 3 * 3; }
+        ok_all &= embed_want(0x501, FW, H) == 1;
+        SURFACE(0x501, zc);
+        ok_all &= draw(0, FW, H, wref[0]) == 0;
+        for (int r = 0; r < 3; r++) {
+            int to_tall = embed_want(0x502, FW, TH);
+            SURFACE(0x502, zc);
+            ok_all &= to_tall == 1 && embed_for(0x502, FW, TH) && !embed_for(0x501, FW, H);
+            ok_all &= draw(0, FW, TH, tref[0]) == 0 && draw(FRAMES - 1, FW, TH, tref[FRAMES - 1]) == 0;
+            fds_same &= nfds() == fd0;
+            int w = 0, h = 0;
+            ok_all &= embed_size(&w, &h) && w == FW && h == TH;
+            int to_wide = embed_want(0x501, FW, H);
+            SURFACE(0x501, zc);
+            ok_all &= to_wide == 1 && embed_for(0x501, FW, H) && !embed_for(0x502, FW, TH);
+            ok_all &= draw(0, FW, H, wref[0]) == 0 && draw(FRAMES - 1, FW, H, wref[FRAMES - 1]) == 0;
+            fds_same &= nfds() == fd0;
+        }
+        CHECK(ok_all, "%s: wide-noback (1920x632) and wide-noback-tall (1920x644), three switches each way, first and last "
+              "frame at each size", sc->name);
+        CHECK(fds_same, "%s: %d descriptors after each switch, as at the start", sc->name, fd0);
+        for (int t = 0; t < 10; t++) pump(20);
     } else if (sc->relayout == RELAYOUT_REFUSED) {
         /* the compositor ends the connection at the first GPU buffer: the surface asked for after it never comes */
         CHECK(embed_want(0x501, FW, H) == 1, "%s: the wide surface asked for", sc->name);
@@ -341,11 +369,11 @@ done:
     kill(pid, SIGTERM);
     waitpid(pid, NULL, 0);
 
-    int k = 0, bad = 0, viol = 0, clients = 0, surfaces[16], buffers[16], ns = 0, pp = 0, pw = 0;
+    int k = 0, bad = 0, viol = 0, clients = 0, surfaces[16], buffers[16], ns = 0, pp = 0, pw = 0, pt = 0;
     while (fgets(line, sizeof line, mo)) {
         char what[8]; int w, h; unsigned crc;
         if (!strncmp(line, "VIOLATION", 9)) { printf("     %s", line); viol++; continue; }
-        if (sscanf(line, "prime %d %d", &w, &h) == 2) { if (w == W) pp++; else pw++; continue; }
+        if (sscanf(line, "prime %d %d", &w, &h) == 2) { if (w == W) pp++; else if (h == TH) pt++; else pw++; continue; }
         if (!strncmp(line, "client", 6)) { clients++; continue; }
         if (sscanf(line, "surface %x buffers %d", &crc, &w) == 2) {
             if (ns < 16) { surfaces[ns] = (int)crc; buffers[ns++] = w; }
@@ -363,8 +391,9 @@ done:
     CHECK(k == nexpect && !bad, "%s: %d frames, each as drawn", sc->name, k);
     CHECK(!viol, "%s: buffers attached only when free, dmabufs fit", sc->name);
     CHECK(clients == clients_expected, "%s: %d connection(s) to the compositor", sc->name, clients);
-    if (sc->relayout == RELAYOUT_SWITCH || sc->relayout == RELAYOUT_NONE)
-        CHECK(pp == primes_page && pw == primes_wide, "%s: %d dmabufs at the page size, %d at the wide size", sc->name, pp, pw);
+    if (sc->relayout == RELAYOUT_SWITCH || sc->relayout == RELAYOUT_NONE || sc->relayout == RELAYOUT_TALL)
+        CHECK(pp == primes_page && pw == primes_wide && pt == primes_tall,
+              "%s: %d dmabufs at the page size, %d at the wide size, %d at wide-noback-tall's", sc->name, pp, pw, pt);
     int same = ns == nsurf && !memcmp(surfaces, surfaces_expected, sizeof *surfaces * (size_t)ns) &&
                !memcmp(buffers, buffers_expected, sizeof *buffers * (size_t)ns);
     CHECK(same, "%s: %d surfaces made, each with its id and only its own size's buffers", sc->name, ns);
@@ -392,6 +421,8 @@ int main(int argc, char **argv)
         { "readback by glReadPixels, layout changes", "", 1, 0, "readback (the compositor offers no wl_drm)", 0, RELAYOUT_SWITCH },
         { "zero-copy, a layout asked for while dispatched", "--drm", 1, 1, "zero-copy", 0, RELAYOUT_IN_CALLBACK },
         { "zero-copy, refused at the wide size", "--drm --refuse-w 1920", 1, 1, "zero-copy", 0, RELAYOUT_REFUSED },
+        { "zero-copy, wide-noback and wide-noback-tall", "--drm", 1, 1, "zero-copy", 0, RELAYOUT_TALL },
+        { "readback, wide-noback and wide-noback-tall", "", 1, 1, "readback (the compositor offers no wl_drm)", 0, RELAYOUT_TALL },
         { "readback, off", "--drm", 0, 0, "readback (embed_zero_copy = 0)", 0, 0 },
         { "readback, pixel buffer", "", 1, 1, "readback (the compositor offers no wl_drm)", 0, 0 },
         { "readback, no PRIME", "--drm --no-prime", 1, 0, "readback (the compositor's wl_drm takes no dmabufs", 0, 0 },

@@ -25,7 +25,8 @@ either on the app's own layer over the HMI or inside the app's own HMI page.
     the HMI, through the HMI's own compositor (`wayland-1`): the HMI's title
     bar, popups, camera, BACK and HOME behave as on any stock page
     (display-bridge's placement). The app's page picks the layout: the regular
-    page box, or the whole width under the title bar ("Embed layouts").
+    page box, or the whole width under the title bar, on the full-screen page
+    from row 76 if it asks ("Embed layouts").
 - **Only the app in front shows**: a foreground gate reads the HMI's
   `RemoteHmiApplication` (iDrive 8: `RemoteHmiApplication2`) stack and the
   kernel's peer uid of each connection.
@@ -98,8 +99,9 @@ what it needs and no stock widget file in the HMI's widget folders defines
 its name (the journal says why one is left out). They go into HmiMain3D's
 widgets before the HMI starts, at every boot, the wide ones only with the page
 layout's. After two boots in a row that mounted the wide ones and ended in an
-HMI failure, the page layout's is mounted alone from then on. After two such
-boots with the page layout's alone, it is no longer mounted: the HMI starts
+HMI failure, `wide-noback-tall`'s is left out from then on; after two more,
+the page layout's is mounted alone. After two such boots with the page
+layout's alone, it is no longer mounted: the HMI starts
 with its stock widgets, apps that ask for the embed placement get their layer,
 and `status.json` gets `"hmi": "failed"` with the `problem` `In-page drawing
 unavailable: the HMI failed with the page template`. A firmware update, or a
@@ -275,6 +277,7 @@ as its widget, and the app asks for that layout (PROTOCOL.md, "Embed layouts"):
 | `page` | `LT_State_A4A_WelcomeApp` | 104,88 1796×632 | its back column left of the box |
 | `wide` | `LT_State_A4A_StockExchange` | 0,88 1920×632 | its `<` arrow drawn over the app's left edge; touch there goes back while the app leaves it unclaimed |
 | `wide-noback` | `LT_State_A4A_NewsDetailsPlayer` | 0,88 1920×632 | none over the app, no touch back (BACK, HOME and the OPTION panel work) |
+| `wide-noback-tall` | `LT_State_A4A_WeatherOverviewPlayer` | 0,76 1920×644 | as `wide-noback`, with its tab under the Home icon over the app's top-left corner (x 0–95, y 76–85) |
 
 `LAYOUTS` in the client names each layout's widget. A page and its layout go
 together: in another layout's box the page stays black. A wide layout is

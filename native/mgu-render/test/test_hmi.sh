@@ -5,7 +5,7 @@
 # until the stamp changes, and tries again after a timeout, a signal, or a memory or disk error; under
 # umask 077 the template and the boot's copy are readable by the HMI's user. The wide layouts' templates come
 # with the page layout's when the generator made them and no stock widget file has their file name; the
-# marker names the layouts mounted.
+# marker names the layouts mounted (wide-noback-tall's left out alone: the other lines as mgu-render 0.7.0's).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPT=$HERE/../systemd/mgu-render-hmi.sh
@@ -27,7 +27,8 @@ echo stock > "$T/widget/stock.pbw"
 PAGE='page 0x500 104 88 1796 632 LT_State_A4A_WelcomeApp.pbw'
 WIDE='wide 0x501 0 88 1920 632 LT_State_A4A_StockExchange.pbw'
 NOBACK='wide-noback 0x501 0 88 1920 632 LT_State_A4A_NewsDetailsPlayer.pbw'
-LAYOUTS="$PAGE\\n$WIDE\\n$NOBACK"
+TALL='wide-noback-tall 0x502 0 76 1920 644 LT_State_A4A_WeatherOverviewPlayer.pbw'
+LAYOUTS="$PAGE\\n$WIDE\\n$NOBACK\\n$TALL"
 cat > "$T/bin/node" <<EOF
 #!/bin/sh
 echo run >> "$T/gen.log"
@@ -35,7 +36,8 @@ echo "\$*" > "$T/gen.args"
 while [ \$# -gt 1 ]; do [ "\$1" = --out ] && out=\$2; shift; done
 case \$(cat "$T/mode") in
 ok) echo template > "\$out/LT_State_A4A_WelcomeApp.pbw"; echo wide > "\$out/LT_State_A4A_StockExchange.pbw"
-	echo noback > "\$out/LT_State_A4A_NewsDetailsPlayer.pbw"; printf '$LAYOUTS\n' > "\$out/layouts" ;;
+	echo noback > "\$out/LT_State_A4A_NewsDetailsPlayer.pbw"; echo tall > "\$out/LT_State_A4A_WeatherOverviewPlayer.pbw"
+	printf '$LAYOUTS\n' > "\$out/layouts" ;;
 page) echo template > "\$out/LT_State_A4A_WelcomeApp.pbw"; printf '$PAGE\n' > "\$out/layouts"
 	echo 'no wide layout: $T/widget/x.pbw defines LT_State_A4A_StockExchange' >&2 ;;
 fail) echo 'no eGfxIdParameter_titlebarH_ID7 in HmiMain3D' >&2; exit 1 ;;
@@ -72,7 +74,8 @@ boot
 ok 'boot: the template for this stamp is mounted with the stock widgets, marker set' \
 	'[ "$(runs)" = 1 ] && grep -q "mount --bind $T/run/hmi-widget $T/widget" "$T/mount.log" && [ -e "$T/run/hmi-template" ] &&
 	 [ -e "$T/run/hmi-widget/stock.pbw" ] && [ -e "$T/run/hmi-widget/LT_State_A4A_WelcomeApp.pbw" ] &&
-	 [ -e "$T/run/hmi-widget/LT_State_A4A_StockExchange.pbw" ] && [ -e "$T/run/hmi-widget/LT_State_A4A_NewsDetailsPlayer.pbw" ]'
+	 [ -e "$T/run/hmi-widget/LT_State_A4A_StockExchange.pbw" ] && [ -e "$T/run/hmi-widget/LT_State_A4A_NewsDetailsPlayer.pbw" ] &&
+	 [ -e "$T/run/hmi-widget/LT_State_A4A_WeatherOverviewPlayer.pbw" ]'
 ok 'build: the generator gets the surface id and the HMI'"'"'s widget folders' \
 	'grep -q -- "--surface-id 0x500 --widgets $T/hmidata/bmw/widget:$T/hmidata/common/widget: --own  --out " "$T/gen.args"'
 ok 'boot: the marker names each layout with its surface, box and file' \
@@ -160,6 +163,17 @@ chmod 0600 "$ROOT/hmi/LT_State_A4A_WelcomeApp.pbw"
 (umask 077 && boot)
 ok 'boot: an unreadable template is copied readable' '[ "$(mode "$T/run/hmi-widget/LT_State_A4A_WelcomeApp.pbw")" = 644 ]'
 
+# a stock file named as wide-noback-tall's template: it alone left out, the marker as mgu-render 0.7.0's
+echo stock > "$T/widget/LT_State_A4A_WeatherOverviewPlayer.pbw"
+rm -f "$T/run/hmi-template"
+out=$(boot 2>&1)
+ok 'boot: a stock file named as wide-noback-tall'"'"'s template: it alone left out, the other three mounted' \
+	'[ "$(cat "$T/run/hmi-template")" = "$(printf "$PAGE\n$WIDE\n$NOBACK")" ] &&
+	 [ "$(cat "$T/run/hmi-widget/LT_State_A4A_WeatherOverviewPlayer.pbw")" = stock ] &&
+	 [ -e "$T/run/hmi-widget/LT_State_A4A_NewsDetailsPlayer.pbw" ] &&
+	 echo "$out" | grep -q "has a file LT_State_A4A_WeatherOverviewPlayer.pbw; the wide-noback-tall layout"'
+rm "$T/widget/LT_State_A4A_WeatherOverviewPlayer.pbw"
+
 # a wide layout's file missing from the made set, and a stock file named as another: each left out, the page
 # layout's and the rest mounted, the marker naming those mounted
 rm "$ROOT/hmi/LT_State_A4A_StockExchange.pbw"
@@ -167,7 +181,7 @@ echo stock > "$T/widget/LT_State_A4A_NewsDetailsPlayer.pbw"
 rm -f "$T/run/hmi-template"
 out=$(boot 2>&1)
 ok 'boot: a wide layout missing from the set and one a stock file names are left out, and logged' \
-	'[ "$(cat "$T/run/hmi-template")" = "$PAGE" ] && [ -e "$T/run/hmi-widget/LT_State_A4A_WelcomeApp.pbw" ] &&
+	'[ "$(cat "$T/run/hmi-template")" = "$(printf "$PAGE\n$TALL")" ] && [ -e "$T/run/hmi-widget/LT_State_A4A_WelcomeApp.pbw" ] &&
 	 [ ! -e "$T/run/hmi-widget/LT_State_A4A_StockExchange.pbw" ] &&
 	 [ "$(cat "$T/run/hmi-widget/LT_State_A4A_NewsDetailsPlayer.pbw")" = stock ] &&
 	 echo "$out" | grep -q "the wide layout'"'"'s template is not in" && echo "$out" | grep -q "has a file LT_State_A4A_NewsDetailsPlayer.pbw"'
@@ -175,7 +189,7 @@ rm "$T/widget/LT_State_A4A_NewsDetailsPlayer.pbw"
 rm -f "$T/run/hmi-template"
 boot
 ok 'boot: the other wide layout mounted once nothing stands in its way' \
-	'[ "$(cat "$T/run/hmi-template")" = "$(printf "$PAGE\n$NOBACK")" ] && [ -e "$T/run/hmi-widget/LT_State_A4A_NewsDetailsPlayer.pbw" ]'
+	'[ "$(cat "$T/run/hmi-template")" = "$(printf "$PAGE\n$NOBACK\n$TALL")" ] && [ -e "$T/run/hmi-widget/LT_State_A4A_NewsDetailsPlayer.pbw" ]'
 # a set without a layouts list: the page layout's template, an empty marker (the renderer takes the conf's box)
 rm "$ROOT/hmi/layouts"
 rm -f "$T/run/hmi-template"

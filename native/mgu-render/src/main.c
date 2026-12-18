@@ -1250,8 +1250,10 @@ static void hello(client *c, const uint8_t *p, uint32_t len) {
             x[3 + k] = emb ? (uint32_t)pages[LAYOUT_PAGE].box[k] : 0; x[7 + k] = (uint32_t)area[k];
             x[14 + k] = layouts & (1u << LAYOUT_WIDE) ? (uint32_t)pages[LAYOUT_WIDE].box[k] : 0;
             x[18 + k] = layouts & (1u << LAYOUT_WIDE_NOBACK) ? (uint32_t)pages[LAYOUT_WIDE_NOBACK].box[k] : 0;
+            x[23 + k] = layouts & (1u << LAYOUT_WIDE_NOBACK_TALL) ? (uint32_t)pages[LAYOUT_WIDE_NOBACK_TALL].box[k] : 0;
         }
-        x[11] = GFX_PIXMAP_SIDE; x[12] = (uint32_t)refresh_mhz; x[13] = layouts;
+        x[11] = GFX_PIXMAP_SIDE; x[12] = (uint32_t)refresh_mhz; x[13] = layouts & ((1u << LAYOUTS_22) - 1);
+        x[22] = layouts;
         send_msg(c, X_READY, x, sizeof x);
     }
     pools_hello(&pools, &c->pa, c->uid, c->app, now_us());
@@ -1277,10 +1279,11 @@ static int set_mode(client *c, uint32_t mode, uint32_t layout) {
     if (mode == MODE_EMBED && !layout_offered(layout)) {
         if (layout == LAYOUT_PAGE || !embed_available())
             send_error(c, "embed: not available (the HMI's page template is not loaded)");
-        else if (layout < LAYOUTS)
-            send_error(c, layout == LAYOUT_WIDE ? "embed: the wide layout is not available (its page template is not loaded)"
-                                                : "embed: the wide-noback layout is not available (its page template is not loaded)");
-        else
+        else if (layout < LAYOUTS) {
+            char e[128];
+            snprintf(e, sizeof e, "embed: the %s layout is not available (its page template is not loaded)", pages_name((int)layout));
+            send_error(c, e);
+        } else
             send_error(c, "embed: no such layout");
         c->st_sent = 0;                                  /* answered even when nothing changed */
         send_state(c);

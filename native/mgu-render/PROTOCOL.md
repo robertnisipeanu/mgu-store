@@ -121,7 +121,7 @@ Client to daemon:
 
 | Type | Name | Payload |
 |---|---|---|
-| 0x4d520001 | X_MODE | u32 mode: 1 layer, 2 embed[, u32 layout (embed): 0 page, 1 wide, 2 wide-noback ("Embed layouts"); left out: 0]. A layout X_READY does not offer is refused: ERROR, and X_STATE as it is. Before PLACE, or again to move the app |
+| 0x4d520001 | X_MODE | u32 mode: 1 layer, 2 embed[, u32 layout (embed): 0 page, 1 wide, 2 wide-noback, 3 wide-noback-tall ("Embed layouts"); left out: 0]. A layout X_READY does not offer is refused: ERROR, and X_STATE as it is. Before PLACE, or again to move the app |
 | 0x4d520002 | X_GRAB | u32 on[, u32 hold]: as upstream's GRAB; events come as X_CCU. hold: the parts of the controller the HMI doesn't get meanwhile, bits 1 knob, 2 press, 4 tilt; 0 or left out: all three ("Touch and controller") |
 | 0x4d520003 | X_PIXMAP | u32 id, w, h (1..2048), format (1 premultiplied RGBA, 2 RGBA shown opaque, 3 INDEX8), filter (0 nearest, 1 linear): an image written in regions, drawn with op 18 |
 | 0x4d520004 | X_PIXELS | u32 id, n (1..64), n × u32 x, y, w, h, then each rect's pixels in turn, rows top-down, packed (w × 1 or 4 bytes a row) |
@@ -134,7 +134,7 @@ Daemon to client:
 
 | Type | Name | Payload |
 |---|---|---|
-| 0x4d520101 | X_READY | u32 version (1), modes (bit 0 layer, bit 1 embed: offered now), caps (1 touch routing, 2 controller gate loaded in the HMI and its event socket ours or free, 4 front gate, 8 pixmaps, 16 video, 32 embed frames drawn zero-copy, 64 X_FINGERS, 128 the loaded gate holds only the parts X_GRAB's hold names, 256 NV12 video frames, 512 X_PNG and X_ATLAS_Z), i32 embed box x, y, w, h (the page layout's; 0 when no embed), i32 app area x, y, w, h, u32 largest pixmap side, refresh mHz, u32 embed layouts offered now (bit 0 page, 1 wide, 2 wide-noback), i32 the wide layout's box x, y, w, h, i32 the wide-noback layout's box (each 0 when not offered): 22 words. An mgu-render without layouts sends the first 13: the page layout alone |
+| 0x4d520101 | X_READY | u32 version (1), modes (bit 0 layer, bit 1 embed: offered now), caps (1 touch routing, 2 controller gate loaded in the HMI and its event socket ours or free, 4 front gate, 8 pixmaps, 16 video, 32 embed frames drawn zero-copy, 64 X_FINGERS, 128 the loaded gate holds only the parts X_GRAB's hold names, 256 NV12 video frames, 512 X_PNG and X_ATLAS_Z), i32 embed box x, y, w, h (the page layout's; 0 when no embed), i32 app area x, y, w, h, u32 largest pixmap side, refresh mHz, u32 embed layouts offered now (bit 0 page, 1 wide, 2 wide-noback), i32 the wide layout's box x, y, w, h, i32 the wide-noback layout's box (each 0 when not offered), u32 every embed layout offered now (those bits, and 3 wide-noback-tall), i32 the wide-noback-tall layout's box (0 when not offered): 27 words. An mgu-render without wide-noback-tall sends the first 22, one without layouts the first 13: the page layout alone |
 | 0x4d520102 | X_STATE | u32 mode, on screen, in front (the HMI shows the app's screen), embed layout (0 in layer mode); sent whenever one changes, and after a refused X_MODE. An mgu-render without layouts sends the first three |
 | 0x4d520103 | X_CCU | as upstream's CCU |
 | 0x4d520104 | X_FINGER | u32 phase (1 down, 2 move, 3 up, 4 cancel), u32 finger id (0..15, the display's), f32 x, y logical px: one finger of a gesture that began in a claim (after X_FINGERS 1). Cancel: the finger's lift was never seen and it is gone (x, y where it was last): drop it without acting on it, never as a tap or a release there |
@@ -249,8 +249,8 @@ taken for hung and hidden until it talks again, as IterioDev's kit does.
   page template as its state's widget, `LT_State_A4A_WelcomeApp` for the page
   layout ("Embed layouts" below); the HMI draws an ivi surface from its own
   compositor (`wayland-1`) in the template's box, under its title bar and its
-  popups: `embed_surface_id` for the page layout, the next id for the wide
-  ones. PLACE's x and y are the box's; frames are drawn at the box's size
+  popups: `embed_surface_id` for the page layout, the next id for `wide` and
+  `wide-noback`, the one after for `wide-noback-tall`. PLACE's x and y are the box's; frames are drawn at the box's size
   straight into the HMI compositor's GPU buffers, or read back into its shared
   memory (README.md, "Embed buffers"). One app at a time holds the box: the
   newest shown one in front; its layout's surface and buffers are the only ones
@@ -266,6 +266,7 @@ widget, and the app asks for that template's layout (X_MODE 2 and the layout):
 | `page` | 2 (or 2 0) | `LT_State_A4A_WelcomeApp` | the HMI's regular app page, its back column left of the box | 104,88 1796×632 |
 | `wide` | 2 1 | `LT_State_A4A_StockExchange` | the same page with the box the whole width: the HMI's `<` arrow over the app's left edge | 0,88 1920×632 |
 | `wide-noback` | 2 2 | `LT_State_A4A_NewsDetailsPlayer` | a full-screen page: nothing of the HMI's over the app, no back arrow and no touch back (BACK, HOME and the OPTION panel work) | 0,88 1920×632 |
+| `wide-noback-tall` | 2 3 | `LT_State_A4A_WeatherOverviewPlayer` | the same full-screen page with the box from the title bar's bottom edge: the HMI's tab under its Home icon over the app's top-left corner (x 0–95, y 76–85) | 0,76 1920×644 |
 
 The names are templates HmiMain3D knows and no stock widget defines; each
 layout's box is the one of the template the HMI loaded (from the marker
@@ -279,8 +280,8 @@ A page and its layout go together: drawn in another layout's box, the page
 stays black. An app's page is fixed by its RHMI description, so when X_READY
 does not offer its layout the app falls back to layer mode, never to another
 layout. What an app claims takes those touches from the HMI: on the `wide`
-page the HMI's back column (x < 104) stays the HMI's while the app claims
-none of it.
+page the HMI's back column (x < 104), and on `wide-noback-tall` its tab
+(x 0–95, y 76–85), stay the HMI's while the app claims none of it.
 
 **In front**: with a foreground gate configured, an app (any uid but root,
 from `SO_PEERCRED`) shows only while the HMI's `RemoteHmiApplication` for its

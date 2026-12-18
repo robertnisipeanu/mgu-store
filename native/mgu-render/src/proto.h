@@ -97,15 +97,18 @@ enum {
 /* pixmap formats */
 enum { PIX_RGBA_PREMUL = 1, PIX_RGBA_OPAQUE = 2, PIX_INDEX8 = 3 };
 
-#define X_READY_WORDS 22
+#define X_READY_WORDS 27
 
 /* placement modes */
 enum { MODE_LAYER = 1, MODE_EMBED = 2 };
 /* embed layouts: which page template the app's own page names (js/hmi_template.js, LAYOUTS). LAYOUT_PAGE: the HMI's
    regular app page, the box right of its back column; LAYOUT_WIDE: that page with the box the whole width (the back
-   arrow over the app); LAYOUT_WIDE_NOBACK: a full-screen page, the box the whole width, no back arrow. The two wide
-   ones share a surface and a size. */
-enum { LAYOUT_PAGE = 0, LAYOUT_WIDE = 1, LAYOUT_WIDE_NOBACK = 2, LAYOUTS = 3 };
+   arrow over the app); LAYOUT_WIDE_NOBACK: a full-screen page, the box the whole width, no back arrow;
+   LAYOUT_WIDE_NOBACK_TALL: that page, the box 12 rows taller, from the title bar's bottom edge. LAYOUT_WIDE and
+   LAYOUT_WIDE_NOBACK share a surface and a size; LAYOUT_WIDE_NOBACK_TALL has its own. X_READY's word 13 has the
+   bits of the first LAYOUTS_22 (the 22-word X_READY's), word 22 every one. */
+enum { LAYOUT_PAGE = 0, LAYOUT_WIDE = 1, LAYOUT_WIDE_NOBACK = 2, LAYOUT_WIDE_NOBACK_TALL = 3, LAYOUTS = 4 };
+#define LAYOUTS_22 3
 
 /* daemon -> client, all dialects */
 enum {
@@ -134,8 +137,10 @@ enum {
 enum {
     X_READY = 0x4d520101,   /* before E_READY: u32 native version, u32 modes (bit per MODE_*), u32 caps (CAP_*),
                                i32 embed box x y w h (0 0 0 0: no embed), i32 app area x y w h, u32 pixmap side,
-                               u32 refresh mHz, u32 layouts offered now (bit per LAYOUT_*), i32 x y w h of
-                               LAYOUT_WIDE's box, of LAYOUT_WIDE_NOBACK's (0 0 0 0 when not offered): X_READY_WORDS */
+                               u32 refresh mHz, u32 layouts offered now (bit per LAYOUT_* below LAYOUTS_22),
+                               i32 x y w h of LAYOUT_WIDE's box, of LAYOUT_WIDE_NOBACK's (0 0 0 0 when not offered),
+                               u32 layouts offered now (bit per LAYOUT_*), i32 x y w h of LAYOUT_WIDE_NOBACK_TALL's
+                               box (0 0 0 0 when not offered): X_READY_WORDS */
     X_STATE = 0x4d520102,   /* u32 mode, u32 on screen, u32 in front (the HMI shows the app's screen), u32 layout
                                (LAYOUT_*, embed): on change, and after a refused X_MODE */
     X_CCU = 0x4d520103,     /* as EU_CCU */
