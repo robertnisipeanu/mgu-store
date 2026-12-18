@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.89
+
 - A copy of the Store that a source builds beside it, such as a contributor's fork, can restart the head unit, remove apps and undo updates as the Store can.
 - The Store gets the updater's secret even when an older setting on the head unit names another Store, so its restart, remove and undo work.
 
