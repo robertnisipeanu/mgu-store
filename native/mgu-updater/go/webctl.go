@@ -300,7 +300,7 @@ func (w *webCtl) update(r *webRun) {
 	if toJSON(next) != toJSON(w.status) {
 		w.status = next
 		w.u.changed()
-		w.u.syncWebURL(false)
+		w.u.syncWebURL()
 	}
 }
 
@@ -450,7 +450,7 @@ func (w *webCtl) apply(enabled bool) {
 		st.calls = append(st.calls, O{"on": enabled, "uid": u.conf["web_uid"], "gid": u.conf["web_gid"]})
 		st.enabled = enabled
 		u.changed()
-		u.syncWebURL(false)
+		u.syncWebURL()
 		return
 	}
 	w.stopRun()
@@ -464,7 +464,7 @@ func (w *webCtl) apply(enabled bool) {
 				u.log("web: " + err.Error())
 			}
 		})
-		u.syncWebURL(false)
+		u.syncWebURL()
 		return
 	}
 	tb := make([]byte, 16)

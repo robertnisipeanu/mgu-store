@@ -7,11 +7,13 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,8 +61,9 @@ func (a *arrival) done() {
 
 /* ---- the secret ---- */
 
-// writeSecrets: the per-start secret, for the Store (in its data folder, its
-// uid's, 0400) and the phone page (web_secret, web_uid's, 0400). Locked.
+// writeSecrets: the per-start secret, for the Store and each copy of it
+// (storeUIDs; in its data folder, its uid's, 0400) and the phone page
+// (web_secret, web_uid's, 0400). Locked.
 func (u *updater) writeSecrets() {
 	conf := u.conf
 	if ws := webSetting(conf, "web_secret"); conf["web_secret"] != "" || ws != "" {
@@ -101,28 +104,64 @@ func (u *updater) writeSecrets() {
 			}
 		}
 	}
-	store := u.storeData()
-	if store == nil {
-		u.storeSecretU = 0
-		return
-	}
-	u.storeSecretU = store.uid
+	u.storeSecretUs = nil
 	secret := u.secret
-	u.secretWrites.Add(1)
-	go func() {
-		defer logPanic("store secret")
-		err := func() error {
-			defer u.secretWrites.Done()
-			return writeAs(filepath.Join(store.data, "updater-secret"), secret, store.uid, store.gid, store.groups)
+	for _, store := range u.storesData() {
+		u.storeSecretUs = append(u.storeSecretUs, store.uid)
+		u.secretWrites.Add(1)
+		go func() {
+			defer logPanic("store secret")
+			err := func() error {
+				defer u.secretWrites.Done()
+				return writeAs(filepath.Join(store.data, "updater-secret"), secret, store.uid, store.gid, store.groups)
+			}()
+			u.locked(func() {
+				if err != nil {
+					u.storeSecretUs = slices.DeleteFunc(u.storeSecretUs, func(x int) bool { return x == store.uid })
+					u.log(fmt.Sprintf("store secret (uid %d): %s", store.uid, err.Error()))
+				}
+				// a data folder emptied lost its web-url too
+				u.writeWebURL(store)
+			})
 		}()
-		u.locked(func() {
-			if err != nil {
-				u.storeSecretU = 0
-				u.log("store secret: " + err.Error())
-			}
-			u.syncWebURL(true)
-		})
-	}()
+	}
+}
+
+// storeUIDs: the uids of the Store (store_app) and of each copy of it the
+// updater built beside it from another source (its aliases: robertn_store2,
+// …), the installed ones, each once.
+func (u *updater) storeUIDs() []int {
+	id := u.conf["store_app"]
+	ids := []string{id}
+	for _, k := range slices.Sorted(maps.Keys(u.aliases)) {
+		if a, ok := u.aliases[k].(string); ok && strings.HasSuffix(k, ":"+id) && !slices.Contains(ids, a) {
+			ids = append(ids, a)
+		}
+	}
+	var out []int
+	for _, x := range ids {
+		if uid := appUID(u.conf, x); uid != 0 && !slices.Contains(out, uid) {
+			out = append(out, uid)
+		}
+	}
+	return out
+}
+
+// storeSecretsStale: a Store or copy of it with a data folder but without
+// this start's secret written for it: a new one, a data folder emptied
+// (MainApp's crash recovery) or a file another updater wrote as it handed
+// over; or one gone. One without a data folder yet waits for it.
+func (u *updater) storeSecretsStale() bool {
+	stores := u.storesData()
+	if len(stores) != len(u.storeSecretUs) {
+		return true
+	}
+	for i, s := range stores {
+		if s.uid != u.storeSecretUs[i] || u.storeSecretGone(s.uid) || u.storeSecretOther(s.uid) {
+			return true
+		}
+	}
+	return false
 }
 
 // storeSecretOther: the Store's secret file holds another secret (one an
@@ -151,12 +190,19 @@ type storeDataT struct {
 	data     string
 }
 
-// storeData: the Store's uid and data folder, or nil while it has none.
-func (u *updater) storeData() *storeDataT {
-	uid := storeUID(u.conf)
-	if uid == 0 {
-		return nil
+// storesData: storeData of each of storeUIDs with a data folder.
+func (u *updater) storesData() []*storeDataT {
+	var out []*storeDataT
+	for _, uid := range u.storeUIDs() {
+		if d := u.storeData(uid); d != nil {
+			out = append(out, d)
+		}
 	}
+	return out
+}
+
+// storeData: a Store's (uid's) data folder and ids, or nil while it has none.
+func (u *updater) storeData(uid int) *storeDataT {
 	data := filepath.Join(u.conf["oap_root"], fmt.Sprintf("oap_%d", uid), "data")
 	st, err := os.Stat(data)
 	if err != nil {
@@ -264,9 +310,9 @@ func readAllStdin() ([]byte, error) {
 	}
 }
 
-// syncWebURL: while the phone page is on, the Store's data folder holds its
+// syncWebURL: while the phone page is on, each Store's data folder holds its
 // address with the access token (web-url), for the QR code. Locked; writes in the background, one at a time.
-func (u *updater) syncWebURL(force bool) {
+func (u *updater) syncWebURL() {
 	url := ""
 	if u.webEnabled {
 		for _, x := range u.web.accessURLs() {
@@ -276,17 +322,25 @@ func (u *updater) syncWebURL(force bool) {
 			}
 		}
 	}
-	if url == u.webURL && !force {
+	if url == u.webURL {
 		return
 	}
 	u.webURL = url
-	store := u.storeData()
-	if store == nil || (url == "" && !exists(filepath.Join(store.data, "web-url"))) {
+	for _, store := range u.storesData() {
+		u.writeWebURL(store)
+	}
+}
+
+// writeWebURL: the phone page's address (webURL) in a Store's web-url, the
+// file removed while the page is off. Locked; writes in the background, one
+// at a time.
+func (u *updater) writeWebURL(store *storeDataT) {
+	if u.webURL == "" && !exists(filepath.Join(store.data, "web-url")) {
 		return
 	}
 	text := ""
-	if url != "" {
-		text = url + "\n"
+	if u.webURL != "" {
+		text = u.webURL + "\n"
 	}
 	go func() {
 		defer logPanic("phone page address")
@@ -297,7 +351,7 @@ func (u *updater) syncWebURL(force bool) {
 		}()
 		u.locked(func() {
 			if err != nil {
-				u.log("web-url: " + err.Error())
+				u.log(fmt.Sprintf("web-url (uid %d): %s", store.uid, err.Error()))
 				return
 			}
 			u.changed()
@@ -918,13 +972,16 @@ func (u *updater) run() error {
 	// a version before this one may still finish writing its own secret as it hands over
 	for _, d := range []time.Duration{2 * time.Second, 5 * time.Second} {
 		u.after(d, func() {
-			if uid := storeUID(u.conf); uid == u.storeSecretU && u.storeSecretOther(uid) {
-				u.writeSecrets()
+			for _, uid := range u.storeSecretUs {
+				if u.storeSecretOther(uid) {
+					u.writeSecrets()
+					return
+				}
 			}
 		})
 	}
 	u.web.apply(u.webEnabled)
-	u.syncWebURL(false)
+	u.syncWebURL()
 	trial := filepath.Join(u.conf["tool_root"], self, "trial")
 	if exists(trial) {
 		u.commitTrial(trial)
@@ -992,8 +1049,7 @@ func (u *updater) run() error {
 				u.check(true, false, false)
 			}
 		}
-		uid := storeUID(u.conf)
-		if uid != u.storeSecretU || u.storeSecretGone(uid) || u.storeSecretOther(uid) {
+		if u.storeSecretsStale() {
 			u.writeSecrets()
 		}
 		u.watchLost()

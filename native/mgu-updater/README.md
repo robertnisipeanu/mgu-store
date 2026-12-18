@@ -612,7 +612,8 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
 
 ## Configuration
 
-`updater.conf` (in the version folder) holds the defaults; `/var/opt/mgu-updater/updater.local.conf` overrides any key and
+`updater.conf` (in the version folder) holds the defaults; `/var/opt/mgu-updater/updater.local.conf` overrides any key but
+`store_app` (the Store this version is made for; a fork's Store installs as a copy beside it, "The secret") and
 survives updates.
 
 **Log.** Every line the daemon logs goes to the journal and, with its UTC
@@ -797,7 +798,9 @@ right secret, `"error":"forbidden"`. The direct answer to a request
 **The secret.** At each start the daemon writes a new random secret, as
 the reader's own 0400 file, to the Store's data folder
 (`<oap_root>/oap_<uid>/data/updater-secret`) and to `web_secret` for the
-phone page. Every OAP app can reach the socket; only these two can change
+phone page. The Store's copies get it too: each `store_app` build a source
+installed beside the Store under another id (`robertn_store2`, … "Ids"),
+such as a fork's. Every OAP app can reach the socket; only these can change
 sources or tokens, sign in, remove components, read journals or change the
 uplink. While the phone page is on, `web-url` beside `updater-secret` holds
 its address with the access token, for the Store's QR code.

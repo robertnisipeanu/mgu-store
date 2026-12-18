@@ -683,6 +683,61 @@ func TestQueueOrder(t *testing.T) {
 	}
 }
 
+func TestLoadConfStoreApp(t *testing.T) {
+	dir := t.TempDir()
+	base, local := filepath.Join(dir, "updater.conf"), filepath.Join(dir, "updater.local.conf")
+	os.WriteFile(base, []byte("store_app = robertn_store\nfirst_check_s = 60\n"), 0o644)
+	os.WriteFile(local, []byte("store_app = dzooky_store\nfirst_check_s = 5\n"), 0o644)
+	t.Setenv("MGU_UPDATER_BASE_CONF", base)
+	t.Setenv("MGU_UPDATER_CONF", local)
+	conf := loadConf()
+	if conf["store_app"] != "robertn_store" || conf["first_check_s"] != "5" {
+		t.Errorf("the local conf changes other keys, never the Store's id: %v %v", conf["store_app"], conf["first_check_s"])
+	}
+}
+
+func TestStoreUIDs(t *testing.T) {
+	oap := t.TempDir()
+	u := testUpdater(t, map[string]string{"oap_root": oap, "mainapp_uid": "12201", "store_app": "robertn_store"})
+	reg := filepath.Join(oap, "oap_12201", "data", "apps")
+	os.MkdirAll(reg, 0o755)
+	app := func(id string, uid int) {
+		os.WriteFile(filepath.Join(reg, id+".json"), []byte(fmt.Sprintf(`{"userId": %d}`, uid)), 0o644)
+		os.MkdirAll(filepath.Join(oap, fmt.Sprintf("oap_%d", uid), "data"), 0o755)
+	}
+	app("robertn_store", 12204)
+	u.aliases = O{"github:fork/mgu-store:robertn_store": "robertn_store2", "github:a/b:robertn_store_x": "robertn_store_x2",
+		"github:other/store:robertn_store": "robertn_store3"}
+	if got := u.storeUIDs(); !reflect.DeepEqual(got, []int{12204}) {
+		t.Errorf("only the installed: %v", got)
+	}
+	app("robertn_store2", 12210)
+	app("robertn_store_x2", 12211)
+	if got := u.storeUIDs(); !reflect.DeepEqual(got, []int{12204, 12210}) {
+		t.Errorf("the Store and its copy built beside it, not another app's: %v", got)
+	}
+	u.storeSecretUs = []int{12204}
+	os.WriteFile(filepath.Join(oap, "oap_12204", "data", "updater-secret"), []byte(u.secret), 0o400)
+	if !u.storeSecretsStale() {
+		t.Errorf("a new copy of the Store makes the secrets stale")
+	}
+	u.storeSecretUs = []int{12204, 12210}
+	os.WriteFile(filepath.Join(oap, "oap_12210", "data", "updater-secret"), []byte(u.secret), 0o400)
+	if u.storeSecretsStale() {
+		t.Errorf("each with this start's secret: not stale")
+	}
+	os.Remove(filepath.Join(oap, "oap_12210", "data", "updater-secret"))
+	if !u.storeSecretsStale() {
+		t.Errorf("a copy's secret gone: stale")
+	}
+	os.WriteFile(filepath.Join(oap, "oap_12210", "data", "updater-secret"), []byte(u.secret), 0o400)
+	u.aliases["github:third/store:robertn_store"] = "robertn_store4"
+	os.WriteFile(filepath.Join(reg, "robertn_store4.json"), []byte(`{"userId": 12212}`), 0o644)
+	if u.storeSecretsStale() {
+		t.Errorf("a copy without a data folder yet waits for it")
+	}
+}
+
 func TestStoreSecretOther(t *testing.T) {
 	oap := t.TempDir()
 	u := testUpdater(t, map[string]string{"oap_root": oap})

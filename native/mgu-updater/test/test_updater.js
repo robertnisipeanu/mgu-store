@@ -2188,6 +2188,12 @@ function testSources(certs) {
     // the unit's modes: apps reach oap_root only through its group (mgu_persist), their home through their own
     sh(`chown 0:903 ${oap} && chmod 0710 ${oap} && chown 12201:13050 ${path.join(oap, 'oap_13050')} ${storeData} && ` +
         `chmod 0750 ${path.join(oap, 'oap_13050')} && chmod 0770 ${storeData}`);
+    // a copy of the Store a fork's source built beside it (robertn_store2, uid 13051)
+    fs.writeFileSync(path.join(oap, 'oap_12201', 'data', 'apps', 'robertn_store2.json'), JSON.stringify({ userId: 13051 }));
+    const copyData = path.join(oap, 'oap_13051', 'data');
+    mkdirp(copyData);
+    sh(`chown 12201:13051 ${path.join(oap, 'oap_13051')} ${copyData} && chmod 0750 ${path.join(oap, 'oap_13051')} && chmod 0770 ${copyData}`);
+    fs.writeFileSync(path.join(state, 'aliases.json'), JSON.stringify({ 'github:fork/mgu-store:robertn_store': 'robertn_store2' }));
     fs.writeFileSync(path.join(M, 'victim'), 'untouched');
     fs.symlinkSync(path.join(M, 'victim'), path.join(storeData, 'updater-secret'));
     sh(`chown -h 13050:13050 ${path.join(storeData, 'updater-secret')}`);
@@ -2380,6 +2386,9 @@ function testSources(certs) {
                 fst.isFile() && fst.uid === 13050 && (fst.mode & 0o777) === 0o400 && fs.readFileSync(file, 'utf8') === u.secret &&
                 fs.readFileSync(path.join(M, 'victim'), 'utf8') === 'untouched');
             const wst = fs.statSync(conf.web_secret);
+            const cst = fs.lstatSync(path.join(copyData, 'updater-secret'));
+            ok('secret: a copy of the Store built beside it gets it too, its own uid\'s 0400 file',
+                cst.isFile() && cst.uid === 13051 && (cst.mode & 0o777) === 0o400 && fs.readFileSync(path.join(copyData, 'updater-secret'), 'utf8') === u.secret);
             ok('secret: the phone page\'s copy is the web uid\'s 0400 file', wst.uid === 12996 && wst.gid === 12202 &&
                 (wst.mode & 0o777) === 0o400 && fs.readFileSync(conf.web_secret, 'utf8') === u.secret);
             ok('secret: 32 random bytes per start', /^[0-9a-f]{64}$/.test(u.secret) && new Updater({ state_dir: state }).secret !== u.secret);
@@ -3141,12 +3150,15 @@ function testSources(certs) {
             const file = path.join(storeData, 'web-url');
             stub.urls = ['http://127.0.0.1:8470/#t=aaa', 'http://172.16.222.97:8470/#t=aaa'];
             return priv({ op: 'web', enable: true })
-                .then(() => until(st, () => fs.existsSync(file), 5000, 'web-url written'))
+                .then(() => until(st, () => fs.existsSync(file) && fs.existsSync(path.join(copyData, 'web-url')), 5000, 'web-url written'))
                 .then(() => {
                     const fst = fs.statSync(file);
                     ok('web-url: the hotspot address with the token, the Store\'s own 0400 file', fs.readFileSync(file, 'utf8') === 'http://172.16.222.97:8470/#t=aaa\n' &&
                         fst.uid === 13050 && (fst.mode & 0o777) === 0o400 && st().web.urls[1] === 'http://172.16.222.97:8470/' &&
                         JSON.stringify(st()).indexOf('#t=aaa') < 0 && JSON.parse(fs.readFileSync(path.join(state, 'web.json'))).enabled === true);
+                    const copy = path.join(copyData, 'web-url');
+                    ok('web-url: the Store\'s copy built beside it gets it too', fs.existsSync(copy) && fs.statSync(copy).uid === 13051 &&
+                        fs.readFileSync(copy, 'utf8') === 'http://172.16.222.97:8470/#t=aaa\n');
                     stub.urls = ['http://172.16.222.98:8470/#t=bbb'];
                     stub.onChange();
                     return until(st, () => fs.readFileSync(file, 'utf8') === 'http://172.16.222.98:8470/#t=bbb\n', 5000, 'web-url rewritten');
