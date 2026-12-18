@@ -303,8 +303,10 @@ function capacityWarning(c) {
 
 /* The start screen's status line. Unreachable, the updater has either run
  * since this Store was installed (it left its secret here: secret true) or
- * not yet, which after the first install over SSH is until the next start. */
-function statusLine(st, connected, secret) {
+ * not yet, which after the first install over SSH is until the next start.
+ * restartNote: why the last Restart head unit was not sent or refused, when
+ * the updater's rebootError does not say. */
+function statusLine(st, connected, secret, restartNote) {
     if (!connected) {
         return secret ? tr("Updater not running") : tr("Restart the head unit to finish setup");
     }
@@ -321,8 +323,8 @@ function statusLine(st, connected, secret) {
     if (failed && !st.busy) {
         return `${failed.title}: ${failed.error}`;
     }
-    if (st.rebootError && !st.busy) {
-        return tr("Restart failed: {0}", st.rebootError);
+    if ((st.rebootError || restartNote) && !st.busy) {
+        return tr("Restart failed: {0}", st.rebootError || restartNote);
     }
     if (st.mainappGuard) {
         return tr("Restart head unit to install apps");
@@ -578,13 +580,15 @@ function neededBy(msg) {
     return m ? m[1] : null;
 }
 
-/* Why the updater refused a Remove (note: { error, by: the id of the
- * component that needs it, when known }), for the component's page:
- * "Needed by <its title in rows>", else the refusal as it is. */
-function removeRefusal(note, rows) {
-    const title = neededBy(note.error);
+/* Why a Remove or Undo update failed (note: { op: 'uninstall' or
+ * 'rollback', error, by: the id of the component that needs it, when
+ * known }), for the component's page: "Needed by <its title in rows>", else
+ * the action and the reason. */
+function actionRefusal(note, rows) {
+    const title = note.op === 'uninstall' && neededBy(note.error);
     const by = title && note.by && rows.find((r) => r.id === note.by);
-    return title ? tr("Needed by {0}", by ? by.title : title) : String(note.error);
+    return title ? tr("Needed by {0}", by ? by.title : title)
+        : tr("{0} failed: {1}", note.op === 'rollback' ? tr("Undo update") : tr("Remove"), String(note.error));
 }
 
 /* The Sources page's status line. */
@@ -598,6 +602,6 @@ function sourcesMessage(m) {
     }
 }
 
-module.exports = { offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, removeRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, capacityWarning, statusLine, repositories, sourceLabel, sourceState,
+module.exports = { offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, actionRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, capacityWarning, statusLine, repositories, sourceLabel, sourceState,
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode,
     phoneState, phoneAddress };

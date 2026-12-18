@@ -87,7 +87,7 @@ const { PHASE, percent, rowState, rowAction, groupState, statusLine, sourceLabel
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState,
     loginStatus, loginCode, phoneState, phoneAddress, parseSource, pickOptions, probeStatus, neededBy, sourcesMessage, tokenMessage,
     removable, requiredAlone, undoable, withSources, listed, localized, proxyUrlError, setClusterTime,
-    offersOf, offerFor, codeLabel, codeState, codeMessage } = require('./store_view.js');
+    offersOf, offerFor, codeLabel, codeState, codeMessage, actionRefusal } = require('./store_view.js');
 
 const logger = logging.getSDKLogger();
 const tr = i18n.t;
@@ -238,6 +238,12 @@ function readSecret(fresh) {
     return value;
 }
 
+/* Why a privileged request was not sent: the updater's secret is here but
+ * the updater did not take the request, or there is no secret. */
+function notSentWhy() {
+    return readSecret() ? 'updater not running' : 'no updater secret';
+}
+
 /* The HMI reads pictures as another user: QR codes live in a world-readable
  * folder in RAM. */
 function qrDir() {
@@ -357,7 +363,8 @@ class Store extends OnlineApp {
         this._wifiLink = null;          // the last link reported, across gaps while the uplink restarts
         this._proxyNote = null;         // why the last proxy change was refused
         this._logsNote = null;          // why the last Save logs was refused
-        this._removeNote = null;        // the updater's refusal of the last Remove: { id, error, by }
+        this._actionNote = null;        // why the last Remove or Undo update failed: { id, op ('uninstall', 'rollback'), error, by }
+        this._restartNote = null;       // why the last Restart head unit failed
         this._offer = null;             // the offer whose widget page is open: { source, id }
         this._codeId = null;            // the code the Remove licence code confirm step names (of _sourceId)
         this._codeNote = null;          // the last code's progress or refusal: { source, text, error }
@@ -415,6 +422,10 @@ class Store extends OnlineApp {
             clearTimeout(this._awayTimer);
             this._awayTimer = null;
             this._connected = true;
+            // the updater's own word on restarting replaces the Store's, and once it is back "updater not running" is past
+            if (reconnecting || st.rebooting || st.rebootError) {
+                this._restartNote = null;
+            }
             if (reconnecting || st !== this._stRaw) {
                 const link = st.uplink && st.uplink.wifi && st.uplink.wifi.link;
                 if (link) {
@@ -495,7 +506,14 @@ class Store extends OnlineApp {
             } else if (forOp === 'uninstall') {
                 // the component that needs it, by the untranslated title the updater names it with
                 const by = (this._stRaw && this._stRaw.components || []).find((c) => c.title === neededBy(msg));
-                this._removeNote = { id: this._removeId, error: String(msg), by: by ? by.id : null };
+                this._actionNote = { id: this._removeId, op: forOp, error: String(msg), by: by ? by.id : null };
+                this._render();
+            } else if (forOp === 'rollback') {
+                this._actionNote = { id: this._undoId, op: forOp, error: String(msg), by: null };
+                this._render();
+            } else if (forOp === 'reboot' && !(this._st && this._st.rebootError === msg)) {
+                // the refusals rebootError carries go with it; the Store keeps the others
+                this._restartNote = String(msg);
                 this._render();
             } else if (forOp === 'dns-set' || forOp === 'dns-test') {
                 this._dnsNote = msg === 'Enter a valid IPv4 address' ? tr("Enter a valid IPv4 address")
@@ -762,7 +780,10 @@ class Store extends OnlineApp {
         removeStaleQr();
         this._bind(C.check, () => this._checkNow());
         this._bind(C.safeModeOff, () => this._privileged({ op: 'safe-mode-off' }));
-        this._bind(C.restart, () => this._openState(S.restart));
+        this._bind(C.restart, () => {
+            this._restartNote = null;
+            this._openState(S.restart);
+        });
         this._bind(C.restartCancel, () => this._closeState(S.restart));
         this._bind(C.restartConfirm, () => this._restart());
         KINDS.forEach((kind) => {
@@ -1017,7 +1038,7 @@ class Store extends OnlineApp {
             webText: web && web.enabled && onPhone ? readFile(WEB_URL_FILE) : '', accountsNote: this._accountsNote,
             pick: this._pick && { repo: this._pick.repo, probe: this._pick.probe, query: this._pick.query,
                 selected: this._pick.selected, searchError: this._pick.searchError, tokenNote: !!this._pick.tokenNote },
-            uplinkNote: this._uplinkNote && this._uplinkNote.text, dnsNote: this._dnsNote, proxyNote: this._proxyNote, removeNote: this._removeNote,
+            uplinkNote: this._uplinkNote && this._uplinkNote.text, dnsNote: this._dnsNote, proxyNote: this._proxyNote, actionNote: this._actionNote, restartNote: this._restartNote,
             logsNote: this._logsNote, codeNote: this._codeNote, language: i18n.language() };
     }
 
@@ -1043,12 +1064,15 @@ class Store extends OnlineApp {
             } else if (act.page.name === 'confirm' && act.page.kind === 'account-remove') {
                 this._tokenId = act.page.id;
             } else if (act.page.name === 'app') {
-                this._removeNote = null;
+                this._actionNote = null;
             } else if (act.page.name === 'confirm' && act.page.kind === 'remove') {
                 this._removeId = act.page.id;
-                this._removeNote = null;
+                this._actionNote = null;
             } else if (act.page.name === 'confirm' && act.page.kind === 'undo') {
                 this._undoId = act.page.id;
+                this._actionNote = null;
+            } else if (act.page.name === 'confirm' && act.page.kind === 'restart') {
+                this._restartNote = null;
             } else if (act.page.name === 'dns') {
                 this._dnsNote = null;
             } else if (act.page.name === 'proxy') {
@@ -1150,7 +1174,7 @@ class Store extends OnlineApp {
         case 'proxy-edit': this._editProxy(); break;
         case 'logs-save':
             logger.info('save logs');
-            this._logsNote = this._privileged({ op: 'logs-save' }) ? null : readSecret() ? 'updater not running' : 'no updater secret';
+            this._logsNote = this._privileged({ op: 'logs-save' }) ? null : notSentWhy();
             break;
         case 'stats-toggle': {
             const s = statsOf({ connected: this._connected, st: this._st });
@@ -1185,7 +1209,7 @@ class Store extends OnlineApp {
     _uplink(req) {
         this._uplinkNote = null;
         if (!this._privileged(req)) {
-            this._uplinkNote = { text: readSecret() ? 'updater not running' : 'no updater secret' };
+            this._uplinkNote = { text: notSentWhy() };
         }
     }
 
@@ -1244,7 +1268,7 @@ class Store extends OnlineApp {
         // the address can hold a password: only whether one is set goes to the log
         logger.info(`proxy ${url ? 'set' : 'off'}`);
         if (!this._privileged({ op: 'proxy-set', url })) {
-            this._proxyNote = readSecret() ? 'updater not running' : 'no updater secret';
+            this._proxyNote = notSentWhy();
         }
         this._render();
     }
@@ -1284,7 +1308,8 @@ class Store extends OnlineApp {
         }
         this._closePage('restart', isConfirm('restart'));
         logger.info('restart head unit');
-        this._privileged({ op: 'reboot' });
+        this._restartNote = this._privileged({ op: 'reboot' }) ? null : notSentWhy();
+        this._render();
     }
 
     /* Sends a request that needs the updater's secret; without the secret
@@ -1389,6 +1414,7 @@ class Store extends OnlineApp {
             this._setup(row.id);
         } else if (action === 'remove') {
             this._removeId = row.id;
+            this._actionNote = null;
             this._openPage('remove', { name: 'confirm', kind: 'remove', id: row.id });
         }
     }
@@ -1408,7 +1434,10 @@ class Store extends OnlineApp {
         if (row && removable(row, this._st.busy)) {
             const along = Array.isArray(tools) && tools.length ? { tools } : {};
             logger.info(`uninstall ${row.id}${along.tools ? ` with ${tools.join(', ')}` : ''}`);
-            this._privileged(Object.assign({ op: 'uninstall', id: row.id }, along));
+            if (!this._privileged(Object.assign({ op: 'uninstall', id: row.id }, along))) {
+                this._actionNote = { id: row.id, op: 'uninstall', error: notSentWhy(), by: null };
+                this._render();
+            }
         }
     }
 
@@ -1427,7 +1456,10 @@ class Store extends OnlineApp {
         const row = this._component(this._undoId);
         if (row && undoable(row, this._st.busy)) {
             logger.info(`back to ${row.previous}: ${row.id}`);
-            this._privileged({ op: 'rollback', id: row.id });
+            if (!this._privileged({ op: 'rollback', id: row.id })) {
+                this._actionNote = { id: row.id, op: 'rollback', error: notSentWhy(), by: null };
+                this._render();
+            }
         }
     }
 
@@ -1473,7 +1505,7 @@ class Store extends OnlineApp {
             }
             logger.info(`add a code to ${sourceId}`);
             if (!this._connected || !this._st || !this._privileged({ op: 'code-add', source: sourceId, code })) {
-                note({ kind: 'refused', error: readSecret() ? 'updater not running' : 'no updater secret' });
+                note({ kind: 'refused', error: notSentWhy() });
                 return;
             }
             const now = this._source(sourceId);
@@ -1575,7 +1607,7 @@ class Store extends OnlineApp {
             this._removalRefused = false;
             if (!this._privileged({ op: 'source-remove', id: src.id })) {
                 this._removalRefused = true;
-                const error = readSecret() ? 'updater not running' : 'no updater secret';
+                const error = notSentWhy();
                 this._note({ kind: 'refused', op: 'source-remove', error });
             }
         }
@@ -1752,7 +1784,7 @@ class Store extends OnlineApp {
             logger.info('add token');
             // the tokens it had are what a new one is told from: only with the updater's state at hand
             if (!this._connected || !this._st || !this._privileged({ op: 'token-add', token })) {
-                this._accountNote({ kind: 'refused', error: readSecret() ? 'updater not running' : 'no updater secret' });
+                this._accountNote({ kind: 'refused', error: notSentWhy() });
                 return;
             }
             const before = new Set((this._st.tokens || []).map((t) => t.id));
@@ -1789,7 +1821,7 @@ class Store extends OnlineApp {
         logger.info(`add source ${source.type === 'github' ? source.repo : '(https)'}` +
             `${source.channel ? ` on ${source.channel}` : ''}`);
         if (!this._privileged(Object.assign({ op: 'source-add' }, source))) {
-            const error = readSecret() ? 'updater not running' : 'no updater secret';
+            const error = notSentWhy();
             this._note({ kind: 'refused', op: 'source-add', error });
         }
     }
@@ -1834,7 +1866,7 @@ class Store extends OnlineApp {
         clearTimeout(pick.answerTimer);
         logger.info(`probe ${pick.repo}`);
         if (!this._privileged({ op: 'source-probe', repo: pick.repo })) {
-            pick.probe = { status: 'refused', error: readSecret() ? 'updater not running' : 'no updater secret' };
+            pick.probe = { status: 'refused', error: notSentWhy() };
         } else {
             pick.answerTimer = setTimeout(() => this._probeFailed('the updater did not answer'), PROBE_MS);
         }
@@ -2116,7 +2148,7 @@ class Store extends OnlineApp {
         if (!this._writable(C.status)) {
             return;
         }
-        this._set(C.status, 'Text', connected ? statusLine(st, true) : statusLine(null, false, !!readSecret()), 'Text');
+        this._set(C.status, 'Text', connected ? statusLine(st, true, true, this._restartNote) : statusLine(null, false, !!readSecret(), this._restartNote), 'Text');
         const checking = connected && st.catalog.checking;
         this._set(C.check, 'Text', checking ? tr("Checking") : tr("Check for updates"), 'Text');
         this._enable(C.check, !checking);
@@ -2143,7 +2175,9 @@ class Store extends OnlineApp {
             const offered = connected ? withSources(offersOf(st), st.sources).filter((o) => o.kind === kind) : [];
             this._stateRow(LISTS[kind].nav, tr(LISTS[kind].label), groupState(rows, busy));
             this._show(LISTS[kind].nav, connected);
-            this._renderList(LISTS[kind].list, rows.map((r) => [r.title, rowState(r, busy)])
+            const note = this._actionNote;
+            this._renderList(LISTS[kind].list, rows.map((r) => [r.title,
+                note && note.id === r.id && rowAction(r, busy) === 'remove' ? actionRefusal(note, st.components) : rowState(r, busy)])
                 .concat(offered.map((o) => [o.title, offerTag(o)])));
             this._rows[kind] = rows.map((r) => r.id).concat(offered.map((o) => `${OFFER_ROW}${o.source}\0${o.id}`));
         });

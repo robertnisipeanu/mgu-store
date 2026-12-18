@@ -8,7 +8,7 @@
 const assert = require('assert');
 const { listed, sourceAuthor, sourceNames, withSources, rowState, rowAction, removable, undoable, groupState, statusLine, sourceLabel, sourceState, sourcesState, sourceActions,
     sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode, phoneState, phoneAddress,
-    parseSource, pickOptions, probeStatus, neededBy, removeRefusal, sourcesMessage, proxyUrlError, setClusterTime, clock } = require('../src/store_view.js');
+    parseSource, pickOptions, probeStatus, neededBy, actionRefusal, sourcesMessage, proxyUrlError, setClusterTime, clock } = require('../src/store_view.js');
 
 const row = (o) => Object.assign({ id: 'doom', kind: 'app', title: 'DOOM', version: '1.0.1', installed: '1.0.0',
     status: 'update', queued: false, error: null, pendingReboot: false }, o);
@@ -72,10 +72,13 @@ const cases = [
     [neededBy('Waze on cluster needs cluster-render'), 'Waze on cluster'],
     [neededBy('Waze on cluster needs a renderer: remove it first, or install another renderer'), 'Waze on cluster'],
     [neededBy('cluster-render cannot be removed'), null],
-    [removeRefusal({ error: 'Waze on cluster needs cluster-render', by: 'waze-on-cluster' },
+    [actionRefusal({ op: 'uninstall', error: 'Waze on cluster needs cluster-render', by: 'waze-on-cluster' },
         [{ id: 'waze-on-cluster', title: 'Waze im Kombiinstrument' }]), 'Needed by Waze im Kombiinstrument'],
-    [removeRefusal({ error: 'Waze on cluster needs cluster-render', by: null }, []), 'Needed by Waze on cluster'],
-    [removeRefusal({ error: 'cluster-render cannot be removed', by: null }, []), 'cluster-render cannot be removed'],
+    [actionRefusal({ op: 'uninstall', error: 'Waze on cluster needs cluster-render', by: null }, []), 'Needed by Waze on cluster'],
+    [actionRefusal({ op: 'uninstall', error: 'cluster-render cannot be removed', by: null }, []), 'Remove failed: cluster-render cannot be removed'],
+    [actionRefusal({ op: 'rollback', error: 'forbidden', by: null }, []), 'Undo update failed: forbidden'],
+    [actionRefusal({ op: 'rollback', error: 'Waze on cluster needs cluster-render', by: null }, []),
+        'Undo update failed: Waze on cluster needs cluster-render'],
     [sourcesMessage({ kind: 'refused', op: 'source-add', error: 'owner/repo is already a source' }),
         'Add source failed: owner/repo is already a source'],
     [sourcesMessage({ kind: 'refused', op: 'source-remove', error: 'forbidden' }), 'Remove failed: forbidden'],
@@ -318,6 +321,12 @@ const cases = [
     [statusLine(st({ rebooting: true, components: [row({ error: 'x' })] }), true), 'Restarting'],
     [statusLine(st({ rebootError: 'the head unit did not restart', components: [row({})] }), true),
         'Restart failed: the head unit did not restart'],
+    // the Store's own: a restart not sent or refused, where rebootError shows, which goes first
+    [statusLine(st({ components: [row({})] }), true, true, 'forbidden'), 'Restart failed: forbidden'],
+    [statusLine(st({ rebootError: 'the head unit did not restart', components: [row({})] }), true, true, 'forbidden'),
+        'Restart failed: the head unit did not restart'],
+    [statusLine(st({ components: [row({ error: 'install failed' })] }), true, true, 'forbidden'), 'DOOM: install failed'],
+    [statusLine(null, false, true, 'updater not running'), 'Updater not running'],
     // a repo being added: only what it has, in the updater's branch order
     [pickOptions({ status: 'ok', releases: true, tags: true, defaultBranch: 'dev', branches: ['main', 'master', 'dev', 'x'] })
         .map((o) => `${o.label}|${o.sub}|${o.channel}`).join(' '),
