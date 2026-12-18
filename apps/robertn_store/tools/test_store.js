@@ -383,6 +383,12 @@ function run() {
     }).then(() => {
         eq(sent, [], 'nothing sent without the secret');
         eq(last(/storeSourcesStatus\.0\.Text/), 'storeSourcesStatus.0.Text=Add source failed: no updater secret');
+        // Restart head unit without the secret: nothing sent, and why
+        app._restart();
+        eq([sent, app._drawnModel().restartNote], [[], 'no updater secret'], 'a restart not sent says why');
+        app._components.storeRestart.emit('action', {});
+        eq(app._drawnModel().restartNote, null, 'until Restart head unit opens again');
+        app._components.storeRestartCancel.emit('action', {});
         fs.writeFileSync(path.join(DATA, 'updater-secret'), 'deadbeef\n');
         // the updater has run and is unreachable now
         app._client.emit('down');
@@ -394,6 +400,19 @@ function run() {
         app._restart();
         eq(sent.map(secretless), [{ op: 'reboot' }]);
         eq(sent[0].secret, 'deadbeef');
+        eq(app._drawnModel().restartNote, null, 'a restart sent clears the reason');
+        // refused: the updater's reason, until the confirm step opens again
+        app._client.emit('reply-error', 'forbidden', 'reboot');
+        eq(app._drawnModel().restartNote, 'forbidden', 'a refused restart keeps the reason');
+        app._act({ do: 'open', page: { name: 'confirm', kind: 'restart' } });
+        eq(app._drawnModel().restartNote, null, 'opening Restart head unit again clears it');
+        app._back();
+        // a refusal rebootError carries is the updater's: it goes with rebootError
+        app._client.emit('reply-error', 'forbidden', 'reboot');
+        app._client.emit('state', Object.assign({}, ST, { rebootError: 'too soon after start-up, possible in 3 min' }));
+        eq(app._drawnModel().restartNote, null, 'rebootError replaces the Store\'s reason');
+        app._client.emit('reply-error', 'too soon after start-up, possible in 3 min', 'reboot');
+        eq(app._drawnModel().restartNote, null, 'and the same refusal is not kept beside it');
         // while an install runs or waits: Restart head unit and its confirm step's Restart greyed out, and a press sends nothing
         app._client.emit('state', ST);
         return tick();
@@ -1114,14 +1133,32 @@ function runWidgetsExtra() {
         eq(sent.map(secretless), [{ op: 'uninstall', id: 'doom', tools: ['mgu-renderd'] }], 'as the drawn Remove all does');
         // a refused Remove: the updater's reason, for that component's page, until its page or Remove opens again
         app._client.emit('reply-error', 'Waze on cluster needs doom', 'uninstall');
-        eq(app._drawnModel().removeNote, { id: 'doom', error: 'Waze on cluster needs doom', by: null }, 'a refused Remove keeps the reason');
+        eq(app._drawnModel().actionNote, { id: 'doom', op: 'uninstall', error: 'Waze on cluster needs doom', by: null }, 'a refused Remove keeps the reason');
         app._client.emit('reply-error', `${st.components[0].title} needs doom`, 'uninstall');
-        eq(app._drawnModel().removeNote.by, st.components[0].id, 'and the component that needs it, by its title');
+        eq(app._drawnModel().actionNote.by, st.components[0].id, 'and the component that needs it, by its title');
         app._act({ do: 'open', page: { name: 'confirm', kind: 'remove', id: 'doom' } });
-        eq(app._drawnModel().removeNote, null, 'a new Remove clears it');
+        eq(app._drawnModel().actionNote, null, 'a new Remove clears it');
         app._client.emit('reply-error', 'Waze on cluster needs doom', 'uninstall');
         app._act({ do: 'open', page: { name: 'app', id: 'doom' } });
-        eq(app._drawnModel().removeNote, null, 'so does opening a component\'s page');
+        eq(app._drawnModel().actionNote, null, 'so does opening a component\'s page');
+        // a refused Undo update: its reason, for that component's page, until Undo update opens again
+        app._act({ do: 'open', page: { name: 'confirm', kind: 'undo', id: 'doom' } });
+        app._client.emit('reply-error', 'forbidden', 'rollback');
+        eq(app._drawnModel().actionNote, { id: 'doom', op: 'rollback', error: 'forbidden', by: null }, 'a refused Undo update keeps the reason');
+        app._act({ do: 'open', page: { name: 'confirm', kind: 'undo', id: 'doom' } });
+        eq(app._drawnModel().actionNote, null, 'a new Undo update clears it');
+        app._back();
+        // a Remove not sent (no secret): why, on its page
+        const secret = path.join(DATA, 'updater-secret');
+        const kept = fs.readFileSync(secret);
+        fs.unlinkSync(secret);
+        reset();
+        app._act({ do: 'remove', id: 'doom' });
+        eq([sent, app._drawnModel().actionNote], [[], { id: 'doom', op: 'uninstall', error: 'no updater secret', by: null }], 'a Remove not sent says why');
+        fs.writeFileSync(secret, kept);
+        return tick();
+    }).then(() => {
+        eq(listRow('storeAppList', 0)[1], 'Remove failed: no updater secret', 'and so does its row on the widget screens');
         app._back();
         app._back();
         reset();

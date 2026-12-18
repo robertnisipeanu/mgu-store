@@ -225,12 +225,15 @@ line, like a source's error on its page, wraps over up to four rows on
 iDrive 7 (`LT_Label_4Row_1TextDyn`).
 
 **Remove?** names the component (`DOOM 1.0.1`) and has **Cancel** and
-**Remove**, which asks the updater to uninstall it.
+**Remove**, which asks the updater to uninstall it. A Remove or Undo update
+that fails says why on the component's page (`Needed by Vehicle control`,
+`Remove failed: no updater secret`, `Undo update failed: forbidden`).
 
 **Restart head unit** opens a confirm step, *Restart head unit?*, with
 **Cancel** (focused first) and **Restart**. Restart asks the updater to
 restart the head unit through the Node State Manager (its `reboot`
-request). A restart that does not happen shows on the status line,
+request). A restart that does not happen, or that the Store could not ask
+for (`Restart failed: no updater secret`), shows on the status line,
 Settings and the app's page. The row is hidden
 while an install runs or waits, and while the updater is unreachable or
 already restarting the unit.
