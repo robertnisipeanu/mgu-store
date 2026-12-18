@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.31
+
 - On NXP head units, Wi-Fi starts right away at start-up, after sleep and after an update: the access point and P2P interfaces the driver makes on the uplink's radio count as the car's only while they are switched on.
 
 ## 0.7.30
