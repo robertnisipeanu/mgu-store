@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On NXP head units, Wi-Fi starts right away at start-up, after sleep and after an update: the access point and P2P interfaces the driver makes on the uplink's radio count as the car's only while they are switched on.
+
 ## 0.7.30
 
 - A radio the car also uses is taken only once connman has powered the car's P2P (for 2 minutes at most). Joining or scanning while the car starts its Wi-Fi, at start-up or after sleep, could leave P2P off, and the car would then save its Wi-Fi switched off, so wireless CarPlay stopped after a drive.

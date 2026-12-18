@@ -4,14 +4,15 @@ package main
 // own Wi-Fi on the radio the provider takes (wifi.go).
 //
 // A radio the car also uses (the car's wlan0 on the Broadcom units, or our
-// interface on the same wiphy as an interface of the car's) is taken, after
-// the unit starts, only once the car has its Wi-Fi up there: one of its P2P
-// groups (its hotspot, wireless CarPlay or Android Auto) is on the radio, or
-// the unit's start-up is over (systemd's boot job queue has emptied). A
-// phone does not have to be connected. Joining and scanning on the radio
-// while the car is still setting its groups up can keep them from coming
-// up. Once taken, the radio is never held back again by this; carBack
-// holds every take of it until the car's P2P is powered.
+// interface on the same wiphy as an interface of the car's that is not
+// switched down) is taken, after the unit starts, only once the car has its
+// Wi-Fi up there: one of its P2P groups (its hotspot, wireless CarPlay or
+// Android Auto) is on the radio, or the unit's start-up is over (systemd's
+// boot job queue has emptied). A phone does not have to be connected.
+// Joining and scanning on the radio while the car is still setting its
+// groups up can keep them from coming up. Once taken, the radio is never
+// held back again by this; carBack holds every take of it until the car's
+// P2P is powered.
 
 import (
 	"bufio"
@@ -22,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // carWiFiStarting is the reason Wi-Fi shows while the car sets its Wi-Fi up.
@@ -71,7 +74,10 @@ func sharesRadio(sys, iface string, ifaces []string, seen map[string]string) boo
 	return shared
 }
 
-// radioMates are the other network interfaces on iface's radio.
+// radioMates are the other network interfaces on iface's radio that may be
+// the car's: all but those switched down. The NXP driver makes an access
+// point and a P2P interface (muap0, mwfd0) on wlan1's radio that the car
+// never brings up; its own Wi-Fi is all on the other radio.
 func radioMates(sys, iface string) []string {
 	own := phyOf(sys, iface)
 	if own == "" {
@@ -80,11 +86,22 @@ func radioMates(sys, iface string) []string {
 	ents, _ := os.ReadDir(sys)
 	var out []string
 	for _, e := range ents {
-		if n := e.Name(); n != iface && phyOf(sys, n) == own {
+		if n := e.Name(); n != iface && phyOf(sys, n) == own && !ifaceDown(sys, n) {
 			out = append(out, n)
 		}
 	}
 	return out
+}
+
+// ifaceDown: the network interface name is switched down (its sysfs flags
+// without IFF_UP); one whose flags can't be read is not.
+func ifaceDown(sys, name string) bool {
+	b, err := os.ReadFile(filepath.Join(sys, name, "flags"))
+	if err != nil {
+		return false
+	}
+	f, err := strconv.ParseUint(strings.TrimSpace(string(b)), 0, 32)
+	return err == nil && f&unix.IFF_UP == 0
 }
 
 // carGroup is a P2P group interface of the car's on iface's radio ("" none):

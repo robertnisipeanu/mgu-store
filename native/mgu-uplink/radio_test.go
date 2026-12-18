@@ -54,6 +54,19 @@ func TestRadioHelpers(t *testing.T) {
 	if m := radioMates(sys, "wlan1"); len(m) != 0 {
 		t.Fatalf("radioMates(wlan1) = %v", m)
 	}
+	// the NXP driver's access point and P2P interfaces on wlan1's radio,
+	// switched down, and one of them up
+	onPhy(t, sys, "muap0", "phy1")
+	onPhy(t, sys, "mwfd0", "phy1")
+	writeFile(t, filepath.Join(sys, "muap0", "flags"), "0x1002\n")
+	writeFile(t, filepath.Join(sys, "mwfd0", "flags"), "0x1002\n")
+	if m := radioMates(sys, "wlan1"); len(m) != 0 {
+		t.Fatalf("radioMates(wlan1) with its mates down = %v", m)
+	}
+	writeFile(t, filepath.Join(sys, "mwfd0", "flags"), "0x1003\n")
+	if m := radioMates(sys, "wlan1"); strings.Join(m, ",") != "mwfd0" {
+		t.Fatalf("radioMates(wlan1) with mwfd0 up = %v", m)
+	}
 	if g := carGroup(sys, "wlan0"); g != "p2p-wlan0-0" {
 		t.Fatalf("carGroup(wlan0) = %q", g)
 	}
@@ -171,7 +184,6 @@ func TestWiFiStartOwnRadio(t *testing.T) {
 	}
 	p2.setEnabled(true)
 	p2.start()
-	defer p2.stop()
 	waitWiFi(t, p2, "waiting on a shared radio", func(st wifiStatus) bool {
 		return st.Link == "unavailable" && st.Error != nil && *st.Error == carWiFiStarting
 	})
@@ -182,6 +194,24 @@ func TestWiFiStartOwnRadio(t *testing.T) {
 	p2.booted = func() (bool, error) { return true, nil }
 	p2.reqMu.Unlock()
 	waitWiFi(t, p2, "taken once started", func(st wifiStatus) bool { return st.Link == "idle" || st.Link == "scanning" })
+	p2.stop()
+
+	// the car's interfaces on wlant0's radio switched down: a radio of its
+	// own, and connman is not asked about P2P
+	p3, _, _ := testProvider(t, scan)
+	p3.booted = func() (bool, error) { return false, nil }
+	p3.p2pPowered = func() (bool, error) { t.Error("asked connman about P2P"); return false, nil }
+	for _, n := range []string{"muap0", "mwfd0"} {
+		os.MkdirAll(filepath.Join(p3.sys, n), 0755)
+		if err := os.Symlink(filepath.Join(p3.sys, "wlant0", "phy80211"), filepath.Join(p3.sys, n, "phy80211")); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(p3.sys, n, "flags"), "0x1002\n")
+	}
+	p3.setEnabled(true)
+	p3.start()
+	defer p3.stop()
+	waitWiFi(t, p3, "taken at once: the car's interfaces are down", func(st wifiStatus) bool { return st.Link == "idle" || st.Link == "scanning" })
 }
 
 // The car's supplicant starts again (another unique bus name, the same
