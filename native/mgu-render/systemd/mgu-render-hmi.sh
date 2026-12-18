@@ -53,11 +53,13 @@
 # stock widgets, until the key changes (another generator, HmiMain3D, embed_surface_id or template) or
 # mgu-render is removed and installed again. A template marked failed is never mounted; any other error
 # in the count mounts the template. The wide layouts' templates come with the page layout's, counted
-# as one key: when that key is marked failed, it is recorded as dropped and the page layout's template
-# is mounted alone from then on, counted under its own key, so the wide ones never cost in-page drawing.
+# as one key: when that key is marked failed, it is recorded as dropped and the next set is mounted from
+# then on, counted under its own key, so the wide ones never cost in-page drawing. The sets, in turn:
+# every template; without wide-noback-tall's (so it never costs wide and wide-noback); the page
+# layout's alone.
 #   hmi-boot: template=<key>, fails=<n>, boot=<boot id>, at=<s>, seen=<recmgr's> <crashhandler's>
 #             (each <mtime>.<size>.<inode> or -),
-#             state=mounted|confirmed|clean|failed, dropped=<the key with the wide templates that failed>
+#             state=mounted|confirmed|clean|failed, dropped=<the keys of the sets that failed, | between them>
 set -eu
 MODE=boot
 case "${1:-}" in
@@ -376,15 +378,15 @@ if ours; then
 	umount "$WIDGETS"
 fi
 # The templates to mount: the page layout's, and each wide one OUT/layouts lists whose file is there and has a
-# name no stock file in WIDGETS has. Their marker lines.
-lines= wide=
+# name no stock file in WIDGETS has (tall: wide-noback-tall's, wide: the others'). Their marker lines.
+lines= wide= tall=
 if [ -f "$OUT/layouts" ]; then
 	while read -r layout sid x y w h file _; do
 		case $file in '' | */* | .*) continue ;; esac
 		case $layout in
 		page) [ "$file" = "$PAGE_PBW" ] && lines="$layout $sid $x $y $w $h $file
 $lines" ;;
-		wide | wide-noback)
+		wide | wide-noback | wide-noback-tall)
 			if [ ! -s "$OUT/$file" ]; then
 				echo "mgu-render-hmi: the $layout layout's template is not in $OUT; left out"
 			elif [ -e "$WIDGETS/$file" ]; then
@@ -392,31 +394,43 @@ $lines" ;;
 			else
 				lines="$lines$layout $sid $x $y $w $h $file
 "
-				wide="$wide $file"
+				if [ "$layout" = wide-noback-tall ]; then tall=" $file"; else wide="$wide $file"; fi
 			fi
 			;;
 		esac
 	done < "$OUT/layouts"
 fi
 key_of() { (cd "$OUT" && cat "$@") | md5sum | cut -d' ' -f1; }
+# with_wide FILES WHAT: the page layout's template with the wide ones FILES (each led by a space) may be mounted (0),
+# or not: no key, its set dropped, or marked failed now (then recorded as dropped, the ones kept of this stamp, and
+# logged: the HMI failed with WHAT).
+with_wide() {
+	# shellcheck disable=SC2086
+	key=$(key_of "$PAGE_PBW" $1) && key="$stamp $key" || { key=; return 1; }
+	load
+	case "|$s_dropped|" in *"|$key|"*) key=; return 1 ;; esac
+	may_mount "$key" && return 0
+	load
+	kept= ifs=$IFS
+	IFS='|'
+	for k in $s_dropped; do case $k in "$stamp "*) kept="$kept$k|" ;; esac; done
+	IFS=$ifs
+	s_dropped=$kept$key
+	save || :
+	echo "mgu-render-hmi: the HMI failed $FAILS times with $2 until HmiMain3D or the templates change"
+	key=
+	return 1
+}
 key= boot= s_state= s_boot= files=$PAGE_PBW
 new_boot || :
 page_key=$(key_of "$PAGE_PBW") && page_key="$stamp $page_key" || page_key=
-if [ -n "$wide" ] && [ -n "$page_key" ]; then
-	# shellcheck disable=SC2086
-	key=$(key_of "$PAGE_PBW" $wide) && key="$stamp $key" || key=
-	load
-	if [ -n "$key" ] && [ "$s_dropped" = "$key" ]; then
-		key=
-	elif [ -n "$key" ] && may_mount "$key"; then
-		files="$PAGE_PBW$wide"
-	elif [ -n "$key" ]; then
-		load
-		s_dropped=$key
-		save || :
-		echo "mgu-render-hmi: the HMI failed $FAILS times with the wide layouts' templates; the page layout's is mounted alone until HmiMain3D or the templates change"
-		key=
-	fi
+if [ -n "$tall" ] && [ -n "$page_key" ] &&
+	with_wide "$wide$tall" "the wide-noback-tall layout's template; the others are mounted without it"; then
+	files="$PAGE_PBW$wide$tall"
+elif [ -n "$wide" ] && [ -n "$page_key" ] &&
+	with_wide "$wide" "the wide layouts' templates; the page layout's is mounted alone"; then
+	files="$PAGE_PBW$wide"
+	lines=$(printf '%s\n' "$lines" | grep -v '^wide-noback-tall ' || :)
 fi
 if [ "$files" = "$PAGE_PBW" ]; then
 	lines=$(printf '%s\n' "$lines" | grep '^page ' || :)

@@ -19,8 +19,10 @@
  *
  * Embed layouts: the page template the app's HMI page (its RHMI state) names, LAYOUTS[layout].widget, and the box
  * it has: 'page' (the HMI's regular app page, info.embedBox; every app's unless it asks for another), 'wide' (the
- * same page with the box the whole width, the HMI's back arrow over its left edge) and 'wide-noback' (a full-screen
- * page, the box the whole width, no back arrow). mode('embed', layout) asks for one; info.layouts lists those offered
+ * same page with the box the whole width, the HMI's back arrow over its left edge), 'wide-noback' (a full-screen
+ * page, the box the whole width, no back arrow) and 'wide-noback-tall' (that page with the box 12 rows taller, from
+ * the title bar's bottom edge: the HMI's tab under its Home icon over the box's top-left corner).
+ * mode('embed', layout) asks for one; info.layouts lists those offered
  * now, info.boxes each one's box. A layout not offered is never asked for (in another layout's box the app's page
  * stays black). Until the app picks a mode offered (in its `ready` handler; layer is the fallback, as its page stays
  * the one it names), nothing of its earlier connection is sent again, and nothing is shown.
@@ -69,6 +71,7 @@ const LAYOUTS = {
     page: { id: 0, widget: 'LT_State_A4A_WelcomeApp' },
     wide: { id: 1, widget: 'LT_State_A4A_StockExchange' },
     'wide-noback': { id: 2, widget: 'LT_State_A4A_NewsDetailsPlayer' },
+    'wide-noback-tall': { id: 3, widget: 'LT_State_A4A_WeatherOverviewPlayer' },
 };
 const LAYOUT_NAMES = Object.keys(LAYOUTS).sort((a, b) => LAYOUTS[a].id - LAYOUTS[b].id);
 const FORMATS = { rgba: 1, rgbx: 2, index8: 3 };
@@ -248,12 +251,13 @@ class RenderClient extends EventEmitter {
             if (p.readUInt32LE(4) & 1) modes.push('layer');
             if (p.readUInt32LE(4) & 2) {
                 modes.push('embed');
-                // a renderer without wide layouts sends 13 words: the page layout alone
-                const offered = p.length >= 88 ? p.readUInt32LE(52) : 1;
+                // a renderer without wide layouts sends 13 words: the page layout alone; one without wide-noback-tall
+                // 22, the layouts in word 13. Word 22 has them all, its boxes follow.
+                const offered = p.length >= 108 ? p.readUInt32LE(88) : p.length >= 88 ? p.readUInt32LE(52) : 1;
                 LAYOUT_NAMES.forEach((name, i) => {
                     if (!(offered & (1 << i))) return;
                     layouts.push(name);
-                    boxes[name] = i ? rect(p, 56 + (i - 1) * 16) : rect(p, 12);
+                    boxes[name] = i === 0 ? rect(p, 12) : i < 3 ? rect(p, 56 + (i - 1) * 16) : rect(p, 92 + (i - 3) * 16);
                 });
             }
             this.native = true;

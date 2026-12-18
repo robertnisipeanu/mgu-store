@@ -1,6 +1,7 @@
 'use strict';
 // js/hmi_template.js against a stand-in identifier table (each name's number from its hash): the page layout's
-// template pinned byte for byte (mgu-render 0.6.26's), the two wide ones pinned and checked field by field, and
+// template pinned byte for byte (mgu-render 0.6.26's), the wide ones pinned (wide and wide-noback: mgu-render 0.7.0's)
+// and checked field by field, and
 // write(): every layout and its line, a layout left out when HmiMain3D lacks a name it needs or a stock widget file
 // defines its name (or a widget file cannot be read), never the page layout's.
 const assert = require('assert');
@@ -25,6 +26,7 @@ const ok = (what, f) => { f(); pass++; console.log(`ok   ${what}`); };
 const PAGE = '997d4a7b95bc023e5f7e555e405f3f19d62f1ca8477146b0c85a9d520209150a';
 const WIDE = '25388ed99bc8a996efc0471ed25e1dc51a70f629809ee0f8e69f4e82de5fad13';
 const WIDE_NOBACK = '9cb7d551bfcb4c009f5fd1c694697479591ec0e53f18e08dd1702f39685bdcc0';
+const WIDE_NOBACK_TALL = 'ecf3f67f8e440d8048d0414c4f99ce8199f3efe06fc9f59c459d879ec276a57c';
 
 /* protobuf: the fields of b[s..e) */
 function fields(b, s, e) {
@@ -54,16 +56,17 @@ function leaves(b, s, e, out) {
 
 ok('page: the template 0.6.26 wrote, byte for byte', () => assert.strictEqual(sha(t.template(ids(), 0x500, 'page')), PAGE));
 ok('page: the default when no layout is named', () => assert.strictEqual(sha(t.template(ids(), 0x500)), PAGE));
-ok('wide and wide-noback: pinned', () => {
+ok('wide and wide-noback: the templates 0.7.0 wrote, byte for byte; wide-noback-tall pinned', () => {
     assert.strictEqual(sha(t.template(ids(), 0x501, 'wide')), WIDE);
     assert.strictEqual(sha(t.template(ids(), 0x501, 'wide-noback')), WIDE_NOBACK);
+    assert.strictEqual(sha(t.template(ids(), 0x502, 'wide-noback-tall')), WIDE_NOBACK_TALL);
 });
-for (const [layout, widget, page, box] of [
-    ['page', 'LT_State_A4A_WelcomeApp', 'eWidgetType_PlayerBasic', [104, 1796, 632]],
-    ['wide', 'LT_State_A4A_StockExchange', 'eWidgetType_PlayerBasic', [0, 1920, 632]],
-    ['wide-noback', 'LT_State_A4A_NewsDetailsPlayer', 'eWidgetType_FullScreenBasic', [0, 1920, 632]]]) {
+for (const [layout, widget, page, box, y, sid] of [
+    ['page', 'LT_State_A4A_WelcomeApp', 'eWidgetType_PlayerBasic', [104, 1796, 632], 88, 0x500],
+    ['wide', 'LT_State_A4A_StockExchange', 'eWidgetType_PlayerBasic', [0, 1920, 632], 88, 0x501],
+    ['wide-noback', 'LT_State_A4A_NewsDetailsPlayer', 'eWidgetType_FullScreenBasic', [0, 1920, 632], 88, 0x501],
+    ['wide-noback-tall', 'LT_State_A4A_WeatherOverviewPlayer', 'eWidgetType_FullScreenBasic', [0, 1920, 644], 76, 0x502]]) {
     ok(`${layout}: ${widget} on ${page}, its box and surface`, () => {
-        const sid = layout === 'page' ? 0x500 : 0x501;
         const b = t.template(ids(), sid, layout);
         const def = fields(b, 0, b.length)[0];
         const top = fields(b, def.s, def.e);
@@ -72,7 +75,9 @@ for (const [layout, widget, page, box] of [
         const l = leaves(b, def.s, def.e, { floats: [], ints: [] });
         assert.ok(l.ints.indexOf(sid) >= 0, 'the surface id');
         box.forEach((x) => assert.ok(l.floats.indexOf(x) >= 0, `box value ${x}`));
-        assert.deepStrictEqual(t.LAYOUTS[layout].box, { x: box[0], y: 88, w: box[1], h: box[2] });
+        assert.deepStrictEqual(t.LAYOUTS[layout].box, { x: box[0], y, w: box[1], h: box[2] });
+        assert.strictEqual(y + box[2], 720, 'the box ends at the screen\'s bottom edge');
+        assert.strictEqual(0x500 + t.LAYOUTS[layout].surface, sid);
     });
 }
 ok('the client names the same widget for each layout', () =>
@@ -89,7 +94,8 @@ const rm = (d) => {
 const fresh = (name) => { const d = path.join(tmp, name); fs.mkdirSync(d); return d; };
 const LINES = ['page 0x500 104 88 1796 632 LT_State_A4A_WelcomeApp.pbw',
     'wide 0x501 0 88 1920 632 LT_State_A4A_StockExchange.pbw',
-    'wide-noback 0x501 0 88 1920 632 LT_State_A4A_NewsDetailsPlayer.pbw'];
+    'wide-noback 0x501 0 88 1920 632 LT_State_A4A_NewsDetailsPlayer.pbw',
+    'wide-noback-tall 0x502 0 76 1920 644 LT_State_A4A_WeatherOverviewPlayer.pbw'];
 const files = (d) => fs.readdirSync(d).sort();
 try {
     const stock = fresh('stock');
@@ -103,10 +109,11 @@ try {
     let r = t.write(ids(), out, 0x500, [stock]);
     ok('write: every layout, and its line in layouts', () => {
         assert.deepStrictEqual(files(out), ['LT_State_A4A_NewsDetailsPlayer.pbw', 'LT_State_A4A_StockExchange.pbw',
-            'LT_State_A4A_WelcomeApp.pbw', 'layouts']);
+            'LT_State_A4A_WeatherOverviewPlayer.pbw', 'LT_State_A4A_WelcomeApp.pbw', 'layouts']);
         assert.strictEqual(sha(fs.readFileSync(path.join(out, 'LT_State_A4A_WelcomeApp.pbw'))), PAGE);
         assert.strictEqual(sha(fs.readFileSync(path.join(out, 'LT_State_A4A_StockExchange.pbw'))), WIDE);
         assert.strictEqual(sha(fs.readFileSync(path.join(out, 'LT_State_A4A_NewsDetailsPlayer.pbw'))), WIDE_NOBACK);
+        assert.strictEqual(sha(fs.readFileSync(path.join(out, 'LT_State_A4A_WeatherOverviewPlayer.pbw'))), WIDE_NOBACK_TALL);
         assert.deepStrictEqual(r.lines, LINES);
         assert.deepStrictEqual(r.notes, []);
         assert.strictEqual(fs.readFileSync(path.join(out, 'layouts'), 'utf8'), LINES.join('\n') + '\n');
@@ -114,10 +121,19 @@ try {
 
     out = fresh('out2');
     r = t.write(ids('eGfxIdWidgetType_eWidgetType_FullScreenBasic'), out, 0x500, [stock]);
-    ok('write: a HmiMain3D without a name only wide-noback needs: the other two', () => {
+    ok('write: a HmiMain3D without a name only the full-screen layouts need: the other two', () => {
         assert.deepStrictEqual(r.lines, [LINES[0], LINES[1]]);
         assert.ok(!fs.existsSync(path.join(out, 'LT_State_A4A_NewsDetailsPlayer.pbw')));
+        assert.ok(!fs.existsSync(path.join(out, 'LT_State_A4A_WeatherOverviewPlayer.pbw')));
         assert.ok(/^no wide-noback layout: no eGfxIdWidgetType_eWidgetType_FullScreenBasic in HmiMain3D$/.test(r.notes[0]));
+        assert.ok(/^no wide-noback-tall layout: no eGfxIdWidgetType_eWidgetType_FullScreenBasic in HmiMain3D$/.test(r.notes[1]));
+    });
+    out = fresh('out2b');
+    r = t.write(ids('eGfxIdWidgetType_LT_State_A4A_WeatherOverviewPlayer'), out, 0x500, [stock]);
+    ok('write: a HmiMain3D without wide-noback-tall\'s name: the other three, as 0.7.0 wrote them', () => {
+        assert.deepStrictEqual(r.lines, LINES.slice(0, 3));
+        assert.deepStrictEqual(r.notes, ['no wide-noback-tall layout: no eGfxIdWidgetType_LT_State_A4A_WeatherOverviewPlayer in HmiMain3D']);
+        assert.strictEqual(sha(fs.readFileSync(path.join(out, 'LT_State_A4A_NewsDetailsPlayer.pbw'))), WIDE_NOBACK);
     });
 
     ok('write: a HmiMain3D without a name the page layout needs fails, exit status 1\'s error', () =>
@@ -132,16 +148,28 @@ try {
     out = fresh('out4');
     r = t.write(ids(), out, 0x500, [stock, taken]);
     ok('write: a name a stock widget file defines: that layout left out, the others written', () => {
-        assert.deepStrictEqual(r.lines, [LINES[0], LINES[2]]);
+        assert.deepStrictEqual(r.lines, [LINES[0], LINES[2], LINES[3]]);
         assert.ok(!fs.existsSync(path.join(out, 'LT_State_A4A_StockExchange.pbw')));
         assert.strictEqual(r.notes.length, 1);
         assert.ok(r.notes[0].indexOf('Spec.pbw defines LT_State_A4A_StockExchange') > 0, r.notes[0]);
+    });
+
+    const takenTall = fresh('taken-tall');
+    fs.writeFileSync(path.join(takenTall, 'Weather.pbw'), t.template(ids(), 0x900, 'wide-noback-tall'));
+    out = fresh('out4b');
+    r = t.write(ids(), out, 0x500, [stock, takenTall]);
+    ok('write: a stock widget file defining wide-noback-tall\'s name: it alone left out', () => {
+        assert.deepStrictEqual(r.lines, LINES.slice(0, 3));
+        assert.ok(!fs.existsSync(path.join(out, 'LT_State_A4A_WeatherOverviewPlayer.pbw')));
+        assert.strictEqual(r.notes.length, 1);
+        assert.ok(r.notes[0].indexOf('Weather.pbw defines LT_State_A4A_WeatherOverviewPlayer') > 0, r.notes[0]);
     });
 
     // our own mount over a widget folder: our templates there are not stock ones
     const own = fresh('own');
     fs.writeFileSync(path.join(own, 'LT_State_A4A_StockExchange.pbw'), t.template(ids(), 0x501, 'wide'));
     fs.writeFileSync(path.join(own, 'LT_State_A4A_NewsDetailsPlayer.pbw'), t.template(ids(), 0x501, 'wide-noback'));
+    fs.writeFileSync(path.join(own, 'LT_State_A4A_WeatherOverviewPlayer.pbw'), t.template(ids(), 0x502, 'wide-noback-tall'));
     out = fresh('out5');
     r = t.write(ids(), out, 0x500, [stock, own], own);
     ok('write: our own templates in our own mount are skipped', () => assert.deepStrictEqual(r.lines, LINES));

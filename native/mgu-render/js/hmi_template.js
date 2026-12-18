@@ -9,10 +9,11 @@
  * files of its widget directories (protobuf; every name is an index into an
  * identifier table compiled into the binary, so the numbers belong to one
  * build). The binary names seven page templates that no file defines; this
- * defines three of them, one for each layout an app's page can have (LAYOUTS):
- * a state with the stock title bar and, below it (y 88), an embedded-surface
- * widget that samples an ivi surface from the HMI's embedded compositor
- * (wayland-1), stretched to the layout's box.
+ * defines four of them, one for each layout an app's page can have (LAYOUTS):
+ * a state with the stock title bar and, below it, an embedded-surface widget
+ * that samples an ivi surface from the HMI's embedded compositor (wayland-1),
+ * stretched to the layout's box. The page lays the box out against the
+ * screen's bottom edge: its height sets its top row (y = 720 - h).
  *
  * - page: LT_State_A4A_WelcomeApp, the HMI's regular app page (PlayerBasic), the
  *   box 104,88 1796x632 right of the back column, surface `surface id`. Every
@@ -21,8 +22,12 @@
  *   title bar, the HMI's back arrow over the app's left edge.
  * - wide-noback: a full-screen page (FullScreenBasic), box 0,88 1920x632: the
  *   title bar over the app and nothing else of the HMI's, no back arrow.
+ * - wide-noback-tall: the same full-screen page, box 0,76 1920x644: from the
+ *   title bar's bottom edge, the HMI's tab under its Home icon over the app's
+ *   top-left corner (x 0-95, y 76-85).
  *
- * The two wide layouts sample one surface, `surface id` + 1: they have one size.
+ * wide and wide-noback sample one surface, `surface id` + 1: they have one size.
+ * wide-noback-tall, of another size, samples `surface id` + 2.
  * A wide layout's template is left out, with a line on stderr, when this
  * HmiMain3D lacks a name it needs, or when a *.pbw file of the --widgets
  * directories defines its name already (files named as these templates in --own,
@@ -41,14 +46,16 @@ const fs = require('fs');
 const path = require('path');
 
 const TYPE = 'eGfxIdWidgetType_';
-// Each layout's template: its name, the HMI's prototype for the page, the box on the 1920x720 centre display (the
-// layout puts it below the title bar, y 88; x and size are the template's) and its surface (an offset from
-// --surface-id). An app's page names `widget` as its state's widget.
+// Each layout's template: its name, the HMI's prototype for the page, the box on the 1920x720 centre display (x and
+// size are the template's; the page puts its bottom edge at the screen's, so y is 720 - h) and its surface (an offset
+// from --surface-id). An app's page names `widget` as its state's widget.
 const LAYOUTS = {
     page: { widget: 'LT_State_A4A_WelcomeApp', page: 'eWidgetType_PlayerBasic', box: { x: 104, y: 88, w: 1796, h: 632 }, surface: 0 },
     wide: { widget: 'LT_State_A4A_StockExchange', page: 'eWidgetType_PlayerBasic', box: { x: 0, y: 88, w: 1920, h: 632 }, surface: 1 },
     'wide-noback': { widget: 'LT_State_A4A_NewsDetailsPlayer', page: 'eWidgetType_FullScreenBasic',
         box: { x: 0, y: 88, w: 1920, h: 632 }, surface: 1 },
+    'wide-noback-tall': { widget: 'LT_State_A4A_WeatherOverviewPlayer', page: 'eWidgetType_FullScreenBasic',
+        box: { x: 0, y: 76, w: 1920, h: 644 }, surface: 2 },
 };
 const TEMPLATE = TYPE + LAYOUTS.page.widget;
 
