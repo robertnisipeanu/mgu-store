@@ -13,6 +13,14 @@ the owner's hardware.
   "previously"), build the smallest thing that solves the problem, and don't
   add UI helper text that restates a label.
 
+## HMI pages
+
+Before building or changing anything on an app's page on the head unit,
+look through the native components available (the stock BMW apps' pages
+and the SDK show them) and pick the best one for each job, as a UI/UX
+designer would, rather than copying the nearest existing row or making
+everything labels and buttons.
+
 ## Updates must work in any order
 
 Cars update each component on its own, in whatever order the owner taps,
