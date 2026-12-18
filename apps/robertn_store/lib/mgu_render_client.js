@@ -14,9 +14,18 @@
  *   gpu.on('tick', () => gpu.frame(recorder));        // or gpu.frameWords(Uint32Array of draw ops)
  *   gpu.show(true);
  *
- * Modes: 'layer' (own layer over the HMI, placed in screen pixels) or 'embed' (inside the app's HMI
- * page on the page template LT_State_A4A_WelcomeApp; placement x, y are the box's, w, h its size).
- * The app picks one; info.modes lists what the renderer offers now.
+ * Modes: 'layer' (own layer over the HMI, placed in screen pixels) or 'embed' (inside the app's HMI page; placement
+ * x, y are the box's, w, h its size). The app picks one; info.modes lists what the renderer offers now.
+ *
+ * Embed layouts: the page template the app's HMI page (its RHMI state) names, LAYOUTS[layout].widget, and the box
+ * it has: 'page' (the HMI's regular app page, info.embedBox; every app's unless it asks for another), 'wide' (the
+ * same page with the box the whole width, the HMI's back arrow over its left edge), 'wide-noback' (a full-screen
+ * page, the box the whole width, no back arrow) and 'wide-noback-tall' (that page with the box 12 rows taller, from
+ * the title bar's bottom edge: the HMI's tab under its Home icon over the box's top-left corner).
+ * mode('embed', layout) asks for one; info.layouts lists those offered
+ * now, info.boxes each one's box. A layout not offered is never asked for (in another layout's box the app's page
+ * stays black). Until the app picks a mode offered (in its `ready` handler; layer is the fallback, as its page stays
+ * the one it names), nothing of its earlier connection is sent again, and nothing is shown.
  *
  * Pixel apps (a game, a software-drawn canvas; kept and sent again after a reconnect or a new size): pixmap(id, w, h, 'index8' | 'rgba' | 'rgbx', 'nearest' |
  * 'linear'), then pixels(id, rects, data) for the regions that changed, palette(id, rgb768) for INDEX8,
@@ -29,7 +38,7 @@
  * reads it (the file header's format word).
  *
  * Events: ready (screen, info), tick (n, ms), touch (phase, x, y), finger (phase, id, x, y), closed, state ({ mode, onScreen,
- * front }), ccu ({ seq, knob, press, tilt, raw }), picture (id, w, h), stats, close. With `kit` (idrive7-apps / IterioDev
+ * front, layout }), ccu ({ seq, knob, press, tilt, raw }), picture (id, w, h), stats, close. With `kit` (idrive7-apps / IterioDev
  * record.js), frame(recorder) uploads the fonts, ramps, layers and pictures a recording uses once per
  * connection; least-recently-used pictures are dropped to stay in the renderer's limits.
  *
@@ -57,6 +66,14 @@ const X = { MODE: 0x4d520001, GRAB: 0x4d520002, PIXMAP: 0x4d520003, PIXELS: 0x4d
 const E = { READY: 101, TICK: 102, ERROR: 103, STATS: 104, TOUCH: 105, CLOSED: 106 };
 const MODES = { layer: 1, embed: 2 };
 const MODE_NAMES = [null, 'layer', 'embed'];
+// Embed layouts (X_MODE's second word) and the page template (widget) the app's RHMI state names for each
+const LAYOUTS = {
+    page: { id: 0, widget: 'LT_State_A4A_WelcomeApp' },
+    wide: { id: 1, widget: 'LT_State_A4A_StockExchange' },
+    'wide-noback': { id: 2, widget: 'LT_State_A4A_NewsDetailsPlayer' },
+    'wide-noback-tall': { id: 3, widget: 'LT_State_A4A_WeatherOverviewPlayer' },
+};
+const LAYOUT_NAMES = Object.keys(LAYOUTS).sort((a, b) => LAYOUTS[a].id - LAYOUTS[b].id);
 const FORMATS = { rgba: 1, rgbx: 2, index8: 3 };
 const CAPS = { touch: 1, controller: 2, frontGate: 4, pixmap: 8, video: 16, zeroCopy: 32, fingers: 64, controllerHold: 128,
     videoNv12: 256, packed: 512 };
@@ -124,6 +141,9 @@ class RenderClient extends EventEmitter {
         this.placement = null;
         this.visible = false;
         this.wantMode = this.opts.mode === undefined ? 'layer' : this.opts.mode;
+        this.wantLayout = this.opts.layout || 'page';
+        if (!LAYOUTS[this.wantLayout]) throw new Error(`layout: ${LAYOUT_NAMES.join(', ')}`);
+        this.held = false;            // the mode asked for is not offered on this connection: nothing sent again yet
         this.claims = [];
         this.grabbing = false;
         this.wantFingers = false;     // every finger as `finger` events (X_FINGERS)
@@ -150,7 +170,7 @@ class RenderClient extends EventEmitter {
             this.fd = fs.openSync(this.opts.file, 'w');
             this.connected = this.ready = this.native = true;
             this._write(hello);
-            if (this.wantMode) this._write(u32msg(X.MODE, [MODES[this.wantMode]]));
+            if (this.wantMode) this._write(u32msg(X.MODE, this._modeWords()));
             setImmediate(() => this.emit('ready', this.screen, null));
             return this;
         }
@@ -227,12 +247,22 @@ class RenderClient extends EventEmitter {
     }
     _event(type, p) {
         if (type === X.READY && p.length >= 52) {
-            const modes = [], caps = p.readUInt32LE(8);
+            const modes = [], caps = p.readUInt32LE(8), layouts = [], boxes = {};
             if (p.readUInt32LE(4) & 1) modes.push('layer');
-            if (p.readUInt32LE(4) & 2) modes.push('embed');
+            if (p.readUInt32LE(4) & 2) {
+                modes.push('embed');
+                // a renderer without wide layouts sends 13 words: the page layout alone; one without wide-noback-tall
+                // 22, the layouts in word 13. Word 22 has them all, its boxes follow.
+                const offered = p.length >= 108 ? p.readUInt32LE(88) : p.length >= 88 ? p.readUInt32LE(52) : 1;
+                LAYOUT_NAMES.forEach((name, i) => {
+                    if (!(offered & (1 << i))) return;
+                    layouts.push(name);
+                    boxes[name] = i === 0 ? rect(p, 12) : i < 3 ? rect(p, 56 + (i - 1) * 16) : rect(p, 92 + (i - 3) * 16);
+                });
+            }
             this.native = true;
             this.info = {
-                version: p.readUInt32LE(0), modes, embedBox: rect(p, 12), appArea: rect(p, 28),
+                version: p.readUInt32LE(0), modes, layouts, boxes, embedBox: rect(p, 12), appArea: rect(p, 28),
                 pixmapSide: p.readUInt32LE(44), refreshMhz: p.readUInt32LE(48),
                 touch: !!(caps & CAPS.touch), controller: !!(caps & CAPS.controller),
                 frontGate: !!(caps & CAPS.frontGate), pixmap: !!(caps & CAPS.pixmap), video: !!(caps & CAPS.video),
@@ -246,15 +276,8 @@ class RenderClient extends EventEmitter {
                 this.log.warn('mgu-render: the renderer does not speak mgu-render/1');
                 this.info = null;
             } else {
-                if (this.wantMode) this._write(u32msg(X.MODE, [MODES[this.wantMode]]));
-                if (this.placement) this._sendPlace();
-                this._sendPixmaps();
-                this._sendVideos();
-                if (this.claims.length) this._sendClaim();
-                if (this.visible) this._write(u32msg(M.SHOW, [1]));
-                if (this.grabbing) this._write(this._grabMsg(1));
-                if (this.wantFingers) this._write(u32msg(X.FINGERS, [1]));
-                if (this.maxFps !== null) this._write(u32msg(M.FPS, [this.maxFps]));
+                this.held = false;
+                if (this._sendMode()) this._resend();
             }
             this.emit('ready', this.screen, this.info);
         } else if (type === E.TOUCH) {
@@ -265,7 +288,10 @@ class RenderClient extends EventEmitter {
             this.visible = false;
             this.emit('closed');
         } else if (type === X.STATE) {
-            this.emit('state', { mode: MODE_NAMES[p.readUInt32LE(0)], onScreen: !!p.readUInt32LE(4), front: !!p.readUInt32LE(8) });
+            const mode = MODE_NAMES[p.readUInt32LE(0)];
+            // a renderer without wide layouts sends 3 words: embed is the page layout
+            const layout = mode !== 'embed' ? null : p.length >= 16 ? LAYOUT_NAMES[p.readUInt32LE(12)] || null : 'page';
+            this.emit('state', { mode, onScreen: !!p.readUInt32LE(4), front: !!p.readUInt32LE(8), layout });
         } else if (type === X.PICTURE && p.length >= 12) {
             this.emit('picture', p.readUInt32LE(0), p.readUInt32LE(4), p.readUInt32LE(8));
         } else if (type === X.CCU && p.length >= 5) {
@@ -283,14 +309,53 @@ class RenderClient extends EventEmitter {
         }
     }
 
-    /** 'layer' | 'embed' (or no argument: the mode asked for). */
-    mode(m) {
+    /**
+     * 'layer' or 'embed' (or no argument: the mode asked for); embed in `layout` (LAYOUTS; default: the
+     * constructor's opts.layout, else 'page'), the one the app's HMI page names. A layout this connection does not offer (info.layouts) is not asked for: nothing is sent,
+     * and until a mode offered is asked for nothing of the app is shown.
+     */
+    mode(m, layout) {
         if (m === undefined) return this.wantMode;
         if (!MODES[m]) throw new Error('mode: layer or embed');
-        if (m === this.wantMode) return m;
+        layout = m !== 'embed' ? 'page' : layout !== undefined ? layout : this.opts.layout || 'page';
+        if (!LAYOUTS[layout]) throw new Error(`layout: ${LAYOUT_NAMES.join(', ')}`);
+        if (m === this.wantMode && layout === this.wantLayout) return m;
         this.wantMode = m;
-        if (this.ready && this.native) this._write(u32msg(X.MODE, [MODES[m]]));
+        this.wantLayout = layout;
+        const held = this.held;
+        if (this.ready && this.native && this._sendMode() && held) this._resend();
         return m;
+    }
+    /** The embed layout asked for ('page' in layer mode). */
+    layout() { return this.wantMode === 'embed' ? this.wantLayout : 'page'; }
+    _modeWords() {
+        const L = LAYOUTS[this.wantLayout].id;
+        return this.wantMode === 'embed' && L ? [MODES.embed, L] : [MODES[this.wantMode]];
+    }
+    /* X_MODE for the mode asked for, when this connection offers it (true); else nothing, held (false) */
+    _sendMode() {
+        const wide = this.wantMode === 'embed' && this.wantLayout !== 'page';
+        if (wide && !(this.info && this.info.layouts.indexOf(this.wantLayout) >= 0)) {
+            if (!this.held) this.log.warn(`mgu-render: the ${this.wantLayout} layout is not offered; nothing shown until a mode offered is asked for`);
+            this.held = true;
+            return false;
+        }
+        this.held = false;
+        if (this.wantMode) this._write(u32msg(X.MODE, this._modeWords()));
+        return true;
+    }
+    /* connected to a renderer that speaks mgu-render/1, in a mode it offers */
+    _live() { return this.ready && this.native && !this.held; }
+    /* what the renderer holds of the app, sent again (a new connection, or the first mode offered on it) */
+    _resend() {
+        if (this.placement) this._sendPlace();
+        this._sendPixmaps();
+        this._sendVideos();
+        if (this.claims.length) this._sendClaim();
+        if (this.visible) this._write(u32msg(M.SHOW, [1]));
+        if (this.grabbing) this._write(this._grabMsg(1));
+        if (this.wantFingers) this._write(u32msg(X.FINGERS, [1]));
+        if (this.maxFps !== null) this._write(u32msg(M.FPS, [this.maxFps]));
     }
 
     place(pl) {
@@ -299,7 +364,7 @@ class RenderClient extends EventEmitter {
         const scaleChanged = this.placement && this.placement.scale !== pl.scale;
         this.placement = Object.assign({}, pl);
         if (resize || scaleChanged) this._reset();
-        if (!this.ready || !this.native) return;
+        if (!this._live()) return;
         this._sendPlace();
         if (resize) { this._sendPixmaps(); this._sendVideos(); }      // the renderer dropped them with the old size
     }
@@ -313,17 +378,17 @@ class RenderClient extends EventEmitter {
         on = !!on;
         if (on === this.visible) return;
         this.visible = on;
-        if (this.ready && this.native) this._write(u32msg(M.SHOW, [on ? 1 : 0]));
+        if (this._live()) this._write(u32msg(M.SHOW, [on ? 1 : 0]));
     }
     /** At most n frames a second (0 = no cap): a faster frame waits, TICK comes at that rate. */
     fps(n) {
         this.maxFps = Math.max(0, Math.min(1000, n | 0));
-        if (this.ready && this.native) this._write(u32msg(M.FPS, [this.maxFps]));
+        if (this._live()) this._write(u32msg(M.FPS, [this.maxFps]));
     }
     /** Touch areas, logical px ([] = none): while shown, touch there is this app's. */
     claim(rects) {
         this.claims = (rects || []).slice(0, 16);
-        if (this.ready && this.native) this._sendClaim();
+        if (this._live()) this._sendClaim();
     }
     _sendClaim() {
         const b = Buffer.alloc(4 + this.claims.length * 16);
@@ -335,7 +400,7 @@ class RenderClient extends EventEmitter {
      *  instead of `touch` for the first one only. */
     fingers(on) {
         this.wantFingers = !!on;
-        if (this.ready && this.native) this._write(u32msg(X.FINGERS, [on ? 1 : 0]));
+        if (this._live()) this._write(u32msg(X.FINGERS, [on ? 1 : 0]));
     }
     /**
      * The iDrive controller to this app while it is shown (needs the HMI's controller gate: info.controller).
@@ -353,15 +418,15 @@ class RenderClient extends EventEmitter {
         this.grabbing = on;
         this.holdMask = mask;
         if (this.grabTimer) { clearInterval(this.grabTimer); this.grabTimer = null; }
-        if (on) this.grabTimer = setInterval(() => { if (this.ready && this.native) this._write(this._grabMsg(1)); }, 500);
-        if (this.ready && this.native) this._write(this._grabMsg(on ? 1 : 0));
+        if (on) this.grabTimer = setInterval(() => { if (this._live()) this._write(this._grabMsg(1)); }, 500);
+        if (this._live()) this._write(this._grabMsg(on ? 1 : 0));
     }
     _grabMsg(on) { return u32msg(X.GRAB, on && this.holdMask ? [1, this.holdMask] : [on]); }
     /** Says the app is running, without a frame: an app shown sends something at least once a second, since one
      *  silent for 3 s is taken for hung and hidden. It is GRAB as it stands, which every mgu-render takes as no
      *  change and no answer to input. */
     alive() {
-        if (this.ready && this.native) this._write(this._grabMsg(this.grabbing ? 1 : 0));
+        if (this._live()) this._write(this._grabMsg(this.grabbing ? 1 : 0));
     }
 
     /* ---- pixel images ---- */
@@ -369,7 +434,7 @@ class RenderClient extends EventEmitter {
         const pm = { w, h, format: FORMATS[format || 'rgba'], filter: filter === 'linear' ? 1 : 0, palette: null };
         if (!pm.format) throw new Error('pixmap format: rgba, rgbx or index8');
         this.pixmaps.set(id, pm);
-        if (this.ready && this.native) this._sendPixmap(id, pm);
+        if (this._live()) this._sendPixmap(id, pm);
     }
     _sendPixmaps() { this.pixmaps.forEach((pm, id) => this._sendPixmap(id, pm)); }
     _sendPixmap(id, pm) {
@@ -385,7 +450,7 @@ class RenderClient extends EventEmitter {
         const pm = this.pixmaps.get(id);
         if (!pm) throw new Error('pixels: no pixmap ' + id);
         pm.last = data;
-        if (!this.ready || !this.native) return false;
+        if (!this._live()) return false;
         const bpp = pm.format === FORMATS.index8 ? 1 : 4;
         const rs = rects.slice(0, 64), parts = [];
         const head = new Uint32Array(2 + rs.length * 4);
@@ -405,18 +470,18 @@ class RenderClient extends EventEmitter {
         const pm = this.pixmaps.get(id);
         if (!pm) throw new Error('palette: no pixmap ' + id);
         pm.palette = Buffer.from(rgb.buffer ? Buffer.from(rgb.buffer, rgb.byteOffset, 768) : rgb);
-        if (this.ready && this.native) this._send(X.PALETTE, [words(new Uint32Array([id])), pm.palette]);
+        if (this._live()) this._send(X.PALETTE, [words(new Uint32Array([id])), pm.palette]);
     }
 
     /* ---- videos ---- */
     /** Video id's frames come from `file` (/dev/shm/mgu-video-<name>); null forgets it. */
     video(id, file) {
         if (!file) {
-            if (this.videos.delete(id) && this.ready && this.native) this._write(u32msg(M.DROP_VIDEO, [id]));
+            if (this.videos.delete(id) && this._live()) this._write(u32msg(M.DROP_VIDEO, [id]));
             return;
         }
         this.videos.set(id, file);
-        if (this.ready && this.native) this._sendVideo(id, file);
+        if (this._live()) this._sendVideo(id, file);
     }
     _sendVideos() { this.videos.forEach((file, id) => this._sendVideo(id, file)); }
     _sendVideo(id, file) { this._send(M.VIDEO, [words(new Uint32Array([id])), Buffer.from(file)]); }
@@ -510,7 +575,7 @@ class RenderClient extends EventEmitter {
 
     /** Send a recorded frame (record.js Recorder). Returns false if not connected. */
     frame(r) {
-        if (!this.ready || !this.native || !this.placement) return false;
+        if (!this._live() || !this.placement) return false;
         this.useSeq++;
         this.frameImages = r.images;
         this._ensureRes(r);
@@ -519,10 +584,10 @@ class RenderClient extends EventEmitter {
     }
     /** Send a frame of draw op words (Uint32Array). */
     frameWords(u32) {
-        if (!this.ready || !this.native || !this.placement) return false;
+        if (!this._live() || !this.placement) return false;
         this.waiting = true;
         return this.fd !== null ? this._send(M.FRAME, [words(u32)]) : this._write(msg(M.FRAME, words(u32)));
     }
 }
 
-module.exports = { RenderClient, SOCKETS, imageOp, OP_IMAGE, videoOp, OP_VIDEO };
+module.exports = { RenderClient, SOCKETS, LAYOUTS, imageOp, OP_IMAGE, videoOp, OP_VIDEO };
