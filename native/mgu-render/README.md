@@ -98,14 +98,15 @@ embed layout: the page layout's always, each wide one only when HmiMain3D has
 what it needs and no stock widget file in the HMI's widget folders defines
 its name (the journal says why one is left out). They go into HmiMain3D's
 widgets before the HMI starts, at every boot, the wide ones only with the page
-layout's. After two boots in a row that mounted the wide ones and ended in an
-HMI failure, `wide-noback-tall`'s is left out from then on; after two more,
-the page layout's is mounted alone. After two such boots with the page
-layout's alone, it is no longer mounted: the HMI starts
-with its stock widgets, apps that ask for the embed placement get their layer,
-and `status.json` gets `"hmi": "failed"` with the `problem` `In-page drawing
-unavailable: the HMI failed with the page template`. A firmware update, or a
-template that comes out different, starts the count again.
+layout's. After two boots in a row that mounted `wide-noback-tall`'s and ended
+in an HMI failure, it is left out from then on. After two such boots with the
+other wide ones, or at once when there are none, the page layout's is mounted
+alone. After two such boots with the page layout's alone, it is no longer
+mounted: the HMI starts with its stock widgets, apps that ask for the embed
+placement get their layer, and `status.json` gets `"hmi": "failed"` with the
+`problem` `In-page drawing unavailable: the HMI failed with the page template`.
+A firmware update, or a template that comes out different, starts the count
+again.
 
 ## Embed buffers
 
