@@ -144,12 +144,13 @@ until the unit finishes its sleep scripts, including the driver reload.
 The Wi-Fi setting and saved networks stay in place.
 
 While the unit starts, a radio the car also uses (the car's `wlan0` below,
-or `wlan1` on the same radio as an interface of the car's) is taken once
-the car has set its own Wi-Fi up there: one of its P2P groups (its hotspot,
-wireless CarPlay or Android Auto; no phone needs to be connected) is on the
-radio, or systemd's start-up is over. Until then Wi-Fi is `unavailable`
-("waiting for the car's Wi-Fi to start"). A check that fails, or a unit up
-for 4 minutes, holds nothing back, and a radio of its own is taken at once.
+or `wlan1` on the same radio as an interface of the car's that is not
+switched down) is taken once the car has set its own Wi-Fi up there: one
+of its P2P groups (its hotspot, wireless CarPlay or Android Auto; no phone
+needs to be connected) is on the radio, or systemd's start-up is over.
+Until then Wi-Fi is `unavailable` ("waiting for the car's Wi-Fi to start").
+A check that fails, or a unit up for 4 minutes, holds nothing back, and a
+radio of its own is taken at once.
 
 Each time the car powers its Wi-Fi on (at start-up, and after it was
 switched off, as around sleep), the car's devicemanager checks that connman
