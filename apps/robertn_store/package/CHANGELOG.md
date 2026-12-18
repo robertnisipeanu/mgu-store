@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.62
+
 - Restart head unit, Remove and Undo update say why when they fail, instead of closing with nothing done.
 
 ## 0.9.61
