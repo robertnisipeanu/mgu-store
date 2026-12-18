@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0
+
 - In-page apps can start 12 rows higher on the full-screen page, right under BMW's title bar (`wide-noback-tall` layout, 1920×644), with BMW's Home tab over the box's top-left corner; the other layouts stay as they are.
 
 ## 0.7.0
