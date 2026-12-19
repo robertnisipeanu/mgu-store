@@ -18,6 +18,8 @@
     { "path": "mgu-render-hmi.sh", "from": "systemd/mgu-render-hmi.sh", "mode": "0644" },
     { "path": "mgu_render_client.js", "from": "js/mgu_render_client.js", "mode": "0644" },
     { "path": "render_check.js", "from": "js/render_check.js", "mode": "0644" },
+    { "path": "NOTICE", "from": "NOTICE", "mode": "0644" },
+    { "path": "LICENSE", "from": "LICENSE", "mode": "0644" },
     { "path": "LICENSE.mgu-renderd", "from": "LICENSE.mgu-renderd", "mode": "0644" }
   ],
   "units": [

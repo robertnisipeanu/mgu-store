@@ -2,8 +2,11 @@
 
 mgu-store is licensed under GPL-3.0-or-later (`LICENSE`). These parts come from others and keep
 their own licences. The Store, mgu-store-fonts and mgu-uplink packages carry these texts in
-their `LICENSES.txt`; mgu-render ships `LICENSE.mgu-renderd`; mgu-python ships
-the `LICENSES.txt` its build writes.
+their `LICENSES.txt`. mgu-python ships the `LICENSES.txt` its build writes.
+
+The combined mgu-render package ships its [GPL-3.0-or-later license](native/mgu-render/LICENSE)
+and a [notice](native/mgu-render/NOTICE) identifying the upstream code covered by
+[LICENSE.mgu-renderd](native/mgu-render/LICENSE.mgu-renderd) (MIT).
 
 | Part | Where | Licence | Text |
 |---|---|---|---|

@@ -43,6 +43,14 @@ either on the app's own layer over the HMI or inside the app's own HMI page.
 It is a Store tool component (`component.json`, `mguProvides: renderer`,
 optional): installed and updated by the updater like the other tools.
 
+## License
+
+The combined renderer is licensed under [GPL-3.0-or-later](LICENSE).
+[LICENSE.mgu-renderd](LICENSE.mgu-renderd) covers the MIT-licensed code
+incorporated from idrive7-apps and IterioDev's mgu-renderd. See
+[third-party notices](../../THIRD_PARTY_NOTICES.md) for the other components.
+The [package notice](NOTICE) explains how to find the source for a release.
+
 ## Where it comes from
 
 The sources come from both renderers this replaces:
@@ -64,7 +72,7 @@ from the installed HmiMain3D.
 `/var/opt/mgu-render/current/`: `mgu-render`, `mgu-render.conf`,
 `foreground_gate` (on the unit's vsomeip: 3.1, or 2 from 2.10 on), `foreground_gate.js` (starts
 `foreground_gate`, for a configuration that names it), `hmi_template.js`, `mgu-render-hmi.sh`,
-`mgu_render_client.js` (for apps to copy), `LICENSE.mgu-renderd`.
+`mgu_render_client.js` (for apps to copy), `NOTICE`, `LICENSE`, `LICENSE.mgu-renderd`.
 
 - `mgu-render.socket` (sockets.target): `/run/mgu-render/render.sock`,
   0660, group `tm_oap_app`; once it listens, `mgu-render --share` links the
