@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.2
+
 - The renderer package includes its GPL-3.0-or-later license, the upstream MIT notice and directions to the matching source.
 
 ## 0.8.1
