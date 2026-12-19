@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.1
+
 - On smaller iDrive 7 displays, the Store and other rendered apps fit BMW's page and touch follows the picture.
 
 ## 0.8.0
