@@ -369,8 +369,27 @@ command runs at a time; another waits for it, up to an hour.
 Install and update checks leave 512 MiB and 2,048 free inodes on
 `/var/opt` for other services. They use space available to ordinary
 users and account for unpacking, temporary copies and backups. The
-root filesystem has a separate 5 MiB and 64 inode margin. These checks
+root filesystem has a separate 5 MiB and 64 inode margin. MainApp uses
+the app archive in its `preinstalled_apps` directory under `/usr/lib`.
+The incoming archive is staged there before the old one is removed,
+even though the app runs from `/var/opt/public/oap`. These checks
 are estimates. Other processes can still consume storage during a run.
+
+Before checking space for an app install, the deploy tool can unlink its
+abandoned package copies in `preinstalled_apps`. The file needs the
+`.tgz.mgu-deploy.tmp-<pid>` suffix or an exact app, version and PID match
+in the interrupted install record for `.tgz.tmp-<pid>`. The writer must
+be gone. The check skips linked files, mounted paths, uncertain root
+mount state and files another user can write.
+
+The package path matters on both generations. MainApp uses it as the
+preinstalled source and MainApp-21 also uses its filenames for the
+installable list. The private rollback store under `/var/opt/mgu-deploy/kept`
+is accessible only to root. A link to it would leave MainApp without read
+access, and a snapshot of a symlink would save only the target name.
+Relocation needs a readable package store with a lifetime independent
+of rollback pruning, available before MainApp starts, and verified restore
+after an interrupted install on both generations.
 
 The safe mode service sets aside 64 MiB after five minutes of uptime
 when at least 1,088 MiB and more than 4,096 inodes are available.
@@ -480,7 +499,11 @@ back a registry entry whose uid another app holds.
   comes back with its data at the next start of the head unit, or, when it
   has to be installed again first, over the next two starts.
 - **backups** / **restore [name]**: every change is snapshotted first.
-  `stock` is the first snapshot ever taken; the 10 newest others are kept.
+  `stock` is the first snapshot ever taken; the three newest others are kept
+  across all components. Snapshots used by a running batch or an interrupted
+  update stay available for recovery. The current and previous versions kept
+  for rollback have their own retention. Identical packages can share blocks
+  between snapshots and the rollback copies.
   A restore puts back the files the snapshot recorded and keeps the deploy
   tool and the updater's sources and tokens. It needs `--yes`, or `YES`
   typed at a terminal. A restore of a snapshot taken under other firmware

@@ -193,6 +193,26 @@ Settings → **Phone access** → **On** shows a QR code. Scan it with a phone o
 car's hotspot to see sources, installs, errors and logs, and to add sources
 and accounts with the phone's keyboard. Turn it off when done.
 
+### Low storage
+
+Open **Settings → Storage** to check both partitions. The running apps,
+their data and most tool files live on **Data** (`/var/opt`). **System**
+(`/`) holds the firmware and a compressed package for each app the Store
+installs. An update needs room for the incoming package while the existing
+one is still in place, plus 5 MiB free on System.
+
+If System is low, open **Settings → Logs → system** on the phone page.
+The `disks` and `system partition usage (/)` sections show the free space,
+app packages by size, large directories and large or recently changed files.
+If the second section is missing, update **mgu-updater** on **Installed**
+and open the log again. You can do this even with an older Store.
+
+For help, share just these two sections after checking the paths for
+private names. Include the firmware version from **Settings → System
+information**. Large files can be part of the firmware. Compare with a
+unit on the same firmware before attributing one to a tool. Removing
+an app also removes its local data.
+
 ### Internet
 
 The internet uplink gives the updater and apps that need it internet

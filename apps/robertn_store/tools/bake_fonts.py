@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw, ImageFont
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(HERE, '..')
 FONT_DIR = os.path.join(APP, json.load(open(os.path.join(APP, 'mgu-app.json')))['tree'], 'fonts')
+LANGUAGE_DIR = os.path.join(APP, '..', '..', 'native', 'mgu-store-fonts', 'fonts')
 TEXT = ''.join(chr(c) for c in range(32, 127)) + '·…→–—°×'
 # Sizes in device px, a 4:3 step (the kit picks the smallest at least the
 # size asked and scales it down): the screens' regular text is 26 to 48

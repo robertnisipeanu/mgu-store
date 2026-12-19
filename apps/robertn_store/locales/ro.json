@@ -212,6 +212,8 @@
     "A licence code is 4 to 64 letters, digits or -": "Un cod de licență are între 4 și 64 de litere, cifre sau -",
     "Add licence code failed: {0}": "Adăugarea codului de licență a eșuat: {0}",
     "Pending": "În așteptare",
+    "System": "Sistem",
+    "Data": "Date",
     "Storage": "Stocare",
     "Low storage": "Spațiu insuficient",
     "Few file slots": "Puține locuri pentru fișiere",

@@ -212,6 +212,8 @@
     "A licence code is 4 to 64 letters, digits or -": "Kode lisensi terdiri dari 4 hingga 64 huruf, angka, atau -",
     "Add licence code failed: {0}": "Gagal menambah kode lisensi: {0}",
     "Pending": "Tertunda",
+    "System": "Sistem",
+    "Data": "Data",
     "Storage": "Penyimpanan",
     "Low storage": "Ruang hampir habis",
     "Few file slots": "Slot berkas hampir habis",

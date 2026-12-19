@@ -25,7 +25,9 @@ const path = require('path');
 const { ID7, ID8 } = require('./gen_rhmi.js');
 const HMI = process.env.STORE_HMI === 'ID8' ? 'ID8' : 'ID7';
 
-const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'store-test-'));
+const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'store-test-'));
+const ROOT = path.join(repo, 'store');
+fs.mkdirSync(ROOT);
 const SRC = path.join(ROOT, 'app', 'src');
 const DATA = path.join(ROOT, 'data');
 fs.mkdirSync(path.join(ROOT, 'app'));
@@ -44,6 +46,21 @@ const FONT_DST = path.join(ROOT, 'app', 'fonts');
 fs.mkdirSync(FONT_DST);
 fs.readdirSync(FONT_SRC).forEach((n) => fs.copyFileSync(path.join(FONT_SRC, n), path.join(FONT_DST, n)));
 
+const languageModule = path.join(SRC, 'i18n.js');
+const standalone = require(languageModule);
+standalone.setHmiLanguage('DEUTSCH');
+standalone.useDrawn(true);
+assert.strictEqual(standalone.language(), 'en', 'standalone Store can draw English without the font tool');
+standalone.useDrawn(false);
+assert.strictEqual(standalone.language(), 'de', 'native widgets still use the car language');
+delete require.cache[languageModule];
+fs.symlinkSync(path.resolve(__dirname, '../../../native'), path.join(repo, 'native'));
+const withFonts = require(languageModule);
+withFonts.setHmiLanguage('TUERKISCH');
+withFonts.useDrawn(true);
+assert.strictEqual(withFonts.language(), 'tr', 'the drawn Store loads Turkish with the font tool');
+withFonts.setHmiLanguage(null);
+withFonts.useDrawn(false);
 const writes = [];                     // cell writes, under iDrive 7's cell names
 const rawWrites = [];                  // as written
 const states = [];
@@ -2497,7 +2514,7 @@ function rmrf(p) {
 
 /* The temp folder, and the QR files the app wrote (src/store.js qrDir). */
 function cleanUp() {
-    rmrf(ROOT);
+    rmrf(repo);
     const qr = path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), `robertn_store_qr_${process.getuid()}`);
     try {
         fs.readdirSync(qr).filter((n) => n.indexOf('qr_') === 0).forEach((n) => fs.unlinkSync(path.join(qr, n)));

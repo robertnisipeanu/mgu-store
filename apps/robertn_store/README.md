@@ -106,7 +106,11 @@ they are App Manager 2's design (2880 x 960) scaled into the box; on
 iDrive 7 (a box under 700 px high) `src/store_compact.js` lays the same
 screens out for the box itself at full size. Text is
 Inter (SIL OFL, `src/LICENSE-Inter.txt`), baked by `tools/bake_fonts.py`
-into atlases at most 1024 px wide (the renderer's limit). Nothing from the
+into atlases at most 1024 px wide (the renderer's limit). The app carries
+base Inter. The required Store fonts tool supplies the language atlases
+in `/var/opt/mgu-store-fonts/current/fonts`. If that tool is missing at
+startup the drawn screens use English, so the owner can still install it.
+The native widgets use the HMI's fonts. Nothing from the
 HMI is drawn: icons are the kit's vector icons or package pictures.
 
 **The HMI's own widgets** (below) whenever the renderer is not there, not
@@ -338,10 +342,12 @@ USB stick holding a catalog or a repo tree appears in the list by itself
 ## Storage
 
 On the drawn screens, **Settings → Storage** shows the updater's local
-readings for the head unit's data partition. Available space excludes
+readings for Data (`/var/opt`) and System (`/`). Available space excludes
 blocks reserved by the filesystem. File slots count free inodes. The Store
-warns below 1 GiB available or 4,096 free file slots, and when all app IDs
-are taken. An install can need more space than these warning thresholds.
+warns below 1 GiB or 4,096 free file slots on Data, below 10 MiB or 128 free
+file slots on System, and when all app IDs are taken. An install can need
+more space than these warning thresholds. An updater without System readings
+leaves that column showing dashes.
 
 App ID counts come from the deploy tool's last status report. Unregistered
 IDs own files but have no matching entry in the app registry. They can
@@ -446,8 +452,8 @@ src/i18n.js                the words in the display language
 src/locales.js             the languages, written by tools/gen_locales.js
 src/kit_*.js               the kit: record, canvas, vicons, png, themes (MIT, src/LICENSE-kit.txt);
                            kit_fonts.js maps its families onto Inter, and a language's font onto its own atlases
-src/font_regular.js, src/font_semibold.js   Inter glyph atlases (tools/bake_fonts.py)
-package/fonts/<font>.json   a language's glyph atlases (tools/bake_inter.py, tools/bake_cjk.py)
+package/fonts/inter.{json,bin}  base Inter glyph atlases
+../../native/mgu-store-fonts/fonts/  language glyph atlases, shipped as the Store fonts tool
 lib/mgu_render_client.js   mgu-render's client, copied by tools/build.js
 tools/gen_locales.js       src/locales.js from locales/*.json
 tools/gen_rhmi.js          application.xml + uiDescription.json for iDrive 7 and 8 from one table, and the RHMI texts

@@ -212,6 +212,8 @@
     "A licence code is 4 to 64 letters, digits or -": "Lisenssikoodissa on 4–64 kirjainta, numeroa tai -",
     "Add licence code failed: {0}": "Lisenssikoodin lisäys epäonnistui: {0}",
     "Pending": "Odottaa",
+    "System": "Järjestelmä",
+    "Data": "Tiedot",
     "Storage": "Tallennustila",
     "Low storage": "Vähän tilaa",
     "Few file slots": "Vähän tiedostopaikkoja",

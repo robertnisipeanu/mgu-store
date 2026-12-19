@@ -212,6 +212,8 @@
     "A licence code is 4 to 64 letters, digits or -": "En licenskode er 4 til 64 bogstaver, tal eller -",
     "Add licence code failed: {0}": "Kunne ikke tilføje licenskode: {0}",
     "Pending": "Afventer",
+    "System": "System",
+    "Data": "Data",
     "Storage": "Lagerplads",
     "Low storage": "Lav lagerplads",
     "Few file slots": "Få filpladser",

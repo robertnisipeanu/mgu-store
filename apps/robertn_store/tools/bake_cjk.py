@@ -12,7 +12,7 @@ Noto Sans CJK faces of google/fonts, SIL Open Font License 1.1
     japanese      NotoSansJP[wght].ttf   JIS X 0208: kana and level 1 kanji (2,965), 20 px
     korean        NotoSansKR[wght].ttf   KS X 1001's 2,350 Hangul syllables, 20 px
 
-into the staged tree's fonts/<font>.json (glyph metadata) and
+into mgu-store-fonts' fonts/<font>.json (glyph metadata) and
 fonts/<font>.bin (zlib-compressed alpha slices), which the Store reads when the
 language is in use.
 
@@ -33,8 +33,7 @@ import bake_fonts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(HERE, '..')
-# the staged tree's fonts folder: what the Store reads a language's font from
-FONT_DIR = os.path.join(APP, json.load(open(os.path.join(APP, 'mgu-app.json')))['tree'], 'fonts')
+FONT_DIR = bake_fonts.LANGUAGE_DIR
 WEIGHT = 500
 PUNCTUATION = '，。：；？！（）、“”‘’《》【】—…·'
 

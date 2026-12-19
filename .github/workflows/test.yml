@@ -44,7 +44,7 @@ jobs:
             while read -r f; do
               case $f in
               README.md|CONTRIBUTING.md|AGENTS.md|CLAUDE.md|LICENSE|LICENSES/*|docs/*) ;;
-              apps/robertn_store/*) store=true ;;
+              apps/robertn_store/*|native/mgu-store-fonts/*) store=true ;;
               native/mgu-updater/*) updater=true store=true ;;
               native/mgu-uplink/*) uplink=true ;;
               native/mgu-render/*) render=true store=true ;;

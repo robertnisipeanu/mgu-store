@@ -212,6 +212,8 @@
     "A licence code is 4 to 64 letters, digits or -": "Un codice di licenza ha da 4 a 64 lettere, cifre o -",
     "Add licence code failed: {0}": "Aggiunta codice di licenza non riuscita: {0}",
     "Pending": "In sospeso",
+    "System": "Sistema",
+    "Data": "Dati",
     "Storage": "Archiviazione",
     "Low storage": "Spazio in esaurimento",
     "Few file slots": "Pochi posti per i file",
