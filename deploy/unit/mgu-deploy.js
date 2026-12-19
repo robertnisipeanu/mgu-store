@@ -140,7 +140,7 @@ var FAKE_SH_WINDOW = FAKE && process.env.MGU_DEPLOY_FAKE_SH_WINDOW === '1';
 var DEPLOY_DIR = path.join(CFG.varOpt, 'mgu-deploy');
 var STATE_FILE = path.join(DEPLOY_DIR, 'state.json');
 var BACKUPS_DIR = path.join(DEPLOY_DIR, 'backups');
-var KEEP_BACKUPS = 10;
+var KEEP_BACKUPS = 3;
 var LOCK_FILE = path.join(DEPLOY_DIR, 'lock');
 var RECMGR_AT_BOOT = path.join(DEPLOY_DIR, 'recmgr-at-boot.json');
 var RECMGR_SEEN = path.join(DEPLOY_DIR, 'recmgr-seen.json');
@@ -2509,14 +2509,25 @@ function verifySnapshot(dir) {
     return bad;
 }
 
-/* Runs when the command ends, after any rollback from its snapshots. The
- * run's own snapshots stay even when the clock has gone back behind older
- * names. */
+/* Prefer this run's snapshots even if the clock has gone backwards.
+ * While a batch can still roll back, keep all of its snapshots. */
 var snapshotsTaken = [];
-function pruneBackups() {
-    var fl = loadState().inflight;
+function pruneBackups(finished) {
+    if (finished) snapshotsTaken = snapshotsTaken.slice(-KEEP_BACKUPS);
+    var state = loadState(), fl = state.inflight, pending = [];
+    // Fresh installs have no recovery backup in inflight. Even without
+    // a record, cleanInterrupted needs the snapshot proving who placed them.
+    if (!isId8()) {
+        var listed = readCustomApps();
+        Object.keys(Object.assign({}, listed, state.placed)).forEach(function (id) {
+            if (entryPresent(id)) return;
+            var by = placedBy(id);
+            if (by) pending.push(by.dir);
+        });
+    }
     var older = fs.readdirSync(BACKUPS_DIR).filter(function (n) {
-        return n !== 'stock' && snapshotsTaken.indexOf(n) < 0 && !(fl && fl.backup === path.join(BACKUPS_DIR, n));
+        return n !== 'stock' && snapshotsTaken.indexOf(n) < 0 && pending.indexOf(n) < 0 &&
+            !(fl && fl.backup === path.join(BACKUPS_DIR, n));
     }).sort();
     older.slice(0, Math.max(0, older.length - Math.max(0, KEEP_BACKUPS - snapshotsTaken.length))).forEach(function (n) {
         rmrf(path.join(BACKUPS_DIR, n));
@@ -2706,6 +2717,11 @@ function rootfsBatches(ops) {
     if (cur.length) batches.push(cur);
     return batches;
 }
+/* A cut between syncing a package and renaming it can leave its temporary
+ * copy on the read-only system partition across boots. */
+function rootTemp(p) {
+    return p + (path.dirname(p) === preinstalledDir() ? '.mgu-deploy' : '') + '.tmp-' + process.pid;
+}
 function rootfsWindowRun(ops) {
     if (!ops.length) return;
     var batches = rootfsBatches(ops);
@@ -2715,18 +2731,19 @@ function rootfsWindowRun(ops) {
             batches.forEach(function (batch) {
                 var copies = batch.filter(function (op) { return op.type === 'copy'; });
                 copies.forEach(function (op) {
-                    var tmp = op.path + '.tmp-' + process.pid;
+                    var tmp = rootTemp(op.path);
                     mkdirp(path.dirname(op.path));
                     fakeTmps.push(tmp);
                     copyFileFd(op.src, tmp, op.mode);
                 });
                 if (copies.length) syncDisks();
                 batch.forEach(function (op) {
-                    if (op.type === 'delete') rmrf(op.path);
+                    if (op.type === 'unlink') fs.unlinkSync(op.path);
+                    else if (op.type === 'delete') rmrf(op.path);
                     else if (op.type === 'mkdir') mkdirp(op.path, op.mode || 0o755);
                     else if (op.type === 'rmdir') fs.rmdirSync(op.path);
                     else if (op.type === 'symlink') { mkdirp(path.dirname(op.path)); rmrf(op.path); fs.symlinkSync(op.target, op.path); }
-                    else if (op.type === 'copy') fs.renameSync(op.path + '.tmp-' + process.pid, op.path);
+                    else if (op.type === 'copy') fs.renameSync(rootTemp(op.path), op.path);
                     else if (op.type === 'tree') { rmrf(op.path); copyTree(op.src, op.path); }
                     else if (op.type === 'mode') { if (op.uid !== undefined) fs.chownSync(op.path, op.uid, op.gid); fs.chmodSync(op.path, op.mode); }
                 });
@@ -2740,7 +2757,7 @@ function rootfsWindowRun(ops) {
     var before = rootMountMode(), lines = ['set -e'], tmps = [];
     batches.forEach(function (batch) {
         batch.forEach(function (op) {
-            if (op.type === 'copy') tmps.push(shQuote(op.path) + '.tmp-' + process.pid);
+            if (op.type === 'copy') tmps.push(shQuote(rootTemp(op.path)));
         });
     });
     if (before === 'rw') {
@@ -2759,22 +2776,23 @@ function rootfsWindowRun(ops) {
     batches.forEach(function (batch) {
         var copies = batch.filter(function (op) { return op.type === 'copy'; });
         copies.forEach(function (op) {
-            var d = shQuote(path.dirname(op.path)), p = shQuote(op.path);
-            lines.push('mkdir -p ' + d + '; cat ' + shQuote(op.src) + ' > ' + p + '.tmp-' + process.pid);
-            if (op.mode !== undefined) lines.push('chmod ' + (op.mode & 0o7777).toString(8) + ' ' + p + '.tmp-' + process.pid);
-            if (op.uid !== undefined) lines.push('chown ' + op.uid + ':' + op.gid + ' ' + p + '.tmp-' + process.pid);
+            var d = shQuote(path.dirname(op.path)), p = shQuote(rootTemp(op.path));
+            lines.push('mkdir -p ' + d + '; cat ' + shQuote(op.src) + ' > ' + p);
+            if (op.mode !== undefined) lines.push('chmod ' + (op.mode & 0o7777).toString(8) + ' ' + p);
+            if (op.uid !== undefined) lines.push('chown ' + op.uid + ':' + op.gid + ' ' + p);
         });
         if (copies.length) lines.push(shQuote(CFG.sync));
         batch.forEach(function (op) {
             var d = shQuote(path.dirname(op.path)), p = shQuote(op.path);
-            if (op.type === 'delete') lines.push('rm -rf ' + p);
+            if (op.type === 'unlink') lines.push('rm -f ' + p);
+            else if (op.type === 'delete') lines.push('rm -rf ' + p);
             else if (op.type === 'mkdir') lines.push('mkdir -p ' + p);
             else if (op.type === 'rmdir') lines.push('rmdir ' + p);
             else if (op.type === 'tree') lines.push('mkdir -p ' + d + '; rm -rf ' + p + '; cp -a ' + shQuote(op.src) + ' ' + p);
             else if (op.type === 'symlink') lines.push('mkdir -p ' + d + '; rm -rf ' + p + '; ln -s ' + shQuote(op.target) + ' ' + p);
             /* chown first: it clears setuid, which the chmod sets again */
             else if (op.type === 'mode') lines.push((op.uid !== undefined ? 'chown ' + op.uid + ':' + op.gid + ' ' + p + '; ' : '') + 'chmod ' + op.mode.toString(8) + ' ' + p);
-            else if (op.type === 'copy') lines.push('mv ' + p + '.tmp-' + process.pid + ' ' + p);
+            else if (op.type === 'copy') lines.push('mv ' + shQuote(rootTemp(op.path)) + ' ' + p);
         });
         lines.push(shQuote(CFG.sync));
     });
@@ -6211,6 +6229,27 @@ function placeFolder(from, to, top) {
     rmrf(to);
     carryLater = true;
     return false;
+}
+/* Only install runs this, with the deploy lock held. An unmarked copy
+ * needs the interrupted install's exact package and writer in state.json.
+ * No finished package or recovery input is a temporary copy. */
+function cleanRootTemps(state) {
+    var dir = preinstalledDir(), st = lstatOrNull(dir);
+    if (!st || !st.isDirectory() || st.uid !== 0 || (st.mode & 0o022) || rootBusy()) return;
+    var top = fs.lstatSync(CFG.rootfs), mounts = mountPoints(), fl = state.inflight, ops = [];
+    if (mounts.indexOf('/') < 0) return;
+    fs.readdirSync(dir).forEach(function (name) {
+        var m = /^([a-zA-Z0-9_.-]+)@(\d+\.\d+\.\d+)\.tgz(\.mgu-deploy)?\.tmp-([1-9]\d{0,6})$/.exec(name);
+        if (!m || Number(m[4]) > 4194304 || pidAlive(Number(m[4]))) return;
+        if (!m[3] && !(fl && fl.id === m[1] && fl.version === m[2] && fl.pid === Number(m[4]))) return;
+        var file = path.join(dir, name);
+        var info = stockFileStat(path.relative(CFG.rootfs, file), top, mounts);
+        if (info && info.uid === 0 && info.nlink === 1 && !(info.mode & 0o022)) ops.push({ type: 'unlink', path: file });
+    });
+    if (ops.length) {
+        rootfsWindow(ops);
+        ops.forEach(function (op) { say('removed interrupted package copy ' + op.path); });
+    }
 }
 /* ---- interrupted installs ---------------------------------------------------- */
 /* An app install this tool started and that did not finish (the head unit
@@ -10057,6 +10096,7 @@ function installRun(args, afresh) {
         });
         var apps = work.some(function (a) { return a.kind === 'app'; }), migrated = id8;
         if (apps || Object.keys(elsewhere).length) guardRefuse('an app install');
+        if (apps) cleanRootTemps(state);
         checkInstallSpace(work);
         if (apps && !id8) preflightFallback();
         /* every app current, the fallback lost: listed again after the
@@ -11495,7 +11535,7 @@ function runCommand() {
         process.stderr.write('mgu-deploy: ' + e.message + '\n');
         return e.code === 2 ? 2 : 1;
     } finally {
-        try { if (snapshotsTaken.length) pruneBackups(); }
+        try { if (snapshotsTaken.length) pruneBackups(true); }
         catch (e) { warn('could not prune old backups: ' + e.message); }
         if (locked) releaseLock();
     }

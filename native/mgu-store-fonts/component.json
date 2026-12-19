@@ -1,0 +1,31 @@
+{
+  "id": "mgu-store-fonts",
+  "kind": "tool",
+  "version": "1.0.0",
+  "title": "Store fonts",
+  "description": "Fonts for every Store language",
+  "mguHmi": ["ID7", "ID8"],
+  "files": [
+    { "path": "LICENSES.txt", "mode": "0644" },
+    { "path": "fonts/chinese-tc.bin", "mode": "0644" },
+    { "path": "fonts/chinese-tc.json", "mode": "0644" },
+    { "path": "fonts/chinese.bin", "mode": "0644" },
+    { "path": "fonts/chinese.json", "mode": "0644" },
+    { "path": "fonts/cyrillic.bin", "mode": "0644" },
+    { "path": "fonts/cyrillic.json", "mode": "0644" },
+    { "path": "fonts/greek.bin", "mode": "0644" },
+    { "path": "fonts/greek.json", "mode": "0644" },
+    { "path": "fonts/japanese.bin", "mode": "0644" },
+    { "path": "fonts/japanese.json", "mode": "0644" },
+    { "path": "fonts/korean.bin", "mode": "0644" },
+    { "path": "fonts/korean.json", "mode": "0644" },
+    { "path": "fonts/latin.bin", "mode": "0644" },
+    { "path": "fonts/latin.json", "mode": "0644" },
+    { "path": "fonts/vietnamese.bin", "mode": "0644" },
+    { "path": "fonts/vietnamese.json", "mode": "0644" }
+  ],
+  "units": [],
+  "enable": [],
+  "recmgr": [],
+  "restart": []
+}

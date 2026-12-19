@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Language fonts install separately on the data partition to save system space. All languages remain available offline.
 - Settings → Storage shows System and Data side by side. Low system space or file slots trigger a warning on the Store home page and in Settings.
 
 ## 0.9.62

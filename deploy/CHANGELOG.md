@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- App installs can reclaim abandoned package copies on the system partition when the deploy tool can identify the interrupted write.
+- Deployment history keeps stock, the three latest snapshots and any snapshot needed for recovery. App and tool rollback versions are separate.
 - Install errors name the system or data partition that lacks space or free inodes.
 
 ## 0.8.47

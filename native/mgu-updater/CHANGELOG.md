@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The system log breaks down storage by app, tool, deployment snapshot, rollback copy and temporary package on the system and data partitions.
 - The Store can read system partition space and free file slots. The system log lists app package sizes, large files and directories, and recently changed files on that partition.
 
 ## 0.8.89

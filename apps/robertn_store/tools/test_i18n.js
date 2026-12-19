@@ -23,6 +23,7 @@ const path = require('path');
 
 const HERE = path.join(__dirname, '..');
 const SRC = path.join(HERE, 'src');
+const FONT_TOOL = path.resolve(HERE, '../../native/mgu-store-fonts');
 const TREE = path.join(HERE, require('../mgu-app.json').tree);
 const i18n = require(path.join(SRC, 'i18n.js'));
 const { texts, sid } = require('./gen_rhmi.js');
@@ -232,6 +233,10 @@ i18n.useDrawn(false);
 /* ---- the fonts ---- */
 i18n.setHmiLanguage('CHINESISCH_SIMPLE');
 const fonts = require(path.join(SRC, 'kit_fonts.js'));
+const files = require(path.join(FONT_TOOL, 'component.json')).files;
+eq(files.map((f) => f.path).sort(), ['LICENSES.txt'].concat(fs.readdirSync(path.join(FONT_TOOL, 'fonts')).map((n) => 'fonts/' + n)).sort(),
+    'every font goes in the font tool');
+eq(fs.readdirSync(path.join(TREE, 'fonts')).sort(), ['inter.bin', 'inter.json'], 'only the base font ships in the app');
 const { atlasId } = require(path.join(SRC, 'kit_record.js'));
 const inter = fonts.get('label', 28, 'Store');
 all.filter((l) => l.drawn !== false).forEach((l) => {
@@ -281,8 +286,8 @@ const shelves = (heights) => heights.reduce((col, h) => {
 const interRows = interByFace.regular.map((a) => a.atlasH).concat(interByFace.semibold.map((a) => a.atlasH));
 const zlib = require('zlib');
 const ownRows = (name) => {
-    const m = JSON.parse(fs.readFileSync(path.join(TREE, 'fonts', `${name}.json`), 'utf8'));
-    const bin = fs.readFileSync(path.join(TREE, 'fonts', `${name}.bin`));
+    const m = JSON.parse(fs.readFileSync(path.join(name === 'inter' ? TREE : FONT_TOOL, 'fonts', `${name}.json`), 'utf8'));
+    const bin = fs.readFileSync(path.join(name === 'inter' ? TREE : FONT_TOOL, 'fonts', `${name}.bin`));
     const atlases = m.sizes || [].concat(...Object.keys(m.faces).map((k) => m.faces[k].sizes));
     let end = 0;
     atlases.forEach((a) => {
@@ -313,7 +318,7 @@ langFonts.forEach((a) => langFonts.filter((b) => b === a || (CJK.indexOf(a) >= 0
 }));
 // every character of a Chinese, Japanese or Korean language's words in its sharp 40 px set (tools/bake_cjk.py)
 all.filter((l) => CJK.indexOf(l.font) >= 0).forEach((l) => {
-    const sharp = JSON.parse(fs.readFileSync(path.join(TREE, 'fonts', `${l.font}.json`), 'utf8')).sizes.find((a) => / ui@40@/.test(a.key));
+    const sharp = JSON.parse(fs.readFileSync(path.join(FONT_TOOL, 'fonts', `${l.font}.json`), 'utf8')).sizes.find((a) => / ui@40@/.test(a.key));
     ok(sharp, `${l.font}: a ui@40 atlas`);
     Object.keys(l.words).forEach((k) => eq(Array.from(l.words[k]).filter((ch) => !sharp.glyphs[ch.codePointAt(0)]), [],
         `${l.code}.json: "${l.words[k]}" in ${sharp.key}`));

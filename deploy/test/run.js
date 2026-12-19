@@ -3649,6 +3649,8 @@ function testInterrupted() {
     const a = fakeRoot();
     interrupted(a, 'ghost_app');
     record(a, 'ghost_app');
+    const tool = ['install', '--artifact', toolArtifact('0.2.0'), '--yes'];
+    for (let i = 0; i < 4; i++) a.run(tool);
     const ar = next(a);
     const cleanup = fs.readdirSync(a.p('var/opt/mgu-deploy/backups')).filter((n) => /-cleanup$/.test(n))[0];
     const cman = cleanup ? readJson(a.p(`var/opt/mgu-deploy/backups/${cleanup}/manifest.json`)) : { entries: [] };
@@ -3665,6 +3667,7 @@ function testInterrupted() {
     // no record: the snapshot of its install shows this tool placed it
     const b = fakeRoot();
     interrupted(b, 'ghost_app');
+    for (let i = 0; i < 4; i++) b.run(tool);
     const br = next(b);
     check('interrupted: without a record, the snapshot of its install shows this tool placed it: removed',
         br.status === 0 && br.out.includes('removed what an interrupted install of ghost_app left') &&
@@ -5757,13 +5760,16 @@ function testRemoveWhenUnused() {
         r.out.includes('../etc/passwd') && r.out.includes('is not an absolute file path'), r.out);
 }
 
-/* stock and the newest ten snapshots stay */
 function testBackupRetention() {
     const root = fakeRoot();
-    for (let i = 0; i < 12; i++) root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    const recent = [];
+    for (let i = 0; i < 5; i++) {
+        const run = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+        recent.push(path.basename(/^backup: (.+)$/m.exec(run.out)[1]));
+    }
     const names = fs.readdirSync(root.p('var/opt/mgu-deploy/backups')).sort();
-    check('backups: stock and the 10 newest snapshots are kept',
-        names.length === 11 && names.includes('stock'), names.join(' '));
+    check('backups: stock and the three newest snapshots are kept',
+        names.join() === recent.slice(-3).concat('stock').sort().join(), names.join(' '));
     const r = root.run(['restore', 'stock', '--yes']);
     check('backups: stock still restores after pruning', r.status === 0 && !fs.existsSync(root.tool('fixture-tool')), r.out);
 }
@@ -5909,6 +5915,39 @@ function testLegacyCurrent() {
     legacy(root, 'fixture-tool', { 'component.json': JSON.stringify({ id: 'fixture-tool', kind: 'tool', version: '0.1.0', files: [] }) });
     r = root.run(['uninstall', 'fixture-tool', '--yes']);
     check('legacy current: a tool whose current is a folder uninstalls', r.status === 0 && !fs.existsSync(root.tool('fixture-tool')), r.out);
+}
+
+function testRootTemps() {
+    const root = fakeRoot();
+    const install = ['install', '--artifact', toolArtifact('0.2.0'), '--yes'];
+    root.run(install);
+    const file = root.p('var/opt/mgu-deploy/state.json');
+    const st = readJson(file);
+    const pid = 3900011;
+    st.inflight = { id: 'fixture_app', version: '1.0.0', pid, boot: 'other' };
+    write(file, JSON.stringify(st));
+    const pkg = root.preinstalled('fixture_app', '1.0.0');
+    const temp = (v) => root.preinstalled('fixture_app', v) + '.mgu-deploy.tmp-' + pid;
+    const old = pkg + '.tmp-' + pid;
+    const gone = temp('2.0.0');
+    const linked = temp('4.0.0');
+    const mounted = temp('5.0.0');
+    const keep = [pkg, pkg + '.tmp-3900012', pkg + '.mgu-deploy.tmp-' + process.pid,
+        root.preinstalled('foreign', '1.0.0') + '.tmp-' + pid, mounted, linked];
+    for (const f of keep.concat([old, gone])) write(f, 'package', 0o644);
+    fs.appendFileSync(root.p('proc/mounts'), 'tmpfs ' + mounted + ' tmpfs ro 0 0\n');
+    fs.symlinkSync(pkg, temp('3.0.0'));
+    fs.linkSync(linked, root.p('protected'));
+    fs.mkdirSync(temp('6.0.0'));
+    const status = root.run(['status', '--json', '--read-only']);
+    check('storage: reading status leaves interrupted copies alone', !status.status && fs.existsSync(old) && fs.existsSync(gone));
+    const tool = root.run(install);
+    check('storage: a tool install leaves package copies for the next app install', tool.status === 0 &&
+        fs.existsSync(old) && fs.existsSync(gone), tool.out);
+    const result = root.run(['install', '--artifact', appArtifact('second_app', '1.0.0', true), '--yes']);
+    check('storage: an app install removes marked and recorded dead package copies only', result.status === 0 &&
+        !fs.existsSync(old) && !fs.existsSync(gone) && keep.every((f) => fs.existsSync(f)) &&
+        fs.lstatSync(temp('3.0.0')).isSymbolicLink() && fs.statSync(temp('6.0.0')).isDirectory(), result.out);
 }
 
 /* A killed run's files go at the next changing run. */
@@ -13613,6 +13652,7 @@ const SUITES = [
     testRemoveWhenUnused,
     testPrivacyId8,
     testRestoreRefusals,
+    testRootTemps,
     testStaleFiles,
     testProvisioningSection,
     testDisabledCache,

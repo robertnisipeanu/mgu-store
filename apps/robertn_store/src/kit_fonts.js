@@ -2,7 +2,7 @@
 /**
  * The kit's fonts API (get, measure, glyph) over the Store's own glyph atlases:
  * Inter (SIL OFL 1.1, src/LICENSE-Inter.txt), baked by tools/bake_fonts.py
- * into the package's fonts/inter.json and fonts/inter.bin and loaded lazily
+ * into the package's fonts/inter.json and fonts/inter.bin and inflated
  * per size on demand. The kit's family names map onto them: label and light
  * the regular face, bold, num and gear the semibold one.
  *
@@ -13,7 +13,7 @@
  *  - "chinese", "chinese-tc", "japanese", "korean": Noto Sans SC, TC, JP
  *    and KR (SIL OFL 1.1, src/LICENSE-NotoSans*.txt), every family alike
  *    (tools/bake_cjk.py).
- * They are the package's fonts/<name>.json (glyph metadata) and
+ * They are mgu-store-fonts' fonts/<name>.json (glyph metadata) and
  * fonts/<name>.bin (zlib-compressed alpha slices), outside the app's bundle. Each is
  * loaded when first used, and let go when another language is in use.
  *
@@ -25,7 +25,7 @@
  * language changes.
  *
  * An atlas whose pixels are one compressed slice also has packed(): that
- * slice, read from the file, for a renderer that inflates it itself
+ * slice for a renderer that inflates it itself
  * (mgu_render_client.js), while the atlas has not been inflated here.
  */
 const fs = require('fs');
@@ -35,7 +35,7 @@ const i18n = require('./i18n.js');
 
 const FAMILY = { label: 'regular', light: 'regular', bold: 'semibold', num: 'semibold', gear: 'semibold' };
 const OWN = ['latin', 'greek', 'cyrillic', 'vietnamese', 'chinese', 'chinese-tc', 'japanese', 'korean'];
-const OTHER = ['latin', 'cyrillic', 'greek', 'vietnamese'];
+const OTHER = i18n.languageFonts ? ['latin', 'cyrillic', 'greek', 'vietnamese'] : [];
 // Drawn with the plain character when an atlas lacks them: ‘ ’ “ ” and the no-break space.
 const PLAIN = { 0x2018: 0x27, 0x2019: 0x27, 0x201c: 0x22, 0x201d: 0x22, 0xa0: 0x20 };
 let baseFaces = null;                   // Inter regular/semibold atlases, loaded lazily from fonts/inter.{json,bin}
@@ -66,22 +66,10 @@ function atlas(s) {
     return f;
 }
 
-function readBin(file, offset, length) {
-    const buf = Buffer.allocUnsafe(length);
-    const fd = fs.openSync(file, 'r');
-    try {
-        let got = 0;
-        while (got < length) {
-            const n = fs.readSync(fd, buf, got, length - got, offset + got);
-            if (!n) {
-                break;
-            }
-            got += n;
-        }
-    } finally {
-        fs.closeSync(fd);
-    }
-    return buf;
+function slice(bin, s) {
+    const end = s.offset + (s.length || s.atlasW * s.atlasH);
+    if (end > bin.length) throw new Error('incomplete font atlas');
+    return bin.slice(s.offset, end);
 }
 
 function copyRows(src, srcW, srcH, dst, dstW, dstY) {
@@ -94,31 +82,31 @@ function copyRows(src, srcW, srcH, dst, dstW, dstY) {
     }
 }
 
-function readAtlasBin(file, s) {
-    const raw = readBin(file, s.offset, s.length || s.atlasW * s.atlasH);
+function readAtlasBin(bin, s) {
+    const raw = slice(bin, s);
     return s.length ? zlib.inflateSync(raw) : raw;
 }
 
-/* An external language atlas backed by compressed alpha slices in binFile; when base
+/* An external language atlas backed by compressed alpha slices in bin; when base
  * is given (Inter language fonts), the bundled Inter glyphs of the same face
  * and size sit in the top rows and the language's own glyphs sit below them. */
-function binAtlas(s, binFile, base) {
+function binAtlas(s, bin, base) {
     if (!base) {
         const f = { size: s.size, ascent: s.ascent, descent: s.descent, atlasW: s.atlasW, atlasH: s.atlasH,
             glyphs: s.glyphs, glyphCount: Object.keys(s.glyphs).length, key: s.key, _pixels: null };
         Object.defineProperty(f, 'alpha', {
             get() {
                 if (!this._pixels) {
-                    this._pixels = readAtlasBin(binFile, s);
+                    this._pixels = readAtlasBin(bin, s);
                 }
                 return this._pixels;
             }
         });
         if (s.length) {
-            f.packed = function () { return this._pixels ? null : readBin(binFile, s.offset, s.length); };
+            f.packed = function () { return this._pixels ? null : slice(bin, s); };
         }
         // its pixels, without keeping them
-        f.pixels = function () { return this._pixels || readAtlasBin(binFile, s); };
+        f.pixels = function () { return this._pixels || readAtlasBin(bin, s); };
         return f;
     }
     const atlasW = Math.max(base.atlasW, s.atlasW);
@@ -136,7 +124,7 @@ function binAtlas(s, binFile, base) {
         get() {
             const out = Buffer.alloc(atlasW * atlasH);
             copyRows(base.pixels(), base.atlasW, base.atlasH, out, atlasW, 0);
-            copyRows(readAtlasBin(binFile, s), s.atlasW, s.atlasH, out, atlasW, base.atlasH);
+            copyRows(readAtlasBin(bin, s), s.atlasW, s.atlasH, out, atlasW, base.atlasH);
             return out;
         }
     });
@@ -174,15 +162,19 @@ function fontDir() {
  * face's, or "all" for a font with one set. Read as data, so nothing of it
  * stays once its atlases are let go. */
 function load(name) {
-    const dir = fontDir();
-    const binFile = path.join(dir, `${name}.bin`);
+    // Resolve current once per font so an update cannot mix glyph
+    // offsets with a different version's pixels.
+    const dir = name === 'inter' ? fontDir() : fs.realpathSync(i18n.languageFonts);
+    // A running Store can outlive the tool version. Keep its compressed
+    // slices with their metadata and inflate only the sizes being drawn.
+    const bin = fs.readFileSync(path.join(dir, `${name}.bin`));
     const m = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), 'utf8'));
     const build = (s, face) => {
         if (s.alpha) {
             return atlas(s);
         }
         const base = s.base && face ? faceAtlases(face).find((b) => b.size === s.size) : null;
-        return binAtlas(s, binFile, base);
+        return binAtlas(s, bin, base);
     };
     if (m.sizes) {
         return { all: m.sizes.map((s) => build(s, null)) };
@@ -200,7 +192,7 @@ function ownSizes(wanted, fam) {
         drop(owned.faces);
         owned = null;
     }
-    if (!wanted || OWN.indexOf(name) < 0) {
+    if (!wanted || !i18n.languageFonts || OWN.indexOf(name) < 0) {
         return null;
     }
     owned = owned || { name, faces: load(name) };
@@ -214,7 +206,7 @@ function drop(faces) {
 /* The characters an OTHER font adds to Inter's, read from its glyph metadata once. */
 function lettersOf(name) {
     if (!letters[name]) {
-        const m = JSON.parse(fs.readFileSync(path.join(fontDir(), `${name}.json`), 'utf8'));
+        const m = JSON.parse(fs.readFileSync(path.join(i18n.languageFonts, `${name}.json`), 'utf8'));
         const sizes = m.sizes || [].concat(...Object.keys(m.faces).map((k) => m.faces[k].sizes));
         letters[name] = new Set([].concat(...sizes.map((s) => Object.keys(s.glyphs).map(Number))));
     }

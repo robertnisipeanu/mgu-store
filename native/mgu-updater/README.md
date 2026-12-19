@@ -356,16 +356,26 @@ same summed per unit; free space on `/`, `/var`, `/var/opt`, `/tmp` and
 `status.json`; Wi-Fi power (below); and the kernel's out-of-memory lines of
 the last 2 days.
 
-**System partition usage** in the `system` log ranks allocated KiB on `/`
-for up to 64 files in MainApp’s two `preinstalled_apps` directories, 32
-other files and 24 directories including descendants. The 24 most recently
-changed other files of at least 64 KiB (by inode change time) can help
-identify smaller additions. These lists overlap. Paths alone cannot tell
-which installer wrote a file. The scan reads metadata on request, skips
-mounts and symlinks, and counts hard links once. Hidden files under mounts,
-open deleted files and filesystem overhead can account for a difference
-from the disk table. The report flags a partial scan on read errors or
-at the limits of 5 seconds, 200,000 entries or 48 nested directories.
+**System partition usage** in the `system` log lists each package and
+temporary copy in MainApp’s two `preinstalled_apps` directories and
+attributes installed services and drop-ins to tools. It ranks the largest
+32 other files, 24 directories including descendants and 24 most recently
+changed other files of at least 64 KiB (by inode change time). These lists
+overlap. Paths alone cannot tell which installer wrote a file.
+
+**Data partition usage** groups allocated KiB on `/var/opt` by tool
+version, app UID (including encrypted driver copies), saved logs, deploy
+work, boot reserve, retained packages, snapshots, home backups, archived
+UIDs and iDrive 8 queue and trash. A UID without an app name has no
+matching registry entry. The report omits driver names and private files
+inside app homes. It measures the visible encrypted homes once, skipping
+their backing directories and unrelated driver data.
+
+Both scans run on request. They skip symlinks and other mounts and count
+hard links once, visiting kept packages before snapshots. The totals
+exclude filesystem overhead, hidden files under mounts and open deleted
+files. Each scan flags partial results on read errors or at the limits of
+5 seconds, 200,000 entries, 1,024 groups or 48 nested directories.
 
 **Wi-Fi power** is read from this boot's journal (`journalctl -b -o
 short-precise`) as the report is taken, line by line, within the report's

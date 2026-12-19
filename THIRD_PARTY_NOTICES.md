@@ -1,7 +1,7 @@
 # Third-party notices
 
 mgu-store is licensed under GPL-3.0-or-later (`LICENSE`). These parts come from others and keep
-their own licences. The Store and mgu-uplink packages carry these texts in
+their own licences. The Store, mgu-store-fonts and mgu-uplink packages carry these texts in
 their `LICENSES.txt`; mgu-render ships `LICENSE.mgu-renderd`; mgu-python ships
 the `LICENSES.txt` its build writes.
 
@@ -15,8 +15,8 @@ the `LICENSES.txt` its build writes.
 | COVESA vsomeip 3.1 public headers | `native/mgu-render/third_party/vsomeip` (built into `foreground_gate`) | MPL-2.0 | `native/mgu-render/third_party/vsomeip/LICENSE` |
 | COVESA vsomeip 2.14 public headers | `native/mgu-render/third_party/vsomeip2` (built into `foreground_gate`) | MPL-2.0 | `native/mgu-render/third_party/vsomeip2/LICENSE` |
 | Wayland ivi-application / ivi-controller protocols (DENSO, BMW Car IT) | `native/mgu-render/protocol` | MIT | in each XML file |
-| Inter font (The Inter Project Authors) | `apps/robertn_store/src`, `apps/robertn_store/package/fonts` | SIL Open Font License 1.1 | `apps/robertn_store/src/LICENSE-Inter.txt` |
-| Noto Sans SC, TC, JP and KR fonts (Adobe) | `apps/robertn_store/package/fonts/chinese.json`, `chinese-tc.json`, `japanese.json`, `korean.json` | SIL Open Font License 1.1 | `apps/robertn_store/src/LICENSE-NotoSansSC.txt`, `LICENSE-NotoSansTC.txt`, `LICENSE-NotoSansJP.txt`, `LICENSE-NotoSansKR.txt` |
+| Inter font (The Inter Project Authors) | `apps/robertn_store/package/fonts`, `native/mgu-store-fonts/fonts` | SIL Open Font License 1.1 | `apps/robertn_store/src/LICENSE-Inter.txt` |
+| Noto Sans SC, TC, JP and KR fonts (Adobe) | `native/mgu-store-fonts/fonts/chinese.json`, `chinese-tc.json`, `japanese.json`, `korean.json` | SIL Open Font License 1.1 | `apps/robertn_store/src/LICENSE-NotoSansSC.txt`, `LICENSE-NotoSansTC.txt`, `LICENSE-NotoSansJP.txt`, `LICENSE-NotoSansKR.txt` |
 | QR Code generator (Project Nayuki) | `apps/robertn_store/src/qrcodegen.js` | MIT | `apps/robertn_store/src/LICENSE-qrcodegen.txt` |
 | netlink, netns (vishvananda) | `native/mgu-uplink` (Go modules) | Apache-2.0 | `native/mgu-uplink/LICENSES.txt` |
 | golang.org/x/sys, Go runtime and standard library (The Go Authors) | `native/mgu-uplink` (built into the binary) | BSD-3-Clause | `native/mgu-uplink/LICENSES.txt` |
