@@ -335,6 +335,8 @@ Object.keys(UNITS).forEach((unit) => {
     let e = shown('app-failed');
     ok(e.texts.indexOf(`Failed: ${LONG}`) >= 0, `${unit}: the page's failure in full (${e.texts})`);
     eq([text(e, 'note1'), e.items[0].label], ['', 'Try again'], `${unit}: not cut into the panel's notes`);
+    e = shown('app-system-low');
+    ok(e.texts.includes('System partition (/)') && e.texts.includes('the previous version was kept'), unit + ': system space error');
     e = shown('source-failed');
     ok(e.texts.indexOf(LONG) >= 0, `${unit}: the source's error in full (${e.texts})`);
 });
@@ -442,7 +444,13 @@ ok(text(screen('store-restart', {}, { capacity: { lowSpace: true } }), 'subtitle
 eq(screen('settings-low').values.storage.act, { do: 'open', page: { name: 'storage' } });
 const diagnostics = screen('storage');
 eq(['available', 'used', 'reserved', 'files', 'ids', 'held'].map((k) => text(diagnostics, k)),
-    ['700 MiB', '9.0 GiB', '256 MiB', '91302', '0 / 248', '220']);
+    ['5.0 GiB', '9.0 GiB', '256 MiB', '91302', '220 / 248', '0']);
+eq(['system_available', 'system_used', 'system_reserved', 'system_files'].map((k) => text(diagnostics, k)),
+    ['9 MiB', '1.8 GiB', '64 MiB', '124555']);
+eq(text(screen('store-system-low'), 'subtitle'), 'System · Low storage');
+eq(screen('settings-low', {}, { capacity: { system: { lowFiles: true } } }).values.storage.sub, 'System · Few file slots');
+eq(text(screen('storage', {}, { capacity: { available: 12345 } }), 'system_available'), '–', 'older updater');
+eq(text(screen('storage', { connected: false }), 'system_available'), '–');
 eq(text(screen('storage', { connected: false }), 'available'), '–', 'no stale counts on disconnect');
 eq(screen('storage', {}, { capacity: {} }).values.available.color, 'dim', 'a failed reading carries no health signal');
 eq(text(screen('storage', {}, { capacity: { available: 0 } }), 'available'), '0 MiB');

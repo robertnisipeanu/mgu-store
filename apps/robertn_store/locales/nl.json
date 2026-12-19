@@ -214,6 +214,8 @@
     "A licence code is 4 to 64 letters, digits or -": "Een licentiecode is 4 tot 64 letters, cijfers of -",
     "Add licence code failed: {0}": "Licentiecode toevoegen mislukt: {0}",
     "Pending": "In behandeling",
+    "System": "Systeem",
+    "Data": "Gegevens",
     "Storage": "Opslag",
     "Low storage": "Weinig opslagruimte",
     "Few file slots": "Weinig bestandsplaatsen",

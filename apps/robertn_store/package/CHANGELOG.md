@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Settings → Storage shows System and Data side by side. Low system space or file slots trigger a warning on the Store home page and in Settings.
+
 ## 0.9.62
 
 - Restart head unit, Remove and Undo update say why when they fail, instead of closing with nothing done.

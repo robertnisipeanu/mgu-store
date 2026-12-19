@@ -212,6 +212,8 @@
     "A licence code is 4 to 64 letters, digits or -": "Bir lisans kodu 4 ila 64 harf, rakam veya - içerir",
     "Add licence code failed: {0}": "Lisans kodu eklenemedi: {0}",
     "Pending": "Beklemede",
+    "System": "Sistem",
+    "Data": "Veri",
     "Storage": "Depolama",
     "Low storage": "Az yer kaldı",
     "Few file slots": "Az dosya yuvası kaldı",

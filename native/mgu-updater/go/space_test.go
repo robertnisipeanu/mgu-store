@@ -96,7 +96,15 @@ func TestCapacity(t *testing.T) {
 	}
 	uids := O{"min": 13000., "max": 13001., "free": 0., "held": []any{O{"id": "private", "uid": 13001.}}}
 	got = capacity(filepath.Join(dir, "missing"), uids)
-	if len(got) != 1 || toJSON(got["uids"]) != `{"free":0,"held":1,"held_ours":0,"size":2}` {
-		t.Fatalf("failed measurement should leave just the app ID counts: %v", got)
+	system := obj(got["system"])
+	if err := syscall.Statfs("/", &st); err != nil {
+		t.Fatal(err)
+	}
+	if system["available"] == nil || system["lowSpace"] != (system["available"].(uint64) < 10<<20) ||
+		system["available"].(uint64)+system["used"].(uint64)+system["reserved"].(uint64) != st.Blocks*uint64(st.Bsize) {
+		t.Fatalf("system partition should remain available: %v", got)
+	}
+	if len(got) != 2 || toJSON(got["uids"]) != `{"free":0,"held":1,"held_ours":0,"size":2}` {
+		t.Fatalf("failed measurement should preserve the system and app ID counts: %v", got)
 	}
 }

@@ -117,6 +117,8 @@ func systemReport(uplinkStatus, registry string, uids any) string {
 
 	b.WriteString("\n==== disks ====\n")
 	b.WriteString(diskTable(sysDisks))
+	b.WriteString("\n==== system partition usage (/) ====\n")
+	b.WriteString(systemSpace(ctx, "/", filepath.Join(procRoot, "self", "mountinfo")))
 	b.WriteString("\n==== app UIDs (last deploy status) ====\n")
 	b.WriteString(uidReport(uids))
 

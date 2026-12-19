@@ -212,6 +212,8 @@
     "A licence code is 4 to 64 letters, digits or -": "קוד רישיון הוא 4 עד 64 אותיות, ספרות או -",
     "Add licence code failed: {0}": "הוספת קוד הרישיון נכשלה: {0}",
     "Pending": "בהמתנה",
+    "System": "מערכת",
+    "Data": "נתונים",
     "Storage": "אחסון",
     "Low storage": "מעט שטח אחסון",
     "Few file slots": "מעט מקומות לקבצים",

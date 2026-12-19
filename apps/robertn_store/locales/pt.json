@@ -212,6 +212,8 @@
     "A licence code is 4 to 64 letters, digits or -": "Um código de licença tem de 4 a 64 letras, algarismos ou -",
     "Add licence code failed: {0}": "Falha ao adicionar código de licença: {0}",
     "Pending": "Pendente",
+    "System": "Sistema",
+    "Data": "Dados",
     "Storage": "Armazenamento",
     "Low storage": "Pouco espaço",
     "Few file slots": "Poucas vagas para ficheiros",

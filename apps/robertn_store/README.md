@@ -338,10 +338,12 @@ USB stick holding a catalog or a repo tree appears in the list by itself
 ## Storage
 
 On the drawn screens, **Settings → Storage** shows the updater's local
-readings for the head unit's data partition. Available space excludes
+readings for Data (`/var/opt`) and System (`/`). Available space excludes
 blocks reserved by the filesystem. File slots count free inodes. The Store
-warns below 1 GiB available or 4,096 free file slots, and when all app IDs
-are taken. An install can need more space than these warning thresholds.
+warns below 1 GiB or 4,096 free file slots on Data, below 10 MiB or 128 free
+file slots on System, and when all app IDs are taken. An install can need
+more space than these warning thresholds. An updater without System readings
+leaves that column showing dashes.
 
 App ID counts come from the deploy tool's last status report. Unregistered
 IDs own files but have no matching entry in the app registry. They can

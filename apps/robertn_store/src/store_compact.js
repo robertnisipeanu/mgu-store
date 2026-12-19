@@ -235,18 +235,8 @@ function compact(W, H) {
         list('rows', X, HEAD + 14, proxyW, LIST.rowH, { empty: '' }),
         text('about', X, aboutY, CW, B - aboutY, '', 25, 'label', TEXT, { wrap: true })
     ]);
-    const storage = screen('storage', 3, [back(), title('Storage', titleX)]);
-    const metrics = [['available', 'Available'], ['used', 'Used'], ['reserved', 'Reserved'],
-        ['files', 'Free file slots'], ['ids', 'Free app IDs'], ['held', 'Unregistered IDs']];
-    metrics.forEach(([name, caption], i) => {
-        const col = (R - titleX) / 3;
-        const x = titleX + (i % 3) * col;
-        const y = HEAD + 66 + Math.floor(i / 3) * 212;
-        storage.components.push(text(name + 'Label', x, y, col - 20, 46, caption, 30, 'label', DIM),
-            text(name, x, y + 48, col - 20, 82, '', 56, 'bold'));
-    });
     return { design: { w: W, h: H }, screens: [store, app, confirm, installed, source, offer, accounts, login, phone, type,
-        prefer, dns, proxy, stats, storage].concat(management(X, M, CW, B - M, nav(0), false)) };
+        prefer, dns, proxy, stats].concat(management(X, M, CW, B - M, nav(0), false)) };
 }
 
 /* The same controls in the short page box and the wide app area. */
@@ -294,6 +284,24 @@ function management(x, y, w, h, nav, wide) {
         action('checkNow', rw * 0.5),
         button('restart', rx, top + 4 * (row + gap), rw, row, '', 'outline', size, { vicon: 'power' })
     ]);
+    const line = body / 6;
+    const storage = page('storage', 3, [back(), heading('Storage', true)]);
+    const column = w * 0.29;
+    ['dataTitle', 'systemTitle'].forEach((name, i) => {
+        storage.components.push(text(name, right - (2 - i) * column, top, column, line, '', size, 'bold', TEXT, { align: 'right' }));
+    });
+    [['available', 'Available'], ['used', 'Used'], ['reserved', 'Reserved'], ['files', 'Free file slots']].forEach(([name, label], i) => {
+        const t = top + (i + 1) * line;
+        storage.components.push(text(name + 'Label', x, t, w - 2 * column, line, label, size, 'label', DIM),
+            text(name, right - 2 * column, t, column, line, '', size + 4, 'bold', TEXT, { align: 'right' }),
+            text('system_' + name, right - column, t, column, line, '', size + 4, 'bold', TEXT, { align: 'right' }));
+    });
+    [['ids', 'Free app IDs'], ['held', 'Unregistered IDs']].forEach(([name, label], i) => {
+        const edge = i ? rx : x;
+        const width = i ? rw : left - 5 * gap;
+        storage.components.push(text(name + 'Label', edge, top + 5 * line, width * 0.67, line, label, sub, 'label', DIM),
+            text(name, edge + width * 0.67, top + 5 * line, width * 0.33, line, '', size, 'bold', TEXT, { align: 'right' }));
+    });
     const system = page('system', 3, [
         back(), heading('System information', true),
         text('unit', x, top + gap, w, body * 0.35, '', size + 8, 'bold', TEXT, { wrap: true }),
@@ -330,7 +338,7 @@ function management(x, y, w, h, nav, wide) {
         button('prev', x, y + h - head, (w - gap) / 2, head, '', 'tinted', size),
         button('next', x + (w + gap) / 2, y + h - head, (w - gap) / 2, head, '', 'tinted', size)
     ]);
-    return [sources, settings, network, system, wifi, pick, branches];
+    return [sources, settings, network, storage, system, wifi, pick, branches];
 }
 
 

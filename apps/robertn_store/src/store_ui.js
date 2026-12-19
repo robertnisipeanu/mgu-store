@@ -402,14 +402,21 @@ function storageSize(bytes) {
 function storageView(m) {
     const c = (m.connected && m.st && m.st.capacity) || {};
     const u = c.uids || {};
-    return {
-        available: { text: storageSize(c.available), color: c.lowSpace ? AMBER : Number.isFinite(c.available) ? GREEN : DIM },
-        used: { text: storageSize(c.used) },
-        reserved: { text: storageSize(c.reserved) },
-        files: { text: Number.isFinite(c.filesFree) ? String(c.filesFree) : '–', color: c.lowFiles ? AMBER : 'text' },
+    const values = {
+        dataTitle: { text: tr("Data") + '  (/var/opt)' },
+        systemTitle: { text: tr("System") + '  (/)' },
         ids: { text: u.size ? `${u.free} / ${u.size}` : '–', color: u.free === 0 ? AMBER : 'text' },
         held: { text: Number.isFinite(u.held) ? String(u.held) : '–' }
     };
+    function volume(prefix, v) {
+        values[prefix + 'available'] = { text: storageSize(v.available), color: v.lowSpace ? AMBER : Number.isFinite(v.available) ? GREEN : DIM };
+        values[prefix + 'used'] = { text: storageSize(v.used) };
+        values[prefix + 'reserved'] = { text: storageSize(v.reserved) };
+        values[prefix + 'files'] = { text: Number.isFinite(v.filesFree) ? String(v.filesFree) : '–', color: v.lowFiles ? AMBER : 'text' };
+    }
+    volume('', c);
+    volume('system_', c.system || {});
+    return values;
 }
 
 function networkRows(m) {

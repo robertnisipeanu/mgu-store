@@ -216,10 +216,16 @@ const inodeReserve = 2048
 
 // Count what non-root services can use separately from the filesystem's reserve.
 func capacity(dir string, appUIDs any) O {
-	out := O{}
+	out := volumeCapacity(dir, diskReserve, inodeReserve)
+	out["system"] = volumeCapacity("/", 5*mib, 64)
 	if uids := uidsOf(appUIDs); uids != nil {
 		out["uids"] = uids
 	}
+	return out
+}
+
+func volumeCapacity(dir string, bytes, files uint64) O {
+	out := O{}
 	var st syscall.Statfs_t
 	if syscall.Statfs(dir, &st) == nil {
 		block := uint64(st.Bsize)
@@ -227,10 +233,10 @@ func capacity(dir string, appUIDs any) O {
 		out["available"] = free
 		out["used"] = (st.Blocks - st.Bfree) * block
 		out["reserved"] = (st.Bfree - st.Bavail) * block
-		out["lowSpace"] = free < 2*diskReserve
+		out["lowSpace"] = free < 2*bytes
 		if st.Files > 0 {
 			out["filesFree"] = st.Ffree
-			out["lowFiles"] = st.Ffree < 2*inodeReserve
+			out["lowFiles"] = st.Ffree < 2*files
 		}
 	}
 	return out

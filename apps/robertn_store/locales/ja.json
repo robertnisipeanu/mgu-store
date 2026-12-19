@@ -212,6 +212,8 @@
     "A licence code is 4 to 64 letters, digits or -": "ライセンスコードは4〜64文字の英字、数字、-です",
     "Add licence code failed: {0}": "ライセンスコードを追加できません：{0}",
     "Pending": "保留中",
+    "System": "システム",
+    "Data": "データ",
     "Storage": "ストレージ",
     "Low storage": "空き容量不足",
     "Few file slots": "残りファイル数が少ない",

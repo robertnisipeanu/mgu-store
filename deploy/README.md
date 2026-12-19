@@ -369,7 +369,10 @@ command runs at a time; another waits for it, up to an hour.
 Install and update checks leave 512 MiB and 2,048 free inodes on
 `/var/opt` for other services. They use space available to ordinary
 users and account for unpacking, temporary copies and backups. The
-root filesystem has a separate 5 MiB and 64 inode margin. These checks
+root filesystem has a separate 5 MiB and 64 inode margin. MainApp uses
+the app archive in its `preinstalled_apps` directory under `/usr/lib`.
+The incoming archive is staged there before the old one is removed,
+even though the app runs from `/var/opt/public/oap`. These checks
 are estimates. Other processes can still consume storage during a run.
 
 The safe mode service sets aside 64 MiB after five minutes of uptime

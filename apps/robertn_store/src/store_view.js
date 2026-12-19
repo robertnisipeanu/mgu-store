@@ -295,6 +295,9 @@ function groupState(rows, busy) {
 }
 
 function capacityWarning(c) {
+    if (c && c.system && (c.system.lowSpace || c.system.lowFiles)) {
+        return tr("System") + ' · ' + (c.system.lowSpace ? tr("Low storage") : tr("Few file slots"));
+    }
     if (c && c.lowSpace) return tr("Low storage");
     if (c && c.lowFiles) return tr("Few file slots");
     if (c && c.uids && c.uids.free === 0) return tr("No free app IDs");

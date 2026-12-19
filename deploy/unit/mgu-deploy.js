@@ -2834,9 +2834,10 @@ function noCapacity(msg) { return Object.assign(fail(msg), { noCapacity: true })
 function requireStorage(dir, bytes, files) {
     var s = storage(dir), system = dir === CFG.rootfs;
     var need = bytes + (system ? 5 * MIB : DISK_RESERVE), nodes = files + (system ? 64 : 2048);
-    if (!s || !Number.isSafeInteger(need)) throw noCapacity('cannot measure storage for ' + dir);
+    var volume = system ? 'System partition (/)' : 'Data partition (/var/opt)';
+    if (!s || !Number.isSafeInteger(need)) throw noCapacity('cannot measure storage for ' + volume);
     if (s.available < need || s.inodes < nodes) {
-        throw noCapacity(dir + ': ' + Math.floor(s.available / MIB) + ' MiB and ' + s.inodes + ' inodes available, ' +
+        throw noCapacity(volume + ': ' + Math.floor(s.available / MIB) + ' MiB and ' + s.inodes + ' inodes available, ' +
             Math.ceil(need / MIB) + ' MiB and ' + nodes + ' inodes required including reserve');
     }
 }

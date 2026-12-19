@@ -212,6 +212,8 @@
     "A licence code is 4 to 64 letters, digits or -": "Ο κωδικός άδειας έχει 4 έως 64 γράμματα, ψηφία ή -",
     "Add licence code failed: {0}": "Αποτυχία προσθήκης κωδικού άδειας: {0}",
     "Pending": "Σε εκκρεμότητα",
+    "System": "Σύστημα",
+    "Data": "Δεδομένα",
     "Storage": "Αποθηκευτικός χώρος",
     "Low storage": "Λίγος χώρος",
     "Few file slots": "Λίγες θέσεις αρχείων",

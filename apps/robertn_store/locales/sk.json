@@ -212,6 +212,8 @@
     "A licence code is 4 to 64 letters, digits or -": "Licenčný kód má 4 až 64 písmen, číslic alebo -",
     "Add licence code failed: {0}": "Pridanie licenčného kódu zlyhalo: {0}",
     "Pending": "Čaká sa",
+    "System": "Systém",
+    "Data": "Dáta",
     "Storage": "Úložisko",
     "Low storage": "Málo miesta",
     "Few file slots": "Málo miest pre súbory",

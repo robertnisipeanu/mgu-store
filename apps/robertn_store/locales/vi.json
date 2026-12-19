@@ -212,6 +212,8 @@
     "A licence code is 4 to 64 letters, digits or -": "Mã giấy phép gồm 4 đến 64 chữ cái, chữ số hoặc -",
     "Add licence code failed: {0}": "Không thêm được mã giấy phép: {0}",
     "Pending": "Đang chờ xử lý",
+    "System": "Hệ thống",
+    "Data": "Dữ liệu",
     "Storage": "Bộ nhớ",
     "Low storage": "Sắp hết bộ nhớ",
     "Few file slots": "Còn ít chỗ cho tệp",

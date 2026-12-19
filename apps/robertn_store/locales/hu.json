@@ -212,6 +212,8 @@
     "A licence code is 4 to 64 letters, digits or -": "A licenckód 4–64 betű, számjegy vagy -",
     "Add licence code failed: {0}": "Sikertelen licenckód-hozzáadás: {0}",
     "Pending": "Függőben",
+    "System": "Rendszer",
+    "Data": "Adatok",
     "Storage": "Tárhely",
     "Low storage": "Kevés a tárhely",
     "Few file slots": "Kevés fájlhely",

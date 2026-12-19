@@ -356,6 +356,17 @@ same summed per unit; free space on `/`, `/var`, `/var/opt`, `/tmp` and
 `status.json`; Wi-Fi power (below); and the kernel's out-of-memory lines of
 the last 2 days.
 
+**System partition usage** in the `system` log ranks allocated KiB on `/`
+for up to 64 files in MainApp’s two `preinstalled_apps` directories, 32
+other files and 24 directories including descendants. The 24 most recently
+changed other files of at least 64 KiB (by inode change time) can help
+identify smaller additions. These lists overlap. Paths alone cannot tell
+which installer wrote a file. The scan reads metadata on request, skips
+mounts and symlinks, and counts hard links once. Hidden files under mounts,
+open deleted files and filesystem overhead can account for a difference
+from the disk table. The report flags a partial scan on read errors or
+at the limits of 5 seconds, 200,000 entries or 48 nested directories.
+
 **Wi-Fi power** is read from this boot's journal (`journalctl -b -o
 short-precise`) as the report is taken, line by line, within the report's
 25 s: the car's devicemanager switches the car's Wi-Fi off, and keeps it
@@ -735,6 +746,8 @@ whenever it changes (at most every
 - `capacity` reports storage on the updater state volume. `available`, `used`
   and `reserved` are bytes. `filesFree` counts free inodes where supported.
   `lowSpace` and `lowFiles` warn below twice the respective install reserves.
+  `capacity.system` gives the same readings for `/` with its own thresholds
+  of 10 MiB and 128 free inodes.
   `uids` gives the last known app ID counts (same fields as in the usage
   statistics). Unavailable readings are omitted. These local readings work
   with statistics sharing off.

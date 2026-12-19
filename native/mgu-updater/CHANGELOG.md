@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Store can read system partition space and free file slots. The system log lists app package sizes, large files and directories, and recently changed files on that partition.
+
 ## 0.8.89
 
 - A copy of the Store that a source builds beside it, such as a contributor's fork, can restart the head unit, remove apps and undo updates as the Store can.

@@ -214,6 +214,8 @@
     "A licence code is 4 to 64 letters, digits or -": "许可证代码为 4 到 64 个字母、数字或 -",
     "Add licence code failed: {0}": "添加许可证代码失败：{0}",
     "Pending": "待处理",
+    "System": "主机",
+    "Data": "应用存储",
     "Storage": "存储空间",
     "Low storage": "存储空间不足",
     "Few file slots": "可用文件数不足",

@@ -212,6 +212,8 @@
     "A licence code is 4 to 64 letters, digits or -": "Ліцензійний код складається з 4–64 літер, цифр або -",
     "Add licence code failed: {0}": "Не вдалося додати ліцензійний код: {0}",
     "Pending": "Очікується",
+    "System": "Система",
+    "Data": "Дані",
     "Storage": "Сховище",
     "Low storage": "Мало місця",
     "Few file slots": "Мало місць для файлів",

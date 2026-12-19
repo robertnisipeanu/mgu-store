@@ -707,9 +707,16 @@ function testStorage() {
                 !fs.existsSync(root.entry('fixture_app')) && !fs.existsSync(root.tool('fixture-tool')), r.out);
         }
     }
+    write(path.join(bin, 'stat'), `#!/bin/sh
+if [ "$4" = "$MGU_DEPLOY_ROOTFS" ]; then echo '1280 4096 124555'; else echo '400000 4096 5000'; fi
+`, 0o755);
+    const system = root.run(app, env);
+    check('storage: an app must fit on the system partition even with ample data space', system.status !== 0 &&
+        system.out.includes('System partition (/): 5 MiB and 124555 inodes available, 6 MiB and 65 inodes required') &&
+        !fs.existsSync(root.entry('fixture_app')), system.out);
     setSpace('131072 4096 5000');
     const exact = root.run(tool, env);
-    check('storage: the unpacked copy must fit above the reserve', exact.status !== 0 && exact.out.includes('MiB'), exact.out);
+    check('storage: the unpacked copy must fit above the reserve', exact.status !== 0 && exact.out.includes('Data partition (/var/opt): 512 MiB'), exact.out);
     setSpace('400000 4096 5000');
     const lock = root.p('run/first-install');
     fs.mkdirSync(lock);
