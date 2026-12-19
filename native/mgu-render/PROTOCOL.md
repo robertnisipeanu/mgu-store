@@ -234,6 +234,14 @@ taken for hung and hidden until it talks again, as IterioDev's kit does.
 
 ## Placement
 
+On iDrive 7 with automatic placement, screen pixels in READY, X_READY,
+PLACE and display-bridge messages refer to the 1920×720 design, even on a
+smaller centre display. The renderer maps both edges of each layer to
+the HMI's displayed rectangle. Embedded buffers keep their template size.
+Touch claims, TOUCH and X_FINGER use the inverse mapping before the
+app's scale and offsets are undone. The HMI receives unclaimed input
+in the original output coordinates.
+
 - **layer** (every legacy client): the app's own Winston surface on its own
   ivi layer (`0x4d520000 + slot`, surface `0x4d520100 + slot`; the community
   renderers use `0x4d47…`) on top of the

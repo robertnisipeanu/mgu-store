@@ -222,13 +222,23 @@ skipped. The unit-specific ones:
 
 | Key | iDrive 7 | iDrive 8 |
 |---|---|---|
-| screen, app area | read from Winston's output: 1920×720, area 108,82,1790,638 | 2880×960, area 0,76,2880,764 |
+| screen, app area | 1920×720 design, area 108,82,1790,638 | 2880×960, area 0,76,2880,764 |
 | `touch_iface`, `touch_saddr` | `vlan73`, `160.48.199.115` (`auto`: `lo` when there is no vlan73) | same |
-| `touch_area` | 0,0,1920,720 (`auto` by screen size) | 0,76,2880,764 |
+| `touch_area` | whole output | 0,76,2880,764 |
 | `embed`, `embed_area` | 1, 104,88,1796,632 | never offered: no HmiMain3D, so no template is loaded |
 | `embed_zero_copy`, `tick_early`, `readback_pbo`, `embed_finish` | 1, 1, 1, 0 (embed: "Embed buffers") | same |
 | `fps`, `fps.<app>` | 0: an app that asks for a rate (the Store: 60) gets it; N: N frames a second in its place, for every such app or one (`fps.robertn_store = 30`) | same |
 | `foreground_gate`, `hmi_process` | `foreground_gate`, `HmiMain3D` | the gate reads `RemoteHmiApplication2` from `oap-mainapp21` |
+
+On a smaller iDrive 7 centre display, apps keep their 1920×720 layout.
+mgu-render fits layers to the rectangle where Winston shows the HMI,
+including its offset. Without that rectangle it uses the HMI buffer size
+if it fits, otherwise the output. The HMI scales its own embedded pages.
+A smaller HMI buffer cannot fit the page templates, so apps get layer mode.
+
+Touch coordinates and `touch_area` are in output pixels. An explicit
+`app_area` keeps layer placements in output pixels too. Selecting a
+specific `screen_id` disables automatic fitting.
 
 ### On the car
 

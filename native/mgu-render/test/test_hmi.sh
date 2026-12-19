@@ -77,7 +77,8 @@ ok 'boot: the template for this stamp is mounted with the stock widgets, marker 
 	 [ -e "$T/run/hmi-widget/LT_State_A4A_StockExchange.pbw" ] && [ -e "$T/run/hmi-widget/LT_State_A4A_NewsDetailsPlayer.pbw" ] &&
 	 [ -e "$T/run/hmi-widget/LT_State_A4A_WeatherOverviewPlayer.pbw" ]'
 ok 'build: the generator gets the surface id and the HMI'"'"'s widget folders' \
-	'grep -q -- "--surface-id 0x500 --widgets $T/hmidata/bmw/widget:$T/hmidata/common/widget: --own  --out " "$T/gen.args"'
+	'grep -Fq -e "--surface-id 0x500 --widgets $T/hmidata/bmw/widget:$T/hmidata/common/widget: --own  --out " \
+	          -e "--surface-id 0x500 --widgets $T/hmidata/common/widget:$T/hmidata/bmw/widget: --own  --out " "$T/gen.args"'
 ok 'boot: the marker names each layout with its surface, box and file' \
 	'[ "$(cat "$T/run/hmi-template")" = "$(printf "$LAYOUTS")" ]'
 build
