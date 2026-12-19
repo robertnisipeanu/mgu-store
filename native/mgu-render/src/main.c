@@ -266,6 +266,122 @@ static const struct ivi_controller_surface_listener yield_listener = {
     y_visibility, y_opacity, y_rect, y_rect, y_config, y_int, y_int, y_layer, y_stats, y_destroyed, y_int,
 };
 
+/* Winston can scale the entire iDrive 7 HMI into part of the centre output. Templates and
+ * app placements stay in design pixels. Only the final layer destination and input move. */
+enum { DESIGN_W = 1920, DESIGN_H = 720 };
+struct rect { int x, y, w, h; };
+static struct rect viewport = { 0, 0, DESIGN_W, DESIGN_H };
+static struct candidate {
+    struct ivi_controller_surface *surface;
+    uint32_t id;
+    struct rect dst;
+    int w, h;
+} candidates[32], *centre;
+
+static int auto_fit(void) {
+    return !cfg.screen_id && screen_w <= DESIGN_W && screen_h <= DESIGN_H && strcmp(cfg.hmi_process, "Hmi8");
+}
+static int design_pixels(void) { return auto_fit() && !cfg.app_area[2]; }
+static int scaled(void) { return viewport.w != DESIGN_W || viewport.h != DESIGN_H; }
+static int fits_output(struct rect r) {
+    return r.x >= 0 && r.y >= 0 && r.w >= 320 && r.h >= 120 && r.w <= screen_w - r.x && r.h <= screen_h - r.y;
+}
+
+/* A template with fixed coordinates can only go inside a full design-size HMI buffer. */
+static int template_fits(void) {
+    if (!auto_fit()) return 1;
+    if (centre && centre->w && (centre->w != DESIGN_W || centre->h != DESIGN_H)) return 0;
+    if (centre && fits_output(centre->dst)) return 1;
+    return screen_w == DESIGN_W && screen_h == DESIGN_H;
+}
+
+static struct rect destination(const client *c) {
+    struct rect r = { c->x, c->y, c->w, c->h };
+    if (c->mode == MODE_EMBED) {
+        const int *b = pages[c->layout].box;
+        r = (struct rect){ b[0], b[1], b[2], b[3] };
+    } else if (!design_pixels()) return r;
+    if (!scaled()) return r;
+    /* Round shared edges once, even when adjacent rectangles have different widths. */
+    double sx = (double)viewport.w / DESIGN_W, sy = (double)viewport.h / DESIGN_H;
+    long x = lround(r.x * sx), y = lround(r.y * sy);
+    int w = (int)(lround(((double)r.x + r.w) * sx) - x);
+    int h = (int)(lround(((double)r.y + r.h) * sy) - y);
+    return (struct rect){ viewport.x + (int)x, viewport.y + (int)y, w > 0 ? w : 1, h > 0 ? h : 1 };
+}
+static void place_layer(client *c) {
+    struct rect r = destination(c);
+    ivi_controller_layer_set_destination_rectangle(c->cl, r.x, r.y, r.w, r.h);
+}
+
+static void update_viewport(void) {
+    struct rect r = { 0, 0, DESIGN_W, DESIGN_H };
+    if (auto_fit()) {
+        r.w = screen_w; r.h = screen_h;
+        if (centre && fits_output(centre->dst)) r = centre->dst;
+        else if (centre && !centre->dst.w && fits_output((struct rect){ 0, 0, centre->w, centre->h })) {
+            r.w = centre->w; r.h = centre->h;
+        }
+    }
+    if (r.x == viewport.x && r.y == viewport.y && r.w == viewport.w && r.h == viewport.h) return;
+    viewport = r;
+    log_info("HMI at %d,%d %dx%d on %dx%d", r.x, r.y, r.w, r.h, screen_w, screen_h);
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i] && clients[i]->cl) place_layer(clients[i]);
+    if (ictl) ivi_controller_commit_changes(ictl);
+}
+
+/* Winston sends the initial geometry before answering the request for the owning process. */
+static void hmi_dst(void *d, struct ivi_controller_surface *s, int32_t x, int32_t y, int32_t w, int32_t h) {
+    (void)s;
+    struct candidate *p = d;
+    if (w < 320 || h < 120) return;
+    p->dst = (struct rect){ x, y, w, h };
+    if (p == centre) update_viewport();
+}
+static void hmi_config(void *d, struct ivi_controller_surface *s, int32_t w, int32_t h) {
+    (void)s;
+    struct candidate *p = d;
+    if (w < 320 || h < 120) return;
+    p->w = w; p->h = h;
+    if (p == centre) update_viewport();
+}
+static void hmi_stats(void *d, struct ivi_controller_surface *s, uint32_t a, uint32_t b, uint32_t c, uint32_t pid, const char *name) {
+    (void)a, (void)b, (void)c, (void)pid;
+    struct candidate *p = d;
+    const char *slash = name ? strrchr(name, '/') : NULL;
+    if (centre == p) return;
+    if (!centre && name && !strcmp(slash ? slash + 1 : name, cfg.hmi_process)) {
+        centre = p;
+        update_viewport();
+    } else {
+        ivi_controller_surface_destroy(s, 0);             /* release just our handle */
+        p->surface = NULL;
+    }
+}
+static void hmi_destroyed(void *d, struct ivi_controller_surface *s) {
+    struct candidate *p = d;
+    wl_proxy_destroy((struct wl_proxy *)s);
+    p->surface = NULL;
+    if (p == centre) { centre = NULL; update_viewport(); }
+}
+static const struct ivi_controller_surface_listener hmi_listener = {
+    y_int, y_opacity, y_rect, hmi_dst, hmi_config, y_int, y_int, y_layer, hmi_stats, hmi_destroyed, y_int,
+};
+static void find_hmi(struct ivi_controller *c, uint32_t id) {
+    if (centre || !auto_fit() || (id >= SURF_BASE && id < SURF_BASE + MAX_CLIENTS)) return;
+    struct candidate *p = NULL;
+    for (size_t i = 0; i < sizeof candidates / sizeof candidates[0]; i++) {
+        if (!candidates[i].surface) p = &candidates[i];
+        else if (candidates[i].id == id) return;
+    }
+    if (!p) return;
+    *p = (struct candidate){ .id = id, .surface = ivi_controller_surface_create(c, id) };
+    if (!p->surface) return;
+    ivi_controller_surface_add_listener(p->surface, &hmi_listener, p);
+    ivi_controller_surface_send_stats(p->surface);
+}
+
 static void c_surface(void *d, struct ivi_controller *c, uint32_t id) {
     (void)d;
     for (int i = 0; i < cfg.n_yield; i++) {
@@ -278,7 +394,9 @@ static void c_surface(void *d, struct ivi_controller *c, uint32_t id) {
         yield[k].s = ivi_controller_surface_create(c, id);
         ivi_controller_surface_add_listener(yield[k].s, &yield_listener, (void *)(intptr_t)k);
         log_info("watching surface %#x", id);
+        return;
     }
+    find_hmi(c, id);
 }
 static void c_error(void *d, struct ivi_controller *c, int32_t oid, int32_t ot, int32_t code, const char *t) {
     (void)d, (void)c;
@@ -292,7 +410,11 @@ static void o_geom(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t p
 static void o_mode(void *d, struct wl_output *o, uint32_t flags, int32_t w, int32_t h, int32_t r) {
     (void)o;
     /* the first output is the centre display (HDMI-A-1 in winston's command line) */
-    if ((flags & WL_OUTPUT_MODE_CURRENT) && d == (void *)1) { screen_w = w; screen_h = h; refresh_mhz = r; log_debug("centre output %dx%d@%d", w, h, r / 1000); }
+    if ((flags & WL_OUTPUT_MODE_CURRENT) && d == (void *)1 && w > 0 && h > 0) {
+        screen_w = w; screen_h = h; refresh_mhz = r;
+        log_debug("centre output %dx%d@%d", w, h, r / 1000);
+        update_viewport();
+    }
 }
 static void o_done(void *d, struct wl_output *o) { (void)d, (void)o; }
 static void o_scale(void *d, struct wl_output *o, int32_t f) { (void)d, (void)o, (void)f; }
@@ -477,12 +599,6 @@ static int listed(const char *list, const char *app) {
         p += k;
     }
     return 0;
-}
-
-/* where the app's logical (0, 0) + placement offset sits on the screen */
-static void origin(const client *c, float *x, float *y) {
-    if (c->mode == MODE_EMBED) { *x = (float)pages[c->layout].box[0]; *y = (float)pages[c->layout].box[1]; }
-    else { *x = (float)c->x; *y = (float)c->y; }
 }
 
 static void layer_put(client *c);
@@ -678,7 +794,7 @@ static int surface_create(client *c) {
     ivi_controller_surface_set_visibility(c->cs, 0);
     c->cl = ivi_controller_layer_create(ictl, lid, screen_w, screen_h);
     ivi_controller_layer_set_source_rectangle(c->cl, 0, 0, c->w, c->h);
-    ivi_controller_layer_set_destination_rectangle(c->cl, c->x, c->y, c->w, c->h);
+    place_layer(c);
     ivi_controller_layer_set_opacity(c->cl, wl_fixed_from_int(1));
     ivi_controller_layer_add_surface(c->cl, c->cs);
     ivi_controller_layer_set_visibility(c->cl, 0);
@@ -1010,24 +1126,37 @@ static int template_loaded(void) {
 static uint64_t t_listen;
 static int embed_settling(uint64_t t) { return cfg.embed && embed_connecting() && t - t_listen < 3000000; }
 
-static int embed_available(void) { return cfg.embed && embed_connected() && template_loaded(); }
+static int embed_available(void) { return cfg.embed && template_fits() && embed_connected() && template_loaded(); }
 /* an embed layout offered now: embed is, and the running HMI loaded the layout's template */
 static int layout_offered(uint32_t layout) { return layout < LAYOUTS && embed_available() && pages[layout].on; }
 
 /* ---------------- touch (touch.c asks) ---------------- */
+/* Use the exact rounded destination for claims and every subsequent finger sample.
+ * A drag can leave the picture, so only its start is clipped. */
+static int touch_local(const client *c, int x, int y, float *lx, float *ly) {
+    struct rect r = destination(c);
+    int w = c->w, h = c->h;
+    if (c->mode == MODE_EMBED) { w = pages[c->layout].box[2]; h = pages[c->layout].box[3]; }
+    float dx = (float)x - (float)r.x, dy = (float)y - (float)r.y;
+    if (w != r.w) dx *= (float)w / r.w;
+    if (h != r.h) dy *= (float)h / r.h;
+    *lx = (dx - c->xf.ox) / c->xf.s;
+    *ly = (dy - c->xf.oy) / c->xf.s;
+    return dx >= 0 && dy >= 0 && dx < w && dy < h;
+}
+
 int touch_owner_at(int x, int y, int in_area) {
     for (int k = 0; k < 2 * MAX_CLIENTS; k++) {           /* overlays first, wherever they claim; then the others */
         client *c = clients[k % MAX_CLIENTS];
         if (!c || !takes_input(c) || c->overlay != (k < MAX_CLIENTS) || (!c->overlay && !in_area)) continue;
-        if (c->mode == MODE_EMBED) {                      /* only in the HMI's box */
-            const int *b = pages[c->layout].box;
-            if (x < b[0] || y < b[1] || x >= b[0] + b[2] || y >= b[1] + b[3]) continue;
-        }
-        float bx, by; origin(c, &bx, &by);
+        float lx, ly;
+        int inside = touch_local(c, x, y, &lx, &ly);
+        if (!inside && c->mode == MODE_EMBED) continue;
+        if (scaled() && design_pixels() && (!inside || x < viewport.x || y < viewport.y ||
+            x >= viewport.x + viewport.w || y >= viewport.y + viewport.h)) continue;
         for (int j = 0; j < c->nclaim; j++) {
-            const float *r = c->claim[j], s = c->xf.s;
-            float x0 = bx + c->xf.ox + r[0] * s, y0 = by + c->xf.oy + r[1] * s;
-            if (x >= x0 && y >= y0 && x < x0 + r[2] * s && y < y0 + r[3] * s) return k % MAX_CLIENTS;
+            const float *r = c->claim[j];
+            if (lx >= r[0] && ly >= r[1] && lx < r[0] + r[2] && ly < r[1] + r[3]) return k % MAX_CLIENTS;
         }
     }
     return -1;
@@ -1038,9 +1167,8 @@ void touch_send(int slot, int phase, int x, int y) {
     if (!c) return;
     if (phase == 1) note_input(c, now_us());
     uint64_t t_in = trace_on() ? now_us() : 0;
-    float bx, by; origin(c, &bx, &by);
+    float lx, ly; touch_local(c, x, y, &lx, &ly);
     uint32_t p[3] = { (uint32_t)phase };
-    float lx = (x - bx - c->xf.ox) / c->xf.s, ly = (y - by - c->xf.oy) / c->xf.s;
     if (c->dialect == DIALECT_DBR) {                     /* in frame pixels; the phases are DBR1's kinds */
         const float *r = c->dbr.img;
         uint8_t t[8];
@@ -1062,8 +1190,7 @@ void touch_send(int slot, int phase, int x, int y) {
 void touch_finger(int slot, int phase, int id, int x, int y) {
     client *c = clients[slot];
     if (!c || !c->fingers || (phase == 4 && !shown(c))) return;   /* CANCEL: only to an app still on screen */
-    float bx, by; origin(c, &bx, &by);
-    float lx = (x - bx - c->xf.ox) / c->xf.s, ly = (y - by - c->xf.oy) / c->xf.s;
+    float lx, ly; touch_local(c, x, y, &lx, &ly);
     uint32_t p[4] = { (uint32_t)phase, (uint32_t)id };
     memcpy(&p[2], &lx, 4); memcpy(&p[3], &ly, 4);
     send_msg(c, X_FINGER, p, sizeof p);
@@ -1261,7 +1388,8 @@ static void hello(client *c, const uint8_t *p, uint32_t len) {
     c->overlay = listed_root && idrive8();
     log_info("%s: connected (uid %u%s%s)", c->app, c->uid, native ? ", mgu-render/1" : "",
              c->overlay ? ", overlay" : listed_root ? ", overlay_apps is for iDrive 8 only" : "");
-    uint32_t r[4] = { MGU_PROTO_VERSION, (uint32_t)screen_w, (uint32_t)screen_h, (uint32_t)touch_on };
+    uint32_t r[4] = { MGU_PROTO_VERSION, (uint32_t)(design_pixels() ? DESIGN_W : screen_w),
+                      (uint32_t)(design_pixels() ? DESIGN_H : screen_h), (uint32_t)touch_on };
     send_msg(c, E_READY, r, sizeof r);
 }
 
@@ -1487,7 +1615,7 @@ static int handle(client *c, uint32_t type, const uint8_t *p, uint32_t len) {
             c->frames_shown = 0;
             if (c->mode == MODE_LAYER && surface_create(c) < 0) { send_error(c, "surface"); return -1; }
         } else if (c->mode == MODE_LAYER) {
-            ivi_controller_layer_set_destination_rectangle(c->cl, x, y, ww, hh);
+            place_layer(c);
             ivi_controller_commit_changes(ictl);
         } else {
             c->dirty = c->frame_words > 0;
@@ -1649,7 +1777,8 @@ static int dbr_hello(client *c, const uint8_t *p) {
     memcpy(c->dbr.img, img, sizeof img);
     c->nclaim = 1;                                       /* touch on the picture is the app's */
     memcpy(c->claim[0], img, sizeof img);
-    struct dbr_ready rd = { DBR_VERSION, DBR_MAX_IN_FLIGHT, (unsigned)screen_w, (unsigned)screen_h, (uint32_t)refresh_mhz,
+    struct dbr_ready rd = { DBR_VERSION, DBR_MAX_IN_FLIGHT, (unsigned)(design_pixels() ? DESIGN_W : screen_w),
+                            (unsigned)(design_pixels() ? DESIGN_H : screen_h), (uint32_t)refresh_mhz,
                             emb ? pages[LAYOUT_PAGE].id : SURF_BASE + c->slot, emb ? 0 : LAYER_BASE + c->slot,
                             (emb ? DBR_READY_HMI : DBR_READY_CONTROLLER) | (touch_on ? DBR_READY_TOUCH : 0),
                             { r[0], r[1], r[2], r[3] } };
@@ -2087,6 +2216,7 @@ int main(int argc, char **argv) {
     wl_registry_add_listener(reg, &reg_listener, NULL);
     wl_display_roundtrip(dpy); wl_display_roundtrip(dpy);
     if (!comp || !iapp || !ictl) { log_error("compositor lacks wl_compositor / ivi_application / ivi_controller"); return 1; }
+    if (auto_fit()) wl_display_roundtrip(dpy);          /* surface geometry and process names */
     log_info("compositor: %d screens, centre output %dx%d", nscreens, screen_w, screen_h);
     /* forks the guard: before the GL driver loads */
     if (cfg.touch) touch_on = touch_start();
@@ -2127,6 +2257,12 @@ int main(int argc, char **argv) {
         for (int i = 0; i < MAX_CLIENTS; i++) {
             client *c = clients[i];
             if (!c) continue;
+            if (c->mode == MODE_EMBED && !template_fits()) {
+                /* A late HMI configuration can invalidate the layout negotiated at HELLO. */
+                log_info("%s: page outside the HMI buffer, reconnect for layer placement", c->app);
+                client_free(c);
+                continue;
+            }
             in_trim(c, tnow);
             /* apps send something at least every second while shown; 3 s of silence = hung */
             if (shown(c) && !c->stale && c->last_msg && tnow > c->last_msg + WATCHDOG_US) {
