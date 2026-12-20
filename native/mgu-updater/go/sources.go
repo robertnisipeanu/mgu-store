@@ -37,6 +37,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/net/idna"
 )
 
 var (
@@ -80,7 +82,13 @@ func blockedHost(def O) string {
 	if err != nil {
 		return ""
 	}
-	host := strings.TrimSuffix(strings.ToLower(p.Hostname()), ".")
+	// the name the fetcher dials: net/http maps a host to ASCII this way, and
+	// dials it unmapped when the mapping fails
+	host := p.Hostname()
+	if a, err := idna.Lookup.ToASCII(host); err == nil {
+		host = a
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	for _, b := range blockedHosts {
 		if host == b || strings.HasSuffix(host, "."+b) {
 			return b
