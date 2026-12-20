@@ -47,6 +47,10 @@ Store and the phone page add and remove them:
   its source lists, or, where the source names none (release assets, repo
   trees), its sha256 is taken on download.
 - A source that cannot be read keeps the components it listed last.
+- **Blocked hosts** (`blockedHosts`, go/sources.go): `mgu-store.com` and
+  its subdomains. Adding an https source there is refused (`mgu-store.com
+  is blocked`), and one stored there is removed at start with its codes
+  and cached listing. What was installed from it stays installed.
 
 **GitHub without a token.** A public GitHub source read without a token
 uses GitHub's web hosts (`github.com`, `raw.githubusercontent.com`,

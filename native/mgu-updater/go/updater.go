@@ -477,6 +477,7 @@ func newUpdater(conf map[string]string) *updater {
 	u.web = newWebCtl(u)
 	if conf["sources"] != "" {
 		u.loadSources()
+		u.dropBlockedSources()
 		u.addDefaultSources()
 		was := u.tokens.convert(u.stored, u.log)
 		for id, tok := range was {
