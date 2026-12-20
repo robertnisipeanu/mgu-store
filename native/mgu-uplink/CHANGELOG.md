@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.32
+
 - On iDrive 7 with Broadcom Wi-Fi, the uplink waits for the car's Wi-Fi Direct to power up after sleep even when `wlan0` stays up. This keeps hotspot searches from interfering with wireless Android Auto and CarPlay startup. A hotspot that stays connected keeps working.
 
 ## 0.7.31
