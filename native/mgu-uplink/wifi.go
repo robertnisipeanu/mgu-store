@@ -513,7 +513,11 @@ func (p *wifiProvider) up(st *wifiStatus) {
 	}
 	idle := ws["wpa_state"] == "SCANNING" || ws["wpa_state"] == "INACTIVE" || ws["wpa_state"] == "DISCONNECTED"
 	if p.backHeld {
-		if idle && p.joining == "" {
+		// SelectNetwork leaves the pending join enabled even when saved
+		// networks are paused. Reloading here would start another search.
+		if (idle || st.Link == "connecting") && p.joining != "" {
+			p.release(errors.New(carWiFiStarting), false)
+		} else if idle {
 			p.car.pauseScans()
 		}
 		if st.Link != "connected" {

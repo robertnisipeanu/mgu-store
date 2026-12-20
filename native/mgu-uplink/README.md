@@ -159,9 +159,9 @@ either is off. So a radio the car also uses is taken, and the car's
 supplicant gets our networks and scans, only once connman reports its P2P
 technology powered. After wake, even if the car kept `wlan0`, the uplink
 waits for P2P before scanning or starting a join. An existing connection
-stays up. Without one, Wi-Fi shows `unavailable` ("waiting for the car's
-Wi-Fi to start"). The wait ends after 2 minutes or as soon as connman
-can't be asked.
+stays up. During the wait, an unfinished join is cancelled and Wi-Fi
+without a connection shows `unavailable` ("waiting for the car's Wi-Fi to
+start"). The wait ends after 2 minutes or as soon as connman can't be asked.
 
 Saved networks are in `/var/opt/mgu-uplink/wifi/wpa.conf`, in a folder only
 root can read; a network is saved once it was joined with the password

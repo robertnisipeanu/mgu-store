@@ -706,6 +706,35 @@ func TestCarWiFiWakeSearch(t *testing.T) {
 	}
 }
 
+func TestCarWiFiWakePendingJoin(t *testing.T) {
+	p, _, f := carProvider(t)
+	defer p.release(errors.New("stopped"), false)
+	f.do(func() { f.p2p = "on" })
+	if err := p.car.writeSaved([]savedNet{{ssid: "Cafe", open: true}}); err != nil {
+		t.Fatal(err)
+	}
+	p.enabled = true
+	p.tick()
+	if err := p.connect("Robert’s iPhone", "rightpass1"); err != nil {
+		t.Fatal(err)
+	}
+	if on, _ := f.enabledOurs(); on != 1 || f.called("SelectNetwork") != 1 {
+		t.Fatal("expected a pending join")
+	}
+	f.do(func() { f.p2p, f.bss = "off", nil })
+	p.auto.boot -= time.Hour
+	p.tick()
+	p.tick()
+	if on, _ := f.enabledOurs(); on != 0 || f.called("Scan") != 0 || f.called("SelectNetwork") != 1 {
+		t.Fatal("kept trying to join during P2P power-up")
+	}
+	f.do(func() { f.p2p, f.bss = "on", []fakeBSS{{"Cafe", -44, "", 2437}} })
+	p.tick()
+	if st := p.status(); st.Link != "connected" || st.SSID != "Cafe" || len(st.Saved) != 1 || st.Saved[0] != "Cafe" {
+		t.Fatalf("expected only the saved network after wake: %+v", st)
+	}
+}
+
 func TestCarWiFiWakeSearchTimeout(t *testing.T) {
 	p, _, f := carProvider(t)
 	defer p.release(errors.New("stopped"), false)
