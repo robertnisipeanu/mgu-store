@@ -1156,6 +1156,13 @@ func (s *carSupplicant) setNetProps(p objPath, props dbusProps) error {
 	return nil
 }
 
+// During P2P power-up leave the networks' channel settings alone.
+func (s *carSupplicant) pauseScans() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setOff(true)
+}
+
 // setOff turns our networks off or back on. A failed Set is tried again on
 // the next call. With s.mu held.
 func (s *carSupplicant) setOff(on bool) {

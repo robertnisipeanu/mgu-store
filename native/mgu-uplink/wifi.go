@@ -225,7 +225,7 @@ type wifiProvider struct {
 	created   time.Time // the provider was made: carStarting's ceiling when the uptime can't be read
 	startWait bool      // carStarting held it back
 	startErr  bool      // carStarting logged that systemd can't be asked
-	wakeScan  bool      // the unit woke: our wpa_supplicant scans once (woke)
+	wakeScan  bool      // after wake: wait for P2P on wlan0 or scan once on wlan1
 	backAt    time.Time // carBack has held the radio since then, tick after tick; zero: not holding
 	backWait  bool      // carBack held it back
 	backHeld  bool      // carBack held it back this tick
@@ -456,14 +456,16 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		p.unavailable(st, why)
 		return
 	}
-	if !owned {
-		if why := p.carBack(); why != "" {
+	// A retained wlan0 can still be connected while the car powers P2P.
+	// Keep reading its link and checking for a lost interface during the wait.
+	if !owned || p.wakeScan && p.wpa == wifiBackend(p.car) {
+		if why := p.carBack(); why != "" && !owned {
 			p.unavailable(st, why)
 			return
 		}
 	}
 	err := p.own()
-	if err == nil {
+	if err == nil && !p.backHeld {
 		err = p.wpa.ensure(p.proc)
 	}
 	if p.wpa.takeSetAside() {
@@ -509,6 +511,37 @@ func (p *wifiProvider) up(st *wifiStatus) {
 	if st.Link == "connected" || st.Link == "connecting" {
 		st.SSID = unescape(ws["ssid"])
 	}
+	idle := ws["wpa_state"] == "SCANNING" || ws["wpa_state"] == "INACTIVE" || ws["wpa_state"] == "DISCONNECTED"
+	if p.backHeld {
+		// SelectNetwork leaves the pending join enabled even when saved
+		// networks are paused. Reloading here would start another search.
+		if (idle || st.Link == "connecting") && p.joining != "" {
+			p.release(errors.New(carWiFiStarting), false)
+		} else if idle {
+			p.car.pauseScans()
+		}
+		if st.Link != "connected" {
+			p.unavailable(st, carWiFiStarting)
+		}
+	} else {
+		p.updateNetworks(st, ws, idle)
+		p.wakeScan = false
+	}
+	for i := range st.Networks {
+		st.Networks[i].Saved = slices.Contains(st.Saved, st.Networks[i].SSID)
+		st.Networks[i].Current = st.Link == "connected" && st.Networks[i].SSID == st.SSID
+	}
+	if st.Link == "connected" {
+		if sig, ok := p.wpa.signal(); ok {
+			st.Signal = &sig
+		}
+		st.Freq = p.wpa.freq()
+		st.FiveOnly = p.fiveOnly(st)
+	}
+	p.logBand(st)
+}
+
+func (p *wifiProvider) updateNetworks(st *wifiStatus, ws map[string]string, idle bool) {
 	p.scanOnce()
 	sess := p.session()
 	// the car's Wi-Fi in use on another radio leaves this one free: no scan
@@ -589,7 +622,6 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		p.mu.Lock()
 		other := p.other
 		p.mu.Unlock()
-		idle := ws["wpa_state"] == "SCANNING" || ws["wpa_state"] == "INACTIVE" || ws["wpa_state"] == "DISCONNECTED"
 		h := scanHold{idle: idle && !st.Scanning, other: other != "" && (p.outranks == nil || p.outranks(other)), session: sess.kind, inUse: sess.inUse()}
 		if h.inUse && p.wpa == wifiBackend(p.car) {
 			h.band = p.phoneBand(sess)
@@ -616,19 +648,6 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		}
 		p.reviewBands(st, ws, sess, held)
 	}
-	for i := range st.Networks {
-		st.Networks[i].Saved = slices.Contains(st.Saved, st.Networks[i].SSID)
-		st.Networks[i].Current = st.Link == "connected" && st.Networks[i].SSID == st.SSID
-	}
-	if st.Link == "connected" {
-		if sig, ok := p.wpa.signal(); ok {
-			st.Signal = &sig
-		}
-		st.Freq = p.wpa.freq()
-		st.FiveOnly = p.fiveOnly(st)
-	}
-	p.logBand(st)
-	p.wakeScan = false
 }
 
 // woke: the unit woke from sleep. The waits before taking the interface or
@@ -641,6 +660,9 @@ func (p *wifiProvider) woke() {
 	p.fails, p.retryAt = 0, time.Time{}
 	p.mu.Unlock()
 	p.retakeAt, p.usedAt, p.wakeScan = time.Time{}, time.Time{}, true
+	p.backAt, p.backWait = time.Time{}, false
+	// A pre-sleep scan cannot tell us which hotspots are still in range.
+	p.auto.at, p.auto.probe = time.Time{}, false
 }
 
 // scanOnce runs the scan that switching Wi-Fi on asks for, the same as a
@@ -1170,6 +1192,8 @@ func (p *wifiProvider) ready() error {
 	switch {
 	case !enabled:
 		return errors.New("Wi-Fi is off")
+	case p.backWait:
+		return errors.New(carWiFiStarting)
 	case (st.Link == "unavailable" || st.Link == "failed") && st.Error != nil:
 		return errors.New(*st.Error)
 	// running, but its control socket not there yet: a request would fail
