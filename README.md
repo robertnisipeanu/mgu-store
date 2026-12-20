@@ -17,6 +17,24 @@ It installs:
 On iDrive 8, installs and removals take effect at the next head-unit
 restart.
 
+## Apps
+
+The Store comes with these sources, so their apps are in it from the start:
+
+- [idrive7-apps](https://github.com/cauliflowermossgrape/idrive7-apps) by
+  cauliflowermossgrape: iDrive 7 apps (shift lights, virtual dyno, brake and
+  drag timers, G-meter, fault scanner) drawn by their own GPU renderer, and
+  a kit to build your own.
+- [idrive-apps](https://github.com/robertnisipeanu/idrive-apps): Maps on
+  cluster, your phone's CarPlay or Android Auto map on the instrument
+  cluster (and, experimental, on the head-up display), with the renderer
+  that draws there.
+- [car-apps](https://github.com/IterioDev/car-apps) by IterioDev: apps and
+  tools, most of them for iDrive 8 only.
+- [idrive7-system-monitor](https://github.com/hexlay/idrive7-system-monitor)
+  by hexlay: System Monitor, what uses the head unit's memory and
+  processor (iDrive 7 only).
+
 ## Screenshots
 
 The Store: apps and head-unit tools from every source.
@@ -140,15 +158,8 @@ restart (Settings → **Restart head unit**).
 
 ### Sources
 
-The Store comes with these sources: this repository,
-[idrive7-apps](https://github.com/cauliflowermossgrape/idrive7-apps),
-[idrive-apps](https://github.com/robertnisipeanu/idrive-apps) (with the
-renderer that draws on the instrument cluster and the HUD, and the CarPlay
-map on the instrument cluster),
-[car-apps](https://github.com/IterioDev/car-apps) (IterioDev's apps and
-tools, most of them for iDrive 8 only, at its newest x.y.z tag) and
-[idrive7-system-monitor](https://github.com/hexlay/idrive7-system-monitor)
-(System Monitor, iDrive 7 only).
+The Store comes with this repository and the sources listed under
+[Apps](#apps). It follows car-apps at its newest x.y.z tag.
 
 To add one, open **Sources → Add source**, then type `owner/repo`, a GitHub
 link, or the address of a `catalog.json` (`https://` may be left out). For a GitHub
