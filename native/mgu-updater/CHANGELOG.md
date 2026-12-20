@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.91
+
 - Catalogs on `mgu-store.com` (and its subdomains) are blocked: adding one is refused, and one already added is removed when the updater starts. Apps installed from it stay installed.
 
 ## 0.8.90
