@@ -217,6 +217,9 @@ func (u *updater) sourceAdd(req O, want string) any {
 		if err != nil {
 			return "url must be https://"
 		}
+		if b := blockedHost(d); b != "" {
+			return b + " is blocked"
+		}
 		for _, s := range u.stored {
 			if s["url"] == req["url"] {
 				return jsStr(req["url"]) + " is already a source"
@@ -316,6 +319,17 @@ func (u *updater) sourceRemove(id string) any {
 	if err := u.saveSources(list); err != nil {
 		return err.Error()
 	}
+	u.forgetSource(def)
+	u.log(fmt.Sprintf("source %s: removed", id))
+	u.changed()
+	return nil
+}
+
+// forgetSource: what the updater keeps for a source no longer stored: its
+// runtime, codes, cached listing and files, and the origins it gave. An
+// installed component stays, its origin marked removed.
+func (u *updater) forgetSource(def O) {
+	id := str(def, "id")
 	delete(u.src, id)
 	u.tokenIDs.Delete(id)
 	u.withCodes(func() {
@@ -336,9 +350,29 @@ func (u *updater) sourceRemove(id string) any {
 		}
 	}
 	u.saveOrigins()
-	u.log(fmt.Sprintf("source %s: removed", id))
-	u.changed()
-	return nil
+}
+
+// dropBlockedSources: stored sources on a blocked host are removed at start.
+func (u *updater) dropBlockedSources() {
+	var keep, gone []O
+	for _, s := range u.stored {
+		if blockedHost(s) != "" {
+			gone = append(gone, s)
+		} else {
+			keep = append(keep, s)
+		}
+	}
+	if len(gone) == 0 {
+		return
+	}
+	if err := u.saveSources(keep); err != nil {
+		u.log("sources: " + err.Error())
+		u.stored = keep
+	}
+	for _, def := range gone {
+		u.forgetSource(def)
+		u.log(fmt.Sprintf("source %s: removed (%s is blocked)", str(def, "id"), blockedHost(def)))
+	}
 }
 
 // validateTokens: what GitHub says of each token. Locked.

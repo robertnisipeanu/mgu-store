@@ -28,6 +28,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -36,6 +37,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/net/idna"
 )
 
 var (
@@ -66,6 +69,33 @@ const packMtime = 1792281600 // 2026-10-18
 func authError(msg string) *fetchErr { return &fetchErr{msg: msg, auth: true} }
 
 /* ---- sources.json ---- */
+
+// blockedHosts: catalog hosts no https source may read, each with its subdomains.
+var blockedHosts = []string{"mgu-store.com"}
+
+// blockedHost: the blocked host an https source's URL is on, or "".
+func blockedHost(def O) string {
+	if str(def, "type") != "https" {
+		return ""
+	}
+	p, err := url.Parse(str(def, "url"))
+	if err != nil {
+		return ""
+	}
+	// the name the fetcher dials: net/http maps a host to ASCII this way, and
+	// dials it unmapped when the mapping fails
+	host := p.Hostname()
+	if a, err := idna.Lookup.ToASCII(host); err == nil {
+		host = a
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	for _, b := range blockedHosts {
+		if host == b || strings.HasSuffix(host, "."+b) {
+			return b
+		}
+	}
+	return ""
+}
 
 // checkStored: one stored source, or the reason it is unusable.
 func checkStored(s O) (O, error) {

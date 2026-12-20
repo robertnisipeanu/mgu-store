@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Catalogs on `mgu-store.com` (and its subdomains) are blocked: adding one is refused, and one already added is removed when the updater starts. Apps installed from it stay installed.
+
 ## 0.8.90
 
 - The system log breaks down storage by app, tool, deployment snapshot, rollback copy and temporary package on the system and data partitions.
