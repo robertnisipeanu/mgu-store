@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "تعذر الاتصال بـ GitHub",
     "Save logs": "حفظ السجلات",
     "Saving": "جارٍ الحفظ",
-    "Logs saved": "تم حفظ السجلات"
+    "Logs saved": "تم حفظ السجلات",
+    "Only installed": "المثبّتة فقط",
+    "Only not installed": "غير المثبّتة فقط",
+    "All": "الكل",
+    "Sort": "ترتيب",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "حسب الاسم",
+    "By date": "حسب التاريخ",
+    "All repo": "كل المستودعات",
+    "One repo": "مستودع واحد",
+    "Updates only": "التحديثات فقط"
   }
 }

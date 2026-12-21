@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Nem lehet csatlakozni a GitHubhoz",
     "Save logs": "Naplók mentése",
     "Saving": "Mentés",
-    "Logs saved": "Naplók mentve"
+    "Logs saved": "Naplók mentve",
+    "Only installed": "Csak telepített",
+    "Only not installed": "Csak nem telepített",
+    "All": "Összes",
+    "Sort": "Rendezés",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Név szerint",
+    "By date": "Dátum szerint",
+    "All repo": "Összes repó",
+    "One repo": "Egy repó",
+    "Updates only": "Csak frissítések"
   }
 }

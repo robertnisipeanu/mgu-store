@@ -68,6 +68,7 @@ const tiltOf = (v, last) => TILT[v] || (CENTRED.indexOf(v) >= 0 ? null : last);
 // the tilts FrontCCU drives: the HMI gets every tilt too and takes north (its header menu) and west (BACK) itself
 const FRONT_TILTS = ['E', 'S'];
 
+const inBox = (r, x, y) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 const msNow = () => { const t = process.hrtime(); return t[0] * 1e3 + t[1] / 1e6; };
 const usNow = () => { const t = process.hrtime(); return t[0] * 1e6 + Math.floor(t[1] / 1e3); };   // CLOCK_MONOTONIC, as mgu-render's
 
@@ -217,8 +218,13 @@ class Drawn extends EventEmitter {
         this.proxyItems = [];
         this.sourceIds = [];
         this.sourceFilter = [];
+        this.installFilter = 'all';         // all, installed, not-installed
+        this.sortDir = 'az';                // az, za
+        this.sortBy = 'name';               // name, date
+        this.sortScope = 'all';             // all, repo
         this.storeHeader = null;
         this.regions = [];
+        this.panel = null;                  // the open filter or sort panel's bounds (store_frame.js panelOf); a touch outside closes it
         this.lists = null;                  // the Installed lists' rows as drawn: { apps, services } (ids) and restart (Restart now shown), kept under its pages
         this.listsItems = [];               // and the Installed screen's items then
         this.dragHeld = null;               // the rows held as a drag took the focus off them
@@ -449,6 +455,24 @@ class Drawn extends EventEmitter {
         this.render();
     }
 
+    setInstallFilter(value) {
+        this.installFilter = value === 'installed' || value === 'not-installed' || value === 'updates' ? value : 'all';
+        delete this.scroll['store.grid'];
+        this.render();
+    }
+
+    setSort(what, value) {
+        if (what === 'dir') {
+            this.sortDir = value === 'za' ? 'za' : 'az';
+        } else if (what === 'by') {
+            this.sortBy = value === 'date' ? 'date' : 'name';
+        } else if (what === 'scope') {
+            this.sortScope = value === 'repo' ? 'repo' : 'all';
+        }
+        delete this.scroll['store.grid'];
+        this.render();
+    }
+
     setSources(sources) {
         const ids = repositories(sources).map((s) => s.id);
         const moved = this.sourceIds.some((id, i) => ids[i] !== id);
@@ -608,20 +632,21 @@ class Drawn extends EventEmitter {
         const tm = t0 ? msNow() : 0;
         let r = frame(m, { textScale: this.scale, focus: this.focus, scroll: this.scroll, layout: this.layout });
         // Optional header controls can appear while a tile or the funnel has focus.
-        if (r.screen === 'store' && !r.values.sourceList) {
+        if (r.screen === 'store' && !r.values.sourceList && !r.values.sortRows) {
             const button = !r.values.restartNow.hidden || !r.values.safeModeOff.hidden;
             const afterTabs = button ? SELECTOR : SELECTOR - 1;
             const funnel = r.values.sourceFilter.hidden ? null : afterTabs;
-            const grid = funnel === null ? afterTabs : afterTabs + 1;
+            const sort = funnel === null ? afterTabs : afterTabs + 1;
+            const grid = sort + 1;
             const old = this.storeHeader;
             if (old && this.focus >= old.grid) {
                 this.focus += grid - old.grid;
-            } else if (old && this.focus === old.funnel) {
-                this.focus = grid - 1;
+            } else if (old && this.focus === old.funnel && funnel === null) {
+                this.focus = sort;
             } else if (old && this.focus >= TABS.length && old.button !== button) {
                 this.focus = Math.max(TABS.length, this.focus + (button ? 1 : -1));
             }
-            this.storeHeader = { button, funnel, grid };
+            this.storeHeader = { button, funnel, sort, grid };
         }
         if (this.focus >= r.items.length && r.items.length) {
             this.focus = r.values.sourceList ? 0 : r.items.length - 1;
@@ -649,6 +674,7 @@ class Drawn extends EventEmitter {
         const rec = r.rec;
         this.items = r.items;
         this.regions = r.regions;
+        this.panel = r.panel || null;
         if (r.screen === 'installed') {
             this.lists = { apps: r.values.apps.items.map((i) => i.id), services: r.values.services.items.map((i) => i.id),
                 restart: !r.values.restartNow.hidden };
@@ -717,6 +743,7 @@ class Drawn extends EventEmitter {
 
     _model() {
         return Object.assign(this.host.model(), { stack: this.stack, tab: this.tab, filter: this.filter, sourceFilter: this.sourceFilter,
+            installFilter: this.installFilter, sortDir: this.sortDir, sortBy: this.sortBy, sortScope: this.sortScope,
             held: this._held() });
     }
 
@@ -856,6 +883,7 @@ class Drawn extends EventEmitter {
         this.drawnFocus = this.focus;
         this.items = l.items;
         this.regions = l.regions;
+        this.panel = l.panel;
         this._proxies();
         this._pictures(l.icons);
         this.timing.trace('settle-end', this.timing.sent);
@@ -876,6 +904,7 @@ class Drawn extends EventEmitter {
         if (depth === 2) {
             order = order.slice(0, n / 2);
             if (this.top().name === 'repositories') {
+                // The filter's install-state tabs come after the rows, so the list keeps its 24 host buttons.
                 order = new Array(n / 2).concat(order);
             }
         } else if (depth === 1) {
@@ -949,10 +978,11 @@ class Drawn extends EventEmitter {
             this.touch = null;
             if (t.drag) {
                 this._settle(t);
-            } else if (!t.region && this.top().name === 'repositories') {
-                this.pop();
             } else if (t.item >= 0 && hit(this.items, x, y) === t.item) {
                 this._press(this.items[t.item].act);
+            } else if (!t.region && this.panel && !inBox(this.panel, x, y)) {
+                // a tap outside the open filter or sort panel closes it; what is chosen stays
+                this.pop();
             }
         }
     }

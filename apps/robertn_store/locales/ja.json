@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "GitHubに接続できません",
     "Save logs": "ログを保存",
     "Saving": "保存中",
-    "Logs saved": "ログを保存しました"
+    "Logs saved": "ログを保存しました",
+    "Only installed": "インストール済みのみ",
+    "Only not installed": "未インストールのみ",
+    "All": "すべて",
+    "Sort": "ソート",
+    "A-Z": "あからん",
+    "Z-A": "んからあ",
+    "By name": "アプリ名",
+    "By date": "日時",
+    "All repo": "すべてのリポジトリ",
+    "One repo": "1つのリポジトリ",
+    "Updates only": "Updates only"
   }
 }

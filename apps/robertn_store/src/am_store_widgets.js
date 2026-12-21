@@ -291,10 +291,25 @@ function setting(cv, t, b, o) {
     }
 }
 
+/* Sort: a down arrow on the left beside an up arrow on the right, bold strokes like the
+ * reference icon, in the funnel's box (no sorting yet). */
+function sortIcon(cv, t, b, size) {
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2, k = size / 24;
+    const pt = (x, y) => [cx + (x - 12) * k, cy + (y - 12) * k];
+    const w = 2.5 * k, c = t.dim;
+    // left arrow pointing down
+    cv.polyline([pt(7.4, 4), pt(7.4, 19)], w, c);
+    cv.polyline([pt(3.4, 14.8), pt(7.4, 19), pt(11.4, 14.8)], w, c);
+    // right arrow pointing up
+    cv.polyline([pt(16.6, 20), pt(16.6, 5)], w, c);
+    cv.polyline([pt(12.6, 9.2), pt(16.6, 5), pt(20.6, 9.2)], w, c);
+}
+
 function vbutton(cv, t, b, o) {
     if (o.style === 'setting') return setting(cv, t, b, o);
     const c = C(t, o.color, BLUE), s = o.size || Math.round(b.h * 0.34), is = Math.round(b.h * 0.4), r = Math.min(18, b.h / 2);
     if (o.style === 'funnel') return funnel(cv, t, b, s, o.count);
+    if (o.style === 'sort') return sortIcon(cv, t, b, s);
     const off = o.disabled;
     if (o.style === 'round') {                       // an icon on a soft disc (back, close)
         const d = Math.min(b.w, b.h), g = d * 0.55;

@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Yhteys GitHubiin ei onnistu",
     "Save logs": "Tallenna lokit",
     "Saving": "Tallennetaan",
-    "Logs saved": "Lokit tallennettu"
+    "Logs saved": "Lokit tallennettu",
+    "Only installed": "Vain asennetut",
+    "Only not installed": "Vain asentamattomat",
+    "All": "Kaikki",
+    "Sort": "Järjestä",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Nimen mukaan",
+    "By date": "Päivämäärän mukaan",
+    "All repo": "Kaikki repot",
+    "One repo": "Yksi repo",
+    "Updates only": "Vain päivitykset"
   }
 }

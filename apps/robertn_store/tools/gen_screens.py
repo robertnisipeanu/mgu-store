@@ -44,7 +44,9 @@ st['components'].insert(i, comp('safeModeOff', 'vbutton', 936, 134, 540, 84, {'t
 i = st['components'].index(get(st, 'online'))
 st['components'].insert(i, comp('sourceFilter', 'vbutton', 2293, 130, 126, 111,
     {'text': '', 'style': 'funnel', 'size': 56}, 'event:sourceFilter'))
-get(st, 'online').update({'x': 2430, 'w': 410})
+st['components'].insert(i + 1, comp('sort', 'vbutton', 2452, 130, 126, 111,
+    {'text': '', 'style': 'sort', 'size': 56}))
+get(st, 'online').update({'x': 2589, 'w': 251})
 get(st, 'online')['opts']['fit'] = True
 screens.append(st)
 # app: his, and under the description what an installed tool says is wrong

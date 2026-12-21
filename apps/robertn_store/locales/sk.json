@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Nedá sa pripojiť k službe GitHub",
     "Save logs": "Uložiť záznamy",
     "Saving": "Ukladá sa",
-    "Logs saved": "Záznamy uložené"
+    "Logs saved": "Záznamy uložené",
+    "Only installed": "Len nainštalované",
+    "Only not installed": "Len nenainštalované",
+    "All": "Všetky",
+    "Sort": "Triediť",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Podľa názvu",
+    "By date": "Podľa dátumu",
+    "All repo": "Všetky repozitáre",
+    "One repo": "Jeden repozitár",
+    "Updates only": "Len aktualizácie"
   }
 }

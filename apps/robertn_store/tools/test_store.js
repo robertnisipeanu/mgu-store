@@ -1423,9 +1423,9 @@ function runDrawn() {
         eq(frames.length > 0 && drawn.items.some((i) => i.label === 'DOOM'), true, 'the Store tab drawn');
         eq(drawn.filter, 'app', 'the Store tab opens on Apps');
         eq(app._drawnModel().version, 'test', 'the Store\'s version, from where this HMI\'s oap-sdk keeps package.json');
-        eq([lastText(proxy(1, 0)), lastText(proxy(1, 3)), lastText(proxy(1, 5)), lastText(proxy(1, 8)), lastText(proxy(1, 9))],
-            ['Store', 'Settings', 'All', 'Sources', 'DOOM'], 'proxies in focus order: side menu, filters, tiles');
-        eq(last(new RegExp(`^${proxy(1, 12)}\\.Visible`)), `${proxy(1, 12)}.Visible=0`, 'unused proxies hidden');
+        eq([lastText(proxy(1, 0)), lastText(proxy(1, 3)), lastText(proxy(1, 5)), lastText(proxy(1, 8)), lastText(proxy(1, 9)), lastText(proxy(1, 10))],
+            ['Store', 'Settings', 'All', 'Sources', 'Sort', 'DOOM'], 'proxies in focus order: side menu, filters, sort, tiles');
+        eq(last(new RegExp(`^${proxy(1, 13)}\\.Visible`)), `${proxy(1, 13)}.Visible=0`, 'unused proxies hidden');
         if (HMI === 'ID8') {
             gpu.emit('ready', { w: 2880, h: 960 }, { modes: ['layer'], appArea: { x: 0, y: 196, w: 2880, h: 764 }, controller: true });
         }
@@ -1445,7 +1445,8 @@ function runDrawn() {
         eq(label(), 'Sources');
         const tile = drawn.items.find((i) => i.label === 'DOOM');
         press(1, 8);
-        eq(drawn.items.map((i) => i.label), ['All sources', 'robertnisipeanu/mgu-store', 'someone/idrive7-apps', 'Third']);
+        eq(drawn.items.map((i) => i.label), ['All sources', 'robertnisipeanu/mgu-store', 'someone/idrive7-apps', 'Third',
+            'All', 'Only installed', 'Only not installed', 'Updates only']);
         focus(2, 26);
         press(2, 26);
         eq([drawn.top().name, label(), tiles()], ['repositories', 'someone/idrive7-apps', ['Quake', 'Radar']]);
@@ -1462,13 +1463,21 @@ function runDrawn() {
         eq(tiles(), ['DOOM', 'Quake', 'Radar'], 'the union updates behind the open list');
         tap('All sources');
         eq(drawn.sourceFilter, []);
+        tap('Only installed');
+        eq([drawn.installFilter, tiles()], ['installed', ['DOOM', 'Quake']], 'the install-state filter: Only installed');
+        tap('Only not installed');
+        eq([drawn.installFilter, tiles()], ['not-installed', []], 'the install-state filter: Only not installed');
+        tap('Updates only');
+        eq([drawn.installFilter, tiles()], ['updates', ['DOOM', 'Quake']], 'the install-state filter: Updates only');
+        tap('All');
+        eq([drawn.installFilter, tiles()], ['all', ['DOOM', 'Quake', 'Radar']], 'the install-state filter: All');
         tap('someone/idrive7-apps');
         for (const phase of ['down', 'up']) {
             gpu.emit('touch', phase, tile.x + 12, tile.y + 12);
         }
         eq([drawn.top().name, label(), tiles()], ['main', 'Sources', ['Quake', 'Radar']], 'outside tap does not open a tile');
         tap('All');
-        eq(tiles(), ['Quake', 'Helper', 'Radar']);
+        eq(tiles(), ['Helper', 'Quake', 'Radar']);
         tap('Tools');
         eq(tiles(), ['Helper']);
         tap('Apps');
@@ -1489,7 +1498,7 @@ function runDrawn() {
         focus(2, 26);
         const sources = catalog.sources.concat({ id: 'extra', label: 'Extra' });
         app._client.emit('state', Object.assign({}, catalog, { sources, safeMode: {} }));
-        eq([label(), drawn.items[4].label], ['someone/idrive7-apps', 'Extra'], 'an appended source keeps focus');
+        eq([label(), drawn.items.some((i) => i.label === 'Extra')], ['someone/idrive7-apps', true], 'an appended source keeps focus');
         tap('Extra');
         app._client.emit('state', Object.assign({}, catalog, { sources: sources.slice(1), safeMode: {} }));
         drawn.proxyPress(2, 26);
@@ -1500,10 +1509,10 @@ function runDrawn() {
         eq([drawn.sourceFilter, tiles()], [['extra'], []], 'only the surviving choice stays checked');
         app._client.emit('state', Object.assign({}, catalog, { sources: sources.slice(3) }));
         drawn.proxyPress(1, 8);
-        eq([drawn.sourceFilter, label(), tiles()], [[], 'Tools', ['DOOM', 'Quake', 'Radar']], 'one source hides the filter and restores all tiles');
+        eq([drawn.sourceFilter, label(), tiles()], [[], 'Sort', ['DOOM', 'Quake', 'Radar']], 'one source hides the filter and restores all tiles');
         app._client.emit('state', Object.assign({}, catalog, { sources: [] }));
         eq(drawn.items.slice(4).some((i) => i.label === 'Sources'), false);
-        focus(1, 9);
+        focus(1, 10);
         eq(label(), 'DOOM');
         app._client.emit('state', catalog);
         eq(label(), 'DOOM', 'showing the funnel keeps the first tile focused');
@@ -1536,7 +1545,7 @@ function runDrawn() {
         eq(drawn.sourceFilter, ['r2', 'r41', 'r50']);
         focus(2, 25);
         tap('22–42 / 51');
-        eq(drawn.items[2].label, 'Repo 21', 'back one range');
+        eq(drawn.items.find((i) => i.label === 'Repo 21') !== undefined, true, 'back one range');
         tap('All sources');
         back();
         app._client.emit('state', st);
@@ -1553,6 +1562,167 @@ function runDrawn() {
         eq(label(), 'Sources');
         drawn.ccu = null;
         drawn.focus = 0;
+        // The filter and sort panels, by real touches: opening one shows its bounds; choices inside apply at once
+        // and keep the panel open; padding and gaps inside keep it open and change nothing; a touch outside closes
+        // it, keeps what was chosen and presses nothing under it; reopening shows the active choices.
+        eq(drawn.panel, null, 'no panel bounds on the Store page');
+        const tapAt = (x, y) => {
+            gpu.emit('touch', 'down', x, y);
+            gpu.emit('touch', 'up', x, y);
+        };
+        const panelValues = () => require(path.join(SRC, 'store_ui.js')).view(drawn._model()).values;
+        const itemByLabel = (l) => drawn.items.find((i) => i.label === l);
+        const panelOutside = (p, vp) => [
+            [vp.x + 20, vp.y + vp.h / 2],
+            [vp.x + vp.w / 2, vp.y + 15],
+            [vp.x + 20, vp.y + vp.h - 15],
+            [p.x + p.w + 15 < vp.x + vp.w ? p.x + p.w + 15 : vp.x + vp.w - 10, p.y + p.h / 2],
+            [p.x + p.w / 2, p.y + p.h + 15 < vp.y + vp.h ? p.y + p.h + 15 : vp.y + vp.h - 5]
+        ];
+        const notInPanel = (pts, p) => pts.every(([x, y]) => x < p.x || x >= p.x + p.w || y < p.y || y >= p.y + p.h);
+        const pst = Object.assign({}, st, { sources: st.sources.concat({ id: 'third', label: 'Third', type: 'github', status: 'ok' }),
+            components: [
+                comp({ id: 'doom', title: 'DOOM', version: '1.0.1', installed: '1.0.0', status: 'update', source: 'mgu-store' }),
+                comp({ id: 'gauges', title: 'Gauges', version: '1.2.0', installed: null, status: 'available', source: 'mgu-store' }),
+                comp({ id: 'quake', title: 'Quake', version: '2.0.0', installed: '2.0.0', status: 'installed', source: 'idrive7-apps' })
+            ] });
+        app._client.emit('state', pst);
+        eq(tiles(), ['DOOM', 'Gauges', 'Quake'], 'the panel tests: three apps from two repositories');
+        // ---- the filter panel (sources and install-state tabs) ----
+        tap('Sources');
+        eq(drawn.top().name, 'repositories', 'the filter panel opens by touch');
+        const fPanel = drawn.panel;
+        eq(!!fPanel, true, 'the filter panel has bounds');
+        eq(['All', 'Only installed', 'Only not installed', 'Updates only', 'All sources', 'robertnisipeanu/mgu-store', 'someone/idrive7-apps', 'Third']
+            .every((l) => { const it = itemByLabel(l); return it && it.x >= fPanel.x && it.y >= fPanel.y &&
+                it.x + it.w <= fPanel.x + fPanel.w && it.y + it.h <= fPanel.y + fPanel.h; }), true,
+        'the filter panel bounds cover its tabs and its rows');
+        tap('Only installed');
+        eq([drawn.top().name, drawn.installFilter, tiles()], ['repositories', 'installed', ['DOOM', 'Quake']],
+            'the install-state filter applies at once and the panel stays open');
+        tap('Only not installed');
+        eq([drawn.top().name, drawn.installFilter, tiles()], ['repositories', 'not-installed', ['Gauges']],
+            'another filter applies again without closing');
+        tap('Updates only');
+        eq([drawn.top().name, drawn.installFilter, tiles()], ['repositories', 'updates', ['DOOM']], 'Updates only');
+        tap('All');
+        eq([drawn.top().name, drawn.installFilter, tiles()], ['repositories', 'all', ['DOOM', 'Gauges', 'Quake']], 'All');
+        tap('robertnisipeanu/mgu-store');
+        eq([drawn.top().name, drawn.sourceFilter, tiles()], ['repositories', ['mgu-store'], ['DOOM', 'Gauges']],
+            'a repository choice applies at once and the panel stays open');
+        tap('someone/idrive7-apps');
+        eq([drawn.top().name, drawn.sourceFilter, tiles()], ['repositories', ['mgu-store', 'idrive7-apps'], ['DOOM', 'Gauges', 'Quake']],
+            'multi-select checks another repository and the panel stays open');
+        tap('robertnisipeanu/mgu-store');
+        tap('someone/idrive7-apps');
+        eq([drawn.top().name, drawn.sourceFilter, tiles()], ['repositories', [], ['DOOM', 'Gauges', 'Quake']], 'unchecking both again');
+        // touches in the panel's padding and in the gap between tabs and rows: no close, nothing pressed
+        tapAt(fPanel.x + 2, fPanel.y + fPanel.h / 2);
+        tapAt(fPanel.x + fPanel.w / 2, fPanel.y + fPanel.h - 2);
+        const ftab = itemByLabel('All'), frow = itemByLabel('All sources');
+        tapAt(ftab.x + ftab.w / 2, (ftab.y + ftab.h + frow.y) / 2);
+        eq([drawn.top().name, drawn.installFilter, drawn.sourceFilter, tiles()], ['repositories', 'all', [], ['DOOM', 'Gauges', 'Quake']],
+            'padding and gaps inside the filter panel keep it open and change nothing');
+        // setting a filter, then closing by a touch at each outside point
+        tap('Only installed');
+        eq([drawn.top().name, drawn.installFilter], ['repositories', 'installed']);
+        const fv = drawn.viewport;
+        const fOutside = panelOutside(fPanel, fv);
+        eq(notInPanel(fOutside, fPanel), true, 'the filter outside points are outside the panel');
+        eq(fOutside.every(([x, y]) => x >= fv.x && x < fv.x + fv.w && y >= fv.y && y < fv.y + fv.h), true,
+            'the filter outside points are inside the claimed view');
+        for (let i = 0; i < fOutside.length; i++) {
+            const [x, y] = fOutside[i];
+            const sentBefore = sent.length;
+            tapAt(x, y);
+            eq([drawn.top().name, drawn.installFilter, drawn.sourceFilter, tiles(), sent.length],
+                ['main', 'installed', [], ['DOOM', 'Quake'], sentBefore],
+                `outside touch ${i}: the filter panel closes, keeps the filter, presses nothing under it`);
+            tap('Sources');
+            eq([drawn.top().name, panelValues().stateFilter.sel], ['repositories', 1],
+                `reopened filter panel ${i}: the active filter tab is shown`);
+        }
+        // an outside touch over a tile: closes the panel, does not open the tile
+        const sentUnder = sent.length;
+        tapAt(tile.x + 12, tile.y + 12);
+        eq([drawn.top().name, sent.length], ['main', sentUnder],
+            'outside tap over the grid closes the filter panel and does not open the tile under it');
+        // reset to All and close by an outside touch; the choice survives the close
+        tap('Sources');
+        tap('All');
+        eq([drawn.top().name, drawn.installFilter, tiles()], ['repositories', 'all', ['DOOM', 'Gauges', 'Quake']]);
+        tapAt(fv.x + 20, fv.y + fv.h / 2);
+        eq([drawn.top().name, drawn.installFilter, tiles()], ['main', 'all', ['DOOM', 'Gauges', 'Quake']],
+            'closing the filter panel keeps the chosen filter');
+        // ---- the sort panel ----
+        tap('Sort');
+        eq(drawn.top().name, 'sort', 'the sort panel opens by touch');
+        const sPanel = drawn.panel;
+        eq(!!sPanel, true, 'the sort panel has bounds');
+        eq(['A-Z', 'Z-A', 'By name', 'By date', 'All repo', 'One repo']
+            .every((l) => { const it = itemByLabel(l); return it && it.x >= sPanel.x && it.y >= sPanel.y &&
+                it.x + it.w <= sPanel.x + sPanel.w && it.y + it.h <= sPanel.y + sPanel.h; }), true,
+        'the sort panel bounds cover its tabs and rows');
+        tap('Z-A');
+        eq([drawn.top().name, drawn.sortDir, tiles()], ['sort', 'za', ['Quake', 'Gauges', 'DOOM']],
+            'Z-A applies at once and the panel stays open');
+        tap('A-Z');
+        eq([drawn.top().name, drawn.sortDir, tiles()], ['sort', 'az', ['DOOM', 'Gauges', 'Quake']], 'A-Z again without closing');
+        tap('By date');
+        eq([drawn.top().name, drawn.sortBy], ['sort', 'date'], 'By date applies and the panel stays open');
+        tap('By name');
+        eq([drawn.top().name, drawn.sortBy], ['sort', 'name'], 'By name');
+        tap('One repo');
+        eq([drawn.top().name, drawn.sortScope], ['sort', 'repo'], 'One repo applies and the panel stays open');
+        tap('All repo');
+        eq([drawn.top().name, drawn.sortScope], ['sort', 'all'], 'All repo');
+        // padding and gaps inside the sort panel
+        tapAt(sPanel.x + 2, sPanel.y + sPanel.h / 2);
+        tapAt(sPanel.x + sPanel.w / 2, sPanel.y + sPanel.h - 2);
+        const stabs = ['A-Z', 'Z-A'].map(itemByLabel), srows = ['By name', 'By date'].map(itemByLabel);
+        tapAt(stabs[0].x + stabs[0].w / 2, (stabs[0].y + stabs[0].h + srows[0].y) / 2);
+        tapAt(srows[1].x + srows[1].w / 2, (srows[1].y + srows[1].h + itemByLabel('All repo').y) / 2);
+        eq([drawn.top().name, drawn.sortDir, drawn.sortBy, drawn.sortScope], ['sort', 'az', 'name', 'all'],
+            'padding and gaps inside the sort panel keep it open and change nothing');
+        // choose a full non-default sort, then close at each outside point
+        tap('Z-A');
+        tap('By date');
+        tap('One repo');
+        eq([drawn.top().name, drawn.sortDir, drawn.sortBy, drawn.sortScope], ['sort', 'za', 'date', 'repo']);
+        const sOutside = panelOutside(sPanel, fv);
+        eq(notInPanel(sOutside, sPanel), true, 'the sort outside points are outside the panel');
+        for (let i = 0; i < sOutside.length; i++) {
+            const [x, y] = sOutside[i];
+            const sentBefore = sent.length;
+            tapAt(x, y);
+            eq([drawn.top().name, drawn.sortDir, drawn.sortBy, drawn.sortScope, sent.length],
+                ['main', 'za', 'date', 'repo', sentBefore],
+                `outside touch ${i}: the sort panel closes, keeps the sort, presses nothing under it`);
+            tap('Sort');
+            const sv = panelValues();
+            eq([drawn.top().name, sv.sortState.sel, sv.sortRows.map((r) => r.checked), sv.sortRepo.sel],
+                ['sort', 1, [false, true], 1], `reopened sort panel ${i}: the active direction, By date and One repo are shown`);
+        }
+        // back to the defaults while open, then an outside touch over the grid: no tile opens, the sort stays
+        tap('A-Z');
+        tap('By name');
+        tap('All repo');
+        eq([drawn.sortDir, drawn.sortBy, drawn.sortScope], ['az', 'name', 'all']);
+        const sentSort = sent.length;
+        tapAt(tile.x + 12, tile.y + 12);
+        eq([drawn.top().name, drawn.sortDir, drawn.sortBy, drawn.sortScope, sent.length, tiles()],
+            ['main', 'az', 'name', 'all', sentSort, ['DOOM', 'Gauges', 'Quake']],
+            'outside tap over the grid closes the sort panel, does not open the tile under it, keeps the sort');
+        // the sort button again closes the open panel
+        tap('Sort');
+        tap('Sort');
+        eq(drawn.top().name, 'main', 'the sort button closes the open sort panel');
+        // an outside touch at the right of the panel also closes it, pressing nothing
+        tap('Sort');
+        tapAt(fv.x + fv.w - 5, sPanel.y + sPanel.h / 2);
+        eq([drawn.top().name, drawn.sortDir, drawn.sortBy, drawn.sortScope], ['main', 'az', 'name', 'all'],
+            'the sort panel closes from the right of it');
+        app._client.emit('state', st);
         // a drag moves the grid's rows: each move one frame of two cached layers (the page as the drag started,
         // the rows); the release keeps them, and the next drag draws from them
         const many = Object.assign({}, st, { components: st.components.concat(Array.from({ length: 30 }, (_, i) =>
@@ -1733,11 +1903,11 @@ function runDrawn() {
         });
     }).then(() => {
         // focus moves with the HMI's
-        app._components[proxy(1, 9)].emit('focus', { value: true });
-        eq(drawn.focus, 8);
+        app._components[proxy(1, 10)].emit('focus', { value: true });
+        eq(drawn.focus, 9);
         // a tile press opens its page at depth 2
         reset();
-        app._components[proxy(1, 9)].emit('action', {});
+        app._components[proxy(1, 10)].emit('action', {});
         return tick();
     }).then(() => {
         eq(states, [`open ${host(2)}`], 'the app page is the next host state');
@@ -1785,7 +1955,7 @@ function runDrawn() {
     }).then(() => {
         eq(drawn.stack.length, 1, 'BACK leaves the page');
         eq(gpu.visible, true, 'and the tabs show');
-        eq(drawn.focus, 8, 'the focus back on the tile the page opened from');
+        eq(drawn.focus, 9, 'the focus back on the tile the page opened from');
         // touch: under Tools, a tap on Renderer's tile opens it; Install installs it beside the other renderer
         app._act({ do: 'filter', filter: 'tool' });
         reset();
@@ -2333,21 +2503,22 @@ function runDrawn() {
             ccu(101);
             eq(drawn.items[drawn.focus].label, 'Sources');
             ccu(102);
+            ccu(103);
             reset();
-            ccu(102, 'DREHGEBER_KURZ_GEDRUECKT');
-            ccu(102, 'DREHGEBER_KURZ_GEDRUECKT');
-            ccu(102, 'SIGNAL_UNGUELTIG', 5);
-            ccu(102, 'DREHGEBER_KURZ_GEDRUECKT');
+            ccu(103, 'DREHGEBER_KURZ_GEDRUECKT');
+            ccu(103, 'DREHGEBER_KURZ_GEDRUECKT');
+            ccu(103, 'SIGNAL_UNGUELTIG', 5);
+            ccu(103, 'DREHGEBER_KURZ_GEDRUECKT');
             eq({ name: drawn.top().name, id: drawn.top().id }, { name: 'app', id: 'doom' }, 'a push presses the focused tile (DOOM)');
             eq(states.length, 1, 'once while held, an invalid sample in between');
-            ccu(102);
+            ccu(103);
             drawn.pop();
-            drawn.focus = 8;
+            drawn.focus = 9;
             reset();
-            ccu(102, 'DREHGEBER_KURZ_GEDRUECKT', 1);
+            ccu(103, 'DREHGEBER_KURZ_GEDRUECKT', 1);
             drawn.pop();
-            drawn.focus = 8;
-            ccu(102, 'DREHGEBER_KURZ_GEDRUECKT', 2);
+            drawn.focus = 9;
+            ccu(103, 'DREHGEBER_KURZ_GEDRUECKT', 2);
             eq(states.filter((x) => x.indexOf('open') === 0).length, 2, 'a new sequence number while pushed is a new push');
             ccu(102);
             drawn.pop();

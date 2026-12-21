@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "GitHub에 연결할 수 없습니다",
     "Save logs": "로그 저장",
     "Saving": "저장 중",
-    "Logs saved": "로그 저장됨"
+    "Logs saved": "로그 저장됨",
+    "Only installed": "설치됨만",
+    "Only not installed": "설치 안 됨만",
+    "All": "전체",
+    "Sort": "Sort",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "By name",
+    "By date": "By date",
+    "All repo": "All repo",
+    "One repo": "One repo",
+    "Updates only": "Updates only"
   }
 }

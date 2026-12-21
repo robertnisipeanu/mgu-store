@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Kan inte ansluta till GitHub",
     "Save logs": "Spara loggar",
     "Saving": "Sparar",
-    "Logs saved": "Loggar sparade"
+    "Logs saved": "Loggar sparade",
+    "Only installed": "Endast installerade",
+    "Only not installed": "Endast ej installerade",
+    "All": "Alla",
+    "Sort": "Sortera",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Efter namn",
+    "By date": "Efter datum",
+    "All repo": "Alla repon",
+    "One repo": "Ett repo",
+    "Updates only": "Endast uppdateringar"
   }
 }

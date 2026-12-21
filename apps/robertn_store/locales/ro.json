@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Conectarea la GitHub a eșuat",
     "Save logs": "Salvează jurnalele",
     "Saving": "Se salvează",
-    "Logs saved": "Jurnale salvate"
+    "Logs saved": "Jurnale salvate",
+    "Only installed": "Doar instalate",
+    "Only not installed": "Doar neinstalate",
+    "All": "Toate",
+    "Sort": "Sortează",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "După nume",
+    "By date": "După dată",
+    "All repo": "Toate depozitele",
+    "One repo": "Un depozit",
+    "Updates only": "Doar actualizări"
   }
 }

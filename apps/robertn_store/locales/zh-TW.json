@@ -233,6 +233,17 @@
     "Cannot connect to GitHub": "無法連線至GitHub",
     "Save logs": "儲存 Log",
     "Saving": "正在儲存",
-    "Logs saved": "Log 已儲存"
+    "Logs saved": "Log 已儲存",
+    "Only installed": "僅已安裝",
+    "Only not installed": "僅未安裝",
+    "All": "全部",
+    "Sort": "Sort",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "By name",
+    "By date": "By date",
+    "All repo": "All repo",
+    "One repo": "One repo",
+    "Updates only": "Updates only"
   }
 }

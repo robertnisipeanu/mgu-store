@@ -233,6 +233,17 @@
     "Cannot connect to GitHub": "Geen verbinding met GitHub",
     "Save logs": "Logboeken opslaan",
     "Saving": "Wordt opgeslagen",
-    "Logs saved": "Logboeken opgeslagen"
+    "Logs saved": "Logboeken opgeslagen",
+    "Only installed": "Alleen geïnstalleerd",
+    "Only not installed": "Alleen niet geïnstalleerd",
+    "All": "Alle",
+    "Sort": "Sorteren",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Op naam",
+    "By date": "Op datum",
+    "All repo": "Alle repo's",
+    "One repo": "Eén repo",
+    "Updates only": "Alleen updates"
   }
 }

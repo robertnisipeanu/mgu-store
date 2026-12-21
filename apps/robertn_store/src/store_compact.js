@@ -57,9 +57,11 @@ function compact(W, H) {
         { vicon: 'refresh', color: BLUE, hidden: true, shift });
 
     const SAFE_W = 470;
-    const FILTER_W = 420;
-    const ONLINE_W = 190;
-    const filterX = R - ONLINE_W - 58 - FILTER_W;
+    const FILTER_W = 384;
+    const ICON_W = 64;
+    const ONLINE_W = 138;
+    const HEAD_GAP = 6;
+    const filterX = R - ONLINE_W - HEAD_GAP - 2 * (ICON_W + HEAD_GAP) - FILTER_W;
     const store = screen('store', 0, [
         title('Store'),
         after('subtitle', X + 160, filterX - X - 180),
@@ -67,9 +69,11 @@ function compact(W, H) {
         // Leave safe mode in Restart now's place (store_ui.js safeModeOff), wider for its longer words
         button('safeModeOff', filterX - 16 - SAFE_W, M, SAFE_W, HB_H, 'Leave safe mode', 'primary', 25,
             { vicon: 'unlock', color: BLUE, hidden: true, shift: { subtitle: [0, -SAFE_W - 16] } }),
-        el('filter', 'tabs', filterX, M + 2, FILTER_W, 60, { items: 'All,Apps,Tools', sel: 0, style: 'joined', size: 24 }),
-        button('sourceFilter', filterX + FILTER_W + 14, 7, 88, 78, '', 'funnel', 41),
-        el('online', 'chips', R - 146, M + 8, 146, 48, { items: '', align: 'right', fit: true }),
+        el('filter', 'tabs', filterX, M + 2, FILTER_W, 60, { items: 'All,Apps,Tools', sel: 0, style: 'joined', size: 21 }),
+        button('sourceFilter', filterX + FILTER_W + HEAD_GAP, 7, ICON_W, 78, '', 'funnel', 36),
+        el('sort', 'vbutton', filterX + FILTER_W + HEAD_GAP + ICON_W + HEAD_GAP, 7, ICON_W, 78,
+            { text: '', style: 'sort', size: 36 }),
+        el('online', 'chips', R - ONLINE_W, M + 8, ONLINE_W, 48, { items: '', align: 'right', fit: true }),
         grid()
     ]);
     const colW = (CW - 24) / 2;
