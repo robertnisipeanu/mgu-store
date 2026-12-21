@@ -4,6 +4,9 @@
 
 - An app the head unit lost, the Store included, is installed again also when storage is low.
 - iDrive 7: when the apps are installed but their tiles are gone because the head unit does not list them, the updater has them listed again, once per start.
+
+## 0.8.94
+
 - With the car's storage full, connecting to Wi-Fi, removing apps and the Store's other protected actions keep working after a restart, instead of failing with `forbidden`.
 
 ## 0.8.93
