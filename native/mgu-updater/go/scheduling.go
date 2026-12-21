@@ -52,6 +52,21 @@ type threadSample struct {
 	partial bool
 }
 
+func readThread(path string) (threadTimes, uint64, bool) {
+	name, f := taskStat(path)
+	if len(f) < 20 {
+		return threadTimes{}, 0, false
+	}
+	start, err := strconv.ParseUint(f[19], 10, 64)
+	fields := strings.Fields(sysFile(filepath.Join(path, "schedstat")))
+	if err != nil || len(fields) < 2 {
+		return threadTimes{}, 0, false
+	}
+	run, er := strconv.ParseUint(fields[0], 10, 64)
+	wait, ew := strconv.ParseUint(fields[1], 10, 64)
+	return threadTimes{name, run, wait}, start, er == nil && ew == nil
+}
+
 // Two passes around the CPU sample keep walking /proc/task out of the
 // measured CPU interval. Only a requested system report pays for these.
 func readThreads(ctx context.Context) threadSample {
@@ -71,20 +86,8 @@ func readThreads(ctx context.Context) threadSample {
 			if err != nil {
 				continue
 			}
-			path := filepath.Join(dir, tid)
-			name, f := taskStat(path)
-			if len(f) < 20 {
-				continue
-			}
-			start, err := strconv.ParseUint(f[19], 10, 64)
-			fields := strings.Fields(sysFile(filepath.Join(path, "schedstat")))
-			if err != nil || len(fields) < 2 {
-				continue
-			}
-			run, er := strconv.ParseUint(fields[0], 10, 64)
-			wait, ew := strconv.ParseUint(fields[1], 10, 64)
-			if er == nil && ew == nil {
-				s.times[threadKey{p, t, start}] = threadTimes{name, run, wait}
+			if ts, start, ok := readThread(filepath.Join(dir, tid)); ok {
+				s.times[threadKey{p, t, start}] = ts
 			}
 		}
 	}

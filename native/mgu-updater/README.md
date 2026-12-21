@@ -439,12 +439,19 @@ around the CPU measurement, only on request. A wait of zero can also mean
 that the kernel does not track it. Time blocked on I/O or locks is excluded.
 
 To keep the lead-up to a wireless reconnect when the journal rolls over,
-the updater keeps two histories in RAM, up to 512 entries each. It checks
+the updater keeps four histories in RAM, up to 512 entries each. It checks
 wireless interfaces every two seconds and records their names, interface
-indices, states, radios and system load on changes, after sleep and every
-30 seconds. A separate history follows selected connectivity and sleep
-services and relevant kernel messages. Restarting the updater clears both
-histories. It can recover some recent events from this boot's journal.
+indices, states, radios, radio software and hardware blocks and system load
+on changes, after sleep and every 30 seconds. A second history follows
+selected connectivity and sleep services and relevant kernel messages.
+A third keeps Wi-Fi power events separately so bursts of route changes
+cannot displace them. Restarting the updater clears the histories. It can
+recover some recent events from this boot's journal.
+
+The fourth history samples CPU usage every two seconds and, where available,
+the main display's `tHMI_App` thread. Run and runnable wait are totals over
+each interval. The sampler skips the interval spanning sleep and starts
+fresh counters when the thread restarts.
 
 ### Saved logs
 

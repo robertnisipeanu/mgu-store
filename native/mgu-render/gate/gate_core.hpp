@@ -54,7 +54,7 @@ int vsomeip_api(const std::string &path);
  * registered (<apps>/oap_12201/data/apps/<appId>.json), when exactly one of them is; else it is left out. */
 std::map<std::string, uint32_t> read_apps(const std::string &dir, const Log &log);
 
-/* read_apps(), read again only when the apps folder, the registry folder or an app's application.json changed. */
+/* read_apps(), read again only when the apps folder, the registry or an app's application.json changed. */
 class AppsReader {
 public:
     AppsReader(const std::string &dir, const Log &log) : dir(dir), log(log) {}
@@ -64,7 +64,7 @@ private:
     Log log;
     std::string dir_key, reg_key;
     bool read = false;
-    std::vector<std::pair<std::string, std::string>> file_keys;   /* oap_<uid>, its application.json's stat */
+    std::vector<std::pair<std::string, std::string>> file_keys;   /* path, stat before reading */
     std::map<std::string, uint32_t> apps;
 };
 

@@ -176,7 +176,7 @@ int main()
     CHECK(mapped(read_apps(apps, log)) == "other=12211 store=12210 ", "one folder a uuid");
     claim(12246, "store");
     CHECK(mapped(read_apps(apps, log)) == "other=12211 ", "two folders, none registered: left out");
-    CHECK(logged.find("uuid store is claimed by uids 12210, 12246") != std::string::npos, "and logged");
+    CHECK(logged.find("uuid store in folders 12210, 12246; no registration found") != std::string::npos, "and logged");
     reg("robertn_store", 12246);
     reg("other", 12211);
     CHECK(mapped(read_apps(apps, log)) == "other=12211 store=12246 ", "two folders, one registered: the registered one");
@@ -191,6 +191,21 @@ int main()
     /* ---- the cached lookup refreshes on new or edited apps ---- */
     AppsReader get_apps(apps, log);
     CHECK(get_apps().count("store"), "cached read");
+    for (int uid : {12231, 12242, 12253, 12265, 12269, 12274})
+        claim(uid, "warmup");
+    CHECK(!get_apps().count("warmup"), "six unregistered copies have no foreground owner");
+    std::string registration = apps + "/oap_12201/data/apps/warmup.json";
+    put(registration, "{");
+    CHECK(!get_apps().count("warmup"), "incomplete registration");
+    put(registration, R"({"userId":"12274"})");
+    CHECK(get_apps().at("warmup") == 12274, "completed registration in place selects the current install");
+    reg("warmup", 12231);
+    CHECK(get_apps().at("warmup") == 12231, "ownership follows a reassigned registry entry");
+    reg("another", 12242);
+    CHECK(!get_apps().count("warmup") && logged.find("multiple registrations, hidden") != std::string::npos,
+          "never pick between registered owners");
+    put(registration, R"({"userId":"12231x"})");
+    CHECK(get_apps().at("warmup") == 12242, "a partial number cannot claim a uid");
     claim(12250, "added-app");
     CHECK(get_apps().count("added-app") && get_apps().at("added-app") == 12250, "refreshed when an app folder is added");
     claim(12250, "renamed-app-uuid-longer");

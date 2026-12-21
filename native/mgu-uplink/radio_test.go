@@ -539,6 +539,51 @@ func TestWiFiSleep(t *testing.T) {
 	}
 }
 
+func TestNXPWiFiPower(t *testing.T) {
+	p, c, station := testProvider(t, filepath.Join(t.TempDir(), "scan"))
+	statusInit(c.statusFile())
+	defer statusInit("")
+	defer p.release(errors.New("test done"), false)
+	car := filepath.Join(p.sys, "wfd0", "phy80211", "rfkill6", "soft")
+	writeFile(t, car, "1\n")
+	p.setEnabled(true)
+	held := func() {
+		t.Helper()
+		p.tick()
+		if v, _ := readSysctl(station); v != "1" || p.guarding() || p.mgu.isRunning() || p.status().Link != "unavailable" {
+			t.Fatalf("station taken before wfd0: %q %+v", v, p.status())
+		}
+	}
+	held()
+	if err := p.scan(); err == nil {
+		t.Fatal("scan accepted during power-up")
+	}
+	writeFile(t, car, "0\n")
+	p.tick()
+	if v, _ := readSysctl(station); v != "0" || !p.guarding() {
+		t.Fatal("station not taken when the car powered wfd0")
+	}
+	if err := os.Mkdir(p.sleepDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	p.tick()
+	if err := os.Remove(p.sleepDir); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, car, "1\n")
+	writeFile(t, station, "1\n")
+	p.nxpStart = time.Now().Add(-time.Minute)
+	held()
+	p.nxpStart = time.Now().Add(-16 * time.Second)
+	p.tick()
+	if v, _ := readSysctl(station); v != "0" || !p.guarding() {
+		t.Fatal("Wi-Fi saved off blocked the Store beyond the startup window")
+	}
+	if v, _ := readSysctl(car); v != "1" {
+		t.Fatal("changed the car's radio")
+	}
+}
+
 func TestWiFiSleepAtStart(t *testing.T) {
 	p, _, soft := testProvider(t, filepath.Join(t.TempDir(), "scan"))
 	if err := os.Mkdir(p.sleepDir, 0700); err != nil {

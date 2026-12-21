@@ -12,9 +12,9 @@ import (
 	"time"
 )
 
-// Keep our samples separate from the journal so bursts of driver output
-// cannot evict the radio layout across suspend. Neither is written to disk.
-var linkHistory, connectionHistory history
+// Separate RAM histories keep bursts of driver output from displacing
+// power events and the samples leading up to a reconnect or a slow screen.
+var linkHistory, connectionHistory, powerHistory, loadHistory history
 
 type history struct {
 	mu    sync.Mutex
@@ -56,20 +56,31 @@ func radioName(dir string) string {
 
 func wirelessLinks() string {
 	root := filepath.Join(sysRoot, "class", "net")
-	var state []string
+	var state, power []string
+	seen := map[string]bool{}
 	for _, name := range listDir(root) {
 		if !wirelessName.MatchString(name) {
 			continue
 		}
 		dir := filepath.Join(root, name)
 		read := func(attr string) string { return strings.TrimSpace(sysFile(filepath.Join(dir, attr))) }
-		state = append(state, fmt.Sprintf("%s#%s=%s/%s", name, read("ifindex"), read("operstate"), radioName(dir)))
+		radio := radioName(dir)
+		state = append(state, fmt.Sprintf("%s#%s=%s/%s", name, read("ifindex"), read("operstate"), radio))
+		if radio != "-" && !seen[radio] {
+			seen[radio] = true
+			for _, sw := range listDir(filepath.Join(dir, "phy80211")) {
+				if strings.HasPrefix(sw, "rfkill") {
+					power = append(power, fmt.Sprintf("%s/%s soft=%s hard=%s", radio, sw,
+						read(filepath.Join("phy80211", sw, "soft")), read(filepath.Join("phy80211", sw, "hard"))))
+				}
+			}
+		}
 	}
 
 	if len(state) == 0 {
 		return "(no wireless interfaces seen)"
 	}
-	return strings.Join(state, " ")
+	return strings.Join(append(state, power...), " ")
 }
 
 func asleepSeconds() float64 {
@@ -90,8 +101,11 @@ func asleepSeconds() float64 {
 func watchLinks() {
 	defer logPanic("wireless history")
 	s := linkSampler{slept: -1}
+	var perf driveLoad
 	for {
-		s.sample(&linkHistory, time.Now(), wirelessLinks(), asleepSeconds())
+		now, asleep := time.Now(), asleepSeconds()
+		perf.sample(&loadHistory, now, s.slept >= 0 && asleep-s.slept >= 1)
+		s.sample(&linkHistory, now, wirelessLinks(), asleep)
 		time.Sleep(2 * time.Second)
 	}
 }
@@ -127,7 +141,7 @@ func keepConnection(line string) bool {
 	return line != ""
 }
 
-func readConnectionLines(out io.Reader, h *history) {
+func readConnectionLines(out io.Reader, h, power *history) {
 	r := bufio.NewReader(out)
 	for {
 		line, more, err := r.ReadLine()
@@ -136,6 +150,9 @@ func readConnectionLines(out io.Reader, h *history) {
 		}
 		if s := string(line); keepConnection(s) {
 			h.add(s)
+			if connmanPowerRe.MatchString(s) || uplinkWifiRe.MatchString(s) {
+				power.add(s)
+			}
 		}
 		for more {
 			_, more, _ = r.ReadLine()

@@ -128,6 +128,10 @@ func systemReport(uplinkStatus, registry string, uids any) string {
 	b.WriteString(netTable())
 	b.WriteString("\n==== wireless link changes and load (UTC) ====\n")
 	b.WriteString(linkHistory.text())
+	b.WriteString("\n==== Wi-Fi power events retained in RAM ====\n")
+	b.WriteString(powerHistory.text())
+	b.WriteString("\n==== CPU and main HMI thread since startup (UTC, last 512 samples) ====\n")
+	b.WriteString(loadHistory.text())
 	b.WriteString("\n==== sleep and connectivity journal ====\n")
 	b.WriteString(connectionHistory.text())
 	if t := sysFile(filepath.Join(procRoot, "net", "wireless")); t != "" {

@@ -32,6 +32,36 @@ const carWiFiStarting = "waiting for the car's Wi-Fi to start"
 
 const connmanDBus = "net.connman"
 
+var errWaitingForWFD = errors.New(carWiFiStarting)
+
+// NXP gives the station and wfd0 different radios but connman reports one
+// Wi-Fi power state. Unblocking the station first can report Wi-Fi on while
+// the car's Wi-Fi Direct radio is still blocked. Allow the car its startup
+// check (about 12 s after resume), including when Wi-Fi is saved off.
+// Bound the wait so a car with Wi-Fi off can still get Store updates.
+func (p *wifiProvider) waitForWFD(station string) bool {
+	const limit = 15 * time.Second
+	if time.Since(p.nxpStart) >= limit {
+		return false
+	}
+	radio := phyOf(p.sys, "wfd0")
+	if radio == "" || radio == phyOf(p.sys, p.iface) {
+		return false
+	}
+	switches, _ := filepath.Glob(filepath.Join(radio, "rfkill*"))
+	for _, r := range switches {
+		if v, _ := readSysctl(filepath.Join(r, "soft")); v == "1" {
+			if !p.nxpLogged {
+				p.nxpLogged = true
+				logf("wifi: %s: wfd0 (%s) and %s (%s) blocked, startup window %s",
+					carWiFiStarting, filepath.Base(r), p.iface, filepath.Base(station), limit)
+			}
+			return true
+		}
+	}
+	return false
+}
+
 // wifiBackMax: carBack holds the radio no longer than this, even when
 // connman never reports its P2P powered (replaced by tests).
 var wifiBackMax = 2 * time.Minute

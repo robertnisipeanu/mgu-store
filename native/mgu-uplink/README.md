@@ -163,6 +163,12 @@ stays up. During the wait, an unfinished join is cancelled and Wi-Fi
 without a connection shows `unavailable` ("waiting for the car's Wi-Fi to
 start"). The wait ends after 2 minutes or as soon as connman can't be asked.
 
+On NXP units, connman reports one Wi-Fi power state across the separate
+radios for `wfd0` and `wlan1`. During the first 15 seconds after uplink
+startup or wake, the uplink defers clearing its station's software block
+while the car's `wfd0` radio also has one. This gives the car time to
+power its own radio first. The uplink never clears the car's block.
+
 Saved networks are in `/var/opt/mgu-uplink/wifi/wpa.conf`, in a folder only
 root can read; a network is saved once it was joined with the password
 given. WPA2 and WPA3 personal (passwords of 8 to 63 printable characters)

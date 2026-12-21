@@ -354,9 +354,23 @@ int vsomeip_api(const std::string &path)
            atoi(name.c_str() + v2.size()) >= 10 ? 2 : 0;
 }
 
+static std::string stat_key(const std::string &file)
+{
+    struct stat st;
+    if (stat(file.c_str(), &st))
+        return "";
+    char k[160];
+    snprintf(k, sizeof k, "%llu:%lld:%llu:%lld.%09ld:%lld.%09ld", (unsigned long long)st.st_ino,
+             (long long)st.st_size, (unsigned long long)st.st_nlink, (long long)st.st_mtim.tv_sec,
+             st.st_mtim.tv_nsec, (long long)st.st_ctim.tv_sec, st.st_ctim.tv_nsec);
+    return k;
+}
+
+using FileKeys = std::vector<std::pair<std::string, std::string>>;
+
 /* the uids the app manager has registered: its registry, <apps>/oap_12201/data/apps/<appId>.json (its own folder:
  * an app cannot write there), each with the app's userId */
-static std::set<uint32_t> registered_uids(const std::string &dir)
+static std::set<uint32_t> registered_uids(const std::string &dir, FileKeys &keys)
 {
     std::set<uint32_t> out;
     std::string reg = dir + "/oap_12201/data/apps";
@@ -373,15 +387,23 @@ static std::set<uint32_t> registered_uids(const std::string &dir)
     for (auto &n : names) {
         Json entry;
         const Json *uid;
-        if (read_json(reg + "/" + n, MAX_APP_JSON, entry) && (uid = entry.get("userId")) && uid->is_int() &&
-            uid->n >= 0 && uid->n <= 0xffffffffu)
+        std::string path = reg + "/" + n;
+        keys.emplace_back(path, stat_key(path));
+        if (!read_json(path, MAX_APP_JSON, entry) || !(uid = entry.get("userId")))
+            continue;
+        if (uid->is_int() && uid->n > 0 && uid->n <= 0xffffffffu)
             out.insert((uint32_t)uid->n);
+        else if (uid->type == Json::STR && !uid->s.empty() && uid->s.find_first_not_of("0123456789") == std::string::npos) {
+            uint32_t id;
+            if (folder_uid("oap_" + uid->s, id) && id)
+                out.insert(id);
+        }
     }
     return out;
 }
 
 static std::map<std::string, uint32_t> read_apps(const std::string &dir, const Log &log,
-                                                 const std::vector<std::string> &names)
+                                                 const std::vector<std::string> &names, FileKeys &keys)
 {
     std::map<std::string, std::vector<uint32_t>> claims;
     for (auto &n : names) {
@@ -399,7 +421,7 @@ static std::map<std::string, uint32_t> read_apps(const std::string &dir, const L
         std::vector<uint32_t> live = c.second;
         if (c.second.size() > 1) {
             if (!have_registered) {
-                registered = registered_uids(dir);
+                registered = registered_uids(dir, keys);
                 have_registered = true;
             }
             live.clear();
@@ -407,13 +429,14 @@ static std::map<std::string, uint32_t> read_apps(const std::string &dir, const L
                 if (registered.count(uid))
                     live.push_back(uid);
         }
-        if (live.size() == 1) {
+        if (live.size() == 1)
             apps[c.first] = live[0];
-        } else {
+        if (c.second.size() > 1) {
             std::string uids;
             for (uint32_t uid : c.second)
-                uids += (uids.empty() ? "" : ", ") + std::to_string(uid);
-            log("uuid " + c.first + " is claimed by uids " + uids + "; none of them is shown in front");
+                uids += (uids.empty() ? "" : ", ") + std::to_string(uid) + (registered.count(uid) ? " registered" : "");
+            log("uuid " + c.first + " in folders " + uids + (live.empty() ? "; no registration found" :
+                live.size() == 1 ? "; using registered uid " + std::to_string(live[0]) : "; multiple registrations, hidden"));
         }
     }
     return apps;
@@ -421,23 +444,7 @@ static std::map<std::string, uint32_t> read_apps(const std::string &dir, const L
 
 std::map<std::string, uint32_t> read_apps(const std::string &dir, const Log &log)
 {
-    std::vector<std::string> names;
-    std::string error;
-    if (!app_folders(dir, names, &error))
-        log("apps: " + error);
-    return read_apps(dir, log, names);
-}
-
-static std::string stat_key(const std::string &file)
-{
-    struct stat st;
-    if (stat(file.c_str(), &st))
-        return "";
-    char k[160];
-    snprintf(k, sizeof k, "%llu:%lld:%llu:%lld.%09ld:%lld.%09ld", (unsigned long long)st.st_ino,
-             (long long)st.st_size, (unsigned long long)st.st_nlink, (long long)st.st_mtim.tv_sec,
-             st.st_mtim.tv_nsec, (long long)st.st_ctim.tv_sec, st.st_ctim.tv_nsec);
-    return k;
+    return AppsReader(dir, log)();
 }
 
 const std::map<std::string, uint32_t> &AppsReader::operator()()
@@ -445,7 +452,7 @@ const std::map<std::string, uint32_t> &AppsReader::operator()()
     std::string dk = stat_key(dir), rk = stat_key(dir + "/oap_12201/data/apps");
     bool dirty = !read || dk.empty() || dk != dir_key || rk != reg_key;
     for (size_t i = 0; !dirty && i < file_keys.size(); i++)
-        dirty = stat_key(dir + "/" + file_keys[i].first + "/rhmiData/application.json") != file_keys[i].second;
+        dirty = stat_key(file_keys[i].first) != file_keys[i].second;
     if (!dirty)
         return apps;
     read = true;
@@ -459,9 +466,11 @@ const std::map<std::string, uint32_t> &AppsReader::operator()()
         apps.clear();
         return apps;
     }
-    for (auto &n : names)
-        file_keys.emplace_back(n, stat_key(dir + "/" + n + "/rhmiData/application.json"));
-    apps = read_apps(dir, log, names);
+    for (auto &n : names) {
+        std::string path = dir + "/" + n + "/rhmiData/application.json";
+        file_keys.emplace_back(path, stat_key(path));
+    }
+    apps = read_apps(dir, log, names, file_keys);
     return apps;
 }
 
