@@ -1859,12 +1859,20 @@ func (u *updater) makeState() O {
 		if _, ok := u.errors[str(row, "id")]; !ok && failed != nil {
 			applyFailed = failed["op"]
 		}
-		assign(row, O{"icon": iconOut, "compat": compat(row["mguHmi"], u.unitHmi()), "revision": orNull(entry["revision"]),
+		extra := O{"icon": iconOut, "compat": compat(row["mguHmi"], u.unitHmi()), "revision": orNull(entry["revision"]),
 			"listedId": orNull(entry["listedId"]), "from": from, "installAs": unit, "blocked": orNull(entry["blocked"]),
 			"pendingReboot": placed || (ours && contains(u.pending, unit)), "problem": problem, "repair": repair, "needsSetup": needsSetup,
 			"nextStart": nextStart, "queued": queued, "cancellable": canCancel, "previous": previous, "requiredAlone": requiredAlone,
 			"tileHidden": truthy(row["installed"]) && ours && entry["kind"] == "app" && contains(strList(u.boot["hidden"]), unit),
-			"error":      errv, "applyFailed": applyFailed})
+			"error":      errv, "applyFailed": applyFailed}
+		// When this app was installed or last updated on the unit, and when its version was published by its source (only a date the source gives; no fallback).
+		if rec != nil && rec["installedAt"] != nil {
+			extra["installedAt"] = rec["installedAt"]
+		}
+		if entry["updatedAt"] != nil {
+			extra["updatedAt"] = entry["updatedAt"]
+		}
+		assign(row, extra)
 	}
 	sources := []any{}
 	var sourceStates []O

@@ -476,10 +476,16 @@ func plan(entries []resolvedRow, installed []*installedComp) []O {
 		if truthy(c["mguNeeds"]) {
 			needs = c["mguNeeds"]
 		}
-		rows = append(rows, O{"id": c["id"], "kind": c["kind"], "title": title, "version": c["version"], "installed": inst,
+		row := O{"id": c["id"], "kind": c["kind"], "title": title, "version": c["version"], "installed": inst,
 			"size": size, "status": status, "source": r.source, "build": c["build"], "optional": c["optional"],
 			"uninstallable": c["uninstallable"], "description": desc, "texts": texts, "author": author, "mguHmi": c["mguHmi"],
-			"provides": c["mguProvides"], "needs": needs, "service": c["service"]})
+			"provides": c["mguProvides"], "needs": needs, "service": c["service"]}
+		if v := publishMs(c["updatedAt"]); v != nil {
+			row["updatedAt"] = v
+		} else if v := publishMs(c["publishedAt"]); v != nil {
+			row["updatedAt"] = v
+		}
+		rows = append(rows, row)
 	}
 	return rows
 }

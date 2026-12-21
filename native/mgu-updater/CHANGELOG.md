@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.8.93
+
+- The Store's components carry `updatedAt` — when the version was published by its source, when the source already gives the date in its answer: a GitHub release's `published_at`/`created_at` (releases layout), a catalog release's `published_at`/`created_at` or a catalog entry's `publishedAt` (catalog sources), and `installedAt`, when the app was installed or last updated on the head unit. No extra GitHub API requests are made; a source without a date leaves `updatedAt` empty.
+
 ## 0.8.92
 
 - Save logs includes each Wi-Fi radio's block state, recent Wi-Fi power events and two-second samples of CPU use and the main HMI thread's scheduling delays. The histories stay in memory until logs are saved.

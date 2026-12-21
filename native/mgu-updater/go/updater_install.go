@@ -1432,7 +1432,16 @@ func (u *updater) install(item O) bool {
 		if !truthy(req2) {
 			req2 = O{}
 		}
-		u.origins[id] = O{"source": u.originOf(str(item, "source")), "commit": orNull(entry["commit"]), "content": orNull(entry["content"]), "requires": req2}
+		recNew := O{"source": u.originOf(str(item, "source")), "commit": orNull(entry["commit"]), "content": orNull(entry["content"]), "requires": req2}
+		if stopped {
+			// Staged by the guard until the next start: the time of the real update stays the previous one.
+			if rec != nil && rec["installedAt"] != nil {
+				recNew["installedAt"] = rec["installedAt"]
+			}
+		} else {
+			recNew["installedAt"] = nowMs()
+		}
+		u.origins[id] = recNew
 		u.saveOrigins()
 		if truthy(entry["listedId"]) {
 			u.aliases[u.originOf(str(item, "source"))+":"+str(entry, "listedId")] = id
