@@ -221,6 +221,7 @@ type updater struct {
 	tried             map[string]bool
 	repairs           map[string]string
 	lost              []O
+	fallbackLost      bool
 	guard             any
 	lastBounceAt      any
 	ownApps           []string

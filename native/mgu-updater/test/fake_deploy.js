@@ -8,6 +8,7 @@
  *   fake_deploy.js status --json
  *   fake_deploy.js sdk-donor --json       { path: $FAKE_DONOR, module: $FAKE_SDK_MODULE }
  *   fake_deploy.js appmanager adopt --yes
+ *   fake_deploy.js fallback relist        removes $FAKE_DEPLOY_LOG.fallbacklost (status --json's fallback.lost while it exists)
  * $FAKE_DEPLOY_LOG.appmanager holds what status --json says of IterioDev's
  * App Manager (appmanager), and $FAKE_DEPLOY_LOG.idrive7 the apps
  * idrive7-apps' own installer put there (idrive7.apps); adopt sets its
@@ -145,6 +146,10 @@ if (cmd === 'rollback') {
 }
 const AM_FILE = `${process.env.FAKE_DEPLOY_LOG}.appmanager`;
 const readAm = () => (fs.existsSync(AM_FILE) ? JSON.parse(fs.readFileSync(AM_FILE, 'utf8')) : null);
+if (cmd === 'fallback') {
+    fs.unlinkSync(`${process.env.FAKE_DEPLOY_LOG}.fallbacklost`);
+    process.exit(0);
+}
 if (cmd === 'appmanager') {
     const am = readAm();
     if (process.argv[3] !== 'adopt' || !am || !am.present) {
@@ -267,6 +272,7 @@ if (cmd === 'status') {
         last_apply: process.env.FAKE_LAST_APPLY ? JSON.parse(process.env.FAKE_LAST_APPLY) : null,
         last_verify: process.env.FAKE_LAST_VERIFY ? JSON.parse(process.env.FAKE_LAST_VERIFY) : null,
         idrive7: { apps: fs.existsSync(`${process.env.FAKE_DEPLOY_LOG}.idrive7`) ? JSON.parse(fs.readFileSync(`${process.env.FAKE_DEPLOY_LOG}.idrive7`, 'utf8')) : [] },
+        fallback: { lost: fs.existsSync(`${process.env.FAKE_DEPLOY_LOG}.fallbacklost`) },
         lost_apps: readOr('lost', []).filter((a) => !apps().some((x) => x.id === a.id)),
         mainapp_guard: fs.existsSync(`${process.env.FAKE_DEPLOY_LOG}.guard`) ? fs.readFileSync(`${process.env.FAKE_DEPLOY_LOG}.guard`, 'utf8').trim() : null,
         last_bounce_at: readOr('bounce-at', null), app_uids: readOr('appuids', undefined) }));

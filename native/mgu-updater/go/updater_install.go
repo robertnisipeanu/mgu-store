@@ -940,7 +940,7 @@ func (u *updater) next() {
 		phase = "install"
 	}
 	op := str(item, "op")
-	if op == "restore" || op == "" {
+	if op == "restore" || op == "relist" || op == "" {
 		op = "install"
 	}
 	u.busy = O{"id": item["id"], "op": op, "phase": phase}
@@ -977,6 +977,8 @@ func (u *updater) next() {
 			handover = u.adopt()
 		case "restore":
 			handover = u.restore(item)
+		case "relist":
+			handover = u.relist(item)
 		default:
 			handover = u.install(item)
 		}
@@ -1697,10 +1699,10 @@ func (u *updater) restore(item O) bool {
 		pkg := str(item, "package")
 		u.unlocked(func() {
 			_, cerr = copyFileHashed(pkg, func(size int64) (string, error) {
-				if err := u.scratch.diskRoom(stateDir, size, 1); err != nil {
+				if err := u.scratch.diskRoomLeaving(stateDir, size, 1, repairSpare); err != nil {
 					return "", err
 				}
-				r, err := u.scratch.take(size, size, 2)
+				r, err := u.scratch.takeLeaving(size, size, 2, repairSpare)
 				if err != nil {
 					return "", err
 				}
@@ -1741,6 +1743,23 @@ func (u *updater) restore(item O) bool {
 	u.refresh(false)
 	u.noteHiddenTiles(bounceBefore)
 	u.writeSecrets()
+	u.busy = nil
+	u.changed()
+	return false
+}
+
+// relist: the deploy tool turns the provisioning fallback on again, so our apps' tiles show.
+func (u *updater) relist(item O) bool {
+	id := str(item, "id")
+	if code := u.deployTool([]string{"fallback", "relist"}); code != 0 && code != guardStopped {
+		msg := "listing our apps again failed"
+		if u.deployError != "" {
+			msg += ": " + u.deployError
+		}
+		u.log(fmt.Sprintf("%s: %s", id, msg))
+		u.errors[id] = msg
+	}
+	u.refresh(false)
 	u.busy = nil
 	u.changed()
 	return false

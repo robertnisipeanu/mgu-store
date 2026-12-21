@@ -12392,14 +12392,26 @@ function testKeepApps() {
     const short = lostRoot();
     const repair = ['install', '--artifact', short.copy, '--yes', '--repair'];
     const bin = installBin(short).bin;
-    write(path.join(bin, 'stat'), '#!/bin/sh\necho "131072 4096 6000"\n', 0o755);
-    const low = short.run(repair, { PATH: `${bin}:${short.env.PATH}` });
-    const waiting = short.status();
-    check('keep apps: no room for an expanded repair leaves it eligible for another start',
-        low.status === 1 && low.out.includes('MiB') && waiting.lost_apps.length === 1 && !waiting.lost_held.length, low.out);
+    const space = (data, system) => write(path.join(bin, 'stat'),
+        `#!/bin/sh\nif [ "$4" = "$MGU_DEPLOY_ROOTFS" ]; then echo '${system}'; else echo '${data}'; fi\n`, 0o755);
+    const scarce = { PATH: `${bin}:${short.env.PATH}` };
+    for (const [data, system, part] of [['4096 4096 6000', '300000 4096 6000', 'Data partition'], ['300000 4096 6000', '256 4096 6000', 'System partition']]) {
+        space(data, system);
+        const low = short.run(repair, scarce);
+        const waiting = short.status();
+        check(`keep apps: no room for a repair on the ${part} leaves it eligible for another start, status says why`,
+            low.status === 1 && low.out.includes(part) && waiting.lost_apps.length === 1 && !waiting.lost_held.length &&
+            waiting.lost_apps[0].short.includes(part) &&
+            short.run(['status']).stdout.includes(`not installed again at this start: ${part}`), `${low.out}\n${JSON.stringify(waiting.lost_apps)}`);
+    }
+    space('12800 4096 1500', '768 4096 60');
+    const text = short.run(['status'], scarce).stdout;
+    check('status: the space on both partitions', text.includes('/: 3 MiB and 60 inodes available') && text.includes('/var/opt: 50 MiB and 1500 inodes available'), text);
+    const plain = short.run(['install', '--artifact', short.copy, '--yes'], scarce);
+    check('keep apps: an install keeps its reserve there', plain.status === 1 && plain.out.includes('MiB') && !fs.existsSync(short.entry('fixture_app')), plain.out);
     write(short.p('proc/boot_id'), 'boot-2\n');
-    const retried = short.run(repair);
-    check('keep apps: the repair installs once storage is available', retried.status === 0 && fs.existsSync(short.entry('fixture_app')), retried.out);
+    const retried = short.run(repair, scarce);
+    check('keep apps: the repair installs with less room than an install leaves', retried.status === 0 && fs.existsSync(short.entry('fixture_app')), retried.out);
     const noUid = lostRoot();
     for (let uid = 13001; uid <= 13010; uid++) fs.mkdirSync(noUid.home(uid), { recursive: true });
     const denied = noUid.run(['install', '--artifact', noUid.copy, '--yes', '--repair'],
@@ -13357,6 +13369,26 @@ function testRelist() {
         r.status === 0 && root.kills().length === k2 && r.out.includes('our apps\' tiles stay hidden: ') &&
         !fs.existsSync(root.p('etc/systemd/system/mgu-app-fallback.service')) && fb.unit_present === false &&
         typeof fb.refused === 'string' && fb.refused.includes('anchor'), `${r.out}\n${JSON.stringify(fb)}`);
+
+    // fallback relist, the updater's: the same without an install
+    root = fakeRoot({ active: PLATFORM });
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    const k8 = root.kills().length;
+    r = root.run(['fallback', 'relist']);
+    check('fallback relist: with the fallback on, nothing changes', r.status === 0 && root.kills().length === k8 &&
+        r.out.includes('nothing to change') && root.status().fallback.lost === false, r.out);
+    lose(root);
+    const lost = root.status().fallback.lost;
+    r = root.run(['fallback', 'relist']);
+    check('fallback relist: status says the fallback is lost; it goes on again, with one restart of the manager',
+        lost === true && r.status === 0 && root.kills().length === k8 + 1 && root.status().fallback.lost === false &&
+        fs.existsSync(root.p('etc/systemd/system/mgu-app-fallback.service')), r.out);
+    lose(root);
+    write(root.p('usr/lib/oap-mainapp/src/main.js'), stockMain().replace(HOOK_ANCHOR, 'isMainapp&&(newProvisioning.'));
+    r = root.run(['fallback', 'relist']);
+    check('fallback relist: a copy that does not build fails with the reason, no restart',
+        r.status === 1 && r.out.includes('our apps\' tiles stay hidden: ') && root.kills().length === k8 + 1 &&
+        root.status().fallback.refused.includes('anchor'), r.out);
 
     // the fallback unit gone while the running manager still runs the bound copy: listed again, no restart
     root = fakeRoot({ active: PLATFORM });

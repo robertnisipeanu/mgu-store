@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- An app the head unit lost, the Store included, is installed again also when storage is low.
+- iDrive 7: when the apps are installed but their tiles are gone because the head unit does not list them, the updater has them listed again, once per start.
+
 ## 0.8.93
 
 - On iDrive 8, the Store offers IterioDev Drive Recorder as a separate install when BMW Drive Recorder is present. Update all and automatic installs leave BMW’s version alone.

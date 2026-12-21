@@ -4669,6 +4669,7 @@ function testSelfRepair() {
         { id: 'robertn_store', version: '0.9.0', package: keptStore }]));
     fs.writeFileSync(`${deployLog}.tiles`, JSON.stringify({ cat_app: false, gone_app: 'withheld' }));
     const installs = () => fs.readFileSync(deployLog, 'utf8').split('\n').filter((l) => /^install --artifact/.test(l));
+    const relists = () => fs.readFileSync(deployLog, 'utf8').split('\n').filter((l) => l === 'fallback relist').length;
     let u = new Updater(conf);
     const comp = (id) => u.state().components.find((c) => c.id === id) || {};
     const idle = (what) => until(() => u.busy || u.queue.length, (b) => !b, 30000, what);
@@ -4775,6 +4776,35 @@ function testSelfRepair() {
             ok('factory reset: once the app manager runs on its own home, the lost apps are installed again, the Store first',
                 installs().length === 8 && /robertn_store@0\.9\.0\.tgz --yes --keep-safe-mode --repair$/.test(installs()[6]), installs().join('\n'));
             ['lost', 'tiles', 'previous'].forEach((x) => fs.unlinkSync(`${deployLog}.${x}`));
+            // the provisioning fallback lost, the guard holding app changes back
+            fs.writeFileSync(`${deployLog}.fallbacklost`, '');
+            fs.writeFileSync(`${deployLog}.guard`, 'stopped');
+            return u.refresh();
+        })
+        .then(() => new Promise((r) => setTimeout(r, 1000)))
+        .then(() => {
+            ok('lost fallback: left while the deploy tool\'s guard holds app changes back', relists() === 0 && !u.busy);
+            fs.unlinkSync(`${deployLog}.guard`);
+            return u.refresh();
+        })
+        .then(() => until(() => [relists(), u.busy, u.queue.length], (s) => s[0] && !s[1] && !s[2], 30000, 'our apps listed again'))
+        .then(() => {
+            ok('lost fallback: the deploy tool turns it on again, no app installed', relists() === 1 && installs().length === 8 &&
+                !fs.existsSync(`${deployLog}.fallbacklost`) && !comp('mgu-deploy').error, installs().join('\n'));
+            fs.writeFileSync(`${deployLog}.fallbacklost`, '');
+            return u.refresh();
+        })
+        .then(() => new Promise((r) => setTimeout(r, 1000)))
+        .then(() => {
+            ok('lost fallback: once per start', relists() === 1 && !u.busy);
+            u.server && u.server.close();
+            fs.writeFileSync(bootFile, 'boot-4\n');
+            u = new Updater(conf);
+            return u.refresh();
+        })
+        .then(() => until(() => [relists(), u.busy, u.queue.length], (s) => s[0] === 2 && !s[1] && !s[2], 30000, 'listed again at the next start'))
+        .then(() => {
+            ok('lost fallback: again at the next start', !fs.existsSync(`${deployLog}.fallbacklost`));
         });
 }
 

@@ -1025,6 +1025,7 @@ func (u *updater) refresh(force bool) {
 		u.setup = setupOf(st)
 		u.own = ownInstalled(u.conf, st)
 		u.lost = lostOf(st)
+		u.fallbackLost = obj(st["fallback"])["lost"] == true
 		if u.sharedRecorder(recorderID) {
 			u.lost = slices.DeleteFunc(u.lost, func(a O) bool { return a["id"] == recorderID })
 			if !u.localRecorder() {
@@ -1055,6 +1056,7 @@ func (u *updater) refresh(force bool) {
 	u.privacy = privacy
 	u.takeOver()
 	u.repairLost()
+	u.relistLost()
 }
 
 // bootRefreshStart: the deploy tool's and app-privacy's first answers of
@@ -1148,6 +1150,22 @@ func (u *updater) repairLost() {
 		u.log(fmt.Sprintf("%s: not registered any more; installed again from its kept package (%s)", str(l, "id"), str(l, "version")))
 		u.enqueue(O{"op": "restore", "id": l["id"], "version": l["version"], "package": l["package"]})
 	}
+	u.changed()
+	if u.busy == nil {
+		u.next()
+	}
+}
+
+// relistLost: the provisioning fallback, without which none of our apps has a tile, turned on again where it is lost (iDrive 7), once per start. Locked.
+func (u *updater) relistLost() {
+	id := u.conf["deploy_tool"]
+	if !u.fallbackLost || u.guard != nil || truthy(u.boot["relisted"]) || !mainappReady(u.conf) || u.asked(id) {
+		return
+	}
+	u.boot["relisted"] = true
+	u.saveBoot()
+	u.log("our apps' tiles are hidden, the provisioning fallback is off: listed again")
+	u.enqueue(O{"op": "relist", "id": id})
 	u.changed()
 	if u.busy == nil {
 		u.next()
