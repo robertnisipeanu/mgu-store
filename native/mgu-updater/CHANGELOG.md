@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.95
+
 - An app the head unit lost, the Store included, is installed again also when storage is low.
 - iDrive 7: when the apps are installed but their tiles are gone because the head unit does not list them, the updater has them listed again, once per start.
 

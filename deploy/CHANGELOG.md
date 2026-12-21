@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.50
+
 - An app the head unit lost is installed again also when storage is low: the repair leaves 16 MiB free on the data partition and 1 MiB on the system partition, an install 512 MiB and 5 MiB.
 - iDrive 7: `fallback relist` turns a lost provisioning fallback on again, so our apps' tiles show; `status --json` reports the loss as `fallback.lost`.
 - `status` shows the free space of the system partition, and why a lost app found no room to be installed again.
