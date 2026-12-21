@@ -214,6 +214,13 @@ func (s *scratch) fits(bytes int64) bool {
 const diskReserve = 512 << 20
 const inodeReserve = 2048
 
+// spare: the free bytes and inodes a write leaves.
+type spare struct{ bytes, files int64 }
+
+// installSpare is any install's; repairSpare that of an app put back, which the unit had room for (the deploy tool's REPAIR_RESERVE).
+var installSpare = spare{diskReserve, inodeReserve}
+var repairSpare = spare{16 << 20, 128}
+
 // Count what non-root services can use separately from the filesystem's reserve.
 func capacity(dir string, appUIDs any) O {
 	out := volumeCapacity(dir, diskReserve, inodeReserve)
@@ -243,32 +250,44 @@ func volumeCapacity(dir string, bytes, files uint64) O {
 }
 
 func checkSpace(dir string, bytes, files int64) error {
+	return checkSpaceLeaving(dir, bytes, files, installSpare)
+}
+
+func checkSpaceLeaving(dir string, bytes, files int64, keep spare) error {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(dir, &st); err != nil {
 		return fmt.Errorf("cannot measure storage: %w", err)
 	}
 	free := int64(st.Bavail) * int64(st.Bsize)
-	if bytes < 0 || bytes > free-diskReserve || files < 0 || (st.Files > 0 && files > int64(st.Ffree)-inodeReserve) {
-		return fmt.Errorf("%s: %d MiB and %d inodes available, need %d bytes and %d inodes plus 512 MiB and 2048 spare", dir, free>>20, st.Ffree, bytes, files)
+	if bytes < 0 || bytes > free-keep.bytes || files < 0 || (st.Files > 0 && files > int64(st.Ffree)-keep.files) {
+		return fmt.Errorf("%s: %d MiB and %d inodes available, need %d bytes and %d inodes plus %d MiB and %d spare", dir, free>>20, st.Ffree, bytes, files, keep.bytes>>20, keep.files)
 	}
 	return nil
 }
 
 // Only Git blobs can be discarded here. Kept packages may be needed for repair.
 func (s *scratch) diskRoom(dir string, bytes, files int64) error {
+	return s.diskRoomLeaving(dir, bytes, files, installSpare)
+}
+
+func (s *scratch) diskRoomLeaving(dir string, bytes, files int64, keep spare) error {
 	if err := mkdirp(dir, 0o755); err != nil {
 		return err
 	}
-	err := checkSpace(dir, bytes, files)
+	err := checkSpaceLeaving(dir, bytes, files, keep)
 	if err != nil && s.cache != nil {
 		s.cache.trim()
-		return checkSpace(dir, bytes, files)
+		return checkSpaceLeaving(dir, bytes, files, keep)
 	}
 	return err
 }
 
 // Parallel downloads share a disk budget. Builds can outgrow their RAM estimate on disk.
 func (s *scratch) take(ramBytes, diskBytes, files int64) (room, error) {
+	return s.takeLeaving(ramBytes, diskBytes, files, installSpare)
+}
+
+func (s *scratch) takeLeaving(ramBytes, diskBytes, files int64, keep spare) (room, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var once sync.Once
@@ -286,7 +305,7 @@ func (s *scratch) take(ramBytes, diskBytes, files int64) (room, error) {
 		return room{}, errors.New("invalid storage request")
 	}
 	dir := s.conf()["state_dir"]
-	if err := s.diskRoom(dir, s.diskBytes+diskBytes, s.diskFiles+files); err != nil {
+	if err := s.diskRoomLeaving(dir, s.diskBytes+diskBytes, s.diskFiles+files, keep); err != nil {
 		return room{}, err
 	}
 	s.diskBytes += diskBytes

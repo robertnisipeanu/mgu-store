@@ -198,8 +198,11 @@ and destination filesystems independently.
   restarts every running OAP app.
 - An app of ours the head unit's app manager lost (its registry wiped)
   while the deploy tool keeps its package is installed again from that
-  package, the Store first, once per start of the head unit. An app removed
-  on purpose stays removed.
+  package, the Store first, once per start of the head unit, leaving 16 MiB
+  and 128 inodes free. An app removed on purpose stays removed.
+- On iDrive 7, when the deploy tool reports the provisioning fallback lost
+  (`fallback.lost`: our apps are installed, without tiles), the updater has
+  it turned on again (`fallback relist`), once per start of the head unit.
 - Downloads use HTTPS only, through the internet uplink (native/mgu-uplink).
   A certificate's validity dates are not held against it, since the unit's
   clock may be days off; everything else about it is checked. A download

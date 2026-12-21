@@ -2838,8 +2838,12 @@ function freeBytes(dir) {
 }
 /* Space available to the car's services. Root can still write when
  * other users have no blocks left. The reserve is separate from the
- * temporary and final copies charged to each install. */
-var MIB = 1048576, DISK_RESERVE = 512 * MIB;
+ * temporary and final copies charged to each install. A repair puts back
+ * an app the unit had, so it leaves only what the file system needs. */
+var MIB = 1048576;
+var INSTALL_RESERVE = { data: 512 * MIB, dataNodes: 2048, system: 5 * MIB, systemNodes: 64 };
+var REPAIR_RESERVE = { data: 16 * MIB, dataNodes: 128, system: MIB, systemNodes: 16 };
+var reserve = INSTALL_RESERVE;
 function storage(dir) {
     var r = run('stat', ['-f', '-c', '%a %s %d', dir], { allowFail: true });
     var m = /^(\d+) (\d+) (\d+)$/.exec(r.stdout.trim());
@@ -2851,7 +2855,7 @@ function storage(dir) {
 function noCapacity(msg) { return Object.assign(fail(msg), { noCapacity: true }); }
 function requireStorage(dir, bytes, files) {
     var s = storage(dir), system = dir === CFG.rootfs;
-    var need = bytes + (system ? 5 * MIB : DISK_RESERVE), nodes = files + (system ? 64 : 2048);
+    var need = bytes + (system ? reserve.system : reserve.data), nodes = files + (system ? reserve.systemNodes : reserve.dataNodes);
     var volume = system ? 'System partition (/)' : 'Data partition (/var/opt)';
     if (!s || !Number.isSafeInteger(need)) throw noCapacity('cannot measure storage for ' + volume);
     if (s.available < need || s.inodes < nodes) {
@@ -9189,6 +9193,14 @@ function fallbackOn(state) {
     }
     say('provisioning fallback on');
 }
+/* The updater's, for a unit where fallbackLost(): relistApps, and a
+ * failure when the fallback is still off. */
+function fallbackRelist(state) {
+    if (!fallbackLost()) { say('the provisioning fallback is on; nothing to change'); return; }
+    onGuardStop(function () { saveState(state); }, function () { relistApps(state); });
+    saveState(state);
+    if (fallbackLost()) throw fail("our apps' tiles stay hidden: " + (state.fallback_refused || 'the provisioning fallback is off'));
+}
 function fallbackOff(state, opts) {
     opts = opts || {};
     var backup = opts.backup || takeSnapshot('fallback', fallbackTouched());
@@ -9501,6 +9513,7 @@ function collectStatusNow(state) {
     fb.manager_runs_copy = isId8() ? null : managerRunsCopy();
     if (isId8()) fb.listed_by_manager = filledByManager();
     fb.refused = state.fallback_refused || null;
+    fb.lost = fallbackLost() && ourInstalledApps().length > 0;
     function pend(id, reason) {
         var k = id + ':' + reason;
         if (!seen[k]) { seen[k] = true; pending.push({ id: id, reason: reason }); }
@@ -9558,6 +9571,7 @@ function collectStatusNow(state) {
         hmi_parts: id7PartsReport(),
         app_uids: appUids(),
         storage: storage(CFG.varOpt),
+        storage_system: storage(CFG.rootfs),
         stock_backup: fs.existsSync(path.join(BACKUPS_DIR, 'stock')) };
 }
 /* status --json's inputs (README.md, "status"): the files this run read,
@@ -9705,8 +9719,10 @@ function cmdStatus(args, crashList, live, limits, listing) {
     if (s.mainapp_guard) say('no app changes until the next start of the head unit: ' + s.mainapp_guard);
     if (s.safe_mode) say('safe mode: on' + (s.safe_mode.at ? ' since ' + s.safe_mode.at : '') + "; our tools' units do not start");
     if (s.wipe_guard) say('crash wipe guard: ' + s.wipe_guard.state + (s.wipe_guard.reason ? ' (' + s.wipe_guard.reason + ')' : ''));
-    s.lost_apps.forEach(function (a) { say('not registered: ' + a.id + ' ' + a.version + ' (its package is at ' + a.package + ')'); });
+    s.lost_apps.forEach(function (a) { say('not registered: ' + a.id + ' ' + a.version + ' (its package is at ' + a.package + ')' +
+        (a.short ? '; not installed again at this start: ' + a.short : '')); });
     s.lost_held.forEach(function (a) { say('not registered, not installed again automatically: ' + a.id + ' ' + a.version + ' (' + a.why + ')'); });
+    if (s.storage_system) say('/: ' + Math.floor(s.storage_system.available / MIB) + ' MiB and ' + s.storage_system.inodes + ' inodes available');
     if (s.storage) say('/var/opt: ' + Math.floor(s.storage.available / MIB) + ' MiB and ' + s.storage.inodes + ' inodes available');
     if (s.app_uids) {
         var ourHeld = s.app_uids.held.filter(function (h) { return h.ours; }).length;
@@ -10025,13 +10041,28 @@ var outerInstall = null;
  * outermost one settles it; one inside it (an app installed afresh) counts
  * towards it. */
 function cmdInstall(args) {
+    if (args.repair) reserve = REPAIR_RESERVE;
     try {
         if (outerInstall) return installAll(args);
         return asOuterInstall(function () { return installAll(args); }, function (code) { return code === 0; }, args.keepSafeMode);
     } catch (e) {
-        if (args.repair && !e.notLost && !e.noCapacity) holdFailedRepair(args.artifacts, e);
+        if (args.repair && !e.notLost) {
+            if (e.noCapacity) noteRepairShort(args.artifacts, e); else holdFailedRepair(args.artifacts, e);
+        }
         throw e;
     }
+}
+/* Why this start's repair found no room for an app, { <id>: why }: status
+ * says it. Gone with the restart, whose repair tries again. */
+var REPAIR_SHORT = path.join(CFG.run, 'repair-short.json');
+function noteRepairShort(files, e) {
+    var all = readJsonOrNull(REPAIR_SHORT) || {};
+    files.forEach(function (f) {
+        var m = /^(.+)@\d+\.\d+\.\d+\.tgz$/.exec(path.basename(f));
+        if (m) all[m[1]] = oneLine(e.message);
+    });
+    try { mkdirp(CFG.run); writeAtomic(REPAIR_SHORT, JSON.stringify(all) + '\n', 0o644); }
+    catch (e2) { warn('why the repair stopped is not recorded: ' + e2.message); }
 }
 /* A failed repair, an unreadable package included, holds each lost
  * app it was for (named <id>@<version>.tgz). */
@@ -11119,7 +11150,8 @@ function repairKeepsSafeMode() {
  * user installs it, or the app manager has it registered at a later start;
  * the Store until the next start, storeHeldNow), and every one while safe mode is on, but
  * the Store (where safe mode is left) under an updater whose repair keeps safe mode on. While the MainApp
- * guard is off the updater installs none (mainapp_guard).
+ * guard is off the updater installs none (mainapp_guard). short: why this
+ * start's repair of a lost app found no room.
  * An app the user removes has no record from the start of its removal. */
 function lostReport(state) {
     var lock = lockState(), out = { lost: [], held: [] };
@@ -11130,7 +11162,9 @@ function lostReport(state) {
         return !lstatOrNull(appEntryFile(id)) && v && fs.existsSync(keptFile(id, v)) ? { id: id, version: v, package: keptFile(id, v) } : null;
     }).filter(Boolean);
     var safe = readSafeMode(), held = state.held || {}, storeRepair = safe && repairKeepsSafeMode();
+    var short = readJsonOrNull(REPAIR_SHORT) || {};
     all.forEach(function (a) {
+        if (typeof short[a.id] === 'string') a.short = short[a.id];
         var why = safe && !(a.id === STORE_APP && storeRepair) ? 'safe mode is on' : storeHeldNow(held, a.id) ? held[a.id].why : null;
         if (why) out.held.push(Object.assign({}, a, { why: why })); else out.lost.push(a);
     });
@@ -11521,10 +11555,11 @@ function cmdFallback(args) {
     }
     if (sub === 'migrate' && isId8()) throw refuse('fallback migrate is for iDrive 7');
     if (sub === 'migrate') guardRefuse('the migration');
+    if (sub === 'relist') { guardRefuse('listing our apps again'); fallbackRelist(state); return 0; }
     if (sub === 'on') { fallbackOn(state); saveState(state); return 0; }
     if (sub === 'off') { fallbackOff(state, {}); saveState(state); return 0; }
     if (sub === 'migrate') { if (fallbackMigrate(state)) saveState(state); return 0; }
-    throw refuse('fallback needs on, off, status or migrate');
+    throw refuse('fallback needs on, off, status, relist or migrate');
 }
 var HELP = [
     'mgu-deploy ' + VERSION,
@@ -11547,6 +11582,7 @@ var HELP = [
     '  restore [name] [--yes]           restore a backup (default stock); verified',
     '  backups                          list backups (stock marked)',
     '  fallback <on|off|status>         provisioning fallback for our apps',
+    '  fallback relist                  turn a lost fallback on again, so our apps\' tiles show',
     '  fallback migrate                 move our apps off the retired installer\'s leftovers onto the fallback',
     '  updater-token                    store a token for the updater from stdin',
     '  updater-token --list [--json]    the updater\'s tokens: id, label, account',
