@@ -131,3 +131,38 @@ func TestRecorderHandover(t *testing.T) {
 		t.Fatal("unrelated update did not run")
 	}
 }
+
+func TestRecorderTrialBeforeFirstRefresh(t *testing.T) {
+	for _, hmi := range []string{"ID7", "ID8"} {
+		t.Run(hmi, func(t *testing.T) {
+			dir := t.TempDir()
+			deploy := filepath.Join(dir, "deploy")
+			u := testUpdater(t, map[string]string{"deploy": deploy, "tool_root": dir, "state_dir": dir})
+			item := O{"op": "install", "id": recorderID, "source": "s"}
+			if hmi == "ID8" {
+				assign(item, O{"id": recorderID + "@s", "listed": recorderID, "unit": recorderID, "recorderInstall": true})
+			}
+			writeFiles(t, dir, map[string]string{
+				self + "/trial-local": "",
+				"queue.json":          asJSON([]O{item, {"op": "install", "id": "other", "source": "s"}}),
+				"deploy":              "#!/bin/sh\necho '" + asJSON(O{"unit": O{"hmi": hmi}, "recorder": "backend"}) + "'\n",
+			})
+			if err := os.Chmod(deploy, 0700); err != nil {
+				t.Fatal(err)
+			}
+			ran := make(chan string, 2)
+			u.stub.install = func(it O) bool { ran <- str(it, "id"); return false }
+			u.mu.Lock()
+			u.commitTrial(filepath.Join(dir, self, "trial"))
+			u.mu.Unlock()
+			select {
+			case got := <-ran:
+				if got != item["id"] {
+					t.Fatalf("skipped a valid request after handover, ran %s", got)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("queue did not resume")
+			}
+		})
+	}
+}

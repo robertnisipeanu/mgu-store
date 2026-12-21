@@ -924,6 +924,8 @@ func (u *updater) commitTrial(trial string) {
 			os.Remove(local)
 			u.log(fmt.Sprintf("running %s: update committed", u.version))
 			u.tokens.removeLegacy(u.log)
+			// The inherited queue can run before the first status refresh.
+			u.unit, u.recorder = unitOf(deploy), str(deploy, "recorder")
 			u.busy = nil
 			u.next()
 			return
