@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- With the car's storage full, connecting to Wi-Fi, removing apps and the Store's other protected actions keep working after a restart, instead of failing with `forbidden`.
+
 ## 0.8.93
 
 - On iDrive 8, the Store offers IterioDev Drive Recorder as a separate install when BMW Drive Recorder is present. Update all and automatic installs leave BMW’s version alone.

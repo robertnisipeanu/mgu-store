@@ -755,6 +755,39 @@ func TestStoreSecretOther(t *testing.T) {
 	}
 }
 
+// TestOverwriteFile: with no room for a second file, the Store's secret goes
+// over the one an earlier start left.
+func TestOverwriteFile(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "updater-secret")
+	for _, old := range []string{strings.Repeat("a", 64), strings.Repeat("a", 100), "a"} {
+		os.Remove(file)
+		os.WriteFile(file, []byte(old), 0o400)
+		secret := strings.Repeat("b", 64)
+		if err := overwriteFile(file, []byte(secret)); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(file)
+		st, _ := os.Stat(file)
+		if string(b) != secret || st.Mode().Perm() != 0o400 {
+			t.Errorf("over %d bytes: %q, mode %o", len(old), b, st.Mode().Perm())
+		}
+	}
+	other := filepath.Join(dir, "other")
+	os.WriteFile(other, []byte("kept"), 0o600)
+	link := filepath.Join(dir, "link")
+	os.Symlink(other, link)
+	if err := overwriteFile(link, []byte("x")); err == nil {
+		t.Error("a link is not followed")
+	}
+	if b, _ := os.ReadFile(other); string(b) != "kept" {
+		t.Errorf("the link's target was written: %q", b)
+	}
+	if err := overwriteFile(filepath.Join(dir, "none"), []byte("x")); err == nil {
+		t.Error("nothing to write over")
+	}
+}
+
 // TestProxyDuringDownloads: the proxy set while downloads and an icon fetch
 // read the settings (run with -race: no read of a setting being written).
 func TestProxyDuringDownloads(t *testing.T) {

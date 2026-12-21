@@ -836,7 +836,9 @@ phone page. The Store's copies get it too: each `store_app` build a source
 installed beside the Store under another id (`robertn_store2`, … "Ids"),
 such as a fork's. Every OAP app can reach the socket; only these can change
 sources or tokens, sign in, remove components, read journals or change the
-uplink. While the phone page is on, `web-url` beside `updater-secret` holds
+uplink. When the partition or the Store's quota is full, the secret goes
+over the file already there, so the Store can still remove apps to free
+space. While the phone page is on, `web-url` beside `updater-secret` holds
 its address with the access token, for the Store's QR code.
 
 `js/client.js` is the client (the Store bundles it; the privileged
