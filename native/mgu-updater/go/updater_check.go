@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -868,6 +869,9 @@ func (u *updater) installPlan(r resolvedRow, chain []string) ([]planStep, error)
 		if u.requirementMet(dep, min) {
 			continue
 		}
+		if u.sharedRecorder(dep) && !u.localRecorder() {
+			return nil, fmt.Errorf("install IterioDev Drive Recorder first")
+		}
 		found := u.findRequirement(dep, min, jsStr(r.source))
 		if found == nil {
 			return nil, fmt.Errorf("needs %s %s or newer, which no source has", dep, min)
@@ -1009,6 +1013,7 @@ func (u *updater) refresh(force bool) {
 		u.lastVerify = lastVerifyOf(st)
 		u.reportStartFailures(st)
 		u.unit = unitOf(st)
+		u.recorder = str(st, "recorder")
 		u.providers = providersOf(st)
 		u.appmanager = obj(st["appmanager"])
 		u.appUIDs = st["app_uids"]
@@ -1020,6 +1025,12 @@ func (u *updater) refresh(force bool) {
 		u.setup = setupOf(st)
 		u.own = ownInstalled(u.conf, st)
 		u.lost = lostOf(st)
+		if u.sharedRecorder(recorderID) {
+			u.lost = slices.DeleteFunc(u.lost, func(a O) bool { return a["id"] == recorderID })
+			if !u.localRecorder() {
+				u.own = slices.DeleteFunc(u.own, func(id string) bool { return id == recorderID })
+			}
+		}
 		u.guard = nil
 		if g, ok := st["mainapp_guard"].(string); ok && g != "" {
 			u.guard = g
