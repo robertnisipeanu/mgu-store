@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.33
+
 - On NXP units where both Wi-Fi radios start blocked, the uplink gives the car up to 15 seconds to power its Wi-Fi Direct radio first. This protects wireless Android Auto and CarPlay startup while keeping hotspot access available when the car's Wi-Fi stays off.
 
 ## 0.7.32
