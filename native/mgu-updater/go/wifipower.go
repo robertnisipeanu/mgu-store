@@ -22,7 +22,7 @@ import (
 var (
 	// connman's functions that name a technology, power it on and off or
 	// follow its radio's block, and its P2P failures with their error
-	connmanPowerRe = regexp.MustCompile(`^[^]]*\]: (src/technology\.c:(technology_(get|enable|disable)|__connman_technology_(enabled|disabled)|powered_changed|[a-z_]*rfkill[a-z_]*)\(\)|gsupplicant/supplicant\.c:[a-z_]*p2p[a-z_]*\(\) (P2P group add failure|Unable to start p2p group|Unable to set P2P Device configuration))`)
+	connmanPowerRe = regexp.MustCompile(`^[^]]*\]: (src/technology\.c:set_property\(\) property (Powered|SecurityMode( [0-9]+)?)$|src/technology\.c:(technology_(get|enable|disable)|__connman_technology_(enabled|disabled)|powered_changed|[a-z_]*rfkill[a-z_]*)\(\)|gsupplicant/supplicant\.c:[a-z_]*p2p[a-z_]*\(\) (P2P group add failure|Unable to start p2p group|Unable to set P2P Device configuration))`)
 	// the failure messages of the Broadcom (bcmdhd) and NXP (moal) drivers,
 	// after the journal's or dmesg's prefix and the reporting function's name
 	wifiDriverRe = regexp.MustCompile(`^([^ ]+ +[0-9]+ [0-9:.]+ [^ ]+ kernel:|\[[^]]*\]) ([A-Za-z0-9_]+( ?[:,])? *)?(Event HANG sen[dt] up|HANG was sent up earlier|TRAP occurred|FW TRAP has occurred|dongle is not up|(bus|BUS) is (down|DOWN)|'?[Rr]esumed on timeout|dhd_bus_init failed|failed to download firmware|p2p_ifdel failed|Set P2P in firmware failed|fail when driver hang|EVENT_FW_HANG_REPORT|==== FW DUMP|request_firmware(_nowait)?(\(\))? failed|FW download failure|Timeout cmd id|IOCTL timeout)`)

@@ -29,7 +29,10 @@ either on the app's own layer over the HMI or inside the app's own HMI page.
     from row 76 if it asks ("Embed layouts").
 - **Only the app in front shows**: a foreground gate reads the HMI's
   `RemoteHmiApplication` (iDrive 8: `RemoteHmiApplication2`) stack and the
-  kernel's peer uid of each connection.
+  kernel's peer uid of each connection. When several app folders have the
+  same application UUID, only a single registered owner may show. The gate
+  checks the registry files for changes on the next foreground lookup and
+  logs which folders have a registration. It leaves the app data alone.
 - **Touch** is IterioDev's divert of the display's touch PDUs to the app that
   claims the area, per unit from the configuration; the **iDrive controller**
   can be held for an app through the HMI's controller gate (upstream's GRAB).

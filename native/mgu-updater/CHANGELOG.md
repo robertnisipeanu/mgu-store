@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Save logs includes each Wi-Fi radio's block state, recent Wi-Fi power events and two-second samples of CPU use and the main HMI thread's scheduling delays. The histories stay in memory until logs are saved.
+
 ## 0.8.91
 
 - Catalogs on `mgu-store.com` (and its subdomains) are blocked: adding one is refused, and one already added is removed when the updater starts. Apps installed from it stay installed.

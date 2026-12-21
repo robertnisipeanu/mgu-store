@@ -42,6 +42,6 @@ func followConnections(cmd *exec.Cmd) error {
 	if err = cmd.Start(); err != nil {
 		return err
 	}
-	readConnectionLines(out, &connectionHistory)
+	readConnectionLines(out, &connectionHistory, &powerHistory)
 	return cmd.Wait()
 }

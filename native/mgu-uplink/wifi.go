@@ -226,6 +226,8 @@ type wifiProvider struct {
 	startWait bool      // carStarting held it back
 	startErr  bool      // carStarting logged that systemd can't be asked
 	wakeScan  bool      // after wake: wait for P2P on wlan0 or scan once on wlan1
+	nxpStart  time.Time // provider startup or most recent resume
+	nxpLogged bool
 	backAt    time.Time // carBack has held the radio since then, tick after tick; zero: not holding
 	backWait  bool      // carBack held it back
 	backHeld  bool      // carBack held it back this tick
@@ -269,7 +271,7 @@ func newWiFiProvider(c config, bin string) *wifiProvider {
 		booted: systemdBooted, p2pPowered: connmanP2PPowered,
 		iftype: nl80211Iftype, dbusHas: dbusSupplicantHas, connmanConf: "/etc/connman/main.conf",
 		mgu: mgu, car: car, wpa: mgu,
-		wake: make(chan struct{}, 1), stopc: make(chan struct{}), done: make(chan struct{}), created: time.Now(),
+		wake: make(chan struct{}, 1), stopc: make(chan struct{}), done: make(chan struct{}), created: time.Now(), nxpStart: time.Now(),
 		enabled: c.WiFi, allow5: c.WiFi5,
 		st: wifiStatus{Enabled: c.WiFi, Allow5: c.WiFi5, Link: "off", Networks: []wifiNetwork{}, Saved: []string{}},
 	}
@@ -465,6 +467,10 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		}
 	}
 	err := p.own()
+	if err == errWaitingForWFD {
+		p.unavailable(st, carWiFiStarting)
+		return
+	}
 	if err == nil && !p.backHeld {
 		err = p.wpa.ensure(p.proc)
 	}
@@ -660,6 +666,7 @@ func (p *wifiProvider) woke() {
 	p.fails, p.retryAt = 0, time.Time{}
 	p.mu.Unlock()
 	p.retakeAt, p.usedAt, p.wakeScan = time.Time{}, time.Time{}, true
+	p.nxpStart, p.nxpLogged = time.Now(), false
 	p.backAt, p.backWait = time.Time{}, false
 	// A pre-sleep scan cannot tell us which hotspots are still in range.
 	p.auto.at, p.auto.probe = time.Time{}, false
@@ -991,6 +998,9 @@ func (p *wifiProvider) own() error {
 			return errors.New("the radio is switched off (rfkill hard block)")
 		}
 		if v, _ := readSysctl(filepath.Join(r, "soft")); v == "1" {
+			if p.waitForWFD(r) {
+				return errWaitingForWFD
+			}
 			if err := writeSysctl(filepath.Join(r, "soft"), "0"); err != nil {
 				return fmt.Errorf("unblock the radio: %v", err)
 			}

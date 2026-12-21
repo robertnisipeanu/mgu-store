@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On NXP units where both Wi-Fi radios start blocked, the uplink gives the car up to 15 seconds to power its Wi-Fi Direct radio first. This protects wireless Android Auto and CarPlay startup while keeping hotspot access available when the car's Wi-Fi stays off.
+
 ## 0.7.32
 
 - On iDrive 7 with Broadcom Wi-Fi, the uplink waits for the car's Wi-Fi Direct to power up after sleep even when `wlan0` stays up. This keeps hotspot searches from interfering with wireless Android Auto and CarPlay startup. A hotspot that stays connected keeps working.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When several app folders have the same display ID, the renderer follows the registered install even if the app manager rewrites its entry in place or stores the user ID as text. The log distinguishes leftover folders from multiple registered owners.
+
 ## 0.8.2
 
 - The renderer package includes its GPL-3.0-or-later license, the upstream MIT notice and directions to the matching source.
