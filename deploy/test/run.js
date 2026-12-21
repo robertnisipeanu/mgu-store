@@ -11110,10 +11110,18 @@ function testId8Recorder() {
     check('recorder: removal waits for MainApp to stop', queued.status === 0 && readJson(list).includes(id) &&
         root.status().pending_reboot.some((c) => c.id === id), queued.out);
     root.noManager();
+    const state = root.p('var/opt/mgu-deploy/state.json');
+    const stash = root.p('var/opt/mgu-deploy/other-recorder-data');
+    write(path.join(stash, 'keep'), 'other');
+    write(state, JSON.stringify(Object.assign(readJson(state), { data_stash: {
+        [id]: [{ path: stash, uid, gid: uid, fresh: true }] } })));
+    write(root.p('var/opt/mgu-deploy/id8/recover.json'), JSON.stringify([{ id, version: '2.5.4' }]));
     const uids = root.p(`var/opt/public/oap/oap_${MGR}/security/uids.txt`);
     write(uids, `13004=${id}\n${uid}=${id}\n13005=other\n`);
     write(list, '{');
     const interrupted = root.run(['apply-pending']);
+    check('recorder: a legacy recovery cannot replace current data with another installation’s stash',
+        fs.readFileSync(saved, 'utf8') === 'saved' && fs.readFileSync(path.join(stash, 'keep'), 'utf8') === 'other');
     check('recorder: unreadable overrides fail removal without unregistering or overwriting anything',
         interrupted.status === 1 && fs.readFileSync(list, 'utf8') === '{' && fs.existsSync(root.entry(id)) &&
         fs.existsSync(root.pre21(id, '2.5.5')), interrupted.out);

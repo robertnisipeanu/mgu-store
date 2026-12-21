@@ -55,12 +55,15 @@ func TestSharedRecorder(t *testing.T) {
 		t.Fatalf("old deploy without ownership support: %v", r)
 	}
 	u.recorder = "backend"
+	u.nextStart = map[string]string{recorderID: "install"}
+	u.pending = []string{recorderID}
 	r := row()
 	key := str(r, "id")
 	if r["status"] != "available" || truthy(r["blocked"]) || truthy(r["installed"]) || truthy(r["uninstallable"]) ||
-		key == recorderID || u.requirementMet(recorderID, "1.0.0") {
+		truthy(r["pendingReboot"]) || truthy(r["nextStart"]) || key == recorderID || u.requirementMet(recorderID, "1.0.0") {
 		t.Fatalf("BMW offered as local: %v", r)
 	}
+	u.nextStart, u.pending = nil, nil
 	if u.request(recorderID, false) == nil || u.request(key, true) == nil || u.requestUninstall(key, nil) == nil {
 		t.Fatal("accepted a stale Update all, automatic install or BMW removal")
 	}
@@ -83,6 +86,17 @@ func TestSharedRecorder(t *testing.T) {
 	if got := u.request(recorderID, false); got != nil || len(u.queue) != 1 || truthy(u.queue[0]["recorderInstall"]) {
 		t.Fatalf("ordinary update: %v %v", got, u.queue)
 	}
+	u.stored = append(u.stored, O{"id": "second", "type": "github", "repo": "another/source"})
+	u.src["second"] = &runtime{def: u.stored[1], components: []O{
+		{"id": recorderID, "kind": "app", "title": "Drive Recorder", "version": "2.5.4", "path": "apps/" + recorderID},
+	}}
+	u.aliases["second:"+recorderID] = recorderID + "2"
+	all := u.resolveNow()
+	other, ok := all.get(recorderID + "@second")
+	if !ok || !truthy(other.entry["blocked"]) || unitOr(other.entry) != recorderID || all.has(recorderID+"2") {
+		t.Fatalf("alternate source can rename Drive Recorder: %v", all.keys)
+	}
+	u.stored = u.stored[:1]
 	write(entry, O{"userId": 13001, "installationSource": "BACKEND"})
 	if r := row(); truthy(r["installed"]) || r["status"] == "update" {
 		t.Fatalf("stale local status: %v", r)
@@ -103,6 +117,7 @@ func TestRecorderHandover(t *testing.T) {
 	u.queue = []O{
 		{"op": "install", "id": recorderID, "source": "s"},
 		{"op": "install", "id": recorderID + "@s", "unit": recorderID, "source": "s", "listed": recorderID},
+		{"op": "install", "id": recorderID + "2", "source": "s", "listed": recorderID},
 		{"op": "install", "id": "other", "source": "s"},
 	}
 	u.next()

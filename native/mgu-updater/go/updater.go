@@ -1045,20 +1045,7 @@ func (u *updater) resolveNow() *resolvedMap {
 		list := groups[id]
 		holder := u.holder(id)
 		installed := u.installedOf(id, "", false) != nil
-		// Use the source-qualified row key for an explicit Install. Update
-		// all sends ordinary install requests for installed row IDs. Even
-		// a stale request for the shared ID must not replace BMW's app.
-		if u.sharedRecorder(id) && !installed {
-			for _, cand := range list {
-				key := id + "@" + cand.source
-				e := merged(cand.entry, O{"id": key, "listedId": id, "installAs": id})
-				if u.recorder != "backend" && u.recorder != "absent" {
-					e["blocked"] = "Drive Recorder ownership is unavailable"
-				}
-				m.set(key, resolvedRow{entry: e, source: cand.source})
-			}
-			continue
-		}
+		shared := u.sharedRecorder(id)
 		var origins []*originGroup
 		for _, c := range list {
 			var g *originGroup
@@ -1075,7 +1062,7 @@ func (u *updater) resolveNow() *resolvedMap {
 		}
 		for _, g := range origins {
 			g.best = u.best(g.list)
-			g.aside = renameable(g.best.entry) && truthy(u.aliases[g.origin+":"+id])
+			g.aside = !shared && renameable(g.best.entry) && truthy(u.aliases[g.origin+":"+id])
 		}
 		var lead *originGroup
 		if installed {
@@ -1094,7 +1081,7 @@ func (u *updater) resolveNow() *resolvedMap {
 				}
 				lead = u.openLead(id, notAside, holder != "")
 			}
-		} else {
+		} else if !shared {
 			for _, g := range origins {
 				if !g.aside && !renameable(g.best.entry) {
 					lead = g
@@ -1125,7 +1112,10 @@ func (u *updater) resolveNow() *resolvedMap {
 			}
 			entry, source := g.best.entry, g.best.source
 			alias := ""
-			if renameable(entry) {
+			// Only the shared ID can access the recorder cameras. Without
+			// a local installation, use source-qualified Install rows so
+			// stale Update all requests for the bare ID cannot match.
+			if !shared && renameable(entry) {
 				alias = jsStr(u.aliases[g.origin+":"+id])
 				if !truthy(u.aliases[g.origin+":"+id]) {
 					alias = free(id)
@@ -1144,6 +1134,8 @@ func (u *updater) resolveNow() *resolvedMap {
 					rp = nil
 				}
 				blocked = u.installedWhy(id, rp)
+			} else if shared && u.recorder != "backend" && u.recorder != "absent" {
+				blocked = "Drive Recorder ownership is unavailable"
 			}
 			m.set(key, resolvedRow{entry: merged(entry, O{"id": key, "listedId": id, "installAs": id, "blocked": blocked}), source: source})
 		}
@@ -1819,7 +1811,7 @@ func (u *updater) makeState() O {
 		}
 		rec := obj(u.origins[unit])
 		ours := truthy(row["installed"])
-		if !ours {
+		if !ours && !u.sharedRecorder(unit) {
 			if rec != nil {
 				ours = rec["source"] == u.originOf(jsStr(resolved[i].source))
 			} else {

@@ -3647,6 +3647,7 @@ function prepareApp(a) {
     }
     b.file = out;
     b.from = a.file;
+    if (a.recorderInstall) b.recorderInstall = true;
     return b;
 }
 function kitArtifacts() {
@@ -8483,7 +8484,8 @@ function confirmId8(u, bin) {
  * registered, in any version; while it is not, its package is placed for
  * MainApp-21 to install at this start, and its data follows at the next. */
 function recoverId8(r, bin) {
-    if (r.id === RECORDER && recorderOwner() !== 'local') {
+    if (r.id === RECORDER) {
+        // A legacy reinstall's data can belong to either recorder.
         recoverId8Drop(r.id);
         return null;
     }

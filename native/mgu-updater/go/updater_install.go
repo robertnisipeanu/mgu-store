@@ -955,8 +955,10 @@ func (u *updater) next() {
 		if unit == "" {
 			unit = str(item, "id")
 		}
-		if u.sharedRecorder(unit) && !u.localRecorder() &&
-			!(op == "install" && item["recorderInstall"] == true && (u.recorder == "backend" || u.recorder == "absent")) {
+		renamed := u.sharedRecorder(str(item, "listed")) && unit != recorderID
+		explicit := item["op"] == "install" && item["recorderInstall"] == true && !truthy(item["auto"]) &&
+			item["id"] == recorderID+"@"+str(item, "source") && (u.recorder == "backend" || u.recorder == "absent")
+		if renamed || u.sharedRecorder(unit) && !u.localRecorder() && !explicit {
 			u.errors[str(item, "id")] = "select Install on IterioDev Drive Recorder"
 			u.busy = nil
 			u.changed()
