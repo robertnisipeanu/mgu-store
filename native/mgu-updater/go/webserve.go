@@ -758,6 +758,10 @@ func (s *webServer) op(w http.ResponseWriter, r *http.Request) {
 	if name == "update-all" {
 		reqs = nil
 		for _, id := range fields["ids"].([]any) {
+			if strings.HasPrefix(jsStr(id), recorderID+"@") {
+				replyJSON(w, 400, O{"error": "Drive Recorder needs an individual install"})
+				return
+			}
 			reqs = append(reqs, O{"op": "install", "id": id})
 		}
 	}

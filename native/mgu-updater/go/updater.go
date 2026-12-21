@@ -181,6 +181,7 @@ type updater struct {
 	lastSent          O
 	fullSend          bool
 	unit              any
+	recorder          string
 	providers         map[string][]O
 	appmanager        O
 	idrive7           []any
@@ -1044,6 +1045,20 @@ func (u *updater) resolveNow() *resolvedMap {
 		list := groups[id]
 		holder := u.holder(id)
 		installed := u.installedOf(id, "", false) != nil
+		// Use the source-qualified row key for an explicit Install. Update
+		// all sends ordinary install requests for installed row IDs. Even
+		// a stale request for the shared ID must not replace BMW's app.
+		if u.sharedRecorder(id) && !installed {
+			for _, cand := range list {
+				key := id + "@" + cand.source
+				e := merged(cand.entry, O{"id": key, "listedId": id, "installAs": id})
+				if u.recorder != "backend" && u.recorder != "absent" {
+					e["blocked"] = "Drive Recorder ownership is unavailable"
+				}
+				m.set(key, resolvedRow{entry: e, source: cand.source})
+			}
+			continue
+		}
 		var origins []*originGroup
 		for _, c := range list {
 			var g *originGroup
@@ -1164,7 +1179,7 @@ func (u *updater) resolveNow() *resolvedMap {
 		if unit == "" {
 			unit = str(r.entry, "id")
 		}
-		uninstallable := !contains(keptIDs, unit) && (r.entry["kind"] == "app" || r.entry["uninstallable"] == true)
+		uninstallable := (!u.sharedRecorder(unit) || u.localRecorder()) && !contains(keptIDs, unit) && (r.entry["kind"] == "app" || r.entry["uninstallable"] == true)
 		if isReplaced || uninstallable != (r.entry["uninstallable"] == true) {
 			e := merged(r.entry)
 			if isReplaced {
@@ -1198,7 +1213,7 @@ func (u *updater) unlisted() []resolvedRow {
 		out = append(out, row(appManager, "App Manager", O{"version": v, "author": "IterioDev", "blocked": replaced[appManager]}))
 	}
 	for _, id := range strList(u.adopted["imported"]) {
-		if i := installedApp(u.conf, id, true); i != nil {
+		if i := u.installedOf(id, "app", true); i != nil {
 			t := i.title
 			if t == "" {
 				t = id
@@ -1279,6 +1294,9 @@ func (u *updater) installedNow() string {
 		if strings.HasSuffix(f, ".json") {
 			if a := installedApp(u.conf, strings.TrimSuffix(f, ".json"), false); a != nil {
 				parts = append(parts, fmt.Sprintf("app:%s@%s", a.id, a.version))
+				if u.sharedRecorder(a.id) {
+					parts = append(parts, statOf(filepath.Join(registryDir(u.conf), f)))
+				}
 			}
 		}
 	}
@@ -1377,7 +1395,33 @@ func (u *updater) repairWhy(id string, ours bool) any {
 	return nil
 }
 
+const recorderID = "oap-driverecorder-next"
+
+func (u *updater) sharedRecorder(id string) bool {
+	return id == recorderID && u.unitHmi() != "ID7"
+}
+
+// The deploy tool checks the registration and the installed package. The
+// registry can change between status calls, including a BMW reinstall at
+// the same version. Never inherit ownership from origins.json.
+func (u *updater) localRecorder() bool {
+	if u.recorder != "local" {
+		return false
+	}
+	e, err := readJSONObj(filepath.Join(registryDir(u.conf), recorderID+".json"))
+	if err != nil || e["installationSource"] != "PREINSTALLED" {
+		return false
+	}
+	v, err := readAppJSON(filepath.Join(u.conf["oap_root"], "oap_"+jsStr(e["userId"]), "source", "package.json"))
+	pkg := obj(v)
+	return err == nil && pkg["name"] == recorderID && pkg["author"] == "IterioDev" &&
+		(pkg["mguLocalOnly"] == true || truthy(obj(pkg["mguRequires"])["iteriodev-drplay"]))
+}
+
 func (u *updater) installedOf(id, kind string, wantTitle bool) *installedComp {
+	if u.sharedRecorder(id) && !u.localRecorder() {
+		return nil
+	}
 	if u.stub.installedOf != nil {
 		return u.stub.installedOf(id)
 	}
@@ -1721,6 +1765,9 @@ func (u *updater) installedNeeds(o resolvedRow) O {
 // version above it its repository never published (leftBehind), once
 // nothing installed requires it above entry's version.
 func (u *updater) goesBack(entry O, source, installed string) bool {
+	if u.sharedRecorder(unitOr(entry)) {
+		return false
+	}
 	if truthy(entry["blocked"]) || truthy(entry["unlisted"]) || installed == "" || compareVersions(installed, str(entry, "version")) <= 0 {
 		return false
 	}
@@ -1767,6 +1814,9 @@ func (u *updater) makeState() O {
 			unit = str(entry, "id")
 		}
 		failed := u.applyError(unit)
+		if u.sharedRecorder(unit) && !truthy(row["installed"]) {
+			failed = nil
+		}
 		rec := obj(u.origins[unit])
 		ours := truthy(row["installed"])
 		if !ours {

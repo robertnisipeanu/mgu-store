@@ -127,6 +127,10 @@ func (u *updater) request(id string, auto bool) any {
 		u.changed()
 		return why
 	}
+	explicit := u.sharedRecorder(unitOr(r.entry)) && !u.localRecorder()
+	if explicit && (auto || id != recorderID+"@"+jsStr(r.source)) {
+		return "select Install on IterioDev Drive Recorder"
+	}
 	steps, err := u.installPlan(r, nil)
 	if err != nil {
 		u.errors[id] = err.Error()
@@ -136,6 +140,9 @@ func (u *updater) request(id string, auto bool) any {
 	var items []O
 	for _, s := range steps {
 		it := O{"op": "install", "id": s.id, "source": s.source}
+		if explicit && s.id == id {
+			it["recorderInstall"] = true
+		}
 		if s.listed != "" {
 			it["listed"] = s.listed
 		}
@@ -944,6 +951,18 @@ func (u *updater) next() {
 			u.changed()
 			u.next()
 		})
+		unit := str(item, "unit")
+		if unit == "" {
+			unit = str(item, "id")
+		}
+		if u.sharedRecorder(unit) && !u.localRecorder() &&
+			!(op == "install" && item["recorderInstall"] == true && (u.recorder == "backend" || u.recorder == "absent")) {
+			u.errors[str(item, "id")] = "select Install on IterioDev Drive Recorder"
+			u.busy = nil
+			u.changed()
+			u.next()
+			return
+		}
 		var handover bool
 		switch item["op"] {
 		case "uninstall":
@@ -1401,7 +1420,7 @@ func (u *updater) install(item O) bool {
 		have := u.installedVersion(id, "app")
 		older := entry["kind"] == "app" && have != "" && compareVersions(str(entry, "version"), have) < 0 && !truthy(item["auto"]) &&
 			u.goesBack(entry, str(item, "source"), have)
-		code := u.deploy(verified, moved, truthy(item["auto"]), false, older)
+		code := u.deploy(verified, moved, truthy(item["auto"]), false, older, item["recorderInstall"] == true)
 		stopped := code == guardStopped
 		if code != 0 && !stopped {
 			why := u.deployError
@@ -1692,7 +1711,7 @@ func (u *updater) restore(item O) bool {
 			return cerr
 		}
 		u.log(fmt.Sprintf("%s@%s: install from its kept package", id, str(item, "version")))
-		code := u.deploy(verified, false, true, true, false)
+		code := u.deploy(verified, false, true, true, false, false)
 		if code != 0 && code != guardStopped {
 			why := u.deployError
 			if why == "" {
@@ -1745,8 +1764,11 @@ func (u *updater) adopt() bool {
 
 // deploy: the deploy tool's install of file; older: an app older than the
 // installed one, which its source wants. Locked.
-func (u *updater) deploy(file string, otherSource, keep, repair, older bool) int {
+func (u *updater) deploy(file string, otherSource, keep, repair, older, recorderInstall bool) int {
 	args := []string{"install", "--artifact", file, "--yes"}
+	if recorderInstall {
+		args[0] = "install-recorder"
+	}
 	if older {
 		args = append(args, "--older")
 	}

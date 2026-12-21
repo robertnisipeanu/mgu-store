@@ -5495,12 +5495,15 @@ function appTouched(a, existing) {
 }
 function aclFile(uid) { return path.join(appHome(uid), 'someipInterfaces', 'acl.json'); }
 function appDecision(a, skipOlder) {
+    if (a.id === RECORDER && !unitInfo().hmi) throw refuse('Drive Recorder needs a known head unit');
+    if (sharedRecorder(a.id)) checkRecorderInstall(a, a.recorderInstall);
     var existing = installedApp(a.id), entry = readJsonOrNull(appEntryFile(a.id));
     if (entry && !existing) {
         throw refuse(a.id + ': registry entry exists without a matching source; uninstall it first');
     }
     if (!existing) return { action: 'fresh' };
     var cmp = semverCmp(a.version, existing.version);
+    if (cmp <= 0 && sharedRecorder(a.id) && recorderOwner() !== 'local') throw refuse('Drive Recorder needs a newer local package');
     if (cmp === 0) return { action: 'current', existing: existing };
     if (cmp < 0 && skipOlder) return { action: 'older', existing: existing };
     if (cmp < 0) throw refuse(a.id + ' ' + existing.version + ' is installed; ' + a.version + ' is a downgrade, uninstall first');
@@ -5534,7 +5537,7 @@ function ensureLocalOnlyListed() {
     var file = localOnlyFile(), cur = readJsonOrNull(file), listed = Array.isArray(cur) ? cur.slice() : [];
     var add = Object.keys(readCustomApps()).filter(function (id) {
         var a = installedApp(id);
-        return a && a.pkg.mguLocalOnly !== true && listed.indexOf(id) < 0;
+        return a && (!sharedRecorder(id) || recorderOwner() === 'local') && a.pkg.mguLocalOnly !== true && listed.indexOf(id) < 0;
     });
     if (!add.length) return;
     writeAtomic(file, JSON.stringify(listed.concat(add)) + '\n', 0o644);
@@ -6777,6 +6780,7 @@ function settleStashes(state) {
     var changed = false;
     var recovering = readRecover().map(function (r) { return r.id; });
     Object.keys(state.data_stash || {}).forEach(function (id) {
+        if (sharedRecorder(id)) return; // the data may belong to either recorder
         var list = stashesOf(state, id), there = list.filter(function (d) { return d && lstatOrNull(d.path); });
         if (there.length !== list.length) changed = true;
         there = there.filter(function (d) { if (d.drop && discardOrKeep(d.path)) { changed = true; return false; } return true; });
@@ -7234,6 +7238,108 @@ var DAS = ['das_000', 'das_001', 'das_002', 'das_003', 'das_004', 'das_005'];
 /* stock apps: their das lines look like ours; never changed */
 var ID8_PROTECTED = ['oap-mainapp21', 'main_app', 'oapcontroller', 'secure_time', 'cdc_jobmanager', 'x_call',
     'ts_diagnostic_service', 'oap-cdc-2018', 'trigger_service'];
+/* BMW and IterioDev use the same camera identity. Neither a version, a
+ * fallback listing nor a privacy override says who owns the registration.
+ * Older IterioDev packages name the player but lack mguLocalOnly. */
+var RECORDER = 'oap-driverecorder-next';
+function sharedRecorder(id) { return id === RECORDER && isId8(); }
+function recorderPackage(pkg) {
+    return pkg && pkg.name === RECORDER && pkg.author === 'IterioDev' &&
+        (pkg.mguLocalOnly === true || !!(pkg.mguRequires && pkg.mguRequires['iteriodev-drplay']));
+}
+function recorderOwner() {
+    var app = installedApp(RECORDER);
+    if (!app) {
+        try { fs.lstatSync(appEntryFile(RECORDER)); } catch (e) { if (e.code === 'ENOENT') return 'absent'; }
+        return 'unknown';
+    }
+    if (!semverParts(app.version) || uidTakenBy(app.uid, RECORDER) || !soleClaim(registryUids(registryEntries()), app)) return 'unknown';
+    if (app.installationSource === 'PREINSTALLED' && recorderPackage(app.pkg)) return 'local';
+    if (app.installationSource === 'BACKEND' && app.pkg.mguLocalOnly !== true && app.pkg.author !== 'IterioDev' &&
+        !(app.pkg.mguRequires && app.pkg.mguRequires['iteriodev-drplay'])) return 'backend';
+    return 'unknown';
+}
+function localRecorderArchive(file) {
+    if (!fs.lstatSync(file).isFile()) return false;
+    var r = run(CFG.tar, ['-xOzf', file, 'package/package.json'], { allowFail: true });
+    try { return r.status === 0 && recorderPackage(JSON.parse(r.stdout)); } catch (e) { return false; }
+}
+/* Never replace an unreadable shared list with an empty one. */
+function recorderLists() {
+    var file = localOnlyFile(), st = lstatOrNull(file), list = st ? readJsonOrNull(file) : [];
+    var custom = lstatOrNull(customAppsFile()), apps = custom ? readJsonOrNull(customAppsFile()) : {};
+    if ((st && !st.isFile()) || !Array.isArray(list) || (custom && !custom.isFile()) ||
+        !apps || typeof apps !== 'object' || Array.isArray(apps)) throw refuse('cannot read the app manager lists');
+    return { list: list, st: st, apps: apps, custom: custom };
+}
+function releaseRecorderLists() {
+    var l = recorderLists();
+    function save(file, value, st) {
+        writeAtomic(file, JSON.stringify(value, null, 2) + '\n', st.mode & 0o7777);
+        chownMaybe(file, st.uid, st.gid);
+    }
+    if (RECORDER in l.apps) {
+        delete l.apps[RECORDER];
+        save(customAppsFile(), l.apps, l.custom);
+    }
+    if (l.list.indexOf(RECORDER) >= 0) {
+        save(localOnlyFile(), l.list.filter(function (id) { return id !== RECORDER; }), l.st);
+    }
+}
+/* MainApp also checks preinstalled packages for the local-only marker
+ * when there is no registration. Only remove verified local packages and
+ * the exact fallback lines the deploy tool writes. */
+function releaseRecorder(removing) {
+    var files = preinstalledFor(RECORDER).filter(localRecorderArchive);
+    var paths = files.concat(DAS.map(dasFile), [customAppsFile(), localOnlyFile()]);
+    var ops = files.map(function (p) { return { type: 'delete', path: p }; }).concat(removing || files.length ? dasOps(dasEdits(RECORDER, false)) : []);
+    if (ops.length) {
+        recorderLists();
+        takeSnapshot('recorder', paths);
+        rootfsWindow(ops);
+    }
+    releaseRecorderLists();
+}
+function syncRecorder() {
+    if (!isId8() || !mgrDataReady()) return;
+    var list = readJsonOrNull(localOnlyFile());
+    if (!(Array.isArray(list) && list.indexOf(RECORDER) >= 0) && !(RECORDER in readCustomApps()) &&
+        !preinstalledFor(RECORDER).length && dasApps().indexOf(RECORDER) < 0) return;
+    if (recorderOwner() === 'local') return;
+    statusStep('Drive Recorder', function () {
+        if (workerRunning() || readPending().concat(readUnconfirmed(), readRecover()).some(function (c) { return c.id === RECORDER; })) {
+            answerHoldsUntil(0); return;
+        }
+        var owner = recorderOwner();
+        if (owner === 'backend' || owner === 'absent') releaseRecorder();
+    });
+}
+function checkRecorderInstall(a, explicit) {
+    var owner = recorderOwner();
+    if (!recorderPackage(a.pkg) || a.pkg.mguLocalOnly !== true || owner === 'unknown' ||
+        (owner !== 'local' && !explicit)) throw refuse('select Install on IterioDev Drive Recorder with a known registration');
+    recorderLists();
+    if (!preinstalledFor(RECORDER).every(localRecorderArchive)) throw refuse('another Drive Recorder package is present');
+}
+/* At boot, while MainApp is stopped. Its ordinary uninstall deletes the
+ * entire home, which may contain data from both apps. Keep the home, all
+ * profiles and diagnostic history. Drop the registration last so a failed
+ * cleanup can be retried from the Store. */
+function removeRecorder(c) {
+    var app = installedApp(RECORDER);
+    if (recorderOwner() !== 'local' || !app || app.uid !== c.uid || app.version !== c.version) {
+        throw fail('Drive Recorder registration changed; select Remove again');
+    }
+    recorderLists();
+    releaseRecorder(true);
+    var file = uidsFile();
+    if (fs.existsSync(file)) {
+        var lines = fs.readFileSync(file, 'utf8').split('\n');
+        var keep = lines.filter(function (line) { return line !== app.uid + '=' + RECORDER; });
+        if (keep.length !== lines.length) fs.writeFileSync(file, keep.join('\n'));
+    }
+    fs.unlinkSync(appEntryFile(RECORDER));
+}
 function isId8() { return unitInfo().hmi === 'ID8'; }
 function dasAppLine(id) { return '<app supportedECUs="HU" initialPreferPreinstalled="true">' + id + '</app>'; }
 function dasEnableLine(id) {
@@ -7560,7 +7666,7 @@ function installAppId8(a, state, decision, backup) {
     var existing = decision.existing || null, file = path.join(ID8_QUEUE, a.id + '@' + a.version + '.tgz');
     ensurePrivacyId8(state);
     if (installLiveId8(a, existing, state, backup)) return true;
-    if (liveOnlyId8) throw fail(a.id + ' ' + a.version + ' is not installed in place, and a reinstall is not queued');
+    if (liveOnlyId8 || a.id === RECORDER) throw fail(a.id + ' ' + a.version + ' is not installed in place, and a reinstall is not queued');
     say('queueing app ' + a.id + ' ' + a.version + (existing ? ' (update of ' + existing.version + ')' : '') + ' for the next start');
     ensureApplyUnit(state);
     mkdirp(ID8_QUEUE, 0o700);
@@ -7583,6 +7689,15 @@ function installAppId8(a, state, decision, backup) {
  * queued or dropped (a queued install). */
 function uninstallAppId8(id, state, queueOnly, liveOnly) {
     if (ID8_PROTECTED.indexOf(id) >= 0) throw refuse(id + ' is a system app');
+    if (id === RECORDER) {
+        var app = installedApp(id);
+        if (!app || recorderOwner() !== 'local' || liveOnly) throw refuse('no removable IterioDev Drive Recorder');
+        recorderLists();
+        ensureApplyUnit(state);
+        queueId8({ action: 'remove', id: id, uid: app.uid, version: app.version });
+        say(id + ' is ' + ID8_REMOVES + ' of the head unit');
+        return 'queued';
+    }
     var queued = readPending().filter(function (c) { return c.id === id; })[0];
     var present = !!readJsonOrNull(appEntryFile(id)) || dasApps().indexOf(id) >= 0 || preinstalledFor(id).length > 0;
     if (!present && !queued) throw refuse(id + ': not installed');
@@ -7641,6 +7756,7 @@ function id8Unlisted() {
     var listed = readCustomApps(), removing = readPending().filter(function (c) { return c.action === 'remove'; })
         .map(function (c) { return c.id; });
     return dasApps().filter(function (id) {
+        if (id === RECORDER && recorderOwner() !== 'local') return false;
         return !Object.prototype.hasOwnProperty.call(listed, id) && removing.indexOf(id) < 0 &&
             (!!lstatOrNull(appEntryFile(id)) || preinstalledFor(id).length > 0) && !!dasFlags(id);
     });
@@ -7672,7 +7788,7 @@ function provisioningNames(id) {
  * runs (unprovisionedId8). */
 function updateWaitsForHook(c) {
     /* provisioningNames reads provSignedText: a string is the backend's */
-    return c.action === 'install' && !!c.file && fs.existsSync(c.file) && !!lstatOrNull(appEntryFile(c.id)) &&
+    return c.id !== RECORDER && c.action === 'install' && !!c.file && fs.existsSync(c.file) && !!lstatOrNull(appEntryFile(c.id)) &&
         provisioningNames(c.id) === false && typeof provSignedText === 'string' && !listsAtStartId8(c.id);
 }
 /* A copy of MainApp-21's main.js lists, in installable_apps as its das
@@ -7897,6 +8013,12 @@ function installLiveId8(a, existing, state, backup) {
     var m = inplaceManager();
     if (!m.pid) { say(a.id + ' ' + a.version + ' is not installed in place: ' + m.why); return false; }
     if (existing) waitStartedUp('updating ' + a.id + ' ' + a.version);
+    if (a.id === RECORDER) {
+        checkRecorderInstall(a, a.recorderInstall);
+        var now = installedApp(a.id);
+        if (existing ? !now || now.uid !== existing.uid || now.version !== existing.version ||
+            now.installationSource !== existing.installationSource : now) throw refuse('Drive Recorder registration changed');
+    }
     if (existing) clearCodeCache(a.id, existing.uid);
     var kc = existing ? lstatOrNull(keychainFile(existing.uid)) : null;
     a.noKeychain = existing && !(kc && kc.size > 0) ? existing.uid : null;
@@ -7918,6 +8040,7 @@ function installLiveId8(a, existing, state, backup) {
         restoreSnapshot(backup, placed);
         return false;
     }
+    if (a.id === RECORDER && recorderOwner() !== 'local') throw fail('Drive Recorder local installation not confirmed');
     freshCodeCache(a.id, uid);
     queueId8({ id: a.id });
     return true;
@@ -8258,6 +8381,11 @@ function uidsFile() { return path.join(mgrHome(), 'security', 'uids.txt'); }
 function applyId8(c, bin, log) {
     var ops = [], install = c.action === 'install', dest = null, edits, moved = [], kept = null;
     if (ID8_PROTECTED.indexOf(c.id) >= 0) throw fail('a system app');
+    if (c.id === RECORDER) {
+        if (c.action !== 'remove') throw fail('select Install on IterioDev Drive Recorder in the Store');
+        removeRecorder(c);
+        return null;
+    }
     if (!install && c.action !== 'remove') throw fail('unknown action ' + c.action);
     if (install) {
         if (!fs.existsSync(c.file) || sha256File(c.file) !== c.sha256) throw fail('the queued package is missing or changed');
@@ -8304,6 +8432,7 @@ function keepPreviousId8(c, uid, bin) {
  * package goes after the old one is back. */
 function confirmId8(u, bin) {
     if (lstatOrNull(appEntryFile(u.id))) {
+        if (u.id === RECORDER) return null;
         say(u.id + ' ' + u.version + ': installed by MainApp-21');
         var placed0 = path.join(preinstalledDir(), u.id + '@' + u.version + '.tgz');
         if (fs.existsSync(placed0)) keepPackage({ id: u.id, version: u.version, file: placed0 });
@@ -8354,6 +8483,10 @@ function confirmId8(u, bin) {
  * registered, in any version; while it is not, its package is placed for
  * MainApp-21 to install at this start, and its data follows at the next. */
 function recoverId8(r, bin) {
+    if (r.id === RECORDER && recorderOwner() !== 'local') {
+        recoverId8Drop(r.id);
+        return null;
+    }
     var res = { id: r.id, action: 'recover', version: r.version, ok: false, log: [] };
     try {
         if (installedApp(r.id)) {
@@ -9398,13 +9531,14 @@ function collectStatusNow(state) {
         components.push({ id: app.id, kind: 'app', version: app.version, uid: app.uid,
             installationSource: app.installationSource, running: appRunning(app.uid),
             tile_provisioned: tile.provisioned, tile_fallback: tile.fallback, tile_visible: tile.visible, tile_withheld: tile.withheld,
-            previous: backInPlace ? (keptPrevious(app.id, app.version) || {}).version || null : null,
+            previous: backInPlace && !sharedRecorder(app.id) ? (keptPrevious(app.id, app.version) || {}).version || null : null,
             stale: appStale(app) });
     });
     var backupCount = 0, lost = lostReport(state);
     if (fs.existsSync(BACKUPS_DIR)) backupCount = fs.readdirSync(BACKUPS_DIR).length;
     var unit = unitInfo();
-    return { version: VERSION, unit: { hmi: unit.hmi, firmware: unit.firmware }, components: components, pending_reboot: pending,
+    return { version: VERSION, unit: { hmi: unit.hmi, firmware: unit.firmware },
+        recorder: isId8() ? recorderOwner() : undefined, components: components, pending_reboot: pending,
         last_apply: readJsonOrNull(ID8_LAST),
         last_verify: readJsonOrNull(VERIFY_LAST),
         remove_when_unused: readUnused(),
@@ -9981,6 +10115,12 @@ function installRun(args, afresh) {
     rmrf(REMOVE_ALL_FILE);
     try {
         var validated = files.map(function (f) { return validateArtifact(f, stage); });
+        if (args.recorderInstall) {
+            if (validated.length !== 1 || !sharedRecorder(validated[0].id) || validated[0].kind !== 'app' || args.repair) {
+                throw refuse('expected one Drive Recorder app');
+            }
+            validated[0].recorderInstall = true;
+        }
         if (args.otherSource) validated.forEach(function (a) { a.otherSource = a.kind === 'tool'; });
         validated = orderArtifacts(validated);
         /* a kit (--skip-older) installs what is for this unit and leaves the rest */
@@ -10196,7 +10336,11 @@ function installRun(args, afresh) {
                 if (args.repair && e.noCapacity && a.kind === 'app') delete state.held[a.id];
                 try {
                     if (a.kind === 'tool') rollbackTool(a, tx, backup, e, state);
-                    else if (id8) rollbackAppId8(backup, state, tx);
+                    else if (id8 && a.id === RECORDER && lstatOrNull(appEntryFile(a.id)) &&
+                        (recorderOwner() !== 'local' || !tx.saved || installedApp(a.id).uid !== tx.saved.uid)) {
+                        // A registration which appeared while MainApp was working wins over our snapshot.
+                        restoreSnapshot(backup, id8LiveTouched(a.id, a.version).filter(function (p) { return p !== appEntryFile(a.id); }));
+                    } else if (id8) rollbackAppId8(backup, state, tx);
                     else rollbackApp(a, tx, backup, state);
                     endAppRecord(state, a.id);
                     if (a.kind === 'app' && !id8) {
@@ -10452,7 +10596,10 @@ function dependentsOf(id) {
     var origins = updaterOrigins(), tools = installedTools();
     var cap = (tools.filter(function (t) { return t.id === id; })[0] || { component: {} }).component.mguProvides;
     var only = !!cap && !tools.some(function (t) { return t.id !== id && t.component.mguProvides === cap; });
-    function requires(cid, own) { return Object.prototype.hasOwnProperty.call(requiresOf(cid, own, origins), id); }
+    function requires(cid, own) {
+        if (sharedRecorder(cid) && recorderOwner() !== 'local') return false;
+        return Object.prototype.hasOwnProperty.call(requiresOf(cid, own, origins), id);
+    }
     return tools.filter(function (t) {
         return t.id !== id && (requires(t.id, t.component.requires) ||
             only && Array.isArray(t.component.mguNeeds) && t.component.mguNeeds.indexOf(cap) >= 0);
@@ -10463,6 +10610,7 @@ function cmdUninstall(args) {
     deactivated = null;
     var id = args.positional[0];
     if (!id) throw refuse('uninstall needs a component id');
+    if (id === RECORDER && !unitInfo().hmi) throw refuse('Drive Recorder needs a known head unit');
     if (id === 'mgu-deploy') {
         throw refuse('mgu-deploy: the deploy tool goes with remove-all, which removes the Store setup ' +
             '(the installer\'s uninstall)');
@@ -10479,7 +10627,7 @@ function cmdUninstall(args) {
     if (needed.length) throw refuse(id + ' is required by ' + needed.join(', ') + '; uninstall ' + (needed.length > 1 ? 'them' : 'it') + ' first');
     if (!isTool && isId8()) {
         var code = uninstallQueuedId8(id, state, args.liveOnly);
-        if (!args.keepPackages) {
+        if (!args.keepPackages && id !== RECORDER) {
             var after = loadState();
             rmrf(keptDir(id));
             forgetStash(after, id);
@@ -10577,6 +10725,7 @@ function amAdopted() {
 function removalApps(state) {
     var adopted = amAdopted().apps, custom = readCustomApps(), recorded = state.apps || {}, out = {};
     function add(id, version) {
+        if (sharedRecorder(id) && recorderOwner() !== 'local') return;
         if (adopted.indexOf(id) >= 0 || ID8_PROTECTED.indexOf(id) >= 0 || id === AM.app) return;
         if (!out[id] || !out[id].version) out[id] = { id: id, version: version || null, next_start: queuedRemoval(id) };
     }
@@ -11009,7 +11158,7 @@ function holdApp(state, id, version, why) {
  * hook (updateWaitsForHook), with its queued package. Not IterioDev's App
  * Manager, which the Store replaces. */
 function unprovisionedId8() {
-    var h = hookNow(), skip = [AM.app];
+    var h = hookNow(), skip = [AM.app, RECORDER];
     if (!h.pid || h.early) return [];
     var waiting = readPending().filter(function (c) { return c.id !== AM.app && updateWaitsForHook(c); })
         .map(function (c) { return { id: c.id, version: c.version, package: c.file }; });
@@ -11046,7 +11195,7 @@ function keptPrevious(id, version) {
  * kept unless it is already. */
 function keepInstalledPackage(id) {
     var app = installedApp(id);
-    if (!app || fs.existsSync(keptFile(id, app.version))) return;
+    if (!app || fs.existsSync(keptFile(id, app.version)) || (sharedRecorder(id) && recorderOwner() !== 'local')) return;
     var p = path.join(preinstalledDir(), id + '@' + app.version + '.tgz');
     if (!fs.existsSync(p)) return;
     try { mkdirp(keptDir(id), 0o700); copyFileMode(p, keptFile(id, app.version), 0o600); }
@@ -11088,6 +11237,7 @@ function installOlder(args) {
     }
     var app = a.kind === 'app' ? installedApp(a.id) : null;
     if (!app || semverCmp(a.version, app.version) >= 0) return cmdInstall(args);
+    if (a.id === RECORDER && unitInfo().hmi !== 'ID7') throw refuse('Drive Recorder cannot be downgraded in place');
     var why = incompatible(a), noOap = codingStopsOap();
     if (why) throw refuse(why);
     if (noOap && !managerPid()) throw refuse(codingMissing(noOap));
@@ -11114,6 +11264,7 @@ function installOlder(args) {
  * MainApp-21 makes app changes in place, and every step is MainApp-21's in
  * place or fails. */
 function rollbackAppCmd(id, keep) {
+    if (id === RECORDER && unitInfo().hmi !== 'ID7') throw refuse('Drive Recorder cannot be downgraded in place');
     var app = installedApp(id);
     if (!app) throw refuse(id + ': not installed');
     guardRefuse('an app rollback');
@@ -11415,6 +11566,8 @@ var HELP = [
 function parseArgs(argv) {
     var out = { command: argv[0] || 'help', artifacts: [], positional: [], json: false, yes: false, remove: null,
         list: false }, i;
+    // A deploy tool without the ownership check must reject the command.
+    if (out.command === 'install-recorder') { out.command = 'install'; out.recorderInstall = true; }
     for (i = 1; i < argv.length; i++) {
         if (argv[i] === '--artifact') { out.artifacts.push(argv[++i]); }
         else if (argv[i] === '--json') out.json = true;
@@ -11476,7 +11629,7 @@ function runCommand() {
         if (args.command === 'status') {
             if (args.json) trackReads();
             statusReadOnly = !!args.readOnly;
-            syncMgrHome(); syncGuard(); syncApplyUnit(); syncStashes(); syncHeld(); syncAppHomes(); syncId7Parts(); syncCopies();
+            syncMgrHome(); syncGuard(); syncApplyUnit(); syncStashes(); syncHeld(); syncRecorder(); syncAppHomes(); syncId7Parts(); syncCopies();
             var crashList, live, limits, listing, reloadBy = [];
             deferReload = true;
             statusBatch = { locked: false, paths: [], ops: [], steps: [] };

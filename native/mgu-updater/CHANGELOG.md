@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iDrive 8, the Store offers IterioDev Drive Recorder as a separate install when BMW Drive Recorder is present. Update all and automatic installs leave BMW’s version alone.
+
 ## 0.8.92
 
 - Save logs includes each Wi-Fi radio's block state, recent Wi-Fi power events and two-second samples of CPU use and the main HMI thread's scheduling delays. The histories stay in memory until logs are saved.

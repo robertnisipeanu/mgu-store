@@ -11068,6 +11068,93 @@ function id8LiveRoot(mode, env) {
     return { root, first, mgr };
 }
 
+function testId8Recorder() {
+    const id = 'oap-driverecorder-next';
+    const art = (v) => rhmiApp(id, v, ['ID8'], { npm: true, acl: ACL, marked: true,
+        pkg: { author: 'IterioDev', mguRequires: { 'iteriodev-drplay': '1.2.0' } } });
+    const install = ['install', '--artifact', art('2.5.4'), '--yes'];
+    const explicit = ['install-recorder'].concat(install.slice(1));
+    const remove = ['uninstall', id, '--yes'];
+    const data = (r) => r.p(`var/opt/public/oap/oap_${MGR}/data`);
+    const override = (r) => path.join(data(r), 'local-only-apps.json');
+    function bmw(r, uid) {
+        write(r.entry(id), JSON.stringify({ userId: uid, installationSource: 'BACKEND' }));
+        write(path.join(r.home(uid), 'source/package.json'), JSON.stringify({ name: id, version: '1.93.0' }));
+        write(path.join(r.home(uid), 'data/keep'), 'saved');
+    }
+    const { root } = id8LiveRoot();
+    const list = override(root);
+    const custom = path.join(data(root), 'custom_apps.json');
+    const uid = 13006;
+    const saved = path.join(root.home(uid), 'data/keep');
+    write(list, JSON.stringify(['other', id, 'another', id]), 0o640);
+    write(custom, JSON.stringify({ other: { keep: true }, [id]: {} }));
+    write(path.join(root.home(13004), 'source/package.json'), JSON.stringify({ name: id, version: '1.87.0' }));
+    root.run(['status', '--json', '--read-only']);
+    check('recorder: read-only status preserves stale overrides', readJson(list).includes(id));
+    check('recorder: an orphan home is not an install; release the override without touching other entries or modes',
+        root.status().recorder === 'absent' && readJson(list).join() === 'other,another' && (fs.statSync(list).mode & 0o777) === 0o640 &&
+        id8Custom(root).other.keep && !(id in id8Custom(root)) && fs.existsSync(path.join(root.home(13004), 'source/package.json')));
+    bmw(root, uid);
+    check('recorder: old updater, repair and removal requests cannot replace BMW', root.status().recorder === 'backend' &&
+        root.run(install).status === 2 && root.run(install.concat('--repair')).status === 2 && root.run(remove).status === 2 &&
+        readJson(root.entry(id)).installationSource === 'BACKEND' && fs.readFileSync(saved, 'utf8') === 'saved');
+    const local = root.run(explicit);
+    check('recorder: explicit install over BACKEND in place keeps the uid and data', local.status === 0 &&
+        root.status().recorder === 'local' && readJson(root.entry(id)).userId === uid && fs.readFileSync(saved, 'utf8') === 'saved', local.out);
+    const update = root.run(['install', '--artifact', art('2.5.5'), '--yes']);
+    check('recorder: normal update of a local registration', update.status === 0 &&
+        readJson(path.join(root.home(uid), 'source/package.json')).version === '2.5.5', update.out);
+    write(list, JSON.stringify(['other', id]));
+    const queued = root.run(remove);
+    check('recorder: removal waits for MainApp to stop', queued.status === 0 && readJson(list).includes(id) &&
+        root.status().pending_reboot.some((c) => c.id === id), queued.out);
+    root.noManager();
+    const uids = root.p(`var/opt/public/oap/oap_${MGR}/security/uids.txt`);
+    write(uids, `13004=${id}\n${uid}=${id}\n13005=other\n`);
+    write(list, '{');
+    const interrupted = root.run(['apply-pending']);
+    check('recorder: unreadable overrides fail removal without unregistering or overwriting anything',
+        interrupted.status === 1 && fs.readFileSync(list, 'utf8') === '{' && fs.existsSync(root.entry(id)) &&
+        fs.existsSync(root.pre21(id, '2.5.5')), interrupted.out);
+    write(list, JSON.stringify(['other', id]));
+    check('recorder: failed removal can be queued again', root.run(remove).status === 0);
+    const boot = root.run(['apply-pending']);
+    check('recorder: only the local registration and package go; BMW can provision again',
+        boot.status === 0 && !fs.existsSync(root.entry(id)) && !fs.existsSync(root.pre21(id, '2.5.5')) &&
+        !(id in id8Custom(root)) && id8Custom(root).other.keep && readJson(list).join() === 'other' &&
+        fs.readFileSync(uids, 'utf8') === `13004=${id}\n13005=other\n` && fs.readFileSync(saved, 'utf8') === 'saved' &&
+        id8Das(root).every((text) => !text.includes(dasLine(id))), boot.out);
+    bmw(root, 13007);
+    check('recorder: restored BACKEND remains protected', root.status().recorder === 'backend' && root.run(remove).status === 2);
+    const reject = id8LiveRoot('reject').root;
+    bmw(reject, uid);
+    const failed = reject.run(explicit);
+    check('recorder: rejected install rolls BMW back without queuing a replacement', failed.status === 1 &&
+        reject.status().recorder === 'backend' && !reject.status().pending_reboot.some((p) => p.id === id) &&
+        !fs.existsSync(reject.pre21(id, '2.5.4')), failed.out);
+    const mixed = id8LiveRoot().root;
+    const fresh = mixed.run(explicit);
+    check('recorder: explicit fresh install', fresh.status === 0 && mixed.run(remove).status === 0, fresh.out);
+    bmw(mixed, 13008);
+    mixed.noManager();
+    const race = mixed.run(['apply-pending']);
+    check('recorder: a pending removal cannot remove a new BMW registration', race.status === 1 &&
+        mixed.status().recorder === 'backend' && readJson(mixed.entry(id)).userId === 13008 &&
+        !fs.existsSync(mixed.pre21(id, '2.5.4')), race.out);
+    write(override(mixed), JSON.stringify([id, 'other']));
+    write(mixed.entry(id), JSON.stringify({ userId: 13008, installationSource: 'PREINSTALLED' }));
+    check('recorder: a preinstalled BMW package with a stale override is not proof of local ownership',
+        mixed.status().recorder === 'unknown' && mixed.run(remove).status === 2);
+    write(path.join(mixed.home(13008), 'source/package.json'), JSON.stringify({ name: id, version: '2.2.0',
+        author: 'IterioDev', mguRequires: { 'iteriodev-drplay': '1.1.0' } }));
+    check('recorder: a legacy IterioDev package without a marker keeps its privacy override',
+        mixed.status().recorder === 'local' && readJson(override(mixed)).includes(id));
+    write(mixed.entry(id), '{');
+    check('recorder: unreadable registration is not absence', mixed.status().recorder === 'unknown' &&
+        readJson(override(mixed)).includes(id) && mixed.run(explicit).status === 2 && mixed.run(remove).status === 2);
+}
+
 function testId8Inplace() {
     const { root, first, mgr } = id8LiveRoot();
     const copy = fs.existsSync(root.p(ID8_COPY)) ? fs.readFileSync(root.p(ID8_COPY), 'utf8') : '';
@@ -12944,10 +13031,10 @@ function testAppManager() {
     root.noManager();
     const boot = root.run(['apply-pending']);
     const das = dasNow();
-    check('appmanager: at the start his app goes; Car Data, Drag Timer, ours and the queued Drive Recorder are there',
-        boot.status === 0 && !fs.existsSync(root.entry('oap-appmanager')) && !fs.existsSync(root.pre21('oap-appmanager', '2.0.3')) &&
+    check('appmanager: at the start his app goes and the queued recorder requires an explicit Store install',
+        boot.status === 1 && boot.out.includes('select Install on IterioDev Drive Recorder') && !fs.existsSync(root.entry('oap-appmanager')) && !fs.existsSync(root.pre21('oap-appmanager', '2.0.3')) &&
         !das.includes('>oap-appmanager<') && das.includes('>oap-cardash<') && das.includes('>oap-draggy<') && das.includes('>robertn_ours<') &&
-        das.includes('>oap-driverecorder-next<') && fs.existsSync(root.entry('oap-cardash')) &&
+        !das.includes('>oap-driverecorder-next<') && fs.existsSync(root.entry('oap-cardash')) &&
         fs.readFileSync(root.p('var/opt/public/oap/oap_13002/data/kept'), 'utf8') === 'oap-cardash data\n', boot.out);
     check('appmanager: once removed it is not on the unit, and adopt is refused',
         root.run(['appmanager', 'adopt', '--yes']).status === 2 && root.status().appmanager.present === false);
@@ -13711,6 +13798,7 @@ const SUITES = [
     testId8Apps,
     testId8RejectedUpdate,
     testId8UpdateWaitsForHook,
+    testId8Recorder,
     testId8Inplace,
     testId8Rollback,
     testId8Guard,
