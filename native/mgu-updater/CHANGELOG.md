@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.93
+
 - On iDrive 8, the Store offers IterioDev Drive Recorder as a separate install when BMW Drive Recorder is present. Update all and automatic installs leave BMW’s version alone.
 
 ## 0.8.92

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.49
+
 - On iDrive 8, removing IterioDev Drive Recorder unregisters it at the next start and keeps its data. The Store clears stale recorder overrides so BMW can restore Drive Recorder through Update apps and services.
 
 ## 0.8.48
