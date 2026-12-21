@@ -1343,6 +1343,48 @@ func TestRestoreFault(t *testing.T) {
 	}
 }
 
+// The lost listing's turn leaves the deploy tool's own update free to queue, and is asked again until it ran.
+func TestRelistLost(t *testing.T) {
+	dir := t.TempDir()
+	u := testUpdater(t, map[string]string{"deploy_tool": "mgu-deploy", "store_app": "robertn_store", "state_dir": dir,
+		"oap_root": filepath.Join(dir, "oap"), "mainapp_uid": fmt.Sprint(os.Getuid()), "proc": filepath.Join(dir, "proc")})
+	u.stub.refresh = func(bool) {}
+	u.stub.checkUids = func() {}
+	runs := 0
+	u.stub.deployTool = func(args []string) int { runs++; return 0 }
+	for _, d := range []string{filepath.Join(dir, "oap", "oap_"+u.conf["mainapp_uid"], "data"), filepath.Join(dir, "proc", "40")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "proc", "40", "cmdline"), []byte("/usr/bin/node\x00/usr/lib/oap-mainapp/src/main.js\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.busy = O{"id": self, "op": "install"}
+	u.fallbackLost = true
+	u.relistLost()
+	u.relistLost()
+	if len(u.queue) != 1 || truthy(u.boot["relisted"]) {
+		t.Fatalf("queued %v, noted %v", u.queue, u.boot["relisted"])
+	}
+	if c := u.enqueue(O{"op": "install", "id": "mgu-deploy"}); c != "" || len(u.queue) != 2 {
+		t.Fatalf("the deploy tool's update refused (%q), queue %v", c, u.queue)
+	}
+	u.queue = nil
+	u.relistLost()
+	if len(u.queue) != 1 {
+		t.Fatal("not asked again after the queue was dropped")
+	}
+	u.queue = nil
+	u.relist()
+	u.relistLost()
+	if runs != 1 || len(u.queue) != 0 {
+		t.Fatalf("ran %d times, queue %v", runs, u.queue)
+	}
+}
+
 func TestCancelQueued(t *testing.T) {
 	u := testUpdater(t, map[string]string{"deploy_tool": "mgu-deploy", "store_app": "robertn_store"})
 	u.stub.installedVersion = func(id string) string {

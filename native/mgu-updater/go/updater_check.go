@@ -1158,14 +1158,11 @@ func (u *updater) repairLost() {
 
 // relistLost: the provisioning fallback, without which none of our apps has a tile, turned on again where it is lost (iDrive 7), once per start. Locked.
 func (u *updater) relistLost() {
-	id := u.conf["deploy_tool"]
-	if !u.fallbackLost || u.guard != nil || truthy(u.boot["relisted"]) || !mainappReady(u.conf) || u.asked(id) {
+	if !u.fallbackLost || u.guard != nil || truthy(u.boot["relisted"]) || !mainappReady(u.conf) || u.asked(relistID) {
 		return
 	}
-	u.boot["relisted"] = true
-	u.saveBoot()
 	u.log("our apps' tiles are hidden, the provisioning fallback is off: listed again")
-	u.enqueue(O{"op": "relist", "id": id})
+	u.enqueue(O{"op": "relist", "id": relistID})
 	u.changed()
 	if u.busy == nil {
 		u.next()

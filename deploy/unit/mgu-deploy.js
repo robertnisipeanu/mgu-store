@@ -9513,7 +9513,7 @@ function collectStatusNow(state) {
     fb.manager_runs_copy = isId8() ? null : managerRunsCopy();
     if (isId8()) fb.listed_by_manager = filledByManager();
     fb.refused = state.fallback_refused || null;
-    fb.lost = fallbackLost();
+    fb.lost = fallbackLost() && ourInstalledApps().length > 0;
     function pend(id, reason) {
         var k = id + ':' + reason;
         if (!seen[k]) { seen[k] = true; pending.push({ id: id, reason: reason }); }

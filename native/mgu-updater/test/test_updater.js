@@ -4790,7 +4790,7 @@ function testSelfRepair() {
         .then(() => until(() => [relists(), u.busy, u.queue.length], (s) => s[0] && !s[1] && !s[2], 30000, 'our apps listed again'))
         .then(() => {
             ok('lost fallback: the deploy tool turns it on again, no app installed', relists() === 1 && installs().length === 8 &&
-                !fs.existsSync(`${deployLog}.fallbacklost`) && !comp('mgu-deploy').error, installs().join('\n'));
+                !fs.existsSync(`${deployLog}.fallbacklost`), installs().join('\n'));
             fs.writeFileSync(`${deployLog}.fallbacklost`, '');
             return u.refresh();
         })

@@ -13378,6 +13378,10 @@ function testRelist() {
     check('fallback relist: with the fallback on, nothing changes', r.status === 0 && root.kills().length === k8 &&
         r.out.includes('nothing to change') && root.status().fallback.lost === false, r.out);
     lose(root);
+    const entry = fs.readFileSync(root.entry('fixture_app'));
+    fs.unlinkSync(root.entry('fixture_app'));
+    check('fallback relist: with no app of ours registered, the fallback is not reported lost', root.status().fallback.lost === false);
+    fs.writeFileSync(root.entry('fixture_app'), entry);
     const lost = root.status().fallback.lost;
     r = root.run(['fallback', 'relist']);
     check('fallback relist: status says the fallback is lost; it goes on again, with one restart of the manager',

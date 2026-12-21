@@ -432,8 +432,8 @@ is on, every lost app but the Store
 0.8.47.
 
 On iDrive 7, `status --json`'s `fallback.lost` says that the provisioning
-fallback, which gives our apps their tiles, is off while it has apps to
-list. `fallback relist` (the updater's, once per start) turns it on again
+fallback, which gives our apps their tiles, is off while apps of ours are
+installed. `fallback relist` (the updater's, once per start) turns it on again
 and restarts the app manager once, under the rules of "Bouncing the app
 manager"; an install with no app to install does the same.
 

@@ -978,7 +978,7 @@ func (u *updater) next() {
 		case "restore":
 			handover = u.restore(item)
 		case "relist":
-			handover = u.relist(item)
+			handover = u.relist()
 		default:
 			handover = u.install(item)
 		}
@@ -1694,14 +1694,10 @@ func (u *updater) restore(item O) bool {
 			u.saveBoot()
 			return nil
 		}
-		stateDir := u.conf["state_dir"]
 		var cerr error
 		pkg := str(item, "package")
 		u.unlocked(func() {
 			_, cerr = copyFileHashed(pkg, func(size int64) (string, error) {
-				if err := u.scratch.diskRoomLeaving(stateDir, size, 1, repairSpare); err != nil {
-					return "", err
-				}
 				r, err := u.scratch.takeLeaving(size, size, 2, repairSpare)
 				if err != nil {
 					return "", err
@@ -1748,16 +1744,19 @@ func (u *updater) restore(item O) bool {
 	return false
 }
 
-// relist: the deploy tool turns the provisioning fallback on again, so our apps' tiles show.
-func (u *updater) relist(item O) bool {
-	id := str(item, "id")
+// relistID: relist's id in the queue, no component's, so an install of the deploy tool queues beside it.
+const relistID = "app-listing"
+
+// relist: the deploy tool turns the provisioning fallback on again, so our apps' tiles show. Noted as it runs: a queue dropped at a handover asks again.
+func (u *updater) relist() bool {
+	u.boot["relisted"] = true
+	u.saveBoot()
 	if code := u.deployTool([]string{"fallback", "relist"}); code != 0 && code != guardStopped {
 		msg := "listing our apps again failed"
 		if u.deployError != "" {
 			msg += ": " + u.deployError
 		}
-		u.log(fmt.Sprintf("%s: %s", id, msg))
-		u.errors[id] = msg
+		u.log(msg)
 	}
 	u.refresh(false)
 	u.busy = nil
