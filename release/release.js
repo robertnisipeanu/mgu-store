@@ -1076,7 +1076,8 @@ function cmdPublish(ids, dryRun, stamped) {
             const checked = gated.length && publishTarget.describe().startsWith('github:') && (!p || p.version !== e.version);
             const gate = checked && gated.map((x) => {
                 const source = sourceCommit(x);
-                return gateProblem(x, source ? publishTarget.commitStatus(source, `release-check/${x.id}`) : null, source);
+                const why = gateProblem(x, source ? publishTarget.commitStatus(source, `release-check/${x.id}`) : null, source);
+                return why && x !== c ? `${c.id}@${c.version} carries ${why}` : why;
             }).find(Boolean);
             if (!b || b.artifact.sha256 !== e.artifact.sha256) {
                 skipped.push(`${e.id}@${e.version} builds differently each time`);

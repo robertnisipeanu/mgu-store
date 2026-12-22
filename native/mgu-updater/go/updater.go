@@ -547,7 +547,9 @@ func (u *updater) withBuiltin(list []O) (out []O, moved string) {
 	for _, s := range list {
 		switch {
 		case !truthy(s["builtin"]) && defKey(s) == defKey(b):
-			moved = sourceLabel(s) + ", added"
+			if moved == "" {
+				moved = "listed twice"
+			}
 		case !truthy(s["builtin"]):
 			out = append(out, s)
 		case defKey(s) == defKey(b) && !has:
