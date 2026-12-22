@@ -41,6 +41,8 @@ const OUT = path.join(__dirname, 'out');
 // what draws an app's picture and what installs every update: published only with a passing
 // release-check/<id> status on its source
 const GATED = ['mgu-render', 'robertn_store', 'mgu-updater', 'mgu-deploy'];
+// what a component carries of the gated ones: published only with theirs passing
+const CARRIES = { 'mgu-store-guard': ['mgu-deploy', 'mgu-updater'] };
 // an app's staged tree (mgu-app.json "tree"); the build names it <id>@<version> (stageTree)
 const APP_TREE = 'package';
 const DEPLOY = path.join('deploy', 'hu');
@@ -1070,9 +1072,13 @@ function cmdPublish(ids, dryRun, stamped) {
             const b = again.find((x) => x.id === e.id);
             const next = Object.keys(e.requires || {}).filter((id) => e.requires[id] === NEXT);
             // the gate binds what reaches cars; a folder (a test stick) takes any build
-            const checked = GATED.includes(c.id) && publishTarget.describe().startsWith('github:') && (!p || p.version !== e.version);
-            const source = checked ? sourceCommit(c) : '';
-            const gate = checked && gateProblem(c, source ? publishTarget.commitStatus(source, `release-check/${c.id}`) : null, source);
+            const gated = CARRIES[c.id] ? all.filter((x) => CARRIES[c.id].includes(x.id)) : GATED.includes(c.id) ? [c] : [];
+            const checked = gated.length && publishTarget.describe().startsWith('github:') && (!p || p.version !== e.version);
+            const gate = checked && gated.map((x) => {
+                const source = sourceCommit(x);
+                const why = gateProblem(x, source ? publishTarget.commitStatus(source, `release-check/${x.id}`) : null, source);
+                return why && x !== c ? `${c.id}@${c.version} carries ${why}` : why;
+            }).find(Boolean);
             if (!b || b.artifact.sha256 !== e.artifact.sha256) {
                 skipped.push(`${e.id}@${e.version} builds differently each time`);
             } else if (next.length) {

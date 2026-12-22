@@ -53,7 +53,7 @@ const (
 	uplinkWaitMs           = 12000
 )
 
-var storeTools = []string{"mgu-deploy", "app-privacy", "mgu-updater", "mgu-python", "mgu-render", "mgu-uplink"}
+var storeTools = []string{"mgu-deploy", "app-privacy", "mgu-updater", "mgu-python", "mgu-render", "mgu-uplink", "mgu-store-guard"}
 
 var replaced = map[string]string{appManager: "Replaced by Store", "ipheth-tether": "Replaced by mgu-uplink"}
 
@@ -164,7 +164,8 @@ type updater struct {
 	src               map[string]*runtime
 	origins           O
 	aliases           O
-	published         O // repository key -> id -> the highest version any of its listings held (publishedUpTo)
+	stores            []string // others' Stores installed (declaredStores)
+	published         O        // repository key -> id -> the highest version any of its listings held (publishedUpTo)
 	busy              O
 	queue             []O
 	errors            map[string]string
@@ -536,6 +537,39 @@ func (u *updater) builtin() O {
 	return O{"id": selfSourceID, "type": "github", "repo": confOr(u.conf, "builtin_repo", "robertnisipeanu/mgu-store"), "builtin": true}
 }
 
+// withBuiltin: list with the built-in source in it once, this updater's. One
+// stored as built-in that is another repository or address (another Store's
+// updater names its own) is put right in its place, and the same repository
+// added beside it goes; a local folder, for tests, stays. moved says what it
+// was.
+func (u *updater) withBuiltin(list []O) (out []O, moved string) {
+	b := u.builtin()
+	has := false
+	for _, s := range list {
+		switch {
+		case !truthy(s["builtin"]) && defKey(s) == defKey(b):
+			if moved == "" {
+				moved = "listed twice"
+			}
+		case !truthy(s["builtin"]):
+			out = append(out, s)
+		case (defKey(s) == defKey(b) || s["type"] == "file") && !has:
+			out = append(out, s)
+			has = true
+		default:
+			moved = sourceLabel(s)
+			if !has {
+				out = append(out, b)
+				has = true
+			}
+		}
+	}
+	if !has {
+		out = append([]O{b}, out...)
+	}
+	return out, moved
+}
+
 func (u *updater) loadSources() {
 	list, err := loadSources(u.conf["sources"])
 	if err != nil {
@@ -543,14 +577,14 @@ func (u *updater) loadSources() {
 		u.sourcesError = err.Error()
 		list = nil
 	}
-	hasBuiltin := false
-	for _, s := range list {
-		hasBuiltin = hasBuiltin || truthy(s["builtin"])
-	}
-	if !hasBuiltin {
-		list = append([]O{u.builtin()}, list...)
-	}
+	list, moved := u.withBuiltin(list)
 	u.stored = list
+	if moved != "" {
+		u.log(fmt.Sprintf("the built-in source was %s: %s again", moved, sourceLabel(u.builtin())))
+		if err := u.saveSources(list); err != nil {
+			u.log("sources: " + err.Error())
+		}
+	}
 	for _, def := range list {
 		u.addRuntime(def)
 	}

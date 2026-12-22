@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Another Store's updater or deploy tool is refused while the MGU Store is installed.
+
 ## 0.8.50
 
 - An app the head unit lost is installed again also when storage is low: the repair leaves 16 MiB free on the data partition and 1 MiB on the system partition, an install 512 MiB and 5 MiB.

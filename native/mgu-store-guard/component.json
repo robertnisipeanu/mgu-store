@@ -1,0 +1,19 @@
+{
+  "id": "mgu-store-guard",
+  "kind": "tool",
+  "version": "1.0.0",
+  "title": "Store guard",
+  "description": "Keeps the Store's own updater and deploy tool on the head unit",
+  "requires": { "mgu-deploy": "next", "mgu-updater": "next" },
+  "mguHmi": ["ID7", "ID8"],
+  "build": ["sh", "build.sh"],
+  "files": [
+    { "path": "guard.sh", "mode": "0755" },
+    { "path": "mgu-deploy.tgz", "from": "build/mgu-deploy.tgz", "mode": "0644" },
+    { "path": "mgu-updater.tgz", "from": "build/mgu-updater.tgz", "mode": "0644" }
+  ],
+  "units": [{ "name": "mgu-store-guard.service", "from": "systemd/mgu-store-guard.service", "runsInSafeMode": true }],
+  "enable": [{ "unit": "mgu-store-guard.service", "target": "multi-user.target" }],
+  "recmgr": [],
+  "restart": []
+}

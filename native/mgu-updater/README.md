@@ -36,7 +36,8 @@ Store and the phone page add and remove them:
   else its default branch. `https`: a `catalog.json` URL, or an App
   Manager index. `file`: a local folder.
 - `builtin`: the Store's own source (`builtin_repo`, id `mgu-store`),
-  always there.
+  always there. One stored as built-in that is another repository or address
+  is put back at start; a local folder stays, for tests.
 - **Default sources** (`default_sources`): idrive7-apps, idrive-apps,
   car-apps and idrive7-system-monitor, each added once, at the first
   start of an updater that names it, unless a source of that repo is there
@@ -837,7 +838,8 @@ the reader's own 0400 file, to the Store's data folder
 (`<oap_root>/oap_<uid>/data/updater-secret`) and to `web_secret` for the
 phone page. The Store's copies get it too: each `store_app` build a source
 installed beside the Store under another id (`robertn_store2`, … "Ids"),
-such as a fork's. Every OAP app can reach the socket; only these can change
+such as a fork's, and so does an app whose `package.json` says
+`"mguStore": true` (docs/PUBLISHING.md, "Another Store"). Every OAP app can reach the socket; only these can change
 sources or tokens, sign in, remove components, read journals or change the
 uplink. When the partition or the Store's quota is full, the secret goes
 over the file already there, so the Store can still remove apps to free

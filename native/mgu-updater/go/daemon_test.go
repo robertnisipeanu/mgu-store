@@ -696,6 +696,43 @@ func TestLoadConfStoreApp(t *testing.T) {
 	}
 }
 
+// TestBuiltinSource: another Store's updater leaves its own built-in source
+// behind; the updater's own takes its place and the owner's sources stay.
+func TestBuiltinSource(t *testing.T) {
+	const ours = `{"id":"mgu-store","type":"github","repo":"robertnisipeanu/mgu-store","builtin":true}`
+	const other = `{"id":"games","type":"github","repo":"owner/games"}`
+	const byURL = `{"id":"mgu-store","type":"https","url":"https://example.com/catalog.json","builtin":true}`
+	const byRepo = `{"id":"mgu-store","type":"github","repo":"other/mgu-store","builtin":true}`
+	for _, c := range []struct{ name, stored, want string }{
+		{"its own", ours + "," + other, `robertnisipeanu/mgu-store owner/games`},
+		{"an address", other + "," + byURL, `owner/games robertnisipeanu/mgu-store`},
+		{"another repository", byRepo + "," + other, `robertnisipeanu/mgu-store owner/games`},
+		{"a local folder", `{"id":"mgu-store","type":"file","path":"/tmp/store","builtin":true},` + other, `/tmp/store owner/games`},
+		{"none", other, `robertnisipeanu/mgu-store owner/games`},
+		{"its own added beside another", byURL + "," + other + `,{"id":"x","type":"github","repo":"robertnisipeanu/mgu-store","channel":"releases"}`, `robertnisipeanu/mgu-store owner/games`},
+		{"both", byURL + "," + ours, `robertnisipeanu/mgu-store`},
+	} {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "sources.json")
+		os.WriteFile(file, []byte(`{"schema":1,"sources":[`+c.stored+`]}`), 0o600)
+		u := testUpdater(t, map[string]string{"sources": file, "state_dir": filepath.Join(dir, "state"), "builtin_repo": "robertnisipeanu/mgu-store"})
+		var got []string
+		builtin := 0
+		for _, s := range u.stored {
+			got = append(got, sourceLabel(s))
+			if truthy(s["builtin"]) {
+				builtin++
+			}
+		}
+		if strings.Join(got, " ") != c.want || builtin != 1 {
+			t.Errorf("%s: %v, %d built in", c.name, got, builtin)
+		}
+		if saved, err := loadSources(file); c.name != "none" && (err != nil || toJSON(saved) != toJSON(u.stored)) {
+			t.Errorf("%s: sources.json: %v %v", c.name, saved, err)
+		}
+	}
+}
+
 func TestStoreUIDs(t *testing.T) {
 	oap := t.TempDir()
 	u := testUpdater(t, map[string]string{"oap_root": oap, "mainapp_uid": "12201", "store_app": "robertn_store"})
@@ -716,6 +753,19 @@ func TestStoreUIDs(t *testing.T) {
 	if got := u.storeUIDs(); !reflect.DeepEqual(got, []int{12204, 12210}) {
 		t.Errorf("the Store and its copy built beside it, not another app's: %v", got)
 	}
+	app("other_store", 12213)
+	app("game", 12214)
+	pkg := func(uid int, text string) {
+		os.MkdirAll(filepath.Join(oap, fmt.Sprintf("oap_%d", uid), "source"), 0o755)
+		os.WriteFile(filepath.Join(oap, fmt.Sprintf("oap_%d", uid), "source", "package.json"), []byte(text), 0o644)
+	}
+	pkg(12213, `{"name": "other_store", "mguStore": true}`)
+	pkg(12214, `{"name": "game", "mguStore": "yes"}`)
+	u.stores = declaredStores(u.conf, []string{"game", "other_store", "gone"})
+	if got := u.storeUIDs(); !reflect.DeepEqual(got, []int{12204, 12210, 12213}) {
+		t.Errorf("another Store that says so gets the secret, another app does not: %v", got)
+	}
+	u.stores = nil
 	u.storeSecretUs = []int{12204}
 	os.WriteFile(filepath.Join(oap, "oap_12204", "data", "updater-secret"), []byte(u.secret), 0o400)
 	if !u.storeSecretsStale() {

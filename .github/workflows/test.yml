@@ -49,7 +49,7 @@ jobs:
               native/mgu-uplink/*) uplink=true ;;
               native/mgu-render/*) render=true store=true ;;
               native/app-privacy/*) privacy=true ;;
-              deploy/*) deploy=true ;;
+              deploy/*|native/mgu-store-guard/*) deploy=true ;;
               tools/*) tools=true deploy=true store=true ;;
               *) all=true ;;
               esac
@@ -154,6 +154,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.12.0
+      - run: sh native/mgu-store-guard/test/run.sh
       - run: make -C deploy/wipe-guard test check-target
       - run: node deploy/test/connect_test.js
       - run: sh deploy/test/run.sh

@@ -1024,6 +1024,7 @@ func (u *updater) refresh(force bool) {
 		u.stale = staleOf(st)
 		u.setup = setupOf(st)
 		u.own = ownInstalled(u.conf, st)
+		u.stores = declaredStores(u.conf, u.own)
 		u.lost = lostOf(st)
 		u.fallbackLost = obj(st["fallback"])["lost"] == true
 		if u.sharedRecorder(recorderID) {

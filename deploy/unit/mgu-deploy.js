@@ -2959,6 +2959,31 @@ function validateArtifact(file, stage) {
     }
     throw refuse(file + ': no component.json, mgu-app.json, package.json, package/package.json or .mgu layout at its root');
 }
+/* Why a tool stays out while the Store is installed: another Store's updater
+ * or deploy tool under the ids of this one's. This Store
+ * needs its own (native/mgu-store-guard/README.md). */
+function foreignStore(a) {
+    if (a.kind !== 'tool' || !installedApp(STORE_APP)) return null;
+    var why = null;
+    function text(name) {
+        var f = path.join(a.dir, 'files', name);
+        return lstatOrNull(f) ? fs.readFileSync(f, 'utf8') : '';
+    }
+    if (a.id === 'mgu-updater') {
+        var conf = {};
+        text('updater.conf').split('\n').forEach(function (l) {
+            var m = /^(\w+)\s*=\s*(.*?)\s*$/.exec(l);
+            if (m) conf[m[1]] = m[2];
+        });
+        if (conf.store_app && conf.store_app !== STORE_APP) why = conf.store_app;
+        else if (conf.builtin_repo && conf.builtin_repo !== STORE_REPO) why = conf.builtin_repo;
+        else if (conf.builtin_url) why = conf.builtin_url;
+    } else if (a.id === 'mgu-deploy') {
+        var js = text('mgu-deploy.js');
+        if (js.indexOf('STORE_APP') >= 0 && js.indexOf("\nvar STORE_APP = '" + STORE_APP + "';") < 0) why = 'another STORE_APP';
+    }
+    return why && a.id + ' ' + a.version + " is another Store's (" + oneLine(why) + '); ' + STORE_APP + ' keeps its own';
+}
 function validateTool(file, dir, c) {
     if (!c || typeof c !== 'object') throw refuse(file + ': component.json does not parse');
     if (!/^[a-z0-9][a-z0-9-]*$/.test(c.id || '')) throw refuse(file + ': bad id ' + c.id);
@@ -10156,6 +10181,10 @@ function installRun(args, afresh) {
         }
         if (args.otherSource) validated.forEach(function (a) { a.otherSource = a.kind === 'tool'; });
         validated = orderArtifacts(validated);
+        validated.forEach(function (a) {
+            var why = foreignStore(a);
+            if (why) throw refuse(why);
+        });
         /* a kit (--skip-older) installs what is for this unit and leaves the rest */
         validated = validated.filter(function (a) {
             var why = incompatible(a);
@@ -11137,6 +11166,7 @@ function notedPrevious(id, cur, others) {
  * folder (after a factory reset). */
 function lostApps(state) { return lostReport(state).lost; }
 var STORE_APP = 'robertn_store';
+var STORE_REPO = 'robertnisipeanu/mgu-store';
 /* Whether the installed updater repairs with install --repair
  * --keep-safe-mode (0.8.47 and later): one before it would leave safe mode. */
 function repairKeepsSafeMode() {
