@@ -5,6 +5,6 @@
     "mgu-updater": "0.8.88",
     "mgu-render": "0.3.1",
     "mgu-store-fonts": "1.0.0",
-    "mgu-store-guard": "next"
+    "mgu-store-guard": "1.0.0"
   }
 }

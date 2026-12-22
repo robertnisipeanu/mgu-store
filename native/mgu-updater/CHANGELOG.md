@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.96
+
 - Updates of the Store and its tools always come from the MGU Store's own repository, also after another Store pointed them elsewhere.
 - Another Store can use this updater beside the MGU Store: its app says `"mguStore": true` in its `package.json`.
 

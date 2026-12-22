@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.51
+
 - Another Store's updater or deploy tool is refused while the MGU Store is installed.
 
 ## 0.8.50

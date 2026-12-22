@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.64
+
 - Other Stores can no longer take over the updater and leave this Store failing with `forbidden`: the Store guard puts it back at the next start of the head unit.
 
 ## 0.9.63
