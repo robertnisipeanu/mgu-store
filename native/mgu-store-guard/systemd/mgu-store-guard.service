@@ -1,0 +1,16 @@
+[Unit]
+Description=mgu-store-guard: the Store's own updater and deploy tool stay in place
+RequiresMountsFor=/var/opt
+After=local-fs.target
+Before=mgu-updater.service
+
+[Service]
+Type=oneshot
+# The updater waits for it.
+TimeoutStartSec=300
+ExecStart=/bin/sh /var/opt/mgu-store-guard/current/guard.sh
+Slice=standard.slice
+StandardOutput=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -7030,6 +7030,47 @@ function namedTool(id, version, edit) {
     return path.join(out, `${id}@${version}.tgz`);
 }
 
+/* With the Store installed, an updater or deploy tool of another Store under
+ * the ids of this one's is refused before anything changes; the Store's own
+ * go in, and without the Store any does. */
+function testForeignStore() {
+    const own = 'store_app = robertn_store\nbuiltin_repo = robertnisipeanu/mgu-store\n';
+    const packed = (id, name, text) => {
+        const out = fs.mkdtempSync(path.join(T, 'art-'));
+        const dir = fixtureCopy('10.0.0', (c) => {
+            Object.assign(c, { id, units: [], enable: [], recmgr: [], restart: [] });
+            c.files = c.files.concat([{ path: name, mode: '0644' }]);
+        });
+        fs.writeFileSync(path.join(dir, name), text);
+        const r = hu(['artifact', dir, '--out', out]);
+        if (r.status !== 0) {
+            throw new Error(r.stderr);
+        }
+        return path.join(out, `${id}@10.0.0.tgz`);
+    };
+    const updater = (conf) => packed('mgu-updater', 'updater.conf', conf);
+    const others = {
+        'another Store': updater(own.replace('robertn_store', 'other_store')),
+        'another repository': updater(own.replace('robertnisipeanu/', 'other/')),
+        'another built-in address': updater(`${own}builtin_url = https://example.com/catalog.json\n`)
+    };
+    const root = fakeRoot();
+    write(root.entry('robertn_store'), JSON.stringify({ userId: 13077 }));
+    write(root.p('var/opt/public/oap/oap_13077/source/package.json'), JSON.stringify({ name: 'robertn_store', version: '1.0.0' }));
+    Object.keys(others).forEach((k) => {
+        const r = root.run(['install', '--artifact', toolArtifact('0.1.0'), '--artifact', others[k], '--yes']);
+        check(`another Store's updater (${k}): refused, exit 2, nothing installed`, r.status === 2 && r.out.includes("is another Store's") &&
+            !fs.existsSync(root.tool('mgu-updater')) && !fs.existsSync(root.tool('fixture-tool')), r.out);
+    });
+    let r = root.run(['install', '--artifact', packed('mgu-deploy', 'mgu-deploy.js', "\nvar STORE_APPS = ['other_store', 'robertn_store'];\n"), '--yes']);
+    check("another Store's deploy tool: refused, exit 2", r.status === 2 && r.out.includes("is another Store's"), r.out);
+    r = root.run(['install', '--artifact', updater(own), '--yes']);
+    check("the Store's own updater goes in", r.status === 0 && fs.existsSync(root.tool('mgu-updater')), r.out);
+    const bare = fakeRoot();
+    r = bare.run(['install', '--artifact', others['another Store'], '--yes']);
+    check("without the Store, another Store's updater goes in", r.status === 0 && fs.existsSync(bare.tool('mgu-updater')), r.out);
+}
+
 /* Every installed tool's .service units get the limits drop-in (no core
  * dump, a start limit): written by an install, removed by an uninstall,
  * brought in line by status for tools installed before it and for a unit
@@ -13838,6 +13879,7 @@ const SUITES = [
     testToolsAfterFirmwareSetup,
     testI7Takeover,
     testKeepRunning,
+    testForeignStore,
     testPostInstall,
     testId8Apps,
     testId8RejectedUpdate,

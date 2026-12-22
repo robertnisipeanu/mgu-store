@@ -686,13 +686,48 @@ func TestQueueOrder(t *testing.T) {
 func TestLoadConfStoreApp(t *testing.T) {
 	dir := t.TempDir()
 	base, local := filepath.Join(dir, "updater.conf"), filepath.Join(dir, "updater.local.conf")
-	os.WriteFile(base, []byte("store_app = robertn_store\nfirst_check_s = 60\n"), 0o644)
-	os.WriteFile(local, []byte("store_app = dzooky_store\nfirst_check_s = 5\n"), 0o644)
+	os.WriteFile(base, []byte("store_app = robertn_store\nbuiltin_repo = owner/store\nfirst_check_s = 60\n"), 0o644)
+	os.WriteFile(local, []byte("store_app = dzooky_store\nbuiltin_repo = other/store\nfirst_check_s = 5\n"), 0o644)
 	t.Setenv("MGU_UPDATER_BASE_CONF", base)
 	t.Setenv("MGU_UPDATER_CONF", local)
 	conf := loadConf()
-	if conf["store_app"] != "robertn_store" || conf["first_check_s"] != "5" {
-		t.Errorf("the local conf changes other keys, never the Store's id: %v %v", conf["store_app"], conf["first_check_s"])
+	if conf["store_app"] != "robertn_store" || conf["builtin_repo"] != "owner/store" || conf["first_check_s"] != "5" {
+		t.Errorf("the local conf changes other keys, never the Store's id or repository: %v", conf)
+	}
+}
+
+// TestBuiltinSource: another Store's updater leaves its own built-in source
+// behind; the updater's own takes its place and the owner's sources stay.
+func TestBuiltinSource(t *testing.T) {
+	const ours = `{"id":"mgu-store","type":"github","repo":"robertnisipeanu/mgu-store","builtin":true}`
+	const other = `{"id":"games","type":"github","repo":"owner/games"}`
+	const byURL = `{"id":"mgu-store","type":"https","url":"https://example.com/catalog.json","builtin":true}`
+	const byRepo = `{"id":"mgu-store","type":"github","repo":"other/mgu-store","builtin":true}`
+	for _, c := range []struct{ name, stored, want string }{
+		{"its own", ours + "," + other, `robertnisipeanu/mgu-store owner/games`},
+		{"an address", other + "," + byURL, `owner/games robertnisipeanu/mgu-store`},
+		{"another repository", byRepo + "," + other, `robertnisipeanu/mgu-store owner/games`},
+		{"none", other, `robertnisipeanu/mgu-store owner/games`},
+		{"both", byURL + "," + ours, `robertnisipeanu/mgu-store`},
+	} {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "sources.json")
+		os.WriteFile(file, []byte(`{"schema":1,"sources":[`+c.stored+`]}`), 0o600)
+		u := testUpdater(t, map[string]string{"sources": file, "state_dir": filepath.Join(dir, "state"), "builtin_repo": "robertnisipeanu/mgu-store"})
+		var got []string
+		builtin := 0
+		for _, s := range u.stored {
+			got = append(got, sourceLabel(s))
+			if truthy(s["builtin"]) {
+				builtin++
+			}
+		}
+		if strings.Join(got, " ") != c.want || builtin != 1 {
+			t.Errorf("%s: %v, %d built in", c.name, got, builtin)
+		}
+		if saved, err := loadSources(file); c.name != "none" && (err != nil || toJSON(saved) != toJSON(u.stored)) {
+			t.Errorf("%s: sources.json: %v %v", c.name, saved, err)
+		}
 	}
 }
 

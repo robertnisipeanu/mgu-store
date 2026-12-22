@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Other Stores can no longer take over the updater and leave this Store failing with `forbidden`: the Store guard puts it back at the next start of the head unit.
+
 ## 0.9.63
 
 - Language fonts install separately on the data partition to save system space. All languages remain available offline.

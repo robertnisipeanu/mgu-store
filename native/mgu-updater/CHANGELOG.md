@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updates of the Store and its tools always come from the MGU Store's own repository, also after another Store pointed them elsewhere.
+
 ## 0.8.95
 
 - An app the head unit lost, the Store included, is installed again also when storage is low.

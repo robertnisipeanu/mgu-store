@@ -36,7 +36,8 @@ Store and the phone page add and remove them:
   else its default branch. `https`: a `catalog.json` URL, or an App
   Manager index. `file`: a local folder.
 - `builtin`: the Store's own source (`builtin_repo`, id `mgu-store`),
-  always there.
+  always there. One stored as built-in that is another place is put back
+  at start.
 - **Default sources** (`default_sources`): idrive7-apps, idrive-apps,
   car-apps and idrive7-system-monitor, each added once, at the first
   start of an updater that names it, unless a source of that repo is there
@@ -649,7 +650,7 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
 
 `updater.conf` (in the version folder) holds the defaults; `/var/opt/mgu-updater/updater.local.conf` overrides any key but
 `store_app` (the Store this version is made for; a fork's Store installs as a copy beside it, "The secret") and
-survives updates.
+`builtin_repo` (the repository its updates come from), and survives updates.
 
 **Log.** Every line the daemon logs goes to the journal and, with its UTC
 time, to `log_file` (`/tmp/mgu-updater.log`; past 128 KiB it moves to
