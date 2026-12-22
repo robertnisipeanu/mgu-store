@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")/.."
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-export GUARD_OPT="$T/opt" GUARD_RUN="$T/run" MGU_DEPLOY_NODE="${NODE:-node}"
+export GUARD_OPT="$T/opt" GUARD_RUN="$T/run" GUARD_LIB="$T/lib"
 own='store_app = robertn_store
 builtin_repo = robertnisipeanu/mgu-store'
 n=0
@@ -15,12 +15,13 @@ cp guard.sh "$T/guard/"
 printf '#!/bin/sh\necho "$@" > "%s/called"\nexit "${FAKE_EXIT:-0}"\n' "$T" > "$T/pack/files/mgu-deploy.sh"
 tar czf "$T/guard/mgu-deploy.tgz" -C "$T/pack" files
 
-unit() { # updater.conf, the deploy tool's STORE_APP line, state.json
-    rm -rf "$T/opt" "$T/called"
-    mkdir -p "$T/opt/mgu-updater/current" "$T/opt/mgu-deploy/current"
+unit() { # updater.conf, the deploy tool's STORE_APP line, the installed app's package, state.json
+    rm -rf "$T/opt" "$T/lib" "$T/called"
+    mkdir -p "$T/lib/oap-mainapp21/preinstalled_apps" "$T/opt/mgu-updater/current" "$T/opt/mgu-deploy/current"
     echo "$1" > "$T/opt/mgu-updater/current/updater.conf"
     echo "$2" > "$T/opt/mgu-deploy/current/mgu-deploy.js"
-    echo "$3" > "$T/opt/mgu-deploy/state.json"
+    : > "$T/lib/oap-mainapp21/preinstalled_apps/$3"
+    echo "${4:-{\}}" > "$T/opt/mgu-deploy/state.json"
 }
 expect() { # name, called or left, exit code
     code=0
@@ -33,7 +34,7 @@ expect() { # name, called or left, exit code
     n=$((n + 1))
 }
 deploy="var STORE_APP = 'robertn_store';"
-store='{"apps":{"robertn_store":{"version":"1.0.0"}}}'
+store=robertn_store@1.0.0.tgz
 
 unit "$own" "$deploy" "$store"; expect "the Store's own tools" left
 unit "store_app = other_store
@@ -47,7 +48,9 @@ builtin_repo = other/mgu-store" "$deploy" "$store"; expect "another repository's
 unit "$own
 builtin_url = https://example.com/catalog.json" "$deploy" "$store"; expect "another built-in address" called
 unit "$own" "var STORE_APPS = ['other_store', 'robertn_store'];" "$store"; expect "another Store's deploy tool" called
-unit "store_app = other_store" "$deploy" '{"apps":{"other_store":{}}}'; expect "without the Store" left
+unit "store_app = other_store" "$deploy" other_store@1.0.0.tgz; expect "without the Store" left
+unit "store_app = other_store" "$deploy" other_store@1.0.0.tgz '{ "apps": { "robertn_store": { "uid": 12204 } } }'
+expect "the Store in the deploy tool's record alone" called
 unit "store_app = other_store" "$deploy" "$store"; rm -r "$T/opt/mgu-updater/current"; expect "without an updater" left
 unit "store_app = other_store" "$deploy" "$store"; FAKE_EXIT=1; export FAKE_EXIT; expect "an install that fails" called 1
 echo "$n passed"

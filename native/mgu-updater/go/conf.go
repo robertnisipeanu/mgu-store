@@ -75,16 +75,13 @@ func localConfFile(conf map[string]string) string {
 	return confOr(conf, "local_conf", "/var/opt/mgu-updater/updater.local.conf")
 }
 
-// withLocal: base, then the local conf over it, but for the Store this
-// version is made for (store_app) and the repository its updates come from
-// (builtin_repo). A copy of the Store built beside it from another source, a
-// fork's, gets the secret too (storeUIDs).
+// withLocal: base, then the local conf over it, but for store_app: the
+// Store this version is made for, whatever the local conf names. Other
+// Stores get the secret too (storeUIDs).
 func withLocal(base map[string]string) map[string]string {
 	conf := readConf(localConfFile(base), maps.Clone(base))
-	for _, k := range []string{"store_app", "builtin_repo"} {
-		if v, ok := base[k]; ok {
-			conf[k] = v
-		}
+	if v, ok := base["store_app"]; ok {
+		conf["store_app"] = v
 	}
 	return conf
 }

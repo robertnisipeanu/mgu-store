@@ -62,8 +62,8 @@ func (a *arrival) done() {
 
 /* ---- the secret ---- */
 
-// writeSecrets: the per-start secret, for the Store and each copy of it
-// (storeUIDs; in its data folder, its uid's, 0400) and the phone page
+// writeSecrets: the per-start secret, for the Store, its copies and
+// others' Stores (storeUIDs; in its data folder, its uid's, 0400) and the phone page
 // (web_secret, web_uid's, 0400). Locked.
 func (u *updater) writeSecrets() {
 	conf := u.conf
@@ -128,9 +128,9 @@ func (u *updater) writeSecrets() {
 	}
 }
 
-// storeUIDs: the uids of the Store (store_app) and of each copy of it the
+// storeUIDs: the uids of the Store (store_app), of each copy of it the
 // updater built beside it from another source (its aliases: robertn_store2,
-// …), the installed ones, each once.
+// …) and of others' Stores (declaredStores), the installed ones, each once.
 func (u *updater) storeUIDs() []int {
 	id := u.conf["store_app"]
 	ids := []string{id}
@@ -139,6 +139,7 @@ func (u *updater) storeUIDs() []int {
 			ids = append(ids, a)
 		}
 	}
+	ids = append(ids, u.stores...)
 	var out []int
 	for _, x := range ids {
 		if uid := appUID(u.conf, x); uid != 0 && !slices.Contains(out, uid) {

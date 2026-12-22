@@ -164,7 +164,8 @@ type updater struct {
 	src               map[string]*runtime
 	origins           O
 	aliases           O
-	published         O // repository key -> id -> the highest version any of its listings held (publishedUpTo)
+	stores            []string // others' Stores installed (declaredStores)
+	published         O        // repository key -> id -> the highest version any of its listings held (publishedUpTo)
 	busy              O
 	queue             []O
 	errors            map[string]string
@@ -538,12 +539,15 @@ func (u *updater) builtin() O {
 
 // withBuiltin: list with the built-in source in it once, this updater's. One
 // stored as built-in that is another place (another Store's updater names its
-// own) is put right in its place; moved says what it was.
+// own) is put right in its place, and the same repository added beside it
+// goes; moved says what it was.
 func (u *updater) withBuiltin(list []O) (out []O, moved string) {
 	b := u.builtin()
 	has := false
 	for _, s := range list {
 		switch {
+		case !truthy(s["builtin"]) && defKey(s) == defKey(b):
+			moved = sourceLabel(s) + ", added"
 		case !truthy(s["builtin"]):
 			out = append(out, s)
 		case defKey(s) == defKey(b) && !has:

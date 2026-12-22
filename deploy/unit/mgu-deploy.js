@@ -2960,8 +2960,8 @@ function validateArtifact(file, stage) {
     throw refuse(file + ': no component.json, mgu-app.json, package.json, package/package.json or .mgu layout at its root');
 }
 /* Why a tool stays out while the Store is installed: another Store's updater
- * or deploy tool under the ids of this one's. The updater gives its secret
- * and its updates to its own Store alone (native/mgu-store-guard/README.md). */
+ * or deploy tool under the ids of this one's. This Store
+ * needs its own (native/mgu-store-guard/README.md). */
 function foreignStore(a) {
     if (a.kind !== 'tool' || !installedApp(STORE_APP)) return null;
     var why = null;
@@ -2975,11 +2975,12 @@ function foreignStore(a) {
             var m = /^(\w+)\s*=\s*(.*?)\s*$/.exec(l);
             if (m) conf[m[1]] = m[2];
         });
-        if (conf.store_app !== STORE_APP) why = conf.store_app || 'no Store named';
-        else if (conf.builtin_repo !== STORE_REPO || conf.builtin_url) why = conf.builtin_url || conf.builtin_repo;
-    } else if (a.id === 'mgu-deploy' &&
-        text('mgu-deploy.js').indexOf("\nvar STORE_APP = '" + STORE_APP + "';") < 0) {
-        why = 'another STORE_APP';
+        if (conf.store_app && conf.store_app !== STORE_APP) why = conf.store_app;
+        else if (conf.builtin_repo && conf.builtin_repo !== STORE_REPO) why = conf.builtin_repo;
+        else if (conf.builtin_url) why = conf.builtin_url;
+    } else if (a.id === 'mgu-deploy') {
+        var js = text('mgu-deploy.js');
+        if (js.indexOf('STORE_APP') >= 0 && js.indexOf("\nvar STORE_APP = '" + STORE_APP + "';") < 0) why = 'another STORE_APP';
     }
     return why && a.id + ' ' + a.version + " is another Store's (" + oneLine(why) + '); ' + STORE_APP + ' keeps its own';
 }

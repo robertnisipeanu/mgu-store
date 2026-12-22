@@ -1,7 +1,8 @@
 [Unit]
 Description=mgu-store-guard: the Store's own updater and deploy tool stay in place
 RequiresMountsFor=/var/opt
-After=local-fs.target
+# after the app fallback is in place, so the install finds nothing to repair
+After=local-fs.target mgu-app-fallback.service
 Before=mgu-updater.service
 
 [Service]

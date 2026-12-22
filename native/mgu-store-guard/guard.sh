@@ -5,7 +5,7 @@
 # beside this script. Without the Store installed nothing is done.
 OPT=${GUARD_OPT:-/var/opt}
 RUN=${GUARD_RUN:-/run}
-NODE=${MGU_DEPLOY_NODE:-/usr/bin/node}
+LIB=${GUARD_LIB:-/usr/lib}
 HERE=$(cd "$(dirname "$0")" && pwd)
 conf=$OPT/mgu-updater/current/updater.conf
 deploy=$OPT/mgu-deploy/current/mgu-deploy.js
@@ -18,13 +18,15 @@ ours() {
 
 ours && exit 0
 [ -e "$OPT/mgu-updater/current" ] || exit 0
-"$NODE" -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-    process.exit(s.apps && s.apps.robertn_store ? 0 : 1);' "$OPT/mgu-deploy/state.json" 2>/dev/null || exit 0
+# the app manager's registry may not be mounted yet: the deploy tool's record of
+# the Store (iDrive 7) or the package the app manager installs it from (iDrive 8)
+set -- "$LIB"/oap-mainapp*/preinstalled_apps/robertn_store@*.tgz
+[ -e "$1" ] || grep -q '"robertn_store": *{' "$OPT/mgu-deploy/state.json" 2>/dev/null || exit 0
 
 echo "another Store's updater or deploy tool is in place ($(value store_app)): this Store's go back in"
 work=$RUN/mgu-store-guard
 rm -rf "$work" && mkdir -p "$work" && tar xzf "$HERE/mgu-deploy.tgz" -C "$work" || exit 1
-sh "$work/files/mgu-deploy.sh" install --artifact "$HERE/mgu-deploy.tgz" --artifact "$HERE/mgu-updater.tgz" --keep-safe-mode --yes
+sh "$work/files/mgu-deploy.sh" install --artifact "$HERE/mgu-deploy.tgz" --artifact "$HERE/mgu-updater.tgz" --repair --keep-safe-mode --yes
 code=$?
 rm -rf "$work"
 exit $code

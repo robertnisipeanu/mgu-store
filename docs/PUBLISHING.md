@@ -69,6 +69,16 @@ read as a repo tree. So a repository that has both releases and
   `component.json` and catalog entry. An app that requires a renderer is
   satisfied by any installed one, and renderers install side by side
   (native/mgu-render/README.md, "Beside other renderers").
+- **Another Store** says `"mguStore": true` in its `package.json` and uses
+  the updater that is there: the updater writes its secret to the app's
+  `data/updater-secret` at each start, and answers it on the same socket
+  as the MGU Store (native/mgu-updater/README.md, "The socket"). One that
+  needs an updater of its own ships it under an id, folder and socket of
+  its own. While the MGU Store is installed, a changed `mgu-updater` or
+  `mgu-deploy` of another Store is refused, or replaced at the next start
+  (native/mgu-store-guard/README.md). A branch or fork that keeps
+  `updater.conf`'s `store_app` and `builtin_repo` counts as the MGU
+  Store's, so changes to the tools can be tested on a head unit.
 - **Internet.** An app that needs the internet says `"mguInternet": true`
   in its `package.json` (a source package: `"internet": true` in
   `mgu-app.json`). The app gets internet while mgu-uplink is installed

@@ -686,13 +686,13 @@ func TestQueueOrder(t *testing.T) {
 func TestLoadConfStoreApp(t *testing.T) {
 	dir := t.TempDir()
 	base, local := filepath.Join(dir, "updater.conf"), filepath.Join(dir, "updater.local.conf")
-	os.WriteFile(base, []byte("store_app = robertn_store\nbuiltin_repo = owner/store\nfirst_check_s = 60\n"), 0o644)
-	os.WriteFile(local, []byte("store_app = dzooky_store\nbuiltin_repo = other/store\nfirst_check_s = 5\n"), 0o644)
+	os.WriteFile(base, []byte("store_app = robertn_store\nfirst_check_s = 60\n"), 0o644)
+	os.WriteFile(local, []byte("store_app = dzooky_store\nfirst_check_s = 5\n"), 0o644)
 	t.Setenv("MGU_UPDATER_BASE_CONF", base)
 	t.Setenv("MGU_UPDATER_CONF", local)
 	conf := loadConf()
-	if conf["store_app"] != "robertn_store" || conf["builtin_repo"] != "owner/store" || conf["first_check_s"] != "5" {
-		t.Errorf("the local conf changes other keys, never the Store's id or repository: %v", conf)
+	if conf["store_app"] != "robertn_store" || conf["first_check_s"] != "5" {
+		t.Errorf("the local conf changes other keys, never the Store's id: %v %v", conf["store_app"], conf["first_check_s"])
 	}
 }
 
@@ -708,6 +708,7 @@ func TestBuiltinSource(t *testing.T) {
 		{"an address", other + "," + byURL, `owner/games robertnisipeanu/mgu-store`},
 		{"another repository", byRepo + "," + other, `robertnisipeanu/mgu-store owner/games`},
 		{"none", other, `robertnisipeanu/mgu-store owner/games`},
+		{"its own added beside another", byURL + "," + other + `,{"id":"x","type":"github","repo":"robertnisipeanu/mgu-store","channel":"releases"}`, `robertnisipeanu/mgu-store owner/games`},
 		{"both", byURL + "," + ours, `robertnisipeanu/mgu-store`},
 	} {
 		dir := t.TempDir()
@@ -751,6 +752,19 @@ func TestStoreUIDs(t *testing.T) {
 	if got := u.storeUIDs(); !reflect.DeepEqual(got, []int{12204, 12210}) {
 		t.Errorf("the Store and its copy built beside it, not another app's: %v", got)
 	}
+	app("other_store", 12213)
+	app("game", 12214)
+	pkg := func(uid int, text string) {
+		os.MkdirAll(filepath.Join(oap, fmt.Sprintf("oap_%d", uid), "source"), 0o755)
+		os.WriteFile(filepath.Join(oap, fmt.Sprintf("oap_%d", uid), "source", "package.json"), []byte(text), 0o644)
+	}
+	pkg(12213, `{"name": "other_store", "mguStore": true}`)
+	pkg(12214, `{"name": "game", "mguStore": "yes"}`)
+	u.stores = declaredStores(u.conf, []string{"game", "other_store", "gone"})
+	if got := u.storeUIDs(); !reflect.DeepEqual(got, []int{12204, 12210, 12213}) {
+		t.Errorf("another Store that says so gets the secret, another app does not: %v", got)
+	}
+	u.stores = nil
 	u.storeSecretUs = []int{12204}
 	os.WriteFile(filepath.Join(oap, "oap_12204", "data", "updater-secret"), []byte(u.secret), 0o400)
 	if !u.storeSecretsStale() {

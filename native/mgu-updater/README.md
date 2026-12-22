@@ -650,7 +650,7 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
 
 `updater.conf` (in the version folder) holds the defaults; `/var/opt/mgu-updater/updater.local.conf` overrides any key but
 `store_app` (the Store this version is made for; a fork's Store installs as a copy beside it, "The secret") and
-`builtin_repo` (the repository its updates come from), and survives updates.
+survives updates.
 
 **Log.** Every line the daemon logs goes to the journal and, with its UTC
 time, to `log_file` (`/tmp/mgu-updater.log`; past 128 KiB it moves to
@@ -838,7 +838,8 @@ the reader's own 0400 file, to the Store's data folder
 (`<oap_root>/oap_<uid>/data/updater-secret`) and to `web_secret` for the
 phone page. The Store's copies get it too: each `store_app` build a source
 installed beside the Store under another id (`robertn_store2`, … "Ids"),
-such as a fork's. Every OAP app can reach the socket; only these can change
+such as a fork's, and so does an app whose `package.json` says
+`"mguStore": true` (docs/PUBLISHING.md, "Another Store"). Every OAP app can reach the socket; only these can change
 sources or tokens, sign in, remove components, read journals or change the
 uplink. When the partition or the Store's quota is full, the secret goes
 over the file already there, so the Store can still remove apps to free
