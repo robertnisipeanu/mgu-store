@@ -1491,9 +1491,13 @@ function testDaemon(certs, pubDir) {
     const privacy = (state, restartNeeded) => fs.writeFileSync(path.join(T, 'privacy.json'),
         JSON.stringify({ version: '1.0.0', command: 'check', state, restartNeeded }));
     privacy('unpatched', false);
-    // the built-in source, at the test catalog
+    // the test catalog, beside an empty built-in source
     const sourcesFile = path.join(T, 'sources.json');
-    const sourcesAt = (src) => fs.writeFileSync(sourcesFile, JSON.stringify({ schema: 1, sources: [Object.assign({ id: 'mgu-store', builtin: true }, src)] }));
+    const noStore = path.join(T, 'no-store');
+    mkdirp(noStore);
+    publish(noStore, []);
+    const sourcesAt = (src) => fs.writeFileSync(sourcesFile, JSON.stringify({ schema: 1, sources: [
+        { id: 'mgu-store', type: 'file', path: noStore, builtin: true }, Object.assign({ id: 'updates' }, src)] }));
     sourcesAt({ type: 'https', url: `https://updates.test:${HTTPS_PORT}/catalog.json` });
     const confText = (extra) => [
         `sources = ${sourcesFile}`, `credentials_dir = ${path.join(T, 'credentials')}`, `mounts = ${path.join(T, 'no-mounts')}`,
@@ -1575,7 +1579,7 @@ function testDaemon(certs, pubDir) {
             return waitFor(client, (st) => st.catalog.checkedAt && !st.catalog.checking, 15000, 'the first catalog check');
         })
         .then((st) => {
-            ok('daemon: serves its state and checks the catalog at start', version(st) === '0.1.0' && st.components.filter((c) => c.source === 'mgu-store').length === 2,
+            ok('daemon: serves its state and checks the catalog at start', version(st) === '0.1.0' && st.components.filter((c) => c.source === 'updates').length === 2,
                 JSON.stringify(st.catalog));
             const mode = fs.statSync(sock).mode & 0o777;
             ok('daemon: the socket is 0660 in the configured group', mode === 0o660 && fs.statSync(sock).gid === 50);
@@ -1636,13 +1640,13 @@ function testDaemon(certs, pubDir) {
         })
         .then((st) => {
             ok('catalog: a malformed catalog is refused and the last good one kept',
-                /malformed/.test(st.catalog.error) && st.components.filter((c) => c.source === 'mgu-store').length === 2 && st.sources[0].status === 'error', st.catalog.error);
+                /malformed/.test(st.catalog.error) && st.components.filter((c) => c.source === 'updates').length === 2 && st.sources[1].status === 'error', st.catalog.error);
             publish(pubDir, [entry(app1, 'app', 'Demo'), entry(kit2, 'tool', 'Updater')], { signature: { alg: 'ecdsa-p256-sha256', value: 'AAAA' } });
             client.check();
             return waitFor(client, (s) => !s.catalog.error && !s.catalog.checking, 15000, 'the catalog with a signature field');
         })
         .then((st) => {
-            ok('catalog: a signature field is not looked at', st.components.filter((c) => c.source === 'mgu-store').length === 2 && st.sources[0].status === 'ok');
+            ok('catalog: a signature field is not looked at', st.components.filter((c) => c.source === 'updates').length === 2 && st.sources[1].status === 'ok');
             fs.writeFileSync(path.join(T, 'privacy.json'), 'not json');
             client.check();
             return waitFor(client, (s) => s.privacy === 'unknown' && !s.catalog.checking, 15000, 'unknown');
@@ -1913,7 +1917,7 @@ function testDaemon(certs, pubDir) {
             const ls = fs.lstatSync(logFile);
             ok('log: the daemon\'s lines, timed, in a 0644 file of its own, not through a link put there',
                 ls.isFile() && (ls.mode & 0o777) === 0o644 && fs.readFileSync(path.join(T, 'log-target'), 'utf8') === 'untouched' &&
-                /^\d{4}-\d\d-\d\dT[\d:.]+Z demo_app@1\.1\.0: download from mgu-store \(\d+ bytes\)$/m.test(logText) &&
+                /^\d{4}-\d\d-\d\dT[\d:.]+Z demo_app@1\.1\.0: download from updates \(\d+ bytes\)$/m.test(logText) &&
                 /Z demo_app@1\.1\.0: install \(sha256 [0-9a-f]{12}\)$/m.test(logText) && /Z deploy: /m.test(logText) &&
                 /Z installed demo_app@1\.1\.0\n.*Z demo_app@1\.1\.0: done$/m.test(logText), logText.slice(-2000));
             // the deploy tool updates itself; a new version that does not run is put back
@@ -6245,7 +6249,7 @@ function testRequests(certs) {
         { id: 'sso', type: 'github', repo: 'req/sso' }] }));
     const conf = { state_dir: path.join(M, 'state'), sources: path.join(M, 'sources.json'), credentials_dir: path.join(M, 'cred'),
         lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'), github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD,
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID) };
+        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), builtin_repo: 'req/cat' };
     let u = new Updater(conf);
     u.tokens.add('tok-all', { login: 'tester', label: 'tester' });
     const ids = ['mgu-store', 'rel', 'branch', 'tags'];
@@ -6364,7 +6368,7 @@ function testProxySetting(certs) {
     fs.writeFileSync(path.join(M, 'sources.json'), JSON.stringify({ schema: 1, sources: [{ id: 'mgu-store', type: 'github', repo: 'px/cat', builtin: true }] }));
     const conf = { state_dir: path.join(M, 'state'), sources: path.join(M, 'sources.json'), credentials_dir: path.join(M, 'cred'),
         lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'), github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD,
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), local_conf: local };
+        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), local_conf: local, builtin_repo: 'px/cat' };
     // a SOCKS5 proxy (user u, password pw) to 127.0.0.1, which sees every byte it is sent
     const log = [];
     const socks = net.createServer((c) => {

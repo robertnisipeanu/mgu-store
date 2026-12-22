@@ -538,9 +538,10 @@ func (u *updater) builtin() O {
 }
 
 // withBuiltin: list with the built-in source in it once, this updater's. One
-// stored as built-in that is another place (another Store's updater names its
-// own) is put right in its place, and the same repository added beside it
-// goes; moved says what it was.
+// stored as built-in that is another repository or address (another Store's
+// updater names its own) is put right in its place, and the same repository
+// added beside it goes; a local folder, for tests, stays. moved says what it
+// was.
 func (u *updater) withBuiltin(list []O) (out []O, moved string) {
 	b := u.builtin()
 	has := false
@@ -552,7 +553,7 @@ func (u *updater) withBuiltin(list []O) (out []O, moved string) {
 			}
 		case !truthy(s["builtin"]):
 			out = append(out, s)
-		case defKey(s) == defKey(b) && !has:
+		case (defKey(s) == defKey(b) || s["type"] == "file") && !has:
 			out = append(out, s)
 			has = true
 		default:

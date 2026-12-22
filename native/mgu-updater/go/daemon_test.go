@@ -707,6 +707,7 @@ func TestBuiltinSource(t *testing.T) {
 		{"its own", ours + "," + other, `robertnisipeanu/mgu-store owner/games`},
 		{"an address", other + "," + byURL, `owner/games robertnisipeanu/mgu-store`},
 		{"another repository", byRepo + "," + other, `robertnisipeanu/mgu-store owner/games`},
+		{"a local folder", `{"id":"mgu-store","type":"file","path":"/tmp/store","builtin":true},` + other, `/tmp/store owner/games`},
 		{"none", other, `robertnisipeanu/mgu-store owner/games`},
 		{"its own added beside another", byURL + "," + other + `,{"id":"x","type":"github","repo":"robertnisipeanu/mgu-store","channel":"releases"}`, `robertnisipeanu/mgu-store owner/games`},
 		{"both", byURL + "," + ours, `robertnisipeanu/mgu-store`},
