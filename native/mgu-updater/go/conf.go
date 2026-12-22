@@ -76,9 +76,8 @@ func localConfFile(conf map[string]string) string {
 }
 
 // withLocal: base, then the local conf over it, but for store_app: the
-// Store this version is made for, whatever the local conf names. A copy of
-// it built beside it from another source, a fork's, gets the secret too
-// (storeUIDs).
+// Store this version is made for, whatever the local conf names. Other
+// Stores get the secret too (storeUIDs).
 func withLocal(base map[string]string) map[string]string {
 	conf := readConf(localConfFile(base), maps.Clone(base))
 	if v, ok := base["store_app"]; ok {

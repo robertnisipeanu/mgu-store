@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.8.51
+
+- Another Store's updater or deploy tool is refused while the MGU Store is installed.
+
+## 0.8.50
+
+- An app the head unit lost is installed again also when storage is low: the repair leaves 16 MiB free on the data partition and 1 MiB on the system partition, an install 512 MiB and 5 MiB.
+- iDrive 7: `fallback relist` turns a lost provisioning fallback on again, so our apps' tiles show; `status --json` reports the loss as `fallback.lost`.
+- `status` shows the free space of the system partition, and why a lost app found no room to be installed again.
+
+## 0.8.49
+
+- On iDrive 8, removing IterioDev Drive Recorder unregisters it at the next start and keeps its data. The Store clears stale recorder overrides so BMW can restore Drive Recorder through Update apps and services.
+
 ## 0.8.48
 
 - App installs can reclaim abandoned package copies on the system partition when the deploy tool can identify the interrupted write.

@@ -56,6 +56,33 @@ func TestDiskFallback(t *testing.T) {
 	}
 }
 
+// A repair goes in where an install keeps its reserve free.
+func TestRepairSpace(t *testing.T) {
+	dir := t.TempDir()
+	conf := map[string]string{"state_dir": dir}
+	s := new(scratch)
+	s.confV.Store(&conf)
+	free := freeBytes(dir)
+	if free < diskReserve+(64<<20) {
+		t.Skip("too little room")
+	}
+	size := free - diskReserve/2
+	if s.diskRoom(dir, size, 1) == nil {
+		t.Fatal("an install took its reserve")
+	}
+	if err := s.diskRoomLeaving(dir, size, 1, repairSpare); err != nil {
+		t.Fatal(err)
+	}
+	if s.diskRoomLeaving(dir, free, 1, repairSpare) == nil {
+		t.Fatal("a repair filled the disk")
+	}
+	r, err := s.takeLeaving(1<<62, size, 1, repairSpare)
+	if err != nil || r.ram {
+		t.Fatal("no room on disk for a repair:", err)
+	}
+	r.release()
+}
+
 func TestStorageCleanup(t *testing.T) {
 	dir := t.TempDir()
 	data := []byte("cache")

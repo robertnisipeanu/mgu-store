@@ -696,6 +696,43 @@ func TestLoadConfStoreApp(t *testing.T) {
 	}
 }
 
+// TestBuiltinSource: another Store's updater leaves its own built-in source
+// behind; the updater's own takes its place and the owner's sources stay.
+func TestBuiltinSource(t *testing.T) {
+	const ours = `{"id":"mgu-store","type":"github","repo":"robertnisipeanu/mgu-store","builtin":true}`
+	const other = `{"id":"games","type":"github","repo":"owner/games"}`
+	const byURL = `{"id":"mgu-store","type":"https","url":"https://example.com/catalog.json","builtin":true}`
+	const byRepo = `{"id":"mgu-store","type":"github","repo":"other/mgu-store","builtin":true}`
+	for _, c := range []struct{ name, stored, want string }{
+		{"its own", ours + "," + other, `robertnisipeanu/mgu-store owner/games`},
+		{"an address", other + "," + byURL, `owner/games robertnisipeanu/mgu-store`},
+		{"another repository", byRepo + "," + other, `robertnisipeanu/mgu-store owner/games`},
+		{"a local folder", `{"id":"mgu-store","type":"file","path":"/tmp/store","builtin":true},` + other, `/tmp/store owner/games`},
+		{"none", other, `robertnisipeanu/mgu-store owner/games`},
+		{"its own added beside another", byURL + "," + other + `,{"id":"x","type":"github","repo":"robertnisipeanu/mgu-store","channel":"releases"}`, `robertnisipeanu/mgu-store owner/games`},
+		{"both", byURL + "," + ours, `robertnisipeanu/mgu-store`},
+	} {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "sources.json")
+		os.WriteFile(file, []byte(`{"schema":1,"sources":[`+c.stored+`]}`), 0o600)
+		u := testUpdater(t, map[string]string{"sources": file, "state_dir": filepath.Join(dir, "state"), "builtin_repo": "robertnisipeanu/mgu-store"})
+		var got []string
+		builtin := 0
+		for _, s := range u.stored {
+			got = append(got, sourceLabel(s))
+			if truthy(s["builtin"]) {
+				builtin++
+			}
+		}
+		if strings.Join(got, " ") != c.want || builtin != 1 {
+			t.Errorf("%s: %v, %d built in", c.name, got, builtin)
+		}
+		if saved, err := loadSources(file); c.name != "none" && (err != nil || toJSON(saved) != toJSON(u.stored)) {
+			t.Errorf("%s: sources.json: %v %v", c.name, saved, err)
+		}
+	}
+}
+
 func TestStoreUIDs(t *testing.T) {
 	oap := t.TempDir()
 	u := testUpdater(t, map[string]string{"oap_root": oap, "mainapp_uid": "12201", "store_app": "robertn_store"})
@@ -716,6 +753,19 @@ func TestStoreUIDs(t *testing.T) {
 	if got := u.storeUIDs(); !reflect.DeepEqual(got, []int{12204, 12210}) {
 		t.Errorf("the Store and its copy built beside it, not another app's: %v", got)
 	}
+	app("other_store", 12213)
+	app("game", 12214)
+	pkg := func(uid int, text string) {
+		os.MkdirAll(filepath.Join(oap, fmt.Sprintf("oap_%d", uid), "source"), 0o755)
+		os.WriteFile(filepath.Join(oap, fmt.Sprintf("oap_%d", uid), "source", "package.json"), []byte(text), 0o644)
+	}
+	pkg(12213, `{"name": "other_store", "mguStore": true}`)
+	pkg(12214, `{"name": "game", "mguStore": "yes"}`)
+	u.stores = declaredStores(u.conf, []string{"game", "other_store", "gone"})
+	if got := u.storeUIDs(); !reflect.DeepEqual(got, []int{12204, 12210, 12213}) {
+		t.Errorf("another Store that says so gets the secret, another app does not: %v", got)
+	}
+	u.stores = nil
 	u.storeSecretUs = []int{12204}
 	os.WriteFile(filepath.Join(oap, "oap_12204", "data", "updater-secret"), []byte(u.secret), 0o400)
 	if !u.storeSecretsStale() {
@@ -752,6 +802,39 @@ func TestStoreSecretOther(t *testing.T) {
 	own := u.storeSecretOther(12204)
 	if none || !other || own {
 		t.Errorf("secret: rewritten when the Store's file holds another updater's secret, not when it holds this one's or none: %v %v %v", none, other, own)
+	}
+}
+
+// TestOverwriteFile: with no room for a second file, the Store's secret goes
+// over the one an earlier start left.
+func TestOverwriteFile(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "updater-secret")
+	for _, old := range []string{strings.Repeat("a", 64), strings.Repeat("a", 100), "a"} {
+		os.Remove(file)
+		os.WriteFile(file, []byte(old), 0o400)
+		secret := strings.Repeat("b", 64)
+		if err := overwriteFile(file, []byte(secret)); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(file)
+		st, _ := os.Stat(file)
+		if string(b) != secret || st.Mode().Perm() != 0o400 {
+			t.Errorf("over %d bytes: %q, mode %o", len(old), b, st.Mode().Perm())
+		}
+	}
+	other := filepath.Join(dir, "other")
+	os.WriteFile(other, []byte("kept"), 0o600)
+	link := filepath.Join(dir, "link")
+	os.Symlink(other, link)
+	if err := overwriteFile(link, []byte("x")); err == nil {
+		t.Error("a link is not followed")
+	}
+	if b, _ := os.ReadFile(other); string(b) != "kept" {
+		t.Errorf("the link's target was written: %q", b)
+	}
+	if err := overwriteFile(filepath.Join(dir, "none"), []byte("x")); err == nil {
+		t.Error("nothing to write over")
 	}
 }
 
@@ -1340,6 +1423,48 @@ func TestRestoreFault(t *testing.T) {
 	}()
 	if !reflect.DeepEqual(taken, []bool{true, true}) || exists(verified) || scratchUsed(u) != 0 || u.errors["a"] != internalError || u.busy != nil {
 		t.Errorf("restore: copy and room taken %v, then put back (%v %d); failure %q, busy %v", taken, exists(verified), scratchUsed(u), u.errors["a"], u.busy)
+	}
+}
+
+// The lost listing's turn leaves the deploy tool's own update free to queue, and is asked again until it ran.
+func TestRelistLost(t *testing.T) {
+	dir := t.TempDir()
+	u := testUpdater(t, map[string]string{"deploy_tool": "mgu-deploy", "store_app": "robertn_store", "state_dir": dir,
+		"oap_root": filepath.Join(dir, "oap"), "mainapp_uid": fmt.Sprint(os.Getuid()), "proc": filepath.Join(dir, "proc")})
+	u.stub.refresh = func(bool) {}
+	u.stub.checkUids = func() {}
+	runs := 0
+	u.stub.deployTool = func(args []string) int { runs++; return 0 }
+	for _, d := range []string{filepath.Join(dir, "oap", "oap_"+u.conf["mainapp_uid"], "data"), filepath.Join(dir, "proc", "40")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "proc", "40", "cmdline"), []byte("/usr/bin/node\x00/usr/lib/oap-mainapp/src/main.js\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.busy = O{"id": self, "op": "install"}
+	u.fallbackLost = true
+	u.relistLost()
+	u.relistLost()
+	if len(u.queue) != 1 || truthy(u.boot["relisted"]) {
+		t.Fatalf("queued %v, noted %v", u.queue, u.boot["relisted"])
+	}
+	if c := u.enqueue(O{"op": "install", "id": "mgu-deploy"}); c != "" || len(u.queue) != 2 {
+		t.Fatalf("the deploy tool's update refused (%q), queue %v", c, u.queue)
+	}
+	u.queue = nil
+	u.relistLost()
+	if len(u.queue) != 1 {
+		t.Fatal("not asked again after the queue was dropped")
+	}
+	u.queue = nil
+	u.relist()
+	u.relistLost()
+	if runs != 1 || len(u.queue) != 0 {
+		t.Fatalf("ran %d times, queue %v", runs, u.queue)
 	}
 }
 

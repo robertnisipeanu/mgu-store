@@ -127,6 +127,10 @@ func (u *updater) request(id string, auto bool) any {
 		u.changed()
 		return why
 	}
+	explicit := u.sharedRecorder(unitOr(r.entry)) && !u.localRecorder()
+	if explicit && (auto || id != recorderID+"@"+jsStr(r.source)) {
+		return "select Install on IterioDev Drive Recorder"
+	}
 	steps, err := u.installPlan(r, nil)
 	if err != nil {
 		u.errors[id] = err.Error()
@@ -136,6 +140,9 @@ func (u *updater) request(id string, auto bool) any {
 	var items []O
 	for _, s := range steps {
 		it := O{"op": "install", "id": s.id, "source": s.source}
+		if explicit && s.id == id {
+			it["recorderInstall"] = true
+		}
 		if s.listed != "" {
 			it["listed"] = s.listed
 		}
@@ -933,7 +940,7 @@ func (u *updater) next() {
 		phase = "install"
 	}
 	op := str(item, "op")
-	if op == "restore" || op == "" {
+	if op == "restore" || op == "relist" || op == "" {
 		op = "install"
 	}
 	u.busy = O{"id": item["id"], "op": op, "phase": phase}
@@ -944,6 +951,20 @@ func (u *updater) next() {
 			u.changed()
 			u.next()
 		})
+		unit := str(item, "unit")
+		if unit == "" {
+			unit = str(item, "id")
+		}
+		renamed := u.sharedRecorder(str(item, "listed")) && unit != recorderID
+		explicit := item["op"] == "install" && item["recorderInstall"] == true && !truthy(item["auto"]) &&
+			item["id"] == recorderID+"@"+str(item, "source") && (u.recorder == "backend" || u.recorder == "absent")
+		if renamed || u.sharedRecorder(unit) && !u.localRecorder() && !explicit {
+			u.errors[str(item, "id")] = "select Install on IterioDev Drive Recorder"
+			u.busy = nil
+			u.changed()
+			u.next()
+			return
+		}
 		var handover bool
 		switch item["op"] {
 		case "uninstall":
@@ -956,6 +977,8 @@ func (u *updater) next() {
 			handover = u.adopt()
 		case "restore":
 			handover = u.restore(item)
+		case "relist":
+			handover = u.relist()
 		default:
 			handover = u.install(item)
 		}
@@ -1401,7 +1424,7 @@ func (u *updater) install(item O) bool {
 		have := u.installedVersion(id, "app")
 		older := entry["kind"] == "app" && have != "" && compareVersions(str(entry, "version"), have) < 0 && !truthy(item["auto"]) &&
 			u.goesBack(entry, str(item, "source"), have)
-		code := u.deploy(verified, moved, truthy(item["auto"]), false, older)
+		code := u.deploy(verified, moved, truthy(item["auto"]), false, older, item["recorderInstall"] == true)
 		stopped := code == guardStopped
 		if code != 0 && !stopped {
 			why := u.deployError
@@ -1680,15 +1703,11 @@ func (u *updater) restore(item O) bool {
 			u.saveBoot()
 			return nil
 		}
-		stateDir := u.conf["state_dir"]
 		var cerr error
 		pkg := str(item, "package")
 		u.unlocked(func() {
 			_, cerr = copyFileHashed(pkg, func(size int64) (string, error) {
-				if err := u.scratch.diskRoom(stateDir, size, 1); err != nil {
-					return "", err
-				}
-				r, err := u.scratch.take(size, size, 2)
+				r, err := u.scratch.takeLeaving(size, size, 2, repairSpare)
 				if err != nil {
 					return "", err
 				}
@@ -1701,7 +1720,7 @@ func (u *updater) restore(item O) bool {
 			return cerr
 		}
 		u.log(fmt.Sprintf("%s@%s: install from its kept package", id, str(item, "version")))
-		code := u.deploy(verified, false, true, true, false)
+		code := u.deploy(verified, false, true, true, false, false)
 		if code != 0 && code != guardStopped {
 			why := u.deployError
 			if why == "" {
@@ -1734,6 +1753,26 @@ func (u *updater) restore(item O) bool {
 	return false
 }
 
+// relistID: relist's id in the queue, no component's, so an install of the deploy tool queues beside it.
+const relistID = "app-listing"
+
+// relist: the deploy tool turns the provisioning fallback on again, so our apps' tiles show. Noted as it runs: a queue dropped at a handover asks again.
+func (u *updater) relist() bool {
+	u.boot["relisted"] = true
+	u.saveBoot()
+	if code := u.deployTool([]string{"fallback", "relist"}); code != 0 && code != guardStopped {
+		msg := "listing our apps again failed"
+		if u.deployError != "" {
+			msg += ": " + u.deployError
+		}
+		u.log(msg)
+	}
+	u.refresh(false)
+	u.busy = nil
+	u.changed()
+	return false
+}
+
 func (u *updater) adopt() bool {
 	u.busy = O{"id": appManager, "op": "adopt", "phase": "check"}
 	u.changed()
@@ -1754,8 +1793,11 @@ func (u *updater) adopt() bool {
 
 // deploy: the deploy tool's install of file; older: an app older than the
 // installed one, which its source wants. Locked.
-func (u *updater) deploy(file string, otherSource, keep, repair, older bool) int {
+func (u *updater) deploy(file string, otherSource, keep, repair, older, recorderInstall bool) int {
 	args := []string{"install", "--artifact", file, "--yes"}
+	if recorderInstall {
+		args[0] = "install-recorder"
+	}
 	if older {
 		args = append(args, "--older")
 	}

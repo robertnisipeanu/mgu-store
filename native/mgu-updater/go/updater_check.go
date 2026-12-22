@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -868,6 +869,9 @@ func (u *updater) installPlan(r resolvedRow, chain []string) ([]planStep, error)
 		if u.requirementMet(dep, min) {
 			continue
 		}
+		if u.sharedRecorder(dep) && !u.localRecorder() {
+			return nil, fmt.Errorf("install IterioDev Drive Recorder first")
+		}
 		found := u.findRequirement(dep, min, jsStr(r.source))
 		if found == nil {
 			return nil, fmt.Errorf("needs %s %s or newer, which no source has", dep, min)
@@ -1009,6 +1013,7 @@ func (u *updater) refresh(force bool) {
 		u.lastVerify = lastVerifyOf(st)
 		u.reportStartFailures(st)
 		u.unit = unitOf(st)
+		u.recorder = str(st, "recorder")
 		u.providers = providersOf(st)
 		u.appmanager = obj(st["appmanager"])
 		u.appUIDs = st["app_uids"]
@@ -1019,7 +1024,15 @@ func (u *updater) refresh(force bool) {
 		u.stale = staleOf(st)
 		u.setup = setupOf(st)
 		u.own = ownInstalled(u.conf, st)
+		u.stores = declaredStores(u.conf, u.own)
 		u.lost = lostOf(st)
+		u.fallbackLost = obj(st["fallback"])["lost"] == true
+		if u.sharedRecorder(recorderID) {
+			u.lost = slices.DeleteFunc(u.lost, func(a O) bool { return a["id"] == recorderID })
+			if !u.localRecorder() {
+				u.own = slices.DeleteFunc(u.own, func(id string) bool { return id == recorderID })
+			}
+		}
 		u.guard = nil
 		if g, ok := st["mainapp_guard"].(string); ok && g != "" {
 			u.guard = g
@@ -1044,6 +1057,7 @@ func (u *updater) refresh(force bool) {
 	u.privacy = privacy
 	u.takeOver()
 	u.repairLost()
+	u.relistLost()
 }
 
 // bootRefreshStart: the deploy tool's and app-privacy's first answers of
@@ -1137,6 +1151,19 @@ func (u *updater) repairLost() {
 		u.log(fmt.Sprintf("%s: not registered any more; installed again from its kept package (%s)", str(l, "id"), str(l, "version")))
 		u.enqueue(O{"op": "restore", "id": l["id"], "version": l["version"], "package": l["package"]})
 	}
+	u.changed()
+	if u.busy == nil {
+		u.next()
+	}
+}
+
+// relistLost: the provisioning fallback, without which none of our apps has a tile, turned on again where it is lost (iDrive 7), once per start. Locked.
+func (u *updater) relistLost() {
+	if !u.fallbackLost || u.guard != nil || truthy(u.boot["relisted"]) || !mainappReady(u.conf) || u.asked(relistID) {
+		return
+	}
+	u.log("our apps' tiles are hidden, the provisioning fallback is off: listed again")
+	u.enqueue(O{"op": "relist", "id": relistID})
 	u.changed()
 	if u.busy == nil {
 		u.next()

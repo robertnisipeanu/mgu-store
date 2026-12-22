@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -61,8 +62,8 @@ func (a *arrival) done() {
 
 /* ---- the secret ---- */
 
-// writeSecrets: the per-start secret, for the Store and each copy of it
-// (storeUIDs; in its data folder, its uid's, 0400) and the phone page
+// writeSecrets: the per-start secret, for the Store, its copies and
+// others' Stores (storeUIDs; in its data folder, its uid's, 0400) and the phone page
 // (web_secret, web_uid's, 0400). Locked.
 func (u *updater) writeSecrets() {
 	conf := u.conf
@@ -127,9 +128,9 @@ func (u *updater) writeSecrets() {
 	}
 }
 
-// storeUIDs: the uids of the Store (store_app) and of each copy of it the
+// storeUIDs: the uids of the Store (store_app), of each copy of it the
 // updater built beside it from another source (its aliases: robertn_store2,
-// …), the installed ones, each once.
+// …) and of others' Stores (declaredStores), the installed ones, each once.
 func (u *updater) storeUIDs() []int {
 	id := u.conf["store_app"]
 	ids := []string{id}
@@ -138,6 +139,7 @@ func (u *updater) storeUIDs() []int {
 			ids = append(ids, a)
 		}
 	}
+	ids = append(ids, u.stores...)
 	var out []int
 	for _, x := range ids {
 		if uid := appUID(u.conf, x); uid != 0 && !slices.Contains(out, uid) {
@@ -232,8 +234,8 @@ func (u *updater) storeData(uid int) *storeDataT {
 }
 
 // writeAs: text written to file as uid:gid with groups as its only other
-// groups, 0400, by rename, in a child that takes those ids before it
-// touches the file (no text: file removed). Blocks.
+// groups, 0400, in a child that takes those ids before it touches the file
+// (writeAsMain; no text: file removed). Blocks.
 func writeAs(file, text string, uid, gid int, groups []int) error {
 	self, err := selfBinary()
 	if err != nil {
@@ -264,7 +266,9 @@ func writeAs(file, text string, uid, gid int, groups []int) error {
 	return nil
 }
 
-// writeAsMain: `mgu-updaterd write-as <file>`, run as the reader: stdin to file 0400 by rename; nothing: file removed.
+// writeAsMain: `mgu-updaterd write-as <file>`, run as the reader: stdin to
+// file 0400 by rename, or over the file there when the partition or the
+// reader's quota has no room for a second one; nothing: file removed.
 func writeAsMain(args []string) int {
 	if len(args) != 1 {
 		return 2
@@ -278,24 +282,56 @@ func writeAsMain(args []string) int {
 		}
 		return 0
 	}
-	t := fmt.Sprintf("%s.%d", f, os.Getpid())
-	os.Remove(t)
-	fd, err := os.OpenFile(t, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o400)
+	err := replaceFile(f, b)
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		if overwriteFile(f, b) == nil {
+			return 0
+		}
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Error: "+err.Error())
 		return 1
 	}
-	_, err = fd.Write(b)
-	if err := closeWritten(fd, err); err != nil {
-		os.Remove(t)
-		fmt.Fprintln(os.Stderr, "Error: "+err.Error())
-		return 1
-	}
-	if err := os.Rename(t, f); err != nil {
-		fmt.Fprintln(os.Stderr, "Error: "+err.Error())
-		return 1
-	}
 	return 0
+}
+
+// replaceFile: b in a new file, 0400, renamed to f.
+func replaceFile(f string, b []byte) error {
+	t := fmt.Sprintf("%s.%d", f, os.Getpid())
+	os.Remove(t)
+	fd, err := os.OpenFile(t, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o400)
+	if err != nil {
+		return err
+	}
+	_, err = fd.Write(b)
+	if err = closeWritten(fd, err); err == nil {
+		err = os.Rename(t, f)
+	}
+	if err != nil {
+		os.Remove(t)
+	}
+	return err
+}
+
+// overwriteFile: b over the content of f, a file of the caller's, in the
+// blocks it has.
+func overwriteFile(f string, b []byte) error {
+	if err := os.Chmod(f, 0o600); err != nil {
+		return err
+	}
+	// O_NONBLOCK: a pipe there fails the open instead of holding it
+	fd, err := os.OpenFile(f, os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	_, err = fd.Write(b)
+	if err == nil {
+		err = fd.Truncate(int64(len(b)))
+	}
+	if err == nil {
+		err = fd.Chmod(0o400)
+	}
+	return closeWritten(fd, err)
 }
 
 func readAllStdin() ([]byte, error) {
@@ -924,6 +960,8 @@ func (u *updater) commitTrial(trial string) {
 			os.Remove(local)
 			u.log(fmt.Sprintf("running %s: update committed", u.version))
 			u.tokens.removeLegacy(u.log)
+			// The inherited queue can run before the first status refresh.
+			u.unit, u.recorder = unitOf(deploy), str(deploy, "recorder")
 			u.busy = nil
 			u.next()
 			return

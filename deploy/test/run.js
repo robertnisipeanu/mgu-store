@@ -7030,6 +7030,47 @@ function namedTool(id, version, edit) {
     return path.join(out, `${id}@${version}.tgz`);
 }
 
+/* With the Store installed, an updater or deploy tool of another Store under
+ * the ids of this one's is refused before anything changes; the Store's own
+ * go in, and without the Store any does. */
+function testForeignStore() {
+    const own = 'store_app = robertn_store\nbuiltin_repo = robertnisipeanu/mgu-store\n';
+    const packed = (id, name, text) => {
+        const out = fs.mkdtempSync(path.join(T, 'art-'));
+        const dir = fixtureCopy('10.0.0', (c) => {
+            Object.assign(c, { id, units: [], enable: [], recmgr: [], restart: [] });
+            c.files = c.files.concat([{ path: name, mode: '0644' }]);
+        });
+        fs.writeFileSync(path.join(dir, name), text);
+        const r = hu(['artifact', dir, '--out', out]);
+        if (r.status !== 0) {
+            throw new Error(r.stderr);
+        }
+        return path.join(out, `${id}@10.0.0.tgz`);
+    };
+    const updater = (conf) => packed('mgu-updater', 'updater.conf', conf);
+    const others = {
+        'another Store': updater(own.replace('robertn_store', 'other_store')),
+        'another repository': updater(own.replace('robertnisipeanu/', 'other/')),
+        'another built-in address': updater(`${own}builtin_url = https://example.com/catalog.json\n`)
+    };
+    const root = fakeRoot();
+    write(root.entry('robertn_store'), JSON.stringify({ userId: 13077 }));
+    write(root.p('var/opt/public/oap/oap_13077/source/package.json'), JSON.stringify({ name: 'robertn_store', version: '1.0.0' }));
+    Object.keys(others).forEach((k) => {
+        const r = root.run(['install', '--artifact', toolArtifact('0.1.0'), '--artifact', others[k], '--yes']);
+        check(`another Store's updater (${k}): refused, exit 2, nothing installed`, r.status === 2 && r.out.includes("is another Store's") &&
+            !fs.existsSync(root.tool('mgu-updater')) && !fs.existsSync(root.tool('fixture-tool')), r.out);
+    });
+    let r = root.run(['install', '--artifact', packed('mgu-deploy', 'mgu-deploy.js', "\nvar STORE_APPS = ['other_store', 'robertn_store'];\n"), '--yes']);
+    check("another Store's deploy tool: refused, exit 2", r.status === 2 && r.out.includes("is another Store's"), r.out);
+    r = root.run(['install', '--artifact', updater(own), '--yes']);
+    check("the Store's own updater goes in", r.status === 0 && fs.existsSync(root.tool('mgu-updater')), r.out);
+    const bare = fakeRoot();
+    r = bare.run(['install', '--artifact', others['another Store'], '--yes']);
+    check("without the Store, another Store's updater goes in", r.status === 0 && fs.existsSync(bare.tool('mgu-updater')), r.out);
+}
+
 /* Every installed tool's .service units get the limits drop-in (no core
  * dump, a start limit): written by an install, removed by an uninstall,
  * brought in line by status for tools installed before it and for a unit
@@ -11068,6 +11109,101 @@ function id8LiveRoot(mode, env) {
     return { root, first, mgr };
 }
 
+function testId8Recorder() {
+    const id = 'oap-driverecorder-next';
+    const art = (v) => rhmiApp(id, v, ['ID8'], { npm: true, acl: ACL, marked: true,
+        pkg: { author: 'IterioDev', mguRequires: { 'iteriodev-drplay': '1.2.0' } } });
+    const install = ['install', '--artifact', art('2.5.4'), '--yes'];
+    const explicit = ['install-recorder'].concat(install.slice(1));
+    const remove = ['uninstall', id, '--yes'];
+    const data = (r) => r.p(`var/opt/public/oap/oap_${MGR}/data`);
+    const override = (r) => path.join(data(r), 'local-only-apps.json');
+    function bmw(r, uid) {
+        write(r.entry(id), JSON.stringify({ userId: uid, installationSource: 'BACKEND' }));
+        write(path.join(r.home(uid), 'source/package.json'), JSON.stringify({ name: id, version: '1.93.0' }));
+        write(path.join(r.home(uid), 'data/keep'), 'saved');
+    }
+    const { root } = id8LiveRoot();
+    const list = override(root);
+    const custom = path.join(data(root), 'custom_apps.json');
+    const uid = 13006;
+    const saved = path.join(root.home(uid), 'data/keep');
+    write(list, JSON.stringify(['other', id, 'another', id]), 0o640);
+    write(custom, JSON.stringify({ other: { keep: true }, [id]: {} }));
+    write(path.join(root.home(13004), 'source/package.json'), JSON.stringify({ name: id, version: '1.87.0' }));
+    root.run(['status', '--json', '--read-only']);
+    check('recorder: read-only status preserves stale overrides', readJson(list).includes(id));
+    check('recorder: an orphan home is not an install; release the override without touching other entries or modes',
+        root.status().recorder === 'absent' && readJson(list).join() === 'other,another' && (fs.statSync(list).mode & 0o777) === 0o640 &&
+        id8Custom(root).other.keep && !(id in id8Custom(root)) && fs.existsSync(path.join(root.home(13004), 'source/package.json')));
+    bmw(root, uid);
+    check('recorder: old updater, repair and removal requests cannot replace BMW', root.status().recorder === 'backend' &&
+        root.run(install).status === 2 && root.run(install.concat('--repair')).status === 2 && root.run(remove).status === 2 &&
+        readJson(root.entry(id)).installationSource === 'BACKEND' && fs.readFileSync(saved, 'utf8') === 'saved');
+    const local = root.run(explicit);
+    check('recorder: explicit install over BACKEND in place keeps the uid and data', local.status === 0 &&
+        root.status().recorder === 'local' && readJson(root.entry(id)).userId === uid && fs.readFileSync(saved, 'utf8') === 'saved', local.out);
+    const update = root.run(['install', '--artifact', art('2.5.5'), '--yes']);
+    check('recorder: normal update of a local registration', update.status === 0 &&
+        readJson(path.join(root.home(uid), 'source/package.json')).version === '2.5.5', update.out);
+    write(list, JSON.stringify(['other', id]));
+    const queued = root.run(remove);
+    check('recorder: removal waits for MainApp to stop', queued.status === 0 && readJson(list).includes(id) &&
+        root.status().pending_reboot.some((c) => c.id === id), queued.out);
+    root.noManager();
+    const state = root.p('var/opt/mgu-deploy/state.json');
+    const stash = root.p('var/opt/mgu-deploy/other-recorder-data');
+    write(path.join(stash, 'keep'), 'other');
+    write(state, JSON.stringify(Object.assign(readJson(state), { data_stash: {
+        [id]: [{ path: stash, uid, gid: uid, fresh: true }] } })));
+    write(root.p('var/opt/mgu-deploy/id8/recover.json'), JSON.stringify([{ id, version: '2.5.4' }]));
+    const uids = root.p(`var/opt/public/oap/oap_${MGR}/security/uids.txt`);
+    write(uids, `13004=${id}\n${uid}=${id}\n13005=other\n`);
+    write(list, '{');
+    const interrupted = root.run(['apply-pending']);
+    check('recorder: a legacy recovery cannot replace current data with another installation’s stash',
+        fs.readFileSync(saved, 'utf8') === 'saved' && fs.readFileSync(path.join(stash, 'keep'), 'utf8') === 'other');
+    check('recorder: unreadable overrides fail removal without unregistering or overwriting anything',
+        interrupted.status === 1 && fs.readFileSync(list, 'utf8') === '{' && fs.existsSync(root.entry(id)) &&
+        fs.existsSync(root.pre21(id, '2.5.5')), interrupted.out);
+    write(list, JSON.stringify(['other', id]));
+    check('recorder: failed removal can be queued again', root.run(remove).status === 0);
+    const boot = root.run(['apply-pending']);
+    check('recorder: only the local registration and package go; BMW can provision again',
+        boot.status === 0 && !fs.existsSync(root.entry(id)) && !fs.existsSync(root.pre21(id, '2.5.5')) &&
+        !(id in id8Custom(root)) && id8Custom(root).other.keep && readJson(list).join() === 'other' &&
+        fs.readFileSync(uids, 'utf8') === `13004=${id}\n13005=other\n` && fs.readFileSync(saved, 'utf8') === 'saved' &&
+        id8Das(root).every((text) => !text.includes(dasLine(id))), boot.out);
+    bmw(root, 13007);
+    check('recorder: restored BACKEND remains protected', root.status().recorder === 'backend' && root.run(remove).status === 2);
+    const reject = id8LiveRoot('reject').root;
+    bmw(reject, uid);
+    const failed = reject.run(explicit);
+    check('recorder: rejected install rolls BMW back without queuing a replacement', failed.status === 1 &&
+        reject.status().recorder === 'backend' && !reject.status().pending_reboot.some((p) => p.id === id) &&
+        !fs.existsSync(reject.pre21(id, '2.5.4')), failed.out);
+    const mixed = id8LiveRoot().root;
+    const fresh = mixed.run(explicit);
+    check('recorder: explicit fresh install', fresh.status === 0 && mixed.run(remove).status === 0, fresh.out);
+    bmw(mixed, 13008);
+    mixed.noManager();
+    const race = mixed.run(['apply-pending']);
+    check('recorder: a pending removal cannot remove a new BMW registration', race.status === 1 &&
+        mixed.status().recorder === 'backend' && readJson(mixed.entry(id)).userId === 13008 &&
+        !fs.existsSync(mixed.pre21(id, '2.5.4')), race.out);
+    write(override(mixed), JSON.stringify([id, 'other']));
+    write(mixed.entry(id), JSON.stringify({ userId: 13008, installationSource: 'PREINSTALLED' }));
+    check('recorder: a preinstalled BMW package with a stale override is not proof of local ownership',
+        mixed.status().recorder === 'unknown' && mixed.run(remove).status === 2);
+    write(path.join(mixed.home(13008), 'source/package.json'), JSON.stringify({ name: id, version: '2.2.0',
+        author: 'IterioDev', mguRequires: { 'iteriodev-drplay': '1.1.0' } }));
+    check('recorder: a legacy IterioDev package without a marker keeps its privacy override',
+        mixed.status().recorder === 'local' && readJson(override(mixed)).includes(id));
+    write(mixed.entry(id), '{');
+    check('recorder: unreadable registration is not absence', mixed.status().recorder === 'unknown' &&
+        readJson(override(mixed)).includes(id) && mixed.run(explicit).status === 2 && mixed.run(remove).status === 2);
+}
+
 function testId8Inplace() {
     const { root, first, mgr } = id8LiveRoot();
     const copy = fs.existsSync(root.p(ID8_COPY)) ? fs.readFileSync(root.p(ID8_COPY), 'utf8') : '';
@@ -12297,14 +12433,26 @@ function testKeepApps() {
     const short = lostRoot();
     const repair = ['install', '--artifact', short.copy, '--yes', '--repair'];
     const bin = installBin(short).bin;
-    write(path.join(bin, 'stat'), '#!/bin/sh\necho "131072 4096 6000"\n', 0o755);
-    const low = short.run(repair, { PATH: `${bin}:${short.env.PATH}` });
-    const waiting = short.status();
-    check('keep apps: no room for an expanded repair leaves it eligible for another start',
-        low.status === 1 && low.out.includes('MiB') && waiting.lost_apps.length === 1 && !waiting.lost_held.length, low.out);
+    const space = (data, system) => write(path.join(bin, 'stat'),
+        `#!/bin/sh\nif [ "$4" = "$MGU_DEPLOY_ROOTFS" ]; then echo '${system}'; else echo '${data}'; fi\n`, 0o755);
+    const scarce = { PATH: `${bin}:${short.env.PATH}` };
+    for (const [data, system, part] of [['4096 4096 6000', '300000 4096 6000', 'Data partition'], ['300000 4096 6000', '256 4096 6000', 'System partition']]) {
+        space(data, system);
+        const low = short.run(repair, scarce);
+        const waiting = short.status();
+        check(`keep apps: no room for a repair on the ${part} leaves it eligible for another start, status says why`,
+            low.status === 1 && low.out.includes(part) && waiting.lost_apps.length === 1 && !waiting.lost_held.length &&
+            waiting.lost_apps[0].short.includes(part) &&
+            short.run(['status']).stdout.includes(`not installed again at this start: ${part}`), `${low.out}\n${JSON.stringify(waiting.lost_apps)}`);
+    }
+    space('12800 4096 1500', '768 4096 60');
+    const text = short.run(['status'], scarce).stdout;
+    check('status: the space on both partitions', text.includes('/: 3 MiB and 60 inodes available') && text.includes('/var/opt: 50 MiB and 1500 inodes available'), text);
+    const plain = short.run(['install', '--artifact', short.copy, '--yes'], scarce);
+    check('keep apps: an install keeps its reserve there', plain.status === 1 && plain.out.includes('MiB') && !fs.existsSync(short.entry('fixture_app')), plain.out);
     write(short.p('proc/boot_id'), 'boot-2\n');
-    const retried = short.run(repair);
-    check('keep apps: the repair installs once storage is available', retried.status === 0 && fs.existsSync(short.entry('fixture_app')), retried.out);
+    const retried = short.run(repair, scarce);
+    check('keep apps: the repair installs with less room than an install leaves', retried.status === 0 && fs.existsSync(short.entry('fixture_app')), retried.out);
     const noUid = lostRoot();
     for (let uid = 13001; uid <= 13010; uid++) fs.mkdirSync(noUid.home(uid), { recursive: true });
     const denied = noUid.run(['install', '--artifact', noUid.copy, '--yes', '--repair'],
@@ -12944,10 +13092,10 @@ function testAppManager() {
     root.noManager();
     const boot = root.run(['apply-pending']);
     const das = dasNow();
-    check('appmanager: at the start his app goes; Car Data, Drag Timer, ours and the queued Drive Recorder are there',
-        boot.status === 0 && !fs.existsSync(root.entry('oap-appmanager')) && !fs.existsSync(root.pre21('oap-appmanager', '2.0.3')) &&
+    check('appmanager: at the start his app goes and the queued recorder requires an explicit Store install',
+        boot.status === 1 && boot.out.includes('select Install on IterioDev Drive Recorder') && !fs.existsSync(root.entry('oap-appmanager')) && !fs.existsSync(root.pre21('oap-appmanager', '2.0.3')) &&
         !das.includes('>oap-appmanager<') && das.includes('>oap-cardash<') && das.includes('>oap-draggy<') && das.includes('>robertn_ours<') &&
-        das.includes('>oap-driverecorder-next<') && fs.existsSync(root.entry('oap-cardash')) &&
+        !das.includes('>oap-driverecorder-next<') && fs.existsSync(root.entry('oap-cardash')) &&
         fs.readFileSync(root.p('var/opt/public/oap/oap_13002/data/kept'), 'utf8') === 'oap-cardash data\n', boot.out);
     check('appmanager: once removed it is not on the unit, and adopt is refused',
         root.run(['appmanager', 'adopt', '--yes']).status === 2 && root.status().appmanager.present === false);
@@ -13262,6 +13410,30 @@ function testRelist() {
         r.status === 0 && root.kills().length === k2 && r.out.includes('our apps\' tiles stay hidden: ') &&
         !fs.existsSync(root.p('etc/systemd/system/mgu-app-fallback.service')) && fb.unit_present === false &&
         typeof fb.refused === 'string' && fb.refused.includes('anchor'), `${r.out}\n${JSON.stringify(fb)}`);
+
+    // fallback relist, the updater's: the same without an install
+    root = fakeRoot({ active: PLATFORM });
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    const k8 = root.kills().length;
+    r = root.run(['fallback', 'relist']);
+    check('fallback relist: with the fallback on, nothing changes', r.status === 0 && root.kills().length === k8 &&
+        r.out.includes('nothing to change') && root.status().fallback.lost === false, r.out);
+    lose(root);
+    const entry = fs.readFileSync(root.entry('fixture_app'));
+    fs.unlinkSync(root.entry('fixture_app'));
+    check('fallback relist: with no app of ours registered, the fallback is not reported lost', root.status().fallback.lost === false);
+    fs.writeFileSync(root.entry('fixture_app'), entry);
+    const lost = root.status().fallback.lost;
+    r = root.run(['fallback', 'relist']);
+    check('fallback relist: status says the fallback is lost; it goes on again, with one restart of the manager',
+        lost === true && r.status === 0 && root.kills().length === k8 + 1 && root.status().fallback.lost === false &&
+        fs.existsSync(root.p('etc/systemd/system/mgu-app-fallback.service')), r.out);
+    lose(root);
+    write(root.p('usr/lib/oap-mainapp/src/main.js'), stockMain().replace(HOOK_ANCHOR, 'isMainapp&&(newProvisioning.'));
+    r = root.run(['fallback', 'relist']);
+    check('fallback relist: a copy that does not build fails with the reason, no restart',
+        r.status === 1 && r.out.includes('our apps\' tiles stay hidden: ') && root.kills().length === k8 + 1 &&
+        root.status().fallback.refused.includes('anchor'), r.out);
 
     // the fallback unit gone while the running manager still runs the bound copy: listed again, no restart
     root = fakeRoot({ active: PLATFORM });
@@ -13707,10 +13879,12 @@ const SUITES = [
     testToolsAfterFirmwareSetup,
     testI7Takeover,
     testKeepRunning,
+    testForeignStore,
     testPostInstall,
     testId8Apps,
     testId8RejectedUpdate,
     testId8UpdateWaitsForHook,
+    testId8Recorder,
     testId8Inplace,
     testId8Rollback,
     testId8Guard,

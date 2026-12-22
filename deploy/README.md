@@ -341,7 +341,7 @@ mgu-deploy.sh remove-all [--json] | remove-all --yes
 mgu-deploy.sh rollback <id> [--keep-safe-mode] [--yes]
 mgu-deploy.sh restore [name] [--yes]
 mgu-deploy.sh backups
-mgu-deploy.sh fallback <on|off|status|migrate> [--yes]
+mgu-deploy.sh fallback <on|off|status|relist|migrate> [--yes]
 mgu-deploy.sh updater-token                   # a token on stdin
 mgu-deploy.sh updater-token --list [--json] | --remove <id>
 mgu-deploy.sh updater-sources                 # sources.json on stdin
@@ -399,7 +399,8 @@ room to start if the service still runs. It cannot restore overwritten
 data or clear an exhausted app quota.
 
 `status --json` reports `storage.available` in bytes and `storage.inodes`
-for `/var/opt`, or `null` for `storage` if it cannot be measured.
+for `/var/opt`, or `null` for `storage` if it cannot be measured, and
+`storage_system` the same for the root filesystem.
 
 `status --json` also gives `inputs`: each file the run read, with its stamp
 as it read it (`size:mtime:ctime:inode` as `lstat` gives them, times in
@@ -409,7 +410,7 @@ run left it; `/proc/mounts` as the first 16 hex digits of the sha256 of
 its text, nothing else of `/proc`, `/sys` or `/dev`. While every stamp
 holds, and the head unit and its app manager process are the same, the
 answer holds too, up to `inputs_until` (epoch ms) when it gives one; the
-units' states and journals, `running`, `storage` and `app_uids` are live and not
+units' states and journals, `running`, `storage`, `storage_system` and `app_uids` are live and not
 covered. A run gives no `inputs` when its answer rests on more: a repair
 it made, left pending or that failed, another run holding the lock, an HMI
 it could not read, the head unit told by its running HMI, or a file it read
@@ -421,11 +422,20 @@ answer by them.
 the app is listed under `lost_held` with the reason until it is installed
 from the Store. The Store, which only it could install, is held until the
 next start of the head unit instead, so the repair tries it once at each
-start. A capacity check that stops a repair before the app
-manager takes it leaves it eligible for another start. While safe mode
+start. A repair needs less free space than an install: it leaves 16 MiB
+and 128 inodes on `/var/opt`, 1 MiB and 16 inodes on the root filesystem.
+A capacity check that stops it before the app
+manager takes it leaves the app eligible for another start, and `status`
+gives the reason (the app's `short` under `lost_apps`). While safe mode
 is on, every lost app but the Store
 (which has **Leave safe mode**) is held; the Store too under an updater before
 0.8.47.
+
+On iDrive 7, `status --json`'s `fallback.lost` says that the provisioning
+fallback, which gives our apps their tiles, is off while apps of ours are
+installed. `fallback relist` (the updater's, once per start) turns it on again
+and restarts the app manager once, under the rules of "Bouncing the app
+manager"; an install with no app to install does the same.
 
 On iDrive 7, an app's first install frees app uids when the app manager has
 none left: the old homes of Store apps, as `status` judges them (below),

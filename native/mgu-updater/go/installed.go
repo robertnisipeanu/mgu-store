@@ -113,6 +113,22 @@ func ownInstalled(conf map[string]string, st O) []string {
 	return out
 }
 
+// declaredStores: those of the apps ids whose package says "mguStore": true
+// (docs/PUBLISHING.md): Stores of others, served by this updater.
+func declaredStores(conf map[string]string, ids []string) []string {
+	var out []string
+	for _, id := range ids {
+		home, err := appHome(conf, id)
+		if err != nil {
+			continue
+		}
+		if v, err := readAppJSON(filepath.Join(home, "source", "package.json")); err == nil && obj(v)["mguStore"] == true {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // patchReport: what an installed tool says of the builds it patches (its
 // <patch_reports>/<id>.json, README.md "Usage statistics"), nil without
 // one: a regular file of at most 64 KiB, parsed; patchesOf checks it.

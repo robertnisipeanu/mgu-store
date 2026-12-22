@@ -2,9 +2,25 @@
 
 ## Unreleased
 
+- The Store's components carry `updatedAt` — when the version was published by its source, when the source already gives the date in its answer: a GitHub release's `published_at`/`created_at` (releases layout), a catalog release's `published_at`/`created_at` or a catalog entry's `publishedAt` (catalog sources), and `installedAt`, when the app was installed or last updated on the head unit. No extra GitHub API requests are made; a source without a date leaves `updatedAt` empty.
+
+## 0.8.96
+
+- Updates of the Store and its tools always come from the MGU Store's own repository, also after another Store pointed them elsewhere.
+- Another Store can use this updater beside the MGU Store: its app says `"mguStore": true` in its `package.json`.
+
+## 0.8.95
+
+- An app the head unit lost, the Store included, is installed again also when storage is low.
+- iDrive 7: when the apps are installed but their tiles are gone because the head unit does not list them, the updater has them listed again, once per start.
+
+## 0.8.94
+
+- With the car's storage full, connecting to Wi-Fi, removing apps and the Store's other protected actions keep working after a restart, instead of failing with `forbidden`.
+
 ## 0.8.93
 
-- The Store's components carry `updatedAt` — when the version was published by its source, when the source already gives the date in its answer: a GitHub release's `published_at`/`created_at` (releases layout), a catalog release's `published_at`/`created_at` or a catalog entry's `publishedAt` (catalog sources), and `installedAt`, when the app was installed or last updated on the head unit. No extra GitHub API requests are made; a source without a date leaves `updatedAt` empty.
+- On iDrive 8, the Store offers IterioDev Drive Recorder as a separate install when BMW Drive Recorder is present. Update all and automatic installs leave BMW’s version alone.
 
 ## 0.8.92
 
