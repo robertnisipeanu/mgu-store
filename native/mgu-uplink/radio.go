@@ -252,10 +252,9 @@ func (p *wifiProvider) carStarting() string {
 // P2P group is up; the signal that Powered changed to true comes once every
 // group is.
 type connmanP2P struct {
-	bus     *dbusConn // subscribed to the P2P technology's property changes; nil: not connected
-	done    bool      // the signal came
-	since   time.Time // Powered has read true since then; zero: it has not
-	refused bool      // logged that connman's signals can't be had
+	bus   *dbusConn // subscribed to the P2P technology's property changes; nil: not connected
+	done  bool      // the signal came
+	since time.Time // Powered has read true since then; zero: it has not
 }
 
 // p2pStartMax: Powered read as true for this long without the signal means
@@ -283,18 +282,14 @@ func (c *connmanP2P) connect() error {
 		return err
 	}
 	b.signal = c.onSignal
-	c.bus = b
 	rule := "type='signal',sender='" + connmanDBus + "',interface='" + connmanDBus + ".Technology',member='PropertyChanged',path='" +
 		connmanP2PPath + "',arg0='Powered'"
-	_, err = b.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s", rule)
-	if err != nil && dbusErrorName(err) != "" {
-		if !c.refused {
-			logf("wifi: no signals from connman: %v", err)
-			c.refused = true
-		}
-		return nil
+	if _, err := b.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s", rule); err != nil {
+		b.close()
+		return err
 	}
-	return err
+	c.bus = b
+	return nil
 }
 
 func (c *connmanP2P) onSignal(m dbusMsg) {

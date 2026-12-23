@@ -950,19 +950,18 @@ func TestConnmanP2PPowered(t *testing.T) {
 	})
 }
 
-// A bus that refuses the subscription leaves only p2pStartMax.
+// A bus that refuses the subscription: connman can't be asked.
 func TestConnmanP2PNoSignals(t *testing.T) {
 	_, _, f := carProvider(t)
-	p2pStartMax = time.Hour
 	f.do(func() { f.p2p, f.refuseMatch = "on", true })
 	c := &connmanP2P{}
 	defer c.close()
-	if on, err := c.powered(); on || err != nil {
-		t.Fatalf("at first: %v %v", on, err)
+	if on, err := c.powered(); on || err == nil {
+		t.Fatalf("subscription refused: %v %v", on, err)
 	}
-	p2pStartMax = 0
+	f.do(func() { f.refuseMatch = false })
 	if on, err := c.powered(); !on || err != nil {
-		t.Fatalf("after p2pStartMax: %v %v", on, err)
+		t.Fatalf("subscribed: %v %v", on, err)
 	}
 }
 
