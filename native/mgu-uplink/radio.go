@@ -30,7 +30,10 @@ import (
 // carWiFiStarting is the reason Wi-Fi shows while the car sets its Wi-Fi up.
 const carWiFiStarting = "waiting for the car's Wi-Fi to start"
 
-const connmanDBus = "net.connman"
+const (
+	connmanDBus    = "net.connman"
+	connmanP2PPath = "/net/connman/technology/p2p"
+)
 
 var errWaitingForWFD = errors.New(carWiFiStarting)
 
@@ -233,6 +236,8 @@ func (p *wifiProvider) carStarting() string {
 			logf("wifi: %s: waiting for the car's Wi-Fi on %s", carWiFiStarting, p.iface)
 			p.startWait = true
 		}
+		// connman's signal reaches only who asked for it before (connmanP2P)
+		p.p2pPowered()
 		return carWiFiStarting
 	}
 	if p.startWait {
@@ -242,15 +247,89 @@ func (p *wifiProvider) carStarting() string {
 	return ""
 }
 
-// connmanP2PPowered asks connman whether its P2P technology is powered; one
-// not there yet is not.
-func connmanP2PPowered() (bool, error) {
+// connmanP2P follows whether connman has finished powering the car's P2P.
+// Its Powered property is true from the moment connman starts to, before any
+// P2P group is up; the signal that Powered changed to true comes once every
+// group is.
+type connmanP2P struct {
+	bus   *dbusConn // subscribed to the P2P technology's property changes; nil: not connected
+	done  bool      // the signal came
+	since time.Time // Powered has read true since then; zero: it has not
+}
+
+// p2pStartMax: Powered read as true for this long without the signal means
+// the signal came before the subscription. connman gives up starting P2P
+// after 5 s, and on a busy unit the car switches it off a little later
+// (replaced by tests).
+var p2pStartMax = 10 * time.Second
+
+func (c *connmanP2P) reset() { c.done, c.since = false, time.Time{} }
+
+func (c *connmanP2P) close() {
+	if c.bus != nil {
+		c.bus.close()
+		c.bus = nil
+	}
+	c.reset()
+}
+
+func (c *connmanP2P) connect() error {
+	if c.bus != nil {
+		return nil
+	}
 	b, err := dialBus(dbusTimeout)
 	if err != nil {
+		return err
+	}
+	b.signal = c.onSignal
+	rule := "type='signal',sender='" + connmanDBus + "',interface='" + connmanDBus + ".Technology',member='PropertyChanged',path='" +
+		connmanP2PPath + "',arg0='Powered'"
+	if _, err := b.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s", rule); err != nil {
+		b.close()
+		return err
+	}
+	c.bus = b
+	return nil
+}
+
+func (c *connmanP2P) onSignal(m dbusMsg) {
+	if m.member != "PropertyChanged" || m.path != connmanP2PPath || len(m.body) < 2 || m.body[0] != "Powered" {
+		return
+	}
+	v, _ := m.body[1].(dbusVariant)
+	if on, _ := v.val.(bool); on {
+		c.done = true
+	} else {
+		c.reset()
+	}
+}
+
+// powered asks connman whether P2P is powered with its groups up. A P2P
+// technology not there yet is not, and neither is one of a connman too busy
+// to answer.
+func (c *connmanP2P) powered() (bool, error) {
+	on, err := c.read()
+	if err != nil && dbusErrorName(err) == "" {
+		c.close()
+	}
+	switch {
+	case errors.Is(err, errDBusNoAnswer):
+		return false, nil
+	case err != nil || !on:
+		c.reset()
+		return false, err
+	case c.since.IsZero():
+		c.since = time.Now()
+	}
+	return c.done || time.Since(c.since) >= p2pStartMax, nil
+}
+
+// read is the P2P technology's Powered property.
+func (c *connmanP2P) read() (bool, error) {
+	if err := c.connect(); err != nil {
 		return false, err
 	}
-	defer b.close()
-	r, err := b.call(connmanDBus, "/net/connman/technology/p2p", connmanDBus+".Technology", "GetProperties", "")
+	r, err := c.bus.call(connmanDBus, connmanP2PPath, connmanDBus+".Technology", "GetProperties", "")
 	switch dbusErrorName(err) {
 	case "org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.DBus.Error.UnknownMethod":
 		// connman registers P2P once the car's supplicant has a P2P device
@@ -272,10 +351,11 @@ func connmanP2PPowered() (bool, error) {
 
 // carBack says why the radio is not taken yet ("" when it may be): on each
 // Wi-Fi power-on (start-up, wake, the car's Wi-Fi switched on) the car's
-// devicemanager checks that connman powered its Wi-Fi and P2P, and saves
-// the car's Wi-Fi switched off when it finds them off. Joining and scanning
-// on the radio while connman powers P2P can keep it off. So a radio the car
-// shares is taken only once connman reports P2P powered, or after
+// devicemanager has connman power its Wi-Fi and P2P, and switches the car's
+// Wi-Fi off when either fails. connman gives P2P 5 s; groups that come up
+// later leave it unable to power P2P again until the unit restarts. Joining
+// and scanning on the radio meanwhile can delay them. So a radio the car
+// shares is taken only once connman has powered P2P (connmanP2P), or after
 // wifiBackMax of holding it; when connman can't be asked it is taken at
 // once. With reqMu held.
 func (p *wifiProvider) carBack() string {

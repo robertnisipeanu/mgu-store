@@ -174,7 +174,7 @@ type wifiProvider struct {
 	linkKeep func(iface string) (linkState, error)
 	// booted asks whether the unit's start-up is over (carStarting).
 	booted func() (bool, error)
-	// p2pPowered asks connman whether its P2P technology is powered (carBack).
+	// p2pPowered asks connman whether it has powered P2P (carBack).
 	p2pPowered func() (bool, error)
 	// notify, when set, is called once the provider takes or gives back the
 	// interface (the service's firewall guards it meanwhile).
@@ -268,7 +268,7 @@ func newWiFiProvider(c config, bin string) *wifiProvider {
 		bands: map[string]int{}, dropped: map[string]bool{},
 		auto:  newAutoScan(c.wifiFreqsFile()),
 		iface: c.WiFiIf, sys: sysClassNet, proc: "/proc", record: c.wifiFile(), linkUp: wifiLinkUp, linkKeep: wifiLinkKeep,
-		booted: systemdBooted, p2pPowered: connmanP2PPowered,
+		booted: systemdBooted, p2pPowered: (&connmanP2P{}).powered,
 		iftype: nl80211Iftype, dbusHas: dbusSupplicantHas, connmanConf: "/etc/connman/main.conf",
 		mgu: mgu, car: car, wpa: mgu,
 		wake: make(chan struct{}, 1), stopc: make(chan struct{}), done: make(chan struct{}), created: time.Now(), nxpStart: time.Now(),

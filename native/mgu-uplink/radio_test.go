@@ -912,20 +912,101 @@ func TestCarWiFiScanFindsRestart(t *testing.T) {
 	tickUntil("joined again", func(st wifiStatus) bool { return st.Link == "connected" })
 }
 
+// Powered reads true from the start of connman's attempt: P2P counts as
+// powered once the signal comes, or without one (it came before the
+// subscription) after p2pStartMax.
 func TestConnmanP2PPowered(t *testing.T) {
 	_, _, f := carProvider(t)
-	if _, err := connmanP2PPowered(); err == nil {
+	p2pStartMax = time.Hour
+	c := &connmanP2P{}
+	defer c.close()
+	if _, err := c.powered(); err == nil {
 		t.Fatal("no connman on the bus: no error")
 	}
-	for p2p, want := range map[string]bool{"absent": false, "off": false, "on": true} {
+	check := func(p2p string, want bool) {
+		t.Helper()
 		f.do(func() { f.p2p = p2p })
-		if on, err := connmanP2PPowered(); err != nil || on != want {
+		// a signal arrives with the answer to the next call at the latest
+		c.powered()
+		if on, err := c.powered(); err != nil || on != want {
 			t.Fatalf("P2P %s: %v %v", p2p, on, err)
 		}
 	}
+	check("absent", false)
+	check("off", false)
+	check("starting", false)
+	check("on", true)
+	check("off", false)
+	check("starting", false) // the signal of the last attempt is not this one's
+	check("on", true)
+	c.close()
+	check("on", false) // its signal came before the subscription
+	p2pStartMax = 0
+	check("on", true)
 	f.do(func() {
 		if len(f.autoStart) != 0 {
 			t.Errorf("calls that could start a service: %v", f.autoStart)
 		}
 	})
+}
+
+// A bus that refuses the subscription: connman can't be asked.
+func TestConnmanP2PNoSignals(t *testing.T) {
+	_, _, f := carProvider(t)
+	f.do(func() { f.p2p, f.refuseMatch = "on", true })
+	c := &connmanP2P{}
+	defer c.close()
+	if on, err := c.powered(); on || err == nil {
+		t.Fatalf("subscription refused: %v %v", on, err)
+	}
+	f.do(func() { f.refuseMatch = false })
+	if on, err := c.powered(); !on || err != nil {
+		t.Fatalf("subscribed: %v %v", on, err)
+	}
+}
+
+// A connman too busy to answer is not one that can't be asked: P2P is not
+// powered yet. It is asked again on a new connection.
+func TestConnmanP2PBusy(t *testing.T) {
+	_, _, f := carProvider(t)
+	dbusTimeout = 100 * time.Millisecond
+	f.do(func() { f.p2p = "busy" })
+	c := &connmanP2P{}
+	defer c.close()
+	if on, err := c.powered(); on || err != nil {
+		t.Fatalf("no answer: %v %v", on, err)
+	}
+	p2pStartMax = 0
+	f.do(func() { f.p2p = "on" })
+	if on, err := c.powered(); !on || err != nil {
+		t.Fatalf("answering again: %v %v", on, err)
+	}
+}
+
+// At start-up, with a P2P group of the car's up and connman still bringing
+// up the other, the radio is not taken; it is once connman signals P2P
+// powered, also when the car gave up and tried again in between.
+func TestCarWiFiStartWaitsForP2PGroups(t *testing.T) {
+	p, _, f := carProvider(t)
+	p2pStartMax = time.Hour
+	f.do(func() { f.p2p, f.starting = "off", true })
+	p.booted = systemdBooted
+	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitP2P(t, p, f, "started, P2P off")
+	// the car's group on the same radio (the sysfs folder is its wiphy)
+	os.MkdirAll(filepath.Join(p.sys, "p2p-wlanc0-0"), 0755)
+	if err := os.Symlink(filepath.Join(p.sys, "wlanc0", "phy80211"), filepath.Join(p.sys, "p2p-wlanc0-0", "phy80211")); err != nil {
+		t.Fatal(err)
+	}
+	f.do(func() { f.p2p = "starting" })
+	waitP2P(t, p, f, "one group up")
+	f.do(func() { f.p2p = "off" })
+	waitP2P(t, p, f, "the car gave up")
+	f.do(func() { f.p2p = "starting" })
+	waitP2P(t, p, f, "the car's second try")
+	f.do(func() { f.p2p = "on" })
+	waitWiFi(t, p, "joined once every group is up", func(st wifiStatus) bool { return st.Link == "connected" })
 }

@@ -46,7 +46,10 @@ type fakeCar struct {
 	handshake    bool                 // a network in range with another password stays in its 4-way handshake
 	signals      []dbusProps          // property changes not sent yet, to connections subscribed to the interface's path
 	refuseMatch  bool                 // AddMatch answers with an error
-	p2p          string               // connman's P2P technology: "on", "off", "absent", "" no connman on the bus
+	// connman's P2P technology: "on", "starting" (Powered reads true, its
+	// groups are not up), "off", "absent", "busy" (connman does not answer),
+	// "" no connman on the bus. Powered is signalled when "on" comes or goes.
+	p2p string
 }
 
 // fakeGroup is a P2P group interface of the car's supplicant.
@@ -224,7 +227,7 @@ func (f *fakeCar) reply(m dbusMsg) (string, string, []any) {
 		case m.path != "/net/connman/technology/p2p" || m.iface != connmanDBus+".Technology" || m.member != "GetProperties":
 			return "org.freedesktop.DBus.Error.UnknownMethod", "", nil
 		}
-		return "", "a{sv}", []any{dbusProps{{"Powered", dbusVariant{"b", f.p2p == "on"}}, {"Type", dbusVariant{"s", "p2p"}}}}
+		return "", "a{sv}", []any{dbusProps{{"Powered", dbusVariant{"b", f.p2p == "on" || f.p2p == "starting"}}, {"Type", dbusVariant{"s", "p2p"}}}}
 	}
 	if m.flags&dbusNoAutoStart == 0 {
 		f.autoStart = append(f.autoStart, m.member)
@@ -397,6 +400,7 @@ func (f *fakeCar) conn(c net.Conn) {
 	r.ReadString('\n')
 	var serial uint32 = 100
 	matched := false
+	p2pMatched, p2pOn := false, false // subscribed to connman's P2P; Powered as last signalled
 	for {
 		m, err := dbusRead(r)
 		if err != nil {
@@ -409,10 +413,15 @@ func (f *fakeCar) conn(c net.Conn) {
 			continue
 		case "AddMatch":
 			f.mu.Lock()
-			f.calls = append(f.calls, m.member)
 			refuse := f.refuseMatch
 			rule, _ := m.body[0].(string)
+			if strings.Contains(rule, wpaDBus) {
+				f.calls = append(f.calls, m.member)
+			}
 			matched = matched || !refuse && strings.Contains(rule, "path='"+string(f.path)+"'")
+			if !refuse && strings.Contains(rule, "path='"+connmanP2PPath+"'") {
+				p2pMatched, p2pOn = true, f.p2p == "on"
+			}
 			f.mu.Unlock()
 			if refuse {
 				c.Write(fakeReply(serial, m.serial, "org.freedesktop.DBus.Error.AccessDenied", "s", "refused"))
@@ -432,6 +441,14 @@ func (f *fakeCar) conn(c net.Conn) {
 			}
 			f.signals = nil
 		}
+		if on := f.p2p == "on"; p2pMatched && on != p2pOn {
+			p2pOn = on
+			serial++
+			b, _ := dbusMessage(serial, "", connmanP2PPath, connmanDBus+".Technology", "PropertyChanged", "sv", []any{"Powered", dbusVariant{"b", on}})
+			b[1] = dbusSignal
+			c.Write(b)
+		}
+		busy := f.p2p == "busy" && m.path == connmanP2PPath
 		var slow time.Duration
 		if (m.member == "Get" && len(m.body) > 1 && m.body[1] == "Frequency") ||
 			(m.member == "GetAll" && len(m.body) > 0 && m.body[0] == wpaDBusBSS) {
@@ -439,6 +456,9 @@ func (f *fakeCar) conn(c net.Conn) {
 		}
 		f.mu.Unlock()
 		time.Sleep(slow)
+		if busy {
+			continue
+		}
 		if errName != "" {
 			c.Write(fakeReply(serial, m.serial, errName, "s", "failed"))
 		} else {
