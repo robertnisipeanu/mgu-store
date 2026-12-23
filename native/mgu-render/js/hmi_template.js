@@ -20,9 +20,13 @@
  *   in-page app's page and the Store's.
  * - wide: the same page with the box 0,88 1920x632: the whole width under the
  *   title bar, the HMI's back arrow over the app's left edge.
- * - wide-noback: a full-screen page (FullScreenBasic), box 0,88 1920x632: the
- *   title bar over the app and nothing else of the HMI's, no back arrow.
- * - wide-noback-tall: the same full-screen page, box 0,76 1920x644: from the
+ * - wide-noback: an overlay page (OverlayBasic), box 0,88 1920x632: the
+ *   title bar over the app and nothing else of the HMI's, no back arrow. Not
+ *   FullScreenBasic: the HMI keeps a FullScreenBasic page drawn under the screen
+ *   that opens over it (the header menu's Notifications, a page of the HMI's
+ *   own), so the app showed through that screen's transparent background; an
+ *   OverlayBasic page is not drawn under it.
+ * - wide-noback-tall: the same overlay page, box 0,76 1920x644: from the
  *   title bar's bottom edge, the HMI's tab under its Home icon over the app's
  *   top-left corner (x 0-95, y 76-85).
  *
@@ -52,9 +56,9 @@ const TYPE = 'eGfxIdWidgetType_';
 const LAYOUTS = {
     page: { widget: 'LT_State_A4A_WelcomeApp', page: 'eWidgetType_PlayerBasic', box: { x: 104, y: 88, w: 1796, h: 632 }, surface: 0 },
     wide: { widget: 'LT_State_A4A_StockExchange', page: 'eWidgetType_PlayerBasic', box: { x: 0, y: 88, w: 1920, h: 632 }, surface: 1 },
-    'wide-noback': { widget: 'LT_State_A4A_NewsDetailsPlayer', page: 'eWidgetType_FullScreenBasic',
+    'wide-noback': { widget: 'LT_State_A4A_NewsDetailsPlayer', page: 'eWidgetType_OverlayBasic',
         box: { x: 0, y: 88, w: 1920, h: 632 }, surface: 1 },
-    'wide-noback-tall': { widget: 'LT_State_A4A_WeatherOverviewPlayer', page: 'eWidgetType_FullScreenBasic',
+    'wide-noback-tall': { widget: 'LT_State_A4A_WeatherOverviewPlayer', page: 'eWidgetType_OverlayBasic',
         box: { x: 0, y: 76, w: 1920, h: 644 }, surface: 2 },
 };
 const TEMPLATE = TYPE + LAYOUTS.page.widget;
