@@ -21,13 +21,13 @@ import (
 // fastWiFi shortens the provider's timings for a test.
 func fastWiFi(t *testing.T) {
 	every, join, drop, recheck, own, retry, stable := wifiEvery, joinTimeout, wifiDropAfter, wifiRecheck, wifiOwnRecheck, wifiRetry, wifiStable
-	retake, held := wifiRetake, wifiHeld
+	retake, held, p2pMax := wifiRetake, wifiHeld, p2pStartMax
 	wifiEvery, joinTimeout, wifiDropAfter = 50*time.Millisecond, 1500*time.Millisecond, 300*time.Millisecond
 	wifiRecheck, wifiOwnRecheck, wifiRetry, wifiStable = 100*time.Millisecond, 200*time.Millisecond, 100*time.Millisecond, time.Hour
-	wifiRetake, wifiHeld = 600*time.Millisecond, time.Hour
+	wifiRetake, wifiHeld, p2pStartMax = 600*time.Millisecond, time.Hour, 0
 	t.Cleanup(func() {
 		wifiEvery, joinTimeout, wifiDropAfter, wifiRecheck, wifiOwnRecheck, wifiRetry, wifiStable = every, join, drop, recheck, own, retry, stable
-		wifiRetake, wifiHeld = retake, held
+		wifiRetake, wifiHeld, p2pStartMax = retake, held, p2pMax
 	})
 }
 

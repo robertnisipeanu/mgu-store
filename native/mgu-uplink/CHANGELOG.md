@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The uplink leaves a radio it shares with the car alone until all of the car's own Wi-Fi for wireless CarPlay and Android Auto is up, at start-up, after sleep and when the car's Wi-Fi is switched on. Joining or scanning before that could keep the car's Wi-Fi from turning on.
+
 ## 0.7.33
 
 - On NXP units where both Wi-Fi radios start blocked, the uplink gives the car up to 15 seconds to power its Wi-Fi Direct radio first. This protects wireless Android Auto and CarPlay startup while keeping hotspot access available when the car's Wi-Fi stays off.

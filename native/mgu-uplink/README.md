@@ -153,15 +153,20 @@ A check that fails, or a unit up for 4 minutes, holds nothing back, and a
 radio of its own is taken at once.
 
 Each time the car powers its Wi-Fi on (at start-up, and after it was
-switched off, as around sleep), the car's devicemanager checks that connman
-has powered both Wi-Fi and P2P, and saves the car's Wi-Fi switched off when
-either is off. So a radio the car also uses is taken, and the car's
-supplicant gets our networks and scans, only once connman reports its P2P
-technology powered. After wake, even if the car kept `wlan0`, the uplink
-waits for P2P before scanning or starting a join. An existing connection
-stays up. During the wait, an unfinished join is cancelled and Wi-Fi
-without a connection shows `unavailable` ("waiting for the car's Wi-Fi to
-start"). The wait ends after 2 minutes or as soon as connman can't be asked.
+switched off, as around sleep), the car's devicemanager has connman power
+both Wi-Fi and P2P, and switches the car's Wi-Fi off when either fails.
+connman gives P2P 5 seconds to bring its groups up; groups that come later
+leave it unable to power P2P again until the unit restarts. So a radio the
+car also uses is taken, and the car's supplicant gets our networks and
+scans, only once connman signals P2P powered (its `Powered` property is
+true from the start of the attempt). `Powered` true for 10 seconds counts
+too: the signal came before the uplink ran. After wake, even if the car
+kept `wlan0`, the uplink waits for P2P before scanning or starting a join.
+An existing connection stays up. During the wait, an unfinished join is
+cancelled and Wi-Fi without a connection shows `unavailable` ("waiting for
+the car's Wi-Fi to start"). The wait ends after 2 minutes, or at once when
+connman can't be asked (not on the bus, or an error); one too busy to
+answer is waited for.
 
 On NXP units, connman reports one Wi-Fi power state across the separate
 radios for `wfd0` and `wlan1`. During the first 15 seconds after uplink
