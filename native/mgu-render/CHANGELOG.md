@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.4
+
 - BMW's Notifications page has its black background when it opens over an app in the `wide-noback` or `wide-noback-tall` layout, instead of the app's picture.
 
 ## 0.8.3
