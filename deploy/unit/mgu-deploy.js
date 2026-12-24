@@ -10846,8 +10846,10 @@ function togetherFrom(state, work, i) {
     }
     return out;
 }
-/* How many updates the running manager's hook makes at once; 0 when it takes
- * them only one at a time (an earlier copy still running, say). */
+/* The status file's batch of the running manager's hook: more than 1 when it
+ * takes several updates in one request (how many it makes at once is its own
+ * matter: one more while its permissions helper works); 0 when it takes them
+ * only one by one (an earlier copy still running, say). */
 function hookBatch() {
     var h = hookNow(), st = h.pid ? readJsonOrNull(inplaceStatusFile()) : null;
     return st && st.pid === h.pid && st.batch > 1 ? st.batch : 0;

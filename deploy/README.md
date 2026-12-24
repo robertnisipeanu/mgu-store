@@ -924,7 +924,8 @@ fresh installs, and apps whose SOME/IP manifest names `wodInstances`.
   after 30 s is left out and updated by itself afterwards, as in `install`.
 - **Permissions:** for each update the app manager starts its script
   `aclManager.js` twice, each time a new Node process. Meanwhile one helper
-  process, started for the request, runs that same script for all of them. A
+  process, started for the request, runs that same script for all of them, in
+  the background CPU group the app manager's installer runs its scripts in. A
   call it fails, or does not answer within 10 s, is made by the app manager's
   own script; after two of those, or where the app manager lacks something
   the helper needs, that script makes them all and two apps go at once.

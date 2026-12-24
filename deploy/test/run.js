@@ -5917,9 +5917,12 @@ function testGroupDisabled() {
 const ACL_CHILD = 'this._appFolderControl.getMainAppFolder().then(mainappPath=>new Promise((resolve,reject)=>{const scriptPath=path.join(mainappPath,"src/scripts/aclManager.js"),' +
     'aclManager=spawn(scriptPath,[action,appId,userId],{stdio:"inherit",cwd:process.cwd()});}))\n' +
     'Promise.all([this._appFolderControl.getValidAppSecurityFolder(userId),this._appFolderControl.getMainAppFolder()]).then()\n';
-/* GROUP with permissions, and a manager that sets them as MainApp does; its folder for the helper's files is root.tmp. */
+/* Its move to the background's CPU group, from MainApp 8.1.1 on. */
+const ACL_MOVE = 'return uidrun.runCommand(path.join(mainAppSourceFolder,"src/scripts/oapcontrollergrouphelper.sh"),[`${process.pid}`,"background.slice"],0,[0])\n';
+/* GROUP with permissions, and a manager that sets them as MainApp does; its folder for the helper's files is root.tmp.
+ * uidrun, which only notes its call, ends with env.UIDRUN. */
 function aclRoot(env, childCode) {
-    const code = childCode === undefined ? ACL_CHILD : childCode;
+    const code = childCode === undefined ? ACL_CHILD + ACL_MOVE : childCode;
     const root = groupRoot({}, { child: code.split('\n').map((l) => `// ${l}`).join('\n') });
     stopHooked(root);
     root.acl = root.p('acl');
@@ -5929,8 +5932,11 @@ function aclRoot(env, childCode) {
     GROUP.forEach((id, i) => fs.writeFileSync(path.join(root.acl, String(root.uids[i])), id));
     root.script = root.p('usr/lib/oap-mainapp/src/scripts/aclManager.js');
     write(root.script, fs.readFileSync(path.join(HERE, 'fake_acl.js'), 'utf8'), 0o755);
+    write(root.p('bin-acl/uidrun'), `#!/bin/sh\n[ -e ${root.tmp}/mgu-acl-*/pid ] && late=late\necho "$* $late" >> ${root.p('uidrun.log')}\nexit ${(env || {}).UIDRUN || 0}\n`, 0o755);
+    root.moves = () => (fs.existsSync(root.p('uidrun.log')) ? fs.readFileSync(root.p('uidrun.log'), 'utf8').split('\n').filter(Boolean) : []);
     root.aclLog = () => (fs.existsSync(path.join(root.acl, 'log')) ? fs.readFileSync(path.join(root.acl, 'log'), 'utf8').split('\n').filter(Boolean) : []);
-    root.startAcl = (more) => { root.mgr = startInplace(root, '', Object.assign({ FAKE_ACL: root.acl, TMPDIR: root.tmp, FAKE_INPLACE_STEP_MS: '30' }, env, more)); };
+    root.startAcl = (more) => { root.mgr = startInplace(root, '', Object.assign({ FAKE_ACL: root.acl, TMPDIR: root.tmp, FAKE_INPLACE_STEP_MS: '30',
+        PATH: `${root.p('bin-acl')}:${process.env.PATH}` }, env, more)); };
     root.startAcl();
     let v = 1;
     /* the updates to the next version; fail: fake_acl.js's lines */
@@ -5964,6 +5970,9 @@ function testGroupAcl() {
         mostAtOnce(r.log) === 3 && r.said.join() === '10,0', `${aclWrong(root, r)}\n${r.acl.join('\n')}\n${r.out}`);
     check('group acl: each app is taken off before it is given its permissions again, under its uid', GROUP.every((id, i) =>
         r.acl.filter((l) => l.includes(` ${id} `)).join() === `uninstall ${id} ${root.uids[i]} helper,install ${id} ${root.uids[i]} helper`), r.acl.join('\n'));
+    const group = root.p('usr/lib/oap-mainapp/src/scripts/oapcontrollergrouphelper.sh').replace(/[.]/g, '\\$&');
+    check('group acl: the helper moves itself to the background\'s CPU group before anything else, as the child does', root.moves().length === 1 &&
+        new RegExp(`^-u 0 -g 0 -c ${group} -- \\d+ background\\.slice $`).test(root.moves()[0]), root.moves().join('\n'));
     // one call it fails or dies at: the manager's own script does it
     const bad = [];
     ['fail', 'die'].forEach((how) => ['uninstall', 'install'].forEach((action) => ['g_a', 'g_c', 'g_e'].forEach((id) => {
@@ -5996,6 +6005,8 @@ function testGroupAclHangs() {
 function testGroupAclNone() {
     const cases = [['the child asks for the folder in another way', {}, `${ACL_CHILD}this._appFolderControl.getMainAppFolder().then(x=>x)\n`],
         ['the child\'s code names no such script', {}, ''],
+        ['the helper cannot move to the background\'s CPU group', { UIDRUN: '1' }],
+        ['the child moves to another CPU group', {}, ACL_CHILD + ACL_MOVE.replace('background', 'standard')],
         ['no folder for its files', { TMPDIR: '/nonexistent' }],
         // a name of its own where the helper gives it one: it runs by itself alone
         ['the script does not load in the helper', {}, undefined, "const process = require('process');"]];
@@ -6007,6 +6018,11 @@ function testGroupAclNone() {
             callsOf(r, 'helper') === 0 && mostAtOnce(r.log) === 2, `${aclWrong(root, r)}\n${r.acl.join('\n')}\n${r.out}`);
         stopHooked(root);
     });
+    // MainApp 6.4.8's child stays in MainApp's group, and so do its scripts
+    const root = aclRoot({}, ACL_CHILD), r = root.next();
+    check('group acl: a child that moves to no CPU group: neither does the helper', !aclWrong(root, r) && callsOf(r, 'helper') === 10 && !root.moves().length,
+        `${aclWrong(root, r)}\n${root.moves().join('\n')}\n${r.out}`);
+    stopHooked(root);
 }
 
 /* The manager dies while the helper runs: the helper ends too, with nothing left. */

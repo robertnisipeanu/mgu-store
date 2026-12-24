@@ -190,8 +190,9 @@ var HOOK = 'if(!__mguDeployGuard.on);else if(isMainapp&&section===mainAppSection
  * reached the app since its start (batchHook's enabled): MainApp refuses it
  * before as that of a disabled app.
  *
- * On iDrive 7 the status file's batch says how many updates the hook makes
- * at once (0: it takes none together), for a request {id, action: "batch",
+ * On iDrive 7 the status file's batch says that the hook takes several updates
+ * in one request (0: it takes none): how many it makes at once by itself, one
+ * more while its permissions helper works. The request is {id, action: "batch",
  * apps: [...], pid, notAfter, boot, up} of registered apps, whose own answer
  * is under apps in the status file (batchHook). */
 /* iDrive 7: the AppManagerStub is the controller's appManager, or on
@@ -320,8 +321,12 @@ var BATCH_AT_ONCE = 2;
  * process that loads 1 MB of code to send the app's joynr and then its
  * SOME/IP permissions. While several updates run, this program does it: one
  * process that keeps BMW's script loaded and runs the whole of it for each
- * call, with the arguments, user and folder the child's own start would give it.
- *   node helper.js <aclManager.js> <folder>
+ * call, with the arguments, user, folder and CPU group the child's own start
+ * would give it.
+ *   node helper.js <aclManager.js> <folder> [<oapcontrollergrouphelper.sh>]
+ * It starts in MainApp's CPU group, the foreground's. With the third argument
+ * it first moves itself to the background's with that script, as the child of
+ * MainApp 8.1.1 and later does at its start, and ends when it cannot.
  * Each run has its own process.argv and process.exit, whose code is the
  * answer, and its own global, so calls for several apps go side by side. A
  * run's "exit" listeners are left out: the script has shut joynr down by then.
@@ -329,7 +334,9 @@ var BATCH_AT_ONCE = 2;
  * "<pid> <action> <app> <uid>" from the FIFO req and answers in the FIFO
  * a.<pid> (ACL_CLIENT). Once stdin ends (the updates are over, or MainApp is
  * gone) it ends with the calls under way. */
-function aclHelper(script, dir) {
+function aclHelper(script, dir, group) {
+    if (group && 0 !== require("child_process").spawnSync("uidrun", ["-u", "0", "-g", "0", "-c", group, "--", String(process.pid), "background.slice"],
+        { stdio: "ignore" }).status) process.exit(1);
     const fs = require("fs"), path = require("path"), Module = require("module"), LAST_MS = 10e3;
     const load = new (require("vm").Script)("(function (exports, require, module, __filename, __dirname, process, global) { " +
         fs.readFileSync(script, "utf8").replace(/^#!.*/, "") + "\n})", { filename: script }).runInThisContext();
@@ -461,6 +468,9 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce, aclHelp) {
         let dir = null, over = false, rest = "";
         if (!code || !fn(folders, "getMainAppFolder") || has('path.join(mainappPath,"src/scripts/aclManager.js"),aclManager=spawn(scriptPath,[action,appId,userId],') !== 1 ||
             has("getMainAppFolder()") !== 1 + has("getValidAppSecurityFolder(userId),this._appFolderControl.getMainAppFolder()])")) return null;
+        /* the child's move to the background's CPU group, which its scripts start in; MainApp 6.4.8's makes none */
+        const moves = has("oapcontrollergrouphelper");
+        if (moves && (moves !== 1 || has('"src/scripts/oapcontrollergrouphelper.sh"),[`${process.pid}`,"background.slice"],0,[0])') !== 1)) return null;
         try {
             const cp = require("child_process"), script = path.join(folders.getMainAppFolder(), "src/scripts/aclManager.js");
             if (!/^[\w./-]+$/.test(script)) return null;
@@ -474,8 +484,9 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce, aclHelp) {
             /* pipe 3 ends the helper; at the end of pipe 4 the shell left in the background removes the folder, which the child
              * may use until then. A pipe each: the helper makes its own non-blocking, on which cat fails. Not stdin: Node closes a
              * child's as the child exits, and this shell does at once. MainApp may be gone when it says so, hence the trap */
-            const sh = cp.spawn("/bin/sh", ["-c", 'mkfifo -m 600 "$1/req"; { "$0" "$1/helper.js" "$2" "$1" <&3 3<&- 4<&-; trap "" PIPE; echo "acl gone"; ' +
-                'cat <&4 >/dev/null && rm -rf "$1"; } &', process.execPath, dir, script], { stdio: ["ignore", "pipe", "ignore", "pipe", "pipe"] }), life = sh.stdio.slice(3);
+            const sh = cp.spawn("/bin/sh", ["-c", 'mkfifo -m 600 "$1/req"; { "$0" "$1/helper.js" "$2" "$1" "$3" <&3 3<&- 4<&-; trap "" PIPE; echo "acl gone"; ' +
+                'cat <&4 >/dev/null && rm -rf "$1"; } &', process.execPath, dir, script,
+                moves ? path.join(path.dirname(script), "oapcontrollergrouphelper.sh") : ""], { stdio: ["ignore", "pipe", "ignore", "pipe", "pipe"] }), life = sh.stdio.slice(3);
             const bmws = () => fs.readdirSync(dir).filter(n => /^bmw\./.test(n)).length;
             sh.on("error", () => {});
             life.forEach(p => p.on("error", () => {}));
@@ -674,7 +685,7 @@ var BATCH_SOURCE = 'const boot=(()=>{try{return fs.readFileSync("/proc/sys/kerne
     'born=(()=>{try{const s=fs.readFileSync("/proc/self/stat","latin1");return Number(s.slice(s.lastIndexOf(")")+2).split(" ")[19])/100}catch(e){return 0}})(),' +
     'off=(()=>{try{const s=JSON.parse(fs.readFileSync(OUT,"utf8"));return s.boot===boot&&s.pid!==process.pid&&!!(s.batchOff||"batch"===s.action&&"running"===s.state)}catch(e){return!1}})(),' +
     'B=(' + batchHook + ')(stub,stub&&stub._callMethod,registry,mgr,log,off?0:' + BATCH_AT_ONCE + ',' +
-    JSON.stringify({ helper: '(' + aclHelper + ')(process.argv[2], process.argv[3]);\n', client: ACL_CLIENT }) + ');';
+    JSON.stringify({ helper: '(' + aclHelper + ')(process.argv[2], process.argv[3], process.argv[4]);\n', client: ACL_CLIENT }) + ');';
 var SLOT_SOURCE = 'if(B.size){const run=stub._callMethod;stub._callMethod=function(m,app){return app===B.mark?B.take():run.apply(this,arguments)}}';
 var SEVERAL_SOURCE = 'several=r=>{const bad=a=>"string"!=typeof a||!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(a)||"trigger_service"===a,' +
     'why=!B.size?"no batch":!Array.isArray(r.apps)||!r.apps.length||r.apps.some(bad)||new Set(r.apps).size!==r.apps.length?"malformed":' +
