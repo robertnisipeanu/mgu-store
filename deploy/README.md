@@ -408,6 +408,11 @@ ends was not finished: the run was stopped, or failed before it began any.
 
 A run cut short (killed, or a power cut) leaves each component done or put
 back. An app is put back at the next start as after any update cut short.
+An app put back also gets its permissions again, which the app manager takes
+away at the beginning of an update: with BMW's own `aclManager.js`, in the run
+that puts it back, once nothing of the cut update sets them any more, or,
+after a power cut, 150 s into the start, in safe mode too. When that fails it is tried again at the next start, five times in all;
+`status` names the app until then (`permissions_due`).
 A tool is marked in `state.json` while it changes and while it goes back;
 the next install or removal puts it back, and so does the check at the next
 start (`mgu-deploy-verify.service`). That can itself be cut or fail at any
@@ -919,9 +924,11 @@ fresh installs, and apps whose SOME/IP manifest names `wodInstances`.
   (provisioning's `hu_ma_memory_out`). After 30 s of waiting the rest goes one
   at a time.
 - **Not enabled:** the app manager refuses the update of an app it has as
-  disabled: one its provisioning has not reached yet after its start, or one it
-  did not find listed then. The first is waited for; what is still not enabled
-  after 30 s is left out and updated by itself afterwards, as in `install`.
+  disabled: one its provisioning has not reached yet since its start or since
+  the app's last update, or one it did not find listed. The first is waited
+  for: up to 30 s together with the others, then by itself for up to 5
+  minutes, and else it is `later` (`install` says to try again); never a
+  restart. The second is updated by itself, as in `install`.
 - **Permissions:** for each update the app manager starts its script
   `aclManager.js` twice, each time a new Node process. Meanwhile one helper
   process, started for the request, runs that same script for all of them, in

@@ -40,9 +40,9 @@
  * Several updates in one request (the hook's batch; iDrive 7) need the stub's
  * registry, IPC layer and child, which are here unless $FAKE_INPLACE_NO_BATCH
  * is set. With $FAKE_INPLACE_STEP_MS an update goes in MainApp's steps, that
- * long apart: "before", the app unregistered with its folders gone and
- * uids.txt written, "half", the new version in place and registered,
- * uids.txt written, "after". $FAKE_INPLACE_BAD: ids whose update is rejected
+ * long apart: "before", its permissions taken away, "gone", the app unregistered
+ * with its folders gone and uids.txt written, "half", its permissions given,
+ * the new version in place and registered, uids.txt written, "after". $FAKE_INPLACE_BAD: ids whose update is rejected
  * before the app is unregistered; $FAKE_INPLACE_REJECT: after it;
  * $FAKE_INPLACE_HANG: ids that hang there. $FAKE_INPLACE_UNKNOWN_MS: how long
  * after the first request provisioning has not reached $FAKE_INPLACE_UNKNOWN (all
@@ -186,7 +186,7 @@ function cutAt(id, step) {
     cutDone = true;
     fake.log(`cut ${what} at ${id} ${step}`);
     if (what === 'power' || what === 'tool') {
-        process.kill(JSON.parse(fs.readFileSync(path.join(env.MGU_DEPLOY_VAR_OPT, 'mgu-deploy/inplace/request.json'), 'utf8')).pid, 'SIGKILL');
+        process.kill(Number(fs.readFileSync(path.join(env.MGU_DEPLOY_VAR_OPT, 'mgu-deploy/lock'), 'utf8').split(' ')[0]), 'SIGKILL');
         if (what === 'power') process.kill(process.pid, 'SIGKILL');
     } else if (what === 'manager') {
         require('child_process').spawn(process.execPath, [path.join(__dirname, 'fake_manager.js'), String(process.pid)],
@@ -238,13 +238,13 @@ function stepped(id) {
                 }
                 if (ids('FAKE_INPLACE_BAD').indexOf(id) >= 0) throw rejected(`${id} has no main file`);
                 const uid = JSON.parse(fs.readFileSync(entry(id), 'utf8')).userId;
-                return permissions('uninstall', id, uid).catch(() => {}).then(live).then(() => uid);
-            }).then((uid) => {
-                const was = fake.unregister(id);
+                return (env.FAKE_ACL ? permissions('uninstall', id, uid).catch(() => {}) : Promise.resolve(fake.takePermissions(id)))
+                    .then(live).then(() => cutAt(id, 'gone')).then(live).then(() => [uid, fake.unregister(id)]);
+            }).then(([uid, was]) => {
                 return appRegistry.writeUidAppNameMappingFile().then(() => delay(ms)).then(live).then(() => cutAt(id, 'half')).then(live).then(() => {
                     if (ids('FAKE_INPLACE_REJECT').indexOf(id) >= 0) throw rejected(`${id} asks for an unknown interface`);
                     if (ids('FAKE_INPLACE_HANG').indexOf(id) >= 0) return new Promise(() => {});
-                    return permissions('install', id, uid);
+                    return env.FAKE_ACL ? permissions('install', id, uid) : fake.givePermissions(id);
                 }).then(live).then(() => {
                     fake.registerAgain(id, was);
                     return appRegistry.writeUidAppNameMappingFile();

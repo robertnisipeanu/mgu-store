@@ -187,8 +187,8 @@ var HOOK = 'if(!__mguDeployGuard.on);else if(isMainapp&&section===mainAppSection
  * A request that says when it was written (boot, up: the boot id and the
  * uptime) is refused by a manager that started after it: the one it was for
  * is gone. On iDrive 7 an update waits until MainApp's provisioning has
- * reached the app since its start (batchHook's enabled): MainApp refuses it
- * before as that of a disabled app.
+ * reached the app (batchHook's enabled), which MainApp refuses before as that
+ * of a disabled app, and fails as NOT_PROVISIONED after ENABLE_WAIT_S.
  *
  * On iDrive 7 the status file's batch says that the hook takes several updates
  * in one request (0: it takes none): how many it makes at once by itself, one
@@ -380,7 +380,10 @@ function aclHelper(script, dir, group) {
  * other case it becomes BMW's script, and notes that in bmw.<pid>. A helper
  * that has not answered in ACL_WAIT_S (BMW's script takes about 1 s, a few on
  * a busy head unit) is killed first, so it cannot take an app's permissions
- * away after BMW's script gave them. "check" asks for an answer alone.
+ * away after BMW's script gave them. "check" asks for an answer alone. When
+ * the child that asked is gone, BMW's script is not started: nobody waits for
+ * it, and the deploy tool gives the app its permissions as it puts it back. A
+ * process that ended and is not collected yet has an empty command line.
  * SCRIPT: BMW's script. A redirection that fails in exec or ":" would end the
  * shell before it gets there, so there is none. */
 var ACL_WAIT_S = 10;
@@ -388,7 +391,7 @@ var ACL_CLIENT = ['#!/bin/sh', 'd=${0%/src/scripts/*} r=', 'ours() { grep -qF "$
     '{', 'if read p <"$d/pid" && ours && mkfifo -m 600 "$d/a.$$"; then', '{',
     'echo "$$ $*" 1<>"$d/req"', 'n=0', 'while ! read -t 1 r <&3; do n=$((n+1)); [ $n -lt ' + ACL_WAIT_S + ' ] && ours || break; done',
     '} 3<>"$d/a.$$"', 'rm -f "$d/a.$$"', '[ -n "$r" ] || { ours && kill -9 "$p"; }', 'fi',
-    '[ "$r" = 0 ] && exit 0', '[ "$1" = check ] && exit 1', 'echo "$*" >"$d/bmw.$$"', '} 2>/dev/null',
+    '[ "$r" = 0 ] && exit 0', '[ "$1" = check ] && exit 1', 'grep -q . "/proc/$PPID/cmdline" || exit 1', 'echo "$*" >"$d/bmw.$$"', '} 2>/dev/null',
     "exec 'SCRIPT' \"$@\"", ''].join('\n');
 /* Several updates in one slot of the AppManagerStub's own queue (iDrive 7).
  * In the copy as its source text, called with the stub, the _callMethod its
@@ -435,15 +438,16 @@ var ACL_CLIENT = ['#!/bin/sh', 'd=${0%/src/scripts/*} r=', 'ours() { grep -qF "$
  * MainApp's: a shell starts it and ends. After the second call BMW's script
  * had to make in its place it is not asked again. */
 function batchHook(stub, callMethod, registry, mgr, log, atOnce, aclHelp) {
-    const fs = require("fs"), path = require("path"), TRS = "trigger_service", WAIT_S = 30, SETTLED_S = 180;
+    const fs = require("fs"), path = require("path"), TRS = "trigger_service", WAIT_S = 30, ENABLE_WAIT_S = 300;
     const fn = (o, m) => !!o && "function" === typeof o[m];
     const text = f => fs.readFileSync(f, "latin1");
-    /* true, false, or null while provisioning has not reached app id since MainApp's start: one
-     * still so after SETTLED_S has none, as an app MainApp did not find listed at its start */
+    /* true, false, or null while provisioning has not reached app id: since MainApp's start, or since
+     * the app's last update, which registers it anew. MainApp takes it in through the queue of its app
+     * starts and entry points, which can take minutes. */
     const enabled = id => {
         try {
             const app = registry.getById(id), on = fn(app, "isEnabled") ? app.isEnabled() : true;
-            return null === on && process.uptime() < SETTLED_S ? null : !!on && (!fn(app, "isAllowed") || !!app.isAllowed());
+            return null === on ? null : !!on && (!fn(app, "isAllowed") || !!app.isAllowed());
         } catch (e) { return true; }
     };
     const size = fn(stub, "update") && fn(stub, "_fork") && "function" === typeof callMethod && stub._appRegistry === registry &&
@@ -672,8 +676,13 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce, aclHelp) {
             job = () => { clearInterval(early); return run(r, wanted, said, at); };
             return stub.update(mark);
         },
-        reached: id => new Promise(resolve => {
-            const look = () => { null === enabled(id) ? setTimeout(look, 1e3) : resolve(); };
+        reached: id => new Promise((resolve, reject) => {
+            const until = process.uptime() + ENABLE_WAIT_S;
+            const look = () => {
+                if (null !== enabled(id)) return resolve();
+                if (process.uptime() < until) return void setTimeout(look, 1e3);
+                reject(Object.assign(new Error(`provisioning has not reached ${id}`), { reason: "NOT_PROVISIONED" }));
+            };
             look();
         }) };
 }

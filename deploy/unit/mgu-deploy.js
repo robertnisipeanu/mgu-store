@@ -116,6 +116,9 @@ var CFG = {
     checkMs: Number(env('MGU_DEPLOY_CHECK_MS', '300000')),
     hookTimeoutMs: Number(env('MGU_DEPLOY_HOOK_TIMEOUT_MS', '120000')),
     verifyAfterS: Number(env('MGU_DEPLOY_VERIFY_AFTER_S', '150')),
+    aclMs: Number(env('MGU_DEPLOY_ACL_MS', '60000')),
+    aclSettleMs: Number(env('MGU_DEPLOY_ACL_SETTLE_MS', '15000')),
+    aclProc: env('MGU_DEPLOY_ACL_PROC', env('MGU_DEPLOY_PROC', '/proc')),
     bounceMinUpS: Number(env('MGU_DEPLOY_BOUNCE_MIN_UP_S', '60')),
     guardWatchS: Number(env('MGU_DEPLOY_GUARD_WATCH_S', '60')),
     idleQuietS: Number(env('MGU_DEPLOY_IDLE_QUIET_S', '5')),
@@ -1048,6 +1051,7 @@ function recordApp(id, version, file) {
 /* An app removed for good: no record, no kept package, no data folder set aside. */
 function forgetApp(state, id) {
     delete state.apps[id];
+    permissionsGiven(state, id);
     if (state.held) delete state.held[id];
     forgetStash(state, id);
     forgetMoves(state, id);
@@ -4932,7 +4936,7 @@ function dueVerify(v) {
  * meanwhile, and cmdVerify reads verify.json again. */
 function verifyWait() {
     var due = dueVerify(readVerify());
-    if (!due.length || readSafeMode()) return;
+    if (!due.length || (readSafeMode() && !permissionsLeft(loadState()))) return;
     var wait = CFG.verifyAfterS - uptimeS();
     if (wait > 0) { say('checking ' + due.map(function (id) { return id === BATCH_KEY ? 'the installs cut short' : id; }).join(', ') + ' once the head unit has been up ' + CFG.verifyAfterS + 's'); sleepMs(wait * 1000); }
     if (due.some(function (id) { return PAIR_IDS.indexOf(id) >= 0; })) pairQuiet();
@@ -6314,6 +6318,12 @@ function recoverUpdate() {
     changed = putBackUpdates(state, inflights(state).filter(function (fl) {
         return fl.boot !== bootId() && fl.uid > 0 && typeof fl.backup === 'string';
     })).ended;
+    /* the check of this start gives them, once the services it takes are up */
+    if (state.permissions) {
+        var v = readVerify();
+        v[BATCH_KEY] = { version: null, previous: null, boot: null };
+        writeVerify(v);
+    }
     /* the data of homes left by an update, into the app's new install
      * while no app runs */
     Object.keys(state.homes_moving || {}).forEach(function (u) {
@@ -6331,8 +6341,9 @@ function sourceVersion(uid) {
  * MainApp finished stays. failed: the running MainApp rejected them, so
  * the new version in place does not count as finished. { ended: whether a
  * record ended, back: the apps put back whole, which MainApp has to load
- * again }. What cannot be put back keeps its record for the next start. */
-function putBackUpdates(state, list, failed) {
+ * again }. What cannot be put back keeps its record for the next start.
+ * untouched: the ids of those MainApp did not begin, whose permissions stand. */
+function putBackUpdates(state, list, failed, untouched) {
     var out = { ended: false, back: [] }, whole = [], light = [], ops = [], custom = readJsonOrNull(customAppsFile()), listed;
     var end = function (fl) { endAppRecord(state, fl.id); rmrf(savedFolders(fl)); out.ended = true; };
     if (!list.length || !mgrDataReady()) return out;
@@ -6384,6 +6395,9 @@ function putBackUpdates(state, list, failed) {
         else if (Object.prototype.hasOwnProperty.call(x.before, x.fl.id)) custom[x.fl.id] = x.before[x.fl.id];
         else delete custom[x.fl.id];
     });
+    /* on disk before the entry is back, after which nothing else tells that they may be gone */
+    light.concat(whole).forEach(function (x) { if ((untouched || []).indexOf(x.fl.id) < 0) needsPermissions(state, x.fl.id, x.fl.uid); });
+    if (state.permissions) saveState(state);
     rootfsWindow(ops);
     if (custom && JSON.stringify(custom) !== listed && !writeCustomApps(custom)) return out;
     // on the flash before the entries that make MainApp load them
@@ -6409,6 +6423,101 @@ function syncUidLines() {
     if (!all.valid || !fs.existsSync(f)) return;
     lines = entries.map(function (r) { return r.entry.userId + '=' + r.id; });
     if (fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).sort().join('\n') !== lines.slice().sort().join('\n')) fs.writeFileSync(f, lines.join('\n'));
+}
+/* ---- the permissions of an app put back (iDrive 7) ---- */
+/* MainApp's update of an app first takes away its permissions, which its
+ * aclManager.js keeps with the head unit's joynr and SOME/IP services, and
+ * gives the new version's before it registers it. An app put back from an
+ * update cut in between has none, and no start gives them. state.json
+ * permissions[id] = { uid, tries, why } names it until BMW's script has given
+ * them (settlePermissions): in the run that puts it back, else at the check
+ * of a start (cmdVerify's unit), BACK_TRIES times in all. An app that has
+ * them keeps the same. */
+function needsPermissions(state, id, uid) {
+    state.permissions = Object.assign({}, state.permissions);
+    state.permissions[id] = { uid: uid, tries: 0 };
+}
+function permissionsGiven(state, id) {
+    if (!state.permissions) return;
+    delete state.permissions[id];
+    if (!Object.keys(state.permissions).length) delete state.permissions;
+}
+function permissionsLeft(state) {
+    return Object.keys(state.permissions || {}).some(function (id) { return state.permissions[id].tries < BACK_TRIES; });
+}
+function settlePermissions(state) {
+    if (!permissionsLeft(state)) return;
+    Object.keys(state.permissions).forEach(function (id) {
+        var p = state.permissions[id], app = installedApp(id), why;
+        // removed, or installed afresh, since
+        if (!app || app.uid !== p.uid) { permissionsGiven(state, id); return; }
+        if (p.tries >= BACK_TRIES) return;
+        p.tries++;
+        saveState(state);
+        try { why = givePermissions(id, p.uid); } catch (e) { why = e.message; }
+        if (!why) { say(id + ' has its permissions again'); permissionsGiven(state, id); return; }
+        p.why = oneLine(why);
+        warn(id + ' may lack permissions until its next update: ' + p.why + (p.tries < BACK_TRIES ? '; tried again at the next start' : ''));
+        run(CFG.logger, ['-t', 'mgu-deploy', id + ': its permissions are not given again: ' + p.why], { allowFail: true });
+    });
+    saveState(state);
+    if (permissionsLeft(state)) batchDue(state);
+}
+/* The processes that set app id's permissions, or may: MainApp's
+ * aclManager.js with that app, the client the updates made together start in
+ * its place, and their helper, whose arguments name no app (fallback_build.js
+ * aclHelper, ACL_CLIENT). [{ pid, helper, installers: whether MainApp's
+ * installer, still there, started it }] */
+function permissionCalls(id) {
+    var args = function (pid) { try { return fs.readFileSync(path.join(CFG.aclProc, pid, 'cmdline'), 'utf8').split('\0'); } catch (e) { return []; } };
+    return fs.readdirSync(CFG.aclProc).filter(function (n) { return /^\d+$/.test(n); }).map(function (n) {
+        var a = args(n), at = a.findIndex(function (x) { return /\/src\/scripts\/aclManager\.js$/.test(x); }), parent;
+        var helper = a.some(function (x) { return /\/mgu-acl-[^/]*\/helper\.js$/.test(x); });
+        if (at < 0 || !(helper || a[at + 2] === id)) return null;
+        try { parent = fs.readFileSync(path.join(CFG.aclProc, n, 'stat'), 'latin1').replace(/^.*\) \S+ /, '').split(' ')[0]; } catch (e) { return null; }
+        return { pid: Number(n), helper: helper, installers: args(parent).some(function (x) { return /\/AppManagement\/AppManagement(\.js)?$/.test(x); }) };
+    }).filter(Boolean);
+}
+/* Waits for them, as one an update cut short left could take away what is
+ * given now; what does not end is ended, the helper last: its client would
+ * run MainApp's script without it. Why it must not go on, or null. */
+function permissionsQuiet(id) {
+    var until = monoMs() + CFG.aclSettleMs, left;
+    while ((left = permissionCalls(id)).length && monoMs() < until) sleepMs(100);
+    if (left.some(function (p) { return p.installers; })) return 'the app manager is still setting them';
+    left.sort(function (x, y) { return x.helper - y.helper; }).forEach(function (p) {
+        warn('ending what still sets permissions of an update cut short (pid ' + p.pid + ')');
+        try { process.kill(p.pid, 'SIGKILL'); } catch (e) { /* gone */ }
+    });
+    for (until = monoMs() + 2000; left.length && permissionCalls(id).length; sleepMs(50)) if (monoMs() > until) return 'what sets them does not end';
+    return null;
+}
+/* Runs aclManager.js as MainApp's installer does: as MainApp's user and
+ * groups, in its environment and folder, "install", the app and its uid.
+ * Why it did not work, or null. */
+var AS_MANAGER = "var a = process.argv.slice(1), o = JSON.parse(a.shift());\n" +
+    'if (o.uid) { process.setgroups(o.groups); process.setgid(o.gid); process.setuid(o.uid); }\n' +
+    "var c = require('child_process').spawn(a[0], a.slice(1), { stdio: 'inherit', cwd: o.cwd });\n" +
+    "var t = setTimeout(function () { c.kill('SIGKILL'); }, o.ms);\n" +
+    "c.on('error', function (e) { console.error(e.message); process.exit(127); });\n" +
+    "c.on('exit', function (n, s) { clearTimeout(t); if (s) console.error('stopped by ' + s); process.exit(s ? 128 : n); });\n";
+function givePermissions(id, uid) {
+    var script = path.join(mainappRoot(), 'src', 'scripts', 'aclManager.js'), pid = managerPid(), o = { cwd: '/', ms: CFG.aclMs }, env = process.env;
+    if (!pid) return 'no app manager is running';
+    var busy = permissionsQuiet(id);
+    if (busy) return busy;
+    if (!FAKE) {
+        var ids = {}, dir = path.join(CFG.proc, String(pid));
+        fs.readFileSync(path.join(dir, 'status'), 'utf8').replace(/^(Uid|Gid|Groups):\s*(.*)$/gm, function (m, k, v) { ids[k] = v.trim().split(/\s+/).filter(Boolean).map(Number); });
+        env = {};
+        fs.readFileSync(path.join(dir, 'environ'), 'utf8').split('\0').forEach(function (l) { var i = l.indexOf('='); if (i > 0) env[l.slice(0, i)] = l.slice(i + 1); });
+        Object.assign(o, { uid: ids.Uid[1], gid: ids.Gid[1], groups: ids.Groups, cwd: fs.readlinkSync(path.join(dir, 'cwd')) });
+    }
+    var r = cp.spawnSync(CFG.node, ['-e', AS_MANAGER, JSON.stringify(o), script, 'install', id, String(uid)],
+        { encoding: 'utf8', env: env, timeout: CFG.aclMs + 10000, killSignal: 'SIGKILL', maxBuffer: 16 << 20 });
+    if (!r.error && r.status === 0) return null;
+    var said = String(r.stderr || '').split('\n').filter(function (l) { return l.trim(); }).slice(-1)[0];
+    return 'aclManager.js ' + (r.error ? 'did not run: ' + r.error.message : 'exited ' + r.status + (said ? ': ' + said.trim().slice(0, 200) : ''));
 }
 /* state[key] (homes_moving or homes_kept): {<uid>: <app id>}. */
 function markHome(state, key, uid, id) {
@@ -6613,6 +6722,7 @@ function cleanInterrupted(state) {
         idleWait(monoS() + CFG.idleMaxS, 'looking at the updates a stopped run asked it for');
         putBackUpdates(state, asked.filter(function (fl) { return (readJsonOrNull(appEntryFile(fl.id)) || {}).userId; }));
         asked.forEach(function (fl) { settleMove(state, fl.id, fl.uid, true); });
+        settlePermissions(state);
     }
     var placed = state.placed || {}, listed = readCustomApps(), left = {};
     Object.keys(listed).forEach(function (id) {
@@ -6835,12 +6945,18 @@ function installApp(a, state, decision) {
     if (!existing) freeAppUids();
     placePreinstalled(a);
     listApp(a, entry);
+    a.asked = true;
     var r = installInPlace(a, existing), uid = r.uid;
     /* MainApp's installer rejected the app's install or update: a restarted
      * manager runs the same install, and restarting it stops every app. */
     if (r.ranFailed) {
         throw fail('the app manager could not ' + (existing ? 'update ' : 'install ') + a.id + ' ' + a.version + ': ' +
             managerReason(r));
+    }
+    /* nothing a restart is needed for: the app keeps its version until the manager has it as enabled */
+    if (r.error === 'NOT_PROVISIONED') {
+        a.asked = false; // MainApp did not begin it
+        throw Object.assign(fail('the app manager is not ready to update ' + a.id + ' yet; try again in a few minutes'), { notYet: true });
     }
     /* A fresh app the manager may be installing by itself: looked at once
      * the bounce's wait is over, unless the manager failed the request for
@@ -10215,6 +10331,7 @@ function collectStatusNow(state, noJournal) {
         idrive7: { apps: i7Apps(state) },
         mainapp_guard: isId8() ? hookGuardId8() : guardWhy(),
         last_bounce_at: lastBounceAt() || null,
+        permissions_due: state.permissions,
         lost_apps: lost.lost,
         lost_held: lost.held,
         hmi_parts: id7PartsReport(),
@@ -10371,6 +10488,9 @@ function cmdStatus(args, crashList, live, limits, listing) {
     if (s.wipe_guard) say('crash wipe guard: ' + s.wipe_guard.state + (s.wipe_guard.reason ? ' (' + s.wipe_guard.reason + ')' : ''));
     s.lost_apps.forEach(function (a) { say('not registered: ' + a.id + ' ' + a.version + ' (its package is at ' + a.package + ')' +
         (a.short ? '; not installed again at this start: ' + a.short : '')); });
+    Object.keys(s.permissions_due || {}).forEach(function (id) {
+        say(id + ' may lack permissions until its next update' + (s.permissions_due[id].why ? ' (' + s.permissions_due[id].why + ')' : ''));
+    });
     s.lost_held.forEach(function (a) { say('not registered, not installed again automatically: ' + a.id + ' ' + a.version + ' (' + a.why + ')'); });
     if (s.storage_system) say('/: ' + Math.floor(s.storage_system.available / MIB) + ' MiB and ' + s.storage_system.inodes + ' inodes available');
     if (s.storage) say('/var/opt: ' + Math.floor(s.storage.available / MIB) + ' MiB and ' + s.storage.inodes + ' inodes available');
@@ -10804,9 +10924,9 @@ function eachArtifact(list, fn) {
     return out;
 }
 /* Whether a's turn in the batch comes: not an app's once MainApp did not
- * finish one within watchTimeoutMs, as each could wait as long in
- * a run its caller ends after a time, nor once it or its installer stopped
- * during the updates (appsWait); not when what it needs of this run did
+ * finish one within watchTimeoutMs, or did not have it enabled in the time
+ * an update waits, as each could wait as long in a run its caller ends after
+ * a time, nor once it or its installer stopped during the updates (appsWait); not when what it needs of this run did
  * not go through, and not once its caller took <file>.queued away
  * (--cancellable), which this run takes itself to begin. quiet: its begin
  * is reported later, and it can still come to another turn. */
@@ -10944,7 +11064,7 @@ function clearUnfinished(state, id) {
 function backLeft(u) { return (u.tries || 0) < BACK_TRIES; }
 /* The next start looks at the marks while one has tries left. */
 function endBatchMark(state) {
-    if (Object.keys(state.tools || {}).some(function (id) { var u = markOf(state, id); return u && backLeft(u); })) { batchDue(state); return; }
+    if (permissionsLeft(state) || Object.keys(state.tools || {}).some(function (id) { var u = markOf(state, id); return u && backLeft(u); })) { batchDue(state); return; }
     dropVerify(BATCH_KEY);
 }
 /* The mark on tool id of a run that is gone, else null. */
@@ -11319,8 +11439,10 @@ function installRun(args, afresh) {
             if (a.kind === 'app' && !id8) {
                 beginAppTx(tx, a, decisions[a.id].existing);
                 var fl = { id: a.id, version: a.version, pid: process.pid, boot: bootId() };
-                /* an update: what recover-update puts back when the head unit goes off during it */
+                /* an update: what recover-update puts back when the head unit goes off during it, and the
+                 * check of that start gives its permissions */
                 if (tx.saved) {
+                    ensureBootUnit(state, VERIFY_UNIT, VERIFY_NAME);
                     Object.assign(fl, { uid: tx.saved.uid, backup: backup, saved: tx.saved.dir });
                     markHome(state, 'homes_moving', tx.saved.uid, a.id);
                 }
@@ -11372,6 +11494,7 @@ function installRun(args, afresh) {
                 settleMove(state, a.id, tx.saved.uid, true);
             }
             endAppRecord(state, a.id);
+            permissionsGiven(state, a.id);
             done.push(a.id + ' ' + a.version);
             if (batch) { saveState(state); batchEnd(a, 'done'); }
         };
@@ -11425,7 +11548,9 @@ function installRun(args, afresh) {
             }
             if (batch) {
                 saveState(state);
-                if (!quiet) batchEnd(a, 'failed', { why: e.message, refused: e.code === 2 });
+                /* not said to be under way: its caller tries again */
+                if (e.notYet && batch.single[a.id]) batchEnd(a, 'later');
+                else if (!quiet) batchEnd(a, 'failed', { why: e.message, refused: e.code === 2 });
                 return;
             }
             if (done.length) say('installed before this failure, and kept: ' + done.join(', '));
@@ -11435,13 +11560,13 @@ function installRun(args, afresh) {
         };
         var alone = function (a) {
             var t;
-            if (!batchTakes(a)) return;
+            if (!batchTakes(a, batch && batch.single[a.id])) return;
             try { t = begin(a); } catch (e) {
                 if (!batch) throw e;
                 batchFailed(a, e);
                 return;
             }
-            try { change(t); stands(t); } catch (e) { if (batch && e.appWait) batch.appsWait = true; undo(t, e); }
+            try { change(t); stands(t); } catch (e) { if (batch && (e.appWait || e.notYet)) batch.appsWait = true; undo(t, e); }
         };
         /* Tools of a batch in one window of /, one reload and one health check
          * (togetherFrom); each one's snapshot, hooks, check and records are its own. */
@@ -11521,8 +11646,11 @@ function installRun(args, afresh) {
             var record = function () { saveState(state); };
             /* the ones of some go back, as putBackUpdates says; the apps MainApp has to load again */
             var back = function (some) {
-                var its = some.map(function (t) { return t.a.id; });
-                var r = putBackUpdates(state, inflights(state).filter(function (fl) { return its.indexOf(fl.id) >= 0; }), true);
+                var its = some.map(function (t) { return t.a.id; }), untouched = its.filter(function (id) {
+                    return !st || ['running', 'done', 'failed'].indexOf(((st.apps || {})[id] || {}).state) < 0;
+                });
+                var r = putBackUpdates(state, inflights(state).filter(function (fl) { return its.indexOf(fl.id) >= 0; }), true, untouched);
+                settlePermissions(state);
                 some.forEach(function (t) { settleMove(state, t.a.id, t.tx.saved.uid, true); });
                 saveState(state);
                 return r.back;
@@ -11822,7 +11950,12 @@ function rollbackApp(a, tx, backup, state) {
     }
     /* the running manager no longer has the app registered: a restarted
      * one loads it from its registry entry and folders, tile and all */
-    if (tx.saved && restoreAppFolders(tx.saved) && managerSoon()) {
+    var back = !!tx.saved && restoreAppFolders(tx.saved);
+    if (tx.saved && a.asked && installedApp(a.id)) {
+        needsPermissions(state, a.id, tx.saved.uid);
+        settlePermissions(state);
+    }
+    if (back && managerSoon()) {
         say('the app manager unregistered ' + a.id + ' during the update: restarting it so it loads ' + a.id + ' ' +
             tx.saved.version + ' again');
         bounceManager();
@@ -13014,6 +13147,8 @@ function runCommand() {
             releaseLock(); locked = false;
             verifyWait();
             acquireLock(); locked = true;
+            /* in safe mode too, where the apps run */
+            try { settlePermissions(loadState()); } catch (e) { warn('permissions not given again: ' + e.message); }
             if (!readSafeMode()) settleUnfinished();
             return cmdVerify();
         }
