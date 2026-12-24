@@ -7,6 +7,7 @@
  *
  *   mgu-deploy.sh check [--artifact <file>...]
  *   mgu-deploy.sh install [--artifact <file>...] [--yes]
+ *   mgu-deploy.sh install --older --artifact <file> [--yes]   (an app older than the installed one)
  *   mgu-deploy.sh status [--json]
  *   mgu-deploy.sh uninstall <id> [--yes]
  *   mgu-deploy.sh remove-all [--json] | remove-all --yes   (everything the Store setup put on the unit)
@@ -19,6 +20,7 @@
  *   mgu-deploy.sh sdk-donor [--json]
  *   mgu-deploy.sh apply-pending              (iDrive 8, at boot: queued app changes)
  *   mgu-deploy.sh relist                     (iDrive 8, at boot: our apps in custom_apps.json)
+ *   mgu-deploy.sh recover-update             (iDrive 7, at boot: an app update cut short)
  *   mgu-deploy.sh remove-unused              (at boot: files a tool handed over)
  *   mgu-deploy.sh appmanager [--json] | appmanager adopt [--yes]   (IterioDev's App Manager)
  *   mgu-deploy.sh help
@@ -37,7 +39,8 @@
  * Every absolute root and external command can be overridden through
  * MGU_DEPLOY_* environment variables (see CFG below).
  * MGU_DEPLOY_FAKE_ROOT=1 runs against plain directories: no mount
- * remounts, no bind mounts (but MGU_DEPLOY_FAKE_BINDS's), no chown to unit uids; the app manager is
+ * remounts, no bind mounts (but MGU_DEPLOY_FAKE_BINDS's), no chown to unit uids (but under
+ * MGU_DEPLOY_FAKE_CHOWN=1, for tests run as root); the app manager is
  * whatever MGU_DEPLOY_PS and MGU_DEPLOY_KILL show and kill. The
  * production paths are the defaults.
  */
@@ -45,6 +48,7 @@ var fs = require('fs');
 var path = require('path');
 var crypto = require('crypto');
 var cp = require('child_process');
+var os = require('os');
 
 /* What this tool, and every hook, script and command it runs, creates
  * keeps group and others' read and execute bits, whatever umask the caller
@@ -54,7 +58,7 @@ var cp = require('child_process');
 process.umask(0o022);
 
 /* deploy/component.json's version; the release sets both. */
-var VERSION = '0.8.9';
+var VERSION = '0.8.51';
 var HERE = __dirname;
 var MGR_UID = Number(process.env.MGU_DEPLOY_MAINAPP_UID || 12201);
 
@@ -91,6 +95,7 @@ var CFG = {
     tar: env('MGU_DEPLOY_TAR', 'tar'),
     df: env('MGU_DEPLOY_DF', 'df'),
     setquota: env('MGU_DEPLOY_SETQUOTA', 'setquota'),
+    repquota: env('MGU_DEPLOY_REPQUOTA', 'repquota'),
     getfacl: env('MGU_DEPLOY_GETFACL', 'getfacl'),
     setfacl: env('MGU_DEPLOY_SETFACL', 'setfacl'),
     // where the firmware's own units and programs are
@@ -116,9 +121,18 @@ var CFG = {
     idleQuietS: Number(env('MGU_DEPLOY_IDLE_QUIET_S', '5')),
     idleMaxS: Number(env('MGU_DEPLOY_IDLE_MAX_S', '180')),
     lockWaitMs: Number(env('MGU_DEPLOY_LOCK_WAIT_MS', '3600000')),
-    migrateSettleMs: Number(env('MGU_DEPLOY_MIGRATE_SETTLE_MS', '45000'))
+    migrateSettleMs: Number(env('MGU_DEPLOY_MIGRATE_SETTLE_MS', '45000')),
+    leftoverAgeS: Number(env('MGU_DEPLOY_LEFTOVER_AGE_S', '600')),
+    homeBackupMax: Number(env('MGU_DEPLOY_HOME_BACKUP_MAX', String(32 * 1024 * 1024))),
+    dropCaches: env('MGU_DEPLOY_DROP_CACHES', '/proc/sys/vm/drop_caches'),
+    homesBudgetMs: Number(env('MGU_DEPLOY_HOMES_BUDGET_MS', '20000')),
+    discardBudgetMs: Number(env('MGU_DEPLOY_DISCARD_BUDGET_MS', '20000')),
+    carryBudgetMs: Number(env('MGU_DEPLOY_CARRY_BUDGET_MS', '40000')),
+    codeCacheMs: Number(env('MGU_DEPLOY_CODE_CACHE_MS', '120000'))
 };
-var FAKE = process.env.MGU_DEPLOY_FAKE_ROOT === '1';
+var FAKE = process.env.MGU_DEPLOY_FAKE_ROOT === '1', FAKE_CHOWN = process.env.MGU_DEPLOY_FAKE_CHOWN === '1';
+/* in a fake root, ACLs are put back only with a setfacl of the test's own */
+var FAKE_ACL = FAKE && !!process.env.MGU_DEPLOY_SETFACL;
 /* the owner a folder made by root has (the fake root's tests name their own uid) */
 var ROOT_UID = FAKE ? Number(env('MGU_DEPLOY_FAKE_ROOT_UID', '-1')) : 0;
 // fake root whose rootfs writes still go through the sh window (the tests' power cuts)
@@ -126,19 +140,24 @@ var FAKE_SH_WINDOW = FAKE && process.env.MGU_DEPLOY_FAKE_SH_WINDOW === '1';
 var DEPLOY_DIR = path.join(CFG.varOpt, 'mgu-deploy');
 var STATE_FILE = path.join(DEPLOY_DIR, 'state.json');
 var BACKUPS_DIR = path.join(DEPLOY_DIR, 'backups');
-var KEEP_BACKUPS = 10;
+var KEEP_BACKUPS = 3;
 var LOCK_FILE = path.join(DEPLOY_DIR, 'lock');
 var RECMGR_AT_BOOT = path.join(DEPLOY_DIR, 'recmgr-at-boot.json');
+var RECMGR_SEEN = path.join(DEPLOY_DIR, 'recmgr-seen.json');
 var CRASH_OWNED = path.join(DEPLOY_DIR, 'crash-names.json');
 var RECMGR_OWNED = path.join(DEPLOY_DIR, 'recmgr-names.json');
 var FALLBACK_UNIT = 'mgu-app-fallback.service';
 var FALLBACK_NAME = 'mgu-app-fallback';
 var FALLBACK_COPY = path.join(DEPLOY_DIR, 'main.js');
+/* the iDrive 8 boot unit's record of relist's inputs at its last full run */
+var RELIST_STAMP = path.join(DEPLOY_DIR, 'relist.stamp');
 var FALLBACK_BUILD_INSTALLED = path.join(DEPLOY_DIR, 'current', 'fallback_build.js');
 var INPLACE_DIR = path.join(DEPLOY_DIR, 'inplace');
 var INPLACE_REQUEST = path.join(INPLACE_DIR, 'request.json');
 /* fallback_build.js's marker around the in-place hook in the copy */
 var INPLACE_MARK = '/* mgu-deploy in-place install */';
+/* fallback_build.js's INSTALLABLE_MARK: a copy that lists our apps in installable_apps */
+var INSTALLABLE_MARK = '/* mgu-deploy installable */';
 var SHIM = path.join(DEPLOY_DIR, 'mgu-deploy.sh');
 var CERT_COPY = path.join(DEPLOY_DIR, 'CertificateManager.js');
 /* This tool's own manifest, as deploy/component.json has it. */
@@ -150,12 +169,19 @@ var SELF_FILES = [{ path: 'mgu-deploy.js', mode: '0644' }, { path: 'mgu-deploy.s
     { path: 'mgu-deploy-apply.service', mode: '0644' }, { path: 'mgu-deploy-verify.service', mode: '0644' },
     { path: 'mgu-deploy-cleanup.service', mode: '0644' },
     { path: 'mgu-app-fallback-id8.service', mode: '0644' },
+    { path: 'safe_mode.sh', mode: '0755' }, { path: 'mgu-deploy-safe-mode.service', mode: '0644' },
+    { path: 'var-opt-ro-safe-mode.conf', mode: '0644' },
+    { path: 'wipe_guard.js', mode: '0644' }, { path: 'libmgu-wipe-guard.so', mode: '0644' },
+    { path: 'mgu-deploy-wipe-guard.service', mode: '0644' }, { path: 'oapcontroller-wipe-guard.conf', mode: '0644' },
     { path: 'oap_link.js', mode: '0644' }, { path: 'oap_pack.js', mode: '0644' }];
-/* A file of this tool: beside the script, or in the repository's tools/
- * (the linker and packer, when it runs from deploy/unit/). */
+/* A file of this tool: beside the script, or in the repository (when it
+ * runs from deploy/unit/): the linker and packer in tools/, the crash wipe
+ * guard's library as deploy/wipe-guard builds it. */
 function selfFile(name) {
     var p = path.join(HERE, name);
-    return fs.existsSync(p) ? p : path.join(HERE, '..', '..', 'tools', name);
+    if (fs.existsSync(p)) return p;
+    if (name === WIPE_GUARD_LIB) return path.join(HERE, '..', 'wipe-guard', 'build', 'target', name);
+    return path.join(HERE, '..', '..', 'tools', name);
 }
 function linker() { return require(selfFile('oap_link.js')); }
 
@@ -217,27 +243,189 @@ function mkdirp(dir, mode) {
     fs.mkdirSync(dir, mode || 0o755);
     try { fs.chmodSync(dir, mode || 0o755); } catch (e) { /* mode set on create */ }
 }
-function rmrf(p) {
-    var st;
-    try { st = fs.lstatSync(p); } catch (e) { return; }
-    if (st.isDirectory() && !st.isSymbolicLink()) {
-        fs.readdirSync(p).forEach(function (n) { rmrf(path.join(p, n)); });
-        fs.rmdirSync(p);
-    } else {
-        fs.unlinkSync(p);
+/* p and all under it go, walked through descriptors (atWalk): no link is
+ * followed and no folder swapped in is entered, whatever an app moves
+ * meanwhile. What a pass leaves (a folder moved or added to meanwhile, one
+ * nested deeper than AT_DEPTH_MAX, moved up into p) goes at the next;
+ * what is still there after RMRF_PASSES keeps p (thrown), as does a
+ * folder of another filesystem (a mount point) or an error no pass can
+ * get past. */
+var RMRF_PASSES = 64;
+function rmrf(p) { rmrfAt(p, false, Infinity); }
+/* rmrf, thrown past deadline (monoMs) with what is left still there */
+function rmrfBy(p, deadline) { rmrfAt(p, false, deadline); }
+function rmrfAt(p, again, deadline) {
+    var st = lstatOrNull(p), fd, w, pass = 0;
+    if (!st) return;
+    if (!st.isDirectory()) {
+        try { fs.unlinkSync(p); } catch (e) { if (e.code === 'EISDIR' && !again) rmrfAt(p, true, deadline); else if (e.code !== 'ENOENT') throw e; }
+        return;
+    }
+    try { fd = openDir(p); } catch (e) {
+        if ((e.code === 'ELOOP' || e.code === 'ENOTDIR') && !again) rmrfAt(p, true, deadline);
+        else if (e.code !== 'ENOENT') throw e;
+        return;
+    }
+    try {
+        var dev = fs.fstatSync(fd).dev;
+        do {
+            w = { dev: dev, deadline: deadline, whole: true, visit: removeEntry, deep: function (q) { liftInto(fd, q); },
+                other: function (q) { throw fail(q + ' is on another filesystem'); } };
+            atWalk(fd, w);
+        } while (!w.whole && ++pass < RMRF_PASSES);
+    } finally { fs.closeSync(fd); }
+    fs.rmdirSync(p);
+}
+/* What an app moving entries meanwhile makes a removal meet: the next pass takes it up. */
+var MOVED_MEANWHILE = ['ENOENT', 'ENOTEMPTY', 'EEXIST', 'ENOTDIR', 'EISDIR'];
+/* atWalk's visit that removes the entry (st: its lstat); false when it
+ * stays for the next pass; any other error is thrown. */
+function removeEntry(p, st) {
+    try {
+        if (st.isDirectory()) fs.rmdirSync(p); else fs.unlinkSync(p);
+        return true;
+    } catch (e) {
+        if (MOVED_MEANWHILE.indexOf(e.code) < 0) throw e;
+        if (e.code === 'ENOTDIR') { try { fs.unlinkSync(p); } catch (e2) { /* the next pass */ } }
+        return e.code === 'ENOENT';
+    }
+}
+/* Folder p moved into the folder held open as fd, under a name free there. */
+function liftInto(fd, p) {
+    for (var n = 0; n < 100; n++) {
+        var to = atPath(fd, Buffer.from('.mgu-deploy-deep-' + process.pid + '-' + n));
+        if (lstatOrNull(to)) continue;
+        try { fs.renameSync(p, to); return; } catch (e) { if (e.code !== 'EEXIST' && e.code !== 'ENOTEMPTY' && e.code !== 'ENOTDIR') return; }
     }
 }
 function lstatOrNull(p) { try { return fs.lstatSync(p); } catch (e) { return null; } }
+/* Root's own folders beside the homes, on the homes' filesystem, that no
+ * one else can enter: what goes (discard) and the data folders set aside
+ * (aside). Null when the folder is absent or anything else. */
+function discardDir() { return path.join(CFG.oap, '.mgu-deploy-discard'); }
+function asideDir() { return path.join(CFG.oap, '.mgu-deploy-aside'); }
+function rootDirOk(dir) {
+    var st = lstatOrNull(dir);
+    return st && st.isDirectory() && st.uid === 0 && !(st.mode & 0o077) ? dir : null;
+}
+function discardDirOk() { return rootDirOk(discardDir()); }
+function rootDirMade(dir) {
+    if (!lstatOrNull(dir)) fs.mkdirSync(dir, 0o700);
+    if (!rootDirOk(dir)) throw fail(dir + ' is not root\'s own folder');
+    return dir;
+}
+/* Folders an app can change are walked by root only through descriptors:
+ * a folder is held open (O_NOFOLLOW) and what is in it is reached as
+ * /proc/self/fd/<fd>/<name> (the name's own bytes), so each step starts
+ * in the very folder that was opened and none follows a link, whatever is
+ * moved or swapped meanwhile. Moving a folder in needs write access to it
+ * and to its folder; a folder of another filesystem (a mount point) is not
+ * entered. */
+var SELF_FD = '/proc/self/fd/', AT_DEPTH_MAX = 256;
+function openDir(p) { var C = fs.constants; return fs.openSync(p, C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW); }
+function atPath(fd, name) { return Buffer.concat([Buffer.from(SELF_FD + fd + '/'), name]); }
+/* w.visit(p, st, rel) for each entry under the folder held open as fd
+ * that is on filesystem w.dev (st: its lstat; p: the entry through its
+ * folder's descriptor; rel: its path below fd, a Buffer), what is in a
+ * folder before the folder; a visit that returns
+ * false leaves the walk not whole. A folder AT_DEPTH_MAX deep goes to
+ * w.deep(p) when given, else the walk stops there (w.tooDeep, thrown); an
+ * entry of another filesystem to w.other(p) when given.
+ * w.whole: false when something was not walked or visited. Throws past
+ * w.deadline (monoMs). */
+function atWalk(fd, w, depth, under) {
+    var names;
+    depth = depth || 0;
+    try { names = fs.readdirSync(SELF_FD + fd, { encoding: 'buffer' }); } catch (e) { w.whole = false; return; }
+    names.forEach(function (n) {
+        if (monoMs() > w.deadline) throw fail('out of time');
+        var p = atPath(fd, n), st = lstatOrNull(p), sub = null, rel = under ? Buffer.concat([under, Buffer.from('/'), n]) : n;
+        if (!st) return;
+        if (st.dev !== w.dev) { w.whole = false; if (w.other) w.other(p); return; }
+        if (st.isDirectory()) {
+            if (depth >= AT_DEPTH_MAX) {
+                w.whole = false;
+                if (!w.deep) { w.tooDeep = true; throw fail('folders nested deeper than ' + AT_DEPTH_MAX); }
+                w.deep(p);
+                return;
+            }
+            try { sub = openDir(p); } catch (e) { w.whole = false; return; }
+            try { atWalk(sub, w, depth + 1, rel); } finally { fs.closeSync(sub); }
+        }
+        if (w.visit(p, st, rel) === false) w.whole = false;
+    });
+}
+/* An app's folder (or what is in its place) goes in two steps: renamed
+ * into the discard folder (rename moves the entry itself, a link
+ * included), then emptied there by atWalk (sweepDiscarded). Returns where
+ * it went, or null when nothing was there. */
+function discardTree(p) {
+    if (!lstatOrNull(p)) return null;
+    var to = discardName();
+    fs.renameSync(p, to);
+    return to;
+}
+function discardName() {
+    var dir = rootDirMade(discardDir()), to = path.join(dir, process.pid + '-' + Date.now()), n = 1;
+    while (lstatOrNull(to)) to = path.join(dir, process.pid + '-' + Date.now() + '-' + n++);
+    return to;
+}
+/* discardTree for a caller that goes on whatever happens: false when p stays. */
+function discardOrKeep(p) {
+    try { discardTree(p); return true; } catch (e) { warn(p + ' stays: ' + e.message); return false; }
+}
+/* Best effort, within discardBudgetMs; never throws. What is left goes at a later sweep. */
+function sweepDiscarded() {
+    var dir = discardDirOk(), fd;
+    if (!dir) return;
+    try { fd = openDir(dir); } catch (e) { return; }
+    try {
+        atWalk(fd, { dev: fs.fstatSync(fd).dev, deadline: monoMs() + CFG.discardBudgetMs,
+            visit: function (p, st) {
+                try { return removeEntry(p, st); } catch (e) { warn(p + ' stays: ' + e.message); return false; }
+            },
+            deep: function (p) { try { fs.renameSync(p, discardName()); } catch (e) { /* stays */ } } });
+    } catch (e) { /* out of time */ } finally { fs.closeSync(fd); }
+}
+/* remove-all: the discard folder, emptied, goes, and the aside folder once empty. */
+function removeRootDirs() {
+    sweepDiscarded();
+    [discardDir(), asideDir()].forEach(function (d) {
+        try { if (rootDirOk(d)) fs.rmdirSync(d); } catch (e) { if (d === discardDir() || e.code !== 'ENOTEMPTY') warn(d + ' stays: ' + e.message); }
+    });
+}
+/* An app's own group: MainApp-21 gives each app the gid of its uid; null
+ * for root and MainApp-21's. */
+function appGid(uid) {
+    return typeof uid === 'number' && uid > 0 && uid !== MGR_UID ? uid : null;
+}
 function statOrNull(p) { try { return fs.statSync(p); } catch (e) { return null; } }
 function readJson(p) { return JSON.parse(fs.readFileSync(p, 'utf8')); }
 function readJsonOrNull(p) { try { return readJson(p); } catch (e) { return null; } }
+var IO_CHUNK = 65536;
 function sha256File(p) {
-    return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+    var h = crypto.createHash('sha256'), fd = fs.openSync(p, 'r'), buf = Buffer.allocUnsafe(IO_CHUNK), n;
+    try {
+        while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+            h.update(n === buf.length ? buf : buf.slice(0, n));
+        }
+    } finally { fs.closeSync(fd); }
+    return h.digest('hex');
 }
 function sha256Buf(b) { return crypto.createHash('sha256').update(b).digest('hex'); }
-/* file replaced by rename, the new file and its folder on disk before it returns */
+/* file replaced by rename, the new file and its folder on disk before it
+ * returns; a regular file that holds data already is left untouched unless
+ * its mode differs */
 function writeAtomic(file, data, mode) {
     mkdirp(path.dirname(file));
+    var was = lstatOrNull(file);
+    if (was && was.isFile() && bytesEqualFile(Buffer.isBuffer(data) ? data : Buffer.from(String(data)), file)) {
+        if (mode !== undefined && (was.mode & 0o7777) !== mode) {
+            var cur = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+            try { fs.fchmodSync(cur, mode); } finally { fs.closeSync(cur); }
+        }
+        return;
+    }
     var tmp = file + '.tmp-' + process.pid, fd = fs.openSync(tmp, 'w');
     try {
         fs.writeFileSync(fd, data);
@@ -251,16 +439,55 @@ function fsyncDir(dir) {
     var fd = fs.openSync(dir, 'r');
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
+function copyFileFd(src, dest, mode, sync) {
+    var rfd = fs.openSync(src, 'r'), wfd = null, buf = Buffer.allocUnsafe(IO_CHUNK), n, off;
+    try {
+        wfd = fs.openSync(dest, 'w', mode !== undefined ? mode : 0o666);
+        while ((n = fs.readSync(rfd, buf, 0, buf.length, null)) > 0) {
+            off = 0;
+            while (off < n) off += fs.writeSync(wfd, buf, off, n - off);
+        }
+        if (mode !== undefined) fs.fchmodSync(wfd, mode);
+        if (sync) fs.fsyncSync(wfd);
+    } finally {
+        if (wfd !== null) fs.closeSync(wfd);
+        fs.closeSync(rfd);
+    }
+}
 function copyFileMode(src, dest, mode) {
     mkdirp(path.dirname(dest));
     var tmp = dest + '.tmp-' + process.pid;
-    fs.writeFileSync(tmp, fs.readFileSync(src));
-    if (mode !== undefined) fs.chmodSync(tmp, mode);
-    fs.renameSync(tmp, dest);
+    try {
+        copyFileFd(src, tmp, mode, true);
+        fs.renameSync(tmp, dest);
+    } catch (e) {
+        try { fs.unlinkSync(tmp); } catch (e2) { /* cleanup */ }
+        throw e;
+    }
 }
 function chownMaybe(p, uid, gid) {
-    if (FAKE) return;
+    if (FAKE && !FAKE_CHOWN) return;
     fs.chownSync(p, uid, gid);
+}
+/* fn(fd) on the file or folder lstat found at p (st), through a
+ * descriptor that opened no link (O_NOFOLLOW) and is that same file;
+ * anything else there now is left alone. */
+function onSameFile(p, st, fn) {
+    var C = fs.constants, fd;
+    try { fd = fs.openSync(p, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK); } catch (e) { return false; }
+    try {
+        var now = fs.fstatSync(fd);
+        if (now.ino !== st.ino || now.dev !== st.dev) return false;
+        fn(fd);
+        return true;
+    } finally { fs.closeSync(fd); }
+}
+function chownNoFollow(p, st, uid, gid) {
+    try { return onSameFile(p, st, function (fd) { fchownMaybe(fd, uid, gid); }); } catch (e) { return false; }
+}
+function fchownMaybe(fd, uid, gid) {
+    if (FAKE && !FAKE_CHOWN) return;
+    fs.fchownSync(fd, uid, gid);
 }
 /* Blocks for ms. Node before 8.10 (the 2019 MGU's 8.9.4) has no Atomics:
  * there a sleep child waits, killed at the timeout, so the wait takes no
@@ -451,6 +678,7 @@ function unitInfo() {
     if (id7 !== id8) { hmi = id8 ? 'ID8' : 'ID7'; basis = id8 ? CFG.mainapp21 : CFG.mainapp; }
     else {
         hmi = hmiProcess();
+        answerHoldsUntil(0);
         basis = hmi ? (hmi === 'ID8' ? 'Hmi8' : 'HmiMain3D') + ' running' : (id7 ? 'both MainApp folders' : 'no MainApp folder') + ', no HMI running';
     }
     UNIT_INFO = { hmi: hmi, firmware: firmwareString(), basis: basis };
@@ -466,13 +694,32 @@ function groupExists(name) {
     return parseColonFile(path.join(CFG.etc, 'group')).some(function (l) { return l.split(':')[0] === name; });
 }
 function systemctl(args, opts) { return run(CFG.systemctl, args, opts || { allowFail: true }); }
+var deferReload = false, reloadNeeded = false;
+function daemonReload() {
+    if (deferReload) { reloadNeeded = true; return; }
+    runOk(CFG.systemctl, ['daemon-reload']);
+}
 function unitState(unit, verb) {
     var r = systemctl(unit ? [verb, unit] : [verb]);
     return (r.stdout || '').trim() || 'unknown';
 }
+/* unitState(unit, verb) of each unit, by name, from one systemctl run:
+ * it prints a line per unit, in order, unless it stops at one it cannot
+ * answer for (is-enabled of a unit without a file), and then each unit is
+ * asked on its own. */
+function unitStates(units, verb) {
+    var out = {}, lines = units.length ? (systemctl([verb].concat(units)).stdout || '').split('\n').filter(Boolean) : [];
+    units.forEach(function (u, i) {
+        out[u] = lines.length === units.length ? lines[i].trim() || 'unknown' : unitState(u, verb);
+    });
+    return out;
+}
+/* Within a status or a freeing of app uids, one ps for every question about processes. */
+var psSnapshot = null;
 /* Full command lines: busybox's "ps w" cuts them at 131 columns, before
  * the app manager's main.js path. */
 function psLines() {
+    if (psSnapshot) return psSnapshot;
     var r = run(CFG.ps, ['ww'], { allowFail: true });
     if (r.status !== 0) r = run(CFG.ps, ['auxww'], { allowFail: true });
     return (r.stdout || '').split('\n');
@@ -513,6 +760,13 @@ function workerRunning() {
 }
 function nowS() { return Date.now() / 1000; }
 function monoS() { var t = process.hrtime(); return t[0] + t[1] / 1e9; }
+function monoMs() { return monoS() * 1000; }
+/* The time this run has spent handing data over (monotonic), all of it within carryBudgetMs: well
+ * under the start timeouts of the boot units that run handovers (mgu-deploy-apply's 120 s,
+ * mgu-app-fallback's 90 s). carryLater: the last handover did not finish (out of that time, cut off,
+ * its data folder made again meanwhile, or files left by a process of the old uid), and a later run
+ * takes it up again. */
+var carrySpentMs = 0, carryLater = false;
 /* A process's start in epoch seconds: /proc/<pid>/stat field 22
  * (clock ticks after boot, USER_HZ 100) plus the boot time, to the 10 ms
  * of /proc/uptime (btime, whole seconds, when that is unreadable). */
@@ -665,7 +919,8 @@ function writeGuard(g) {
 }
 /* Why the guard is off for this boot, or null. A watch left unfinished is
  * judged here: its manager gone, and the one running now started before
- * the watch would have ended, means it died within it. */
+ * the watch would have ended, means it died within it. iDrive 8 has no
+ * bounce: its copy's guard (hookGuardId8) stops only the in-place hook. */
 function guardWhy() {
     if (isId8()) return null;
     var g = readGuard(), w = g.watch;
@@ -677,9 +932,24 @@ function guardWhy() {
     if (m.started !== null && m.started * 1000 >= endsMs) return null;
     return 'the app manager stopped within ' + Math.round(g.bounce.watchMs / 1000) + 's of its restart by mgu-deploy';
 }
+/* iDrive 8: why the copy's in-place hook is off for this boot, as its
+ * guard (fallback_build.js guardSource) wrote it, or null. App changes
+ * wait for the next start meanwhile; the listing and sections our apps
+ * take from the copy stay. */
+function hookGuardId8() {
+    var g = readJsonOrNull(guardFile());
+    return g && typeof g === 'object' && g.boot === bootId() && typeof g.off === 'string' && g.off ? g.off : null;
+}
 function guardBounce(pid) {
     if (!(CFG.guardWatchS > 0) || isId8()) return;
     writeGuard({ boot: bootId(), bounce: { at: Date.now(), pid: pid, watchMs: CFG.guardWatchS * 1000 } });
+}
+function procStatInfo(pid) {
+    try {
+        var text = fs.readFileSync(path.join(CFG.proc, String(pid), 'stat'), 'utf8');
+        var rest = text.slice(text.lastIndexOf(')') + 2).split(' ');
+        return rest.length > 19 ? { state: rest[0], ticks: rest[19] } : null;
+    } catch (e) { return null; }
 }
 /* The manager a bounce started, watched until it has been up guardWatchS. */
 function guardWatch(pid) {
@@ -688,11 +958,17 @@ function guardWatch(pid) {
     g.watch = { pid: pid, start: Math.round((started === null ? nowS() : started) * 1000) };
     writeGuard(g);
     say('watching the app manager (pid ' + pid + ') for ' + CFG.guardWatchS + 's');
+    var fast = !FAKE && CFG.ps === 'ps' ? procStatInfo(pid) : null;
+    var stillUp = function () {
+        if (!fast) return managerPid() === pid;
+        var cur = procStatInfo(pid);
+        return !!cur && cur.state !== 'Z' && cur.ticks === fast.ticks;
+    };
     while (monoS() - from < CFG.guardWatchS) {
         sleepMs(250);
-        if (managerPid() === pid) continue;
+        if (stillUp()) continue;
         sleepMs(500);
-        if (managerPid() === pid) continue;
+        if (stillUp()) continue;
         var why = 'the app manager stopped ' + Math.round(monoS() - from) + 's after mgu-deploy restarted it';
         guardTrip(why);
         guardStop(why);
@@ -751,8 +1027,30 @@ function recordApp(id, version, file) {
 /* An app removed for good: no record, no kept package, no data folder set aside. */
 function forgetApp(state, id) {
     delete state.apps[id];
+    if (state.held) delete state.held[id];
     forgetStash(state, id);
+    forgetMoves(state, id);
     rmrf(keptDir(id));
+}
+/* What app id's new installs had set aside (setAside), with the app's
+ * removal: recorded or not (a power cut before the record), by name. */
+function removeDisplaced(state, id) {
+    var prefix = '.mgu-deploy-displaced-' + id + '@';
+    homeParents().forEach(function (d) {
+        (fs.existsSync(d) ? fs.readdirSync(d) : []).filter(function (n) { return n.indexOf(prefix) === 0; }).forEach(function (n) { rmrf(path.join(d, n)); });
+    });
+    ((state.displaced || {})[id] || []).forEach(rmrf);
+    if (state.displaced) delete state.displaced[id];
+    if (state.displaced && !Object.keys(state.displaced).length) delete state.displaced;
+}
+/* An app removed for good: no home of it waits for its data to move or
+ * stays for it. */
+function forgetMoves(state, id) {
+    endAppRecord(state, id);
+    removeDisplaced(state, id);
+    ['homes_moving', 'homes_kept'].forEach(function (key) {
+        Object.keys(state[key] || {}).forEach(function (u) { if (state[key][u] === id) unmarkHome(state, key, u); });
+    });
 }
 function dropAppRecord(id) {
     var s = loadState();
@@ -817,21 +1115,72 @@ function syncMgrHome() {
         saveState(s);
     });
 }
-/* status, as root: the data folders set aside (settleStashes). */
+/* status, as root: while recover has an app, the boot unit that runs the
+ * start's recovery, as this tool has it (an older deploy tool writes it
+ * without recover.json). */
+function syncApplyUnit() {
+    if (!isId8() || statusReadOnly || !readRecover().length) return;
+    statusStep('the boot unit of the start\'s recovery', function () {
+        if (bytesEqualFile(fs.readFileSync(path.join(HERE, APPLY_UNIT)), path.join(CFG.systemd, APPLY_UNIT))) return;
+        var st = loadState(); ensureApplyUnit(st); saveState(st);
+    });
+}
+/* status, as root: the data folders set aside and the app folders
+ * discarded (settleStashes, sweepDiscarded). */
 function syncStashes() {
+    var dir = discardDirOk(), discarded = false;
+    try { discarded = !!dir && fs.readdirSync(dir).length > 0; } catch (e) { /* unreadable: nothing to sweep */ }
+    if (discarded) statusStep('app folders discarded', sweepDiscarded);
     if (!Object.keys(loadState().data_stash || {}).length) return;
     statusStep('data set aside', function () { var s = loadState(); if (settleStashes(s)) saveState(s); });
+}
+/* status, as root: what copyTree was filling in the app homes and the
+ * folders holding them when a run stopped (sweepCopies). */
+function syncCopies() {
+    var dirs = homeParents();
+    try { fsReaddir(CFG.oap).forEach(function (n) { if (/^oap_\d+$/.test(n)) dirs.push(path.join(CFG.oap, n)); }); } catch (e) { return; }
+    var left = dirs.filter(function (d) { return copiesLeft(d).length; });
+    if (!left.length) return;
+    statusStep('copies a stopped run left', function () {
+        var deadline = monoMs() + CFG.discardBudgetMs;
+        left.forEach(function (d) { sweepCopies(d, deadline); });
+    });
+}
+/* status, as root: an app held back from the repair (held) that the app
+ * manager has registered at a later start than the hold is no longer held. */
+function syncHeld() {
+    var held = loadState().held || {};
+    if (!Object.keys(held).some(function (id) { return held[id].boot !== bootId() && installedApp(id); })) return;
+    statusStep('held apps', function () {
+        var s = loadState();
+        Object.keys(s.held || {}).forEach(function (id) {
+            if (s.held[id].boot !== bootId() && installedApp(id)) delete s.held[id];
+        });
+        saveState(s);
+    });
+}
+/* status --read-only: its steps change nothing. */
+var statusReadOnly = false;
+/* Why a step of status leaves what it would change as it is (read-only,
+ * or not run as root), else null. */
+function statusHeld() {
+    if (statusReadOnly) return 'read-only';
+    return !FAKE && process.getuid() !== 0 ? 'status not run as root' : null;
 }
 /* A step of status run as root, under the lock when free, its lines on
  * stderr (stdout keeps status's own). */
 function statusStep(what, fn) {
     var out = process.stdout.write;
-    if (!FAKE && process.getuid() !== 0) return;
+    // a step not run, or failed, is tried again at the next status: this answer is not one to keep
+    if (statusHeld()) { answerHoldsUntil(0); return; }
     process.stdout.write = function (x) { return process.stderr.write(x); };
     try {
-        if (!statusLock()) return;
+        if (!statusLock()) { answerHoldsUntil(0); return; }
         try { fn(); } finally { releaseLock(); }
-    } catch (e) { process.stderr.write('mgu-deploy: ' + what + ': ' + e.message + '\n'); }
+    } catch (e) {
+        answerHoldsUntil(0);
+        process.stderr.write('mgu-deploy: ' + what + ': ' + e.message + '\n');
+    }
     finally { process.stdout.write = out; }
 }
 /* The manager's node child, waited for up to bounceTimeoutMs: oapcontroller
@@ -968,7 +1317,7 @@ function recmgrOp(addNames, removeNames) {
     if (next === text) return null;
     checkListEdit(CFG.recmgr, RECMGR_LIST, text, next, addNames, removeNames);
     var was = recmgrSections(text);
-    return { type: 'copy', data: next, path: CFG.recmgr, mode: 0o644, added: addNames.filter(function (n) {
+    return { type: 'copy', data: next, path: CFG.recmgr, mode: 0o644, add: addNames, remove: removeNames, added: addNames.filter(function (n) {
         return RECMGR_LIST.edited.some(function (sec) { return (was[sec] || []).indexOf(n) < 0; });
     }) };
 }
@@ -1125,6 +1474,28 @@ function noteRecmgrAtBoot() {
     if (at && at.boot === bootId()) return;
     writeAtomic(RECMGR_AT_BOOT, JSON.stringify({ boot: bootId(), text: recmgrText() }) + '\n');
 }
+/* The list's sha256 as it stands now and a start of the head unit it stood
+ * so in (RECMGR_SEEN): status notes a list it has not seen, a write of the
+ * list (written) notes this start, also for bytes an earlier start had, as
+ * after a firmware update put the stock list back. */
+function noteRecmgrSeen(written) {
+    var boot = bootId(), at = readJsonOrNull(RECMGR_SEEN);
+    if (!boot || !recmgrPresent() || (recmgrSeenNoted(at) && (!written || at.boot === boot))) return;
+    writeAtomic(RECMGR_SEEN, JSON.stringify({ boot: boot, sha256: recmgrSha() }) + '\n');
+}
+function recmgrSha() { return sha256Buf(Buffer.from(recmgrText())); }
+function recmgrSeenNoted(at) { return !!(at && typeof at.boot === 'string' && at.boot && at.sha256 === recmgrSha()); }
+/* The list stands as it was in an earlier start of the head unit and was
+ * not written in this one (a write notes this start in the record, and
+ * an at-boot copy that names it decides alone), so recmgr loaded it
+ * at this one, whatever the clock says: what status reports pending goes
+ * by this too. A car's clock follows the instrument cluster's and goes
+ * back (set by hand, a battery disconnect), which can leave the list's
+ * mtime after every later boot time. */
+function recmgrSeenBefore() {
+    var boot = bootId(), at = readJsonOrNull(RECMGR_SEEN), copy = readJsonOrNull(RECMGR_AT_BOOT);
+    return !!(boot && recmgrSeenNoted(at) && at.boot !== boot && !(copy && copy.boot === boot));
+}
 function recmgrWith(text, addNames, removeNames) {
     var lines = text.split('\n'), out = [], current = null, seen = {}, eol = /\r\n/.test(text) ? '\r' : '';
     function flushMissing(section) {
@@ -1167,7 +1538,11 @@ function recmgrWith(text, addNames, removeNames) {
  * install of the tool or its interval has passed, overriding a unit's own
  * StartLimitIntervalSec=0. Units of other components, stock ones included,
  * never get one; a drop-in of this name for a unit no installed tool lists
- * goes, with its folder when nothing else is in it. */
+ * goes, with its folder when nothing else is in it. The same drop-in keeps
+ * a tool's units off in safe mode (SAFE_MODE_CONDITIONS), and starts them
+ * after the guard's start step, which turns safe mode on before them
+ * (SAFE_MODE_AFTER): every service, socket, timer and path unit, except one
+ * whose units[] entry says "runsInSafeMode": true (runsInSafeMode). */
 var LIMITS_NAME = 'zz-mgu-deploy-limits.conf';
 var LIMITS_INTERVAL_S = 600, LIMITS_BURST = 20;
 var LIMITS_TEXT = ['# Written by mgu-deploy for every service a tool installs: a crash leaves no core dump for the',
@@ -1175,9 +1550,21 @@ var LIMITS_TEXT = ['# Written by mgu-deploy for every service a tool installs: a
     '[Unit]', 'StartLimitIntervalSec=' + LIMITS_INTERVAL_S, 'StartLimitBurst=' + LIMITS_BURST, '',
     '[Service]', 'LimitCORE=1', ''].join('\n');
 function limitsPath(unit) { return path.join(CFG.systemd, unit + '.d', LIMITS_NAME); }
-function limitedUnits(c) {
-    return (c.units || []).map(function (u) { return u.name; }).filter(function (n) { return /\.service$/.test(n); });
+/* The drop-in for unit u of tool c, or null for none. */
+function limitsText(c, u) {
+    var service = /\.service$/.test(u.name), off = !runsInSafeMode(c, u);
+    if (service && !off) return LIMITS_TEXT;
+    if (!service) {
+        return off && /\.(socket|timer|path)$/.test(u.name) ? ['# Written by mgu-deploy for every unit a tool installs: ' +
+            'it does not start in safe mode.', '[Unit]'].concat(SAFE_MODE_CONDITIONS, [SAFE_MODE_AFTER, '']).join('\n') : null;
+    }
+    return ['# Written by mgu-deploy for every service a tool installs: a crash leaves no core dump for the',
+        '# crash handler, which would restart the head unit, a service that keeps failing stops, and',
+        '# it does not start in safe mode.',
+        '[Unit]', 'StartLimitIntervalSec=' + LIMITS_INTERVAL_S, 'StartLimitBurst=' + LIMITS_BURST].concat(SAFE_MODE_CONDITIONS,
+        [SAFE_MODE_AFTER, '', '[Service]', 'LimitCORE=1', '']).join('\n');
 }
+function unitNames(c) { return (c.units || []).map(function (u) { return u.name; }); }
 /* The units with this tool's drop-in now. */
 function limitsPresent() {
     var out = [];
@@ -1193,16 +1580,19 @@ function limitsPresent() {
  * it from every other unit, among only (all units when null); changed: the
  * units whose drop-in is written or removed. */
 function limitsPlan(tools, only) {
-    var want = [], ops = [], changed = [];
+    var want = [], text = {}, ops = [], changed = [];
     tools.forEach(function (t) {
-        limitedUnits(t.component).forEach(function (u) { if (want.indexOf(u) < 0) want.push(u); });
+        (t.component.units || []).forEach(function (u) {
+            var x = want.indexOf(u.name) < 0 ? limitsText(t.component, u) : null;
+            if (x) { want.push(u.name); text[u.name] = x; }
+        });
     });
     var scope = only || want.concat(limitsPresent().filter(function (u) { return want.indexOf(u) < 0; }));
     scope.forEach(function (unit) {
         var p = limitsPath(unit), dir = path.dirname(p);
         if (want.indexOf(unit) >= 0) {
-            if (bytesEqualFile(Buffer.from(LIMITS_TEXT), p)) return;
-            ops.push({ type: 'copy', data: LIMITS_TEXT, path: p, mode: 0o644 });
+            if (bytesEqualFile(Buffer.from(text[unit]), p)) return;
+            ops.push({ type: 'copy', data: text[unit], path: p, mode: 0o644 });
             changed.push(unit);
         } else if (lstatOrNull(p)) {
             ops.push({ type: 'delete', path: p });
@@ -1211,6 +1601,205 @@ function limitsPlan(tools, only) {
         }
     });
     return { ops: ops, changed: changed, paths: scope.map(limitsPath) };
+}
+
+/* ---- safe mode ------------------------------------------------------------- */
+/* After repeated failed starts of the head unit, our tools' units stay off
+ * (deploy/README.md, "Safe mode"): safe_mode.sh counts the starts and
+ * writes SAFE_MODE_FILE, run by mgu-deploy-safe-mode.service at each start
+ * (before our units, which the limits drop-in orders after it and keeps off
+ * while the file exists), at an orderly stop of the system, and by a drop-in
+ * of var-opt-ro.service at each shutdown. The next install that goes
+ * through, or `safe-mode off` (the Store's button, through the updater),
+ * removes it; the tools start at the next start of the head unit. */
+var SAFE_MODE_FILE = path.join(DEPLOY_DIR, 'safe-mode');
+/* in RAM: a power cut or restart mid-install leaves safe mode on */
+var SAFE_MODE_LIFTED = path.join(CFG.run, 'safe-mode-lifted');
+var SAFE_MODE_COUNT = path.join(DEPLOY_DIR, 'safe-mode-count');
+var SAFE_MODE_UNIT = 'mgu-deploy-safe-mode.service', SAFE_MODE_NAME = 'mgu-deploy-safe-mode';
+var SAFE_MODE_WANTS = 'multi-user.target.wants';
+var SAFE_MODE_MARK = { unit: 'var-opt-ro.service', name: '40-mgu-deploy-safe-mode.conf', from: 'var-opt-ro-safe-mode.conf' };
+/* a unit starts without the flag, while an install lifts it, or under an
+ * installed deploy tool without safe mode (an older one), which never clears
+ * the flag (triggering conditions: any one) */
+var SAFE_MODE_CONDITIONS = ['ConditionPathExists=|!/var/opt/mgu-deploy/safe-mode', 'ConditionPathExists=|/run/mgu-deploy/safe-mode-lifted',
+    'ConditionPathExists=|!/var/opt/mgu-deploy/current/safe_mode.sh'];
+/* after the guard's start step, which writes the flag when the starts before
+ * this one failed in a row (a unit without the guard: no order) */
+var SAFE_MODE_AFTER = 'After=' + SAFE_MODE_UNIT;
+/* what the guard keeps: the count and the records it is made from */
+var SAFE_MODE_STATE = ['safe-mode-count', 'safe-mode-crashes', 'last-shutdown'].map(function (n) { return path.join(DEPLOY_DIR, n); });
+var SAFE_MODE_LEFT = 'our tools start at the next start';
+/* The updater installs the fix and leaves safe mode: its unit runs in safe
+ * mode also from a manifest published before "runsInSafeMode". */
+function runsInSafeMode(c, u) {
+    return u.runsInSafeMode === true || c.id === 'mgu-updater' && u.name === 'mgu-updater.service';
+}
+/* { at, reason } while safe mode is on (both null when its file does not
+ * read as written), else null. */
+function readSafeMode() {
+    if (!lstatOrNull(SAFE_MODE_FILE)) return null;
+    var s = readJsonOrNull(SAFE_MODE_FILE) || {};
+    return { at: typeof s.at === 'string' ? s.at : null, reason: typeof s.reason === 'string' ? s.reason : null };
+}
+/* Safe mode off: its file gone and the count from zero, the tools pending
+ * the next start. */
+function leaveSafeMode(state) {
+    rmrf(SAFE_MODE_FILE);
+    writeAtomic(SAFE_MODE_COUNT, '0 ' + bootId() + ' 0\n', 0o644);
+    addPending(state, 'mgu-deploy', SAFE_MODE_LEFT);
+    say('safe mode off: ' + SAFE_MODE_LEFT);
+}
+/* The rootfs ops that lay the guard (its unit, enabled, its recmgr entry
+ * first, and the shutdown mark's drop-in for var-opt-ro.service) as the
+ * installed deploy tool has them, on a unit whose firmware has
+ * var-opt-ro.service, or take the unit, its link and the
+ * drop-in out (remove, and under an installed deploy tool without the
+ * guard, an older one: left; remove-all takes its recmgr entry with the
+ * other boot units', and an entry left names no unit); changed: whether
+ * anything changes, paths: what they touch. */
+function safeModePlan(remove) {
+    var unit = path.join(CFG.systemd, SAFE_MODE_UNIT), link = path.join(CFG.systemd, SAFE_MODE_WANTS, SAFE_MODE_UNIT);
+    var mark = path.join(CFG.systemd, SAFE_MODE_MARK.unit + '.d', SAFE_MODE_MARK.name), ops = [];
+    var paths = [unit, link, mark, CFG.recmgr], rec;
+    var cur = path.join(DEPLOY_DIR, 'current');
+    var unitSrc = path.join(cur, SAFE_MODE_UNIT), markSrc = path.join(cur, SAFE_MODE_MARK.from), target = null;
+    var left = !remove && (!lstatOrNull(unitSrc) || !lstatOrNull(markSrc) || !lstatOrNull(path.join(cur, 'safe_mode.sh')));
+    if (remove || left) {
+        [link, unit, mark].forEach(function (p) { if (lstatOrNull(p)) ops.push({ type: 'delete', path: p }); });
+        if (lstatOrNull(mark) && fs.readdirSync(path.dirname(mark)).length === 1) ops.push({ type: 'rmdir', path: path.dirname(mark) });
+        return { ops: ops, changed: ops.length > 0, paths: paths, left: left };
+    }
+    /* without the firmware's var-opt-ro.service no start is ever marked: nothing to lay */
+    if (!stockUnit(recmgrBase(SAFE_MODE_MARK.unit))) return { ops: [], changed: false, paths: paths };
+    rec = recmgrOp([SAFE_MODE_NAME], []);
+    if (rec) ops.push(rec);
+    if (!bytesEqualFile(fs.readFileSync(unitSrc), unit)) ops.push({ type: 'copy', src: unitSrc, path: unit, mode: 0o644 });
+    try { target = fs.readlinkSync(link); } catch (e) { /* not enabled */ }
+    if (target !== '../' + SAFE_MODE_UNIT) {
+        ops.push({ type: 'mkdir', path: path.dirname(link) });
+        ops.push({ type: 'symlink', path: link, target: '../' + SAFE_MODE_UNIT });
+    }
+    if (!bytesEqualFile(fs.readFileSync(markSrc), mark)) {
+        ops.push({ type: 'mkdir', path: path.dirname(mark) });
+        ops.push({ type: 'copy', src: markSrc, path: mark, mode: 0o644 });
+    }
+    return { ops: ops, changed: ops.length > 0, paths: paths };
+}
+/* Safe mode lifted for an install (installRun): left with an install that
+ * went through, else on again. A run cut short leaves it lifted until the
+ * next run of this tool (cleanStale) or the next start. */
+function settleSafeMode(ok) {
+    if (!lstatOrNull(SAFE_MODE_LIFTED)) return;
+    try {
+        rmrf(SAFE_MODE_LIFTED);
+        if (!ok || !lstatOrNull(SAFE_MODE_FILE)) return;
+        var state = loadState();
+        leaveSafeMode(state);
+        saveState(state);
+    } catch (e) { warn('safe mode: ' + e.message); }
+}
+/* After an install or a rollback of the deploy tool: the guard as the
+ * installed deploy tool has it, so it runs from the next start (status lays
+ * it too, safeModePlan). Under one without it (an older one) the guard
+ * goes, and safe mode with its count, which that one would never clear. */
+function laySafeModeGuard(state) {
+    try {
+        var plan = safeModePlan(false);
+        if (plan.changed) {
+            syncDisks();
+            rootfsWindow(plan.ops);
+            runOk(CFG.systemctl, ['daemon-reload']);
+            say('safe mode guard ' + SAFE_MODE_UNIT + (plan.left ? ' removed: the deploy tool installed has no safe mode' : ' installed'));
+        }
+        if (plan.left) {
+            if (readSafeMode()) leaveSafeMode(state);
+            SAFE_MODE_STATE.forEach(rmrf);
+        }
+    } catch (e) { warn('the safe mode guard is not ' + (plan && plan.left ? 'removed: ' : 'installed: ') + e.message); }
+}
+/* ---- crash wipe guard (iDrive 8) --------------------------------------------- */
+/* oapcontroller wipes every app at the third MainApp-21 crash in a row
+ * (deploy/README.md, "Crash wipe guard"). WIPE_GUARD_UNIT runs wipe_guard.js
+ * boot before it at each start, pulled in by oapcontroller's drop-in, which
+ * reads the env file the check writes only when the library fits; the
+ * library keeps our apps through the first wipe of a crash row. The unit is
+ * off in safe mode. This tool lays the unit, its recmgr entry and the drop-in
+ * on iDrive 8 with the installed version's files (install, rollback, status
+ * as root), and takes them out elsewhere, under an installed version without
+ * them, and at remove-all. */
+var WIPE_GUARD_UNIT = 'mgu-deploy-wipe-guard.service', WIPE_GUARD_NAME = 'mgu-deploy-wipe-guard';
+var WIPE_GUARD_DROPIN = { unit: 'oapcontroller.service', name: 'zz-mgu-deploy-wipe-guard.conf', from: 'oapcontroller-wipe-guard.conf' };
+var WIPE_GUARD_LIB = 'libmgu-wipe-guard.so';
+/* the boot check's result at this start: { active, reason, at } */
+var WIPE_GUARD_RESULT = path.join(CFG.run, 'wipe-guard.json');
+/* The rootfs ops that lay the guard as the installed deploy tool has it
+ * (on iDrive 8 with the firmware's oapcontroller.service), or take its unit
+ * and drop-in out (remove, another head unit, or an installed version
+ * without the guard); changed: whether anything changes, paths: what they
+ * touch. */
+function wipeGuardPlan(remove) {
+    var unit = path.join(CFG.systemd, WIPE_GUARD_UNIT);
+    var dropin = path.join(CFG.systemd, WIPE_GUARD_DROPIN.unit + '.d', WIPE_GUARD_DROPIN.name), ops = [];
+    var paths = [unit, dropin, CFG.recmgr], rec;
+    var cur = path.join(DEPLOY_DIR, 'current');
+    var unitSrc = path.join(cur, WIPE_GUARD_UNIT), dropinSrc = path.join(cur, WIPE_GUARD_DROPIN.from);
+    var off = remove || !isId8() || !stockUnit(recmgrBase(WIPE_GUARD_DROPIN.unit)) ||
+        [unitSrc, dropinSrc, path.join(cur, 'wipe_guard.js'), path.join(cur, WIPE_GUARD_LIB)].some(function (p) { return !lstatOrNull(p); });
+    if (off) {
+        [dropin, unit].forEach(function (p) { if (lstatOrNull(p)) ops.push({ type: 'delete', path: p }); });
+        if (lstatOrNull(dropin) && fs.readdirSync(path.dirname(dropin)).length === 1) ops.push({ type: 'rmdir', path: path.dirname(dropin) });
+        return { ops: ops, changed: ops.length > 0, paths: paths };
+    }
+    rec = recmgrOp([WIPE_GUARD_NAME], []);
+    if (rec) ops.push(rec);
+    if (!bytesEqualFile(fs.readFileSync(unitSrc), unit)) ops.push({ type: 'copy', src: unitSrc, path: unit, mode: 0o644 });
+    if (!bytesEqualFile(fs.readFileSync(dropinSrc), dropin)) {
+        ops.push({ type: 'mkdir', path: path.dirname(dropin) });
+        ops.push({ type: 'copy', src: dropinSrc, path: dropin, mode: 0o644 });
+    }
+    return { ops: ops, changed: ops.length > 0, paths: paths };
+}
+/* After an install or a rollback of the deploy tool: the guard as the
+ * installed version has it, from the next start (status lays it too). */
+function layWipeGuard() {
+    try {
+        var plan = wipeGuardPlan(false);
+        if (!plan.changed) return;
+        syncDisks();
+        rootfsWindow(plan.ops);
+        runOk(CFG.systemctl, ['daemon-reload']);
+        say('crash wipe guard ' + WIPE_GUARD_UNIT + (lstatOrNull(path.join(CFG.systemd, WIPE_GUARD_UNIT)) ?
+            ' set up: active from the next start of the head unit' : ' removed'));
+    } catch (e) { warn('the crash wipe guard is not set up: ' + e.message); }
+}
+/* status's report, iDrive 8 only (else null): active at this start, off
+ * with the boot check's reason, or pending until the next start. */
+function wipeGuardStatus() {
+    if (!isId8()) return null;
+    var laid = !!lstatOrNull(path.join(CFG.systemd, WIPE_GUARD_UNIT)) &&
+        !!lstatOrNull(path.join(CFG.systemd, WIPE_GUARD_DROPIN.unit + '.d', WIPE_GUARD_DROPIN.name));
+    if (!laid) return { state: 'off', reason: 'not set up' };
+    if (readSafeMode()) return { state: 'off', reason: 'safe mode is on' };
+    var r = readJsonOrNull(WIPE_GUARD_RESULT);
+    if (!r || typeof r.active !== 'boolean') return { state: 'pending', reason: 'active from the next start of the head unit' };
+    return r.active ? { state: 'active', reason: null } : { state: 'off', reason: typeof r.reason === 'string' ? r.reason : 'unknown' };
+}
+/* safe-mode [--json]: whether it is on; safe-mode off --yes: leaves it. */
+function cmdSafeMode(args) {
+    if (args.positional[0] === 'off') {
+        if (!args.yes) throw refuse('safe-mode off needs --yes');
+        if (!readSafeMode()) { say('safe mode is off'); return 0; }
+        var state = loadState();
+        leaveSafeMode(state);
+        saveState(state);
+        return 0;
+    }
+    if (args.positional.length) throw refuse('usage: safe-mode [--json] | safe-mode off --yes');
+    var s = readSafeMode();
+    if (args.json) { say(JSON.stringify({ safe_mode: s })); return 0; }
+    say(s ? 'safe mode is on' + (s.at ? ' since ' + s.at : '') + (s.reason ? ': ' + s.reason : '') : 'safe mode is off');
+    return 0;
 }
 /* The names a tool has in recmgr's list: its `recmgr` names, and the name
  * of each service and socket unit it installs (a template's with its "@",
@@ -1236,7 +1825,10 @@ function recmgrNamesOf(c) {
  * installed: its crashNames (a tool whose component.json has none: the
  * names CRASH_NAMES_BUILTIN gives its id), and every ELF file it ships
  * executable unless the firmware has that name (in [ForceRestartList], or
- * a program of its own: stockProgram). A script runs as its interpreter,
+ * a program of its own: stockProgram), each also as "<name> (deleted)":
+ * the name of a process whose executable an update replaced while it ran.
+ * The crash handler keeps a line whole (spaces inside it too) once it has
+ * cut a "#" comment and trimmed it. A script runs as its interpreter,
  * whose name is not the tool's to add. Only names this tool added
  * (CRASH_OWNED) are ever removed, and other lines and sections round-trip
  * unchanged. A unit without the
@@ -1311,7 +1903,9 @@ function crashListPlan(tools) {
     var text = fs.readFileSync(CFG.crashList, 'utf8'), want = [], owned = crashOwned();
     var sections = recmgrSections(text), force = sections.ForceRestartList || [];
     tools.forEach(function (t) {
-        crashNamesOf(t, force).forEach(function (n) { if (want.indexOf(n) < 0) want.push(n); });
+        crashNamesOf(t, force).forEach(function (n) {
+            [n, n + ' (deleted)'].forEach(function (m) { if (want.indexOf(m) < 0) want.push(m); });
+        });
     });
     var have = sections.Whitelist || [];
     var add = want.filter(function (n) { return have.indexOf(n) < 0; });
@@ -1389,6 +1983,46 @@ function bootListsPlan() {
         record: !!crash && JSON.stringify(crash.owned) !== JSON.stringify(crashOwned().slice().sort())
     };
 }
+/* Shared lock, snapshot and rootfs window for status's upkeep steps. */
+var statusBatch = null;
+function statusAcquireLock() {
+    if (!statusBatch) return statusLock();
+    if (statusBatch.locked) return true;
+    if (statusLock()) { statusBatch.locked = true; return true; }
+    return false;
+}
+function statusReleaseLock(hadLock) {
+    if (!statusBatch && hadLock) releaseLock();
+}
+function queueStatusRootfs(snapName, paths, ops, result, reload, onCommit, onError) {
+    statusBatch.paths = statusBatch.paths.concat(paths);
+    statusBatch.ops = statusBatch.ops.concat(ops);
+    statusBatch.steps.push({ snapName: snapName, result: result, reload: !!reload, onCommit: onCommit, onError: onError });
+    return result;
+}
+function flushStatusBatch(reloadBy) {
+    if (!statusBatch || !statusBatch.ops.length) return;
+    var steps = statusBatch.steps, paths = statusBatch.paths, ops = statusBatch.ops;
+    statusBatch.steps = []; statusBatch.paths = []; statusBatch.ops = [];
+    var out = process.stdout.write;
+    process.stdout.write = function () { return true; };
+    try {
+        takeSnapshot(steps.length === 1 ? steps[0].snapName : 'status-sync', paths);
+        var remounts = rootMountMode() === 'ro';
+        rootfsWindow(ops);
+        steps.forEach(function (step) {
+            if (step.onCommit) step.onCommit(remounts);
+            if (step.reload && reloadBy) reloadBy.push(step.result);
+        });
+        pruneBackups();
+    } catch (e) {
+        steps.forEach(function (step) {
+            if (step.onError) step.onError(e);
+        });
+    } finally {
+        process.stdout.write = out;
+    }
+}
 /* status's step: brings the crash handler's list and recmgr's to what the
  * installed tools want, so a deploy tool update (which the version before
  * it installs) writes them at the updater's status check after it, and a
@@ -1414,9 +2048,10 @@ function syncBootLists() {
             return { state: 'ok', reason: plan.crash ? 'up to date' : 'no crash handler list on this unit' };
         };
         if (!plan.ops.length && !plan.record) return idle();
+        if (statusReadOnly) return { state: 'pending', reason: 'read-only' };
         var busy = plan.ops.length && rootBusy();
         if (busy) return { state: 'pending', reason: busy };
-        locked = statusLock();
+        locked = statusAcquireLock();
         if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
         plan = bootListsPlan();
         if (!plan.ops.length && !plan.record) return idle();
@@ -1427,22 +2062,37 @@ function syncBootLists() {
         }
         busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
-        takeSnapshot('crash-list', [CFG.crashList, CFG.recmgr, CRASH_OWNED, RECMGR_OWNED]);
+        var finish = function (remounts) {
+            if (plan.rec) recmgrOwnedDone(plan.recText);
+            var lines = [], line = crashListDone(plan.crash, remounts);
+            if (line) lines.push('crash handler whitelist: ' + line);
+            if (plan.rec) lines.push('recmgr list: added ' + plan.rec.added.join(', '));
+            lines.forEach(function (l) { process.stderr.write(l + '\n'); });
+            if (plan.errors.length) return failed(plan.errors, lines);
+            return { state: 'changed', reason: line && !plan.rec ? line : lines.join('; ') };
+        };
+        var paths = [CFG.crashList, CFG.recmgr, CRASH_OWNED, RECMGR_OWNED];
+        if (statusBatch) {
+            var res = { state: 'changed', reason: '' };
+            return queueStatusRootfs('crash-list', paths, plan.ops, res, false, function (remounts) {
+                var r = finish(remounts);
+                res.state = r.state; res.reason = r.reason;
+            }, function (e) {
+                process.stderr.write('mgu-deploy: restart lists not updated: ' + e.message + '\n');
+                res.state = 'error'; res.reason = e.message;
+            });
+        }
+        takeSnapshot('crash-list', paths);
         var remounts = rootMountMode() === 'ro';
         rootfsWindow(plan.ops);
-        if (plan.rec) recmgrOwnedDone(plan.recText);
-        var lines = [], line = crashListDone(plan.crash, remounts);
-        if (line) lines.push('crash handler whitelist: ' + line);
-        if (plan.rec) lines.push('recmgr list: added ' + plan.rec.added.join(', '));
-        lines.forEach(function (l) { process.stderr.write(l + '\n'); });
+        var done = finish(remounts);
         pruneBackups();
-        if (plan.errors.length) return failed(plan.errors, lines);
-        return { state: 'changed', reason: line && !plan.rec ? line : lines.join('; ') };
+        return done;
     } catch (e) {
         process.stderr.write('mgu-deploy: restart lists not updated: ' + e.message + '\n');
         return { state: 'error', reason: e.message };
     } finally {
-        if (locked) releaseLock();
+        statusReleaseLock(locked);
         process.stdout.write = out;
     }
 }
@@ -1459,19 +2109,34 @@ function syncLimits() {
     process.stdout.write = function () { return true; };
     try {
         if (!FAKE && process.getuid() !== 0) return { state: 'pending', reason: 'status not run as root' };
-        if (!limitsPlan(installedTools(), null).ops.length) return { state: 'ok', reason: 'up to date' };
+        if (!limitsPlan(installedTools(), null).ops.length && !safeModePlan(false).changed && !wipeGuardPlan(false).changed) {
+            return { state: 'ok', reason: 'up to date' };
+        }
+        if (statusReadOnly) return { state: 'pending', reason: 'read-only' };
         var busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
-        locked = statusLock();
+        locked = statusAcquireLock();
         if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
-        var plan = limitsPlan(installedTools(), null);
-        if (!plan.ops.length) return { state: 'ok', reason: 'up to date' };
+        var plan = limitsPlan(installedTools(), null), guard = safeModePlan(false), wipe = wipeGuardPlan(false);
+        if (!plan.ops.length && !guard.changed && !wipe.changed) return { state: 'ok', reason: 'up to date' };
         busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
-        takeSnapshot('service-limits', plan.paths);
-        rootfsWindow(plan.ops);
-        runOk(CFG.systemctl, ['daemon-reload']);
-        var line = 'drop-in ' + plan.changed.join(', ');
+        var line = [plan.changed.length ? 'drop-in ' + plan.changed.join(', ') : '',
+            guard.changed ? 'safe mode guard ' + SAFE_MODE_UNIT : '',
+            wipe.changed ? 'crash wipe guard ' + WIPE_GUARD_UNIT : ''].filter(Boolean).join('; ');
+        var paths = plan.paths.concat(guard.paths, wipe.paths), ops = guard.ops.concat(wipe.ops, plan.ops);
+        if (statusBatch) {
+            var res = { state: 'changed', reason: line };
+            return queueStatusRootfs('service-limits', paths, ops, res, true, function () {
+                process.stderr.write('service limits: ' + line + '\n');
+            }, function (e) {
+                process.stderr.write('mgu-deploy: service limits not updated: ' + e.message + '\n');
+                res.state = 'error'; res.reason = e.message;
+            });
+        }
+        takeSnapshot('service-limits', paths);
+        rootfsWindow(ops);
+        daemonReload();
         process.stderr.write('service limits: ' + line + '\n');
         pruneBackups();
         return { state: 'changed', reason: line };
@@ -1479,7 +2144,7 @@ function syncLimits() {
         process.stderr.write('mgu-deploy: service limits not updated: ' + e.message + '\n');
         return { state: 'error', reason: e.message };
     } finally {
-        if (locked) releaseLock();
+        statusReleaseLock(locked);
         process.stdout.write = out;
     }
 }
@@ -1497,7 +2162,7 @@ function syncLimits() {
  * changes. Same rules for remounting / as the crash list's step. Returns
  * { state: ok | changed | pending | error, reason }, null off iDrive 8. */
 var ID8_LIVE_RECORD = path.join(DEPLOY_DIR, 'id8-live.json');
-function syncLiveId8() {
+function syncLiveId8(reloadBy) {
     if (!isId8()) return null;
     var out = process.stdout.write, locked = false, rec = readJsonOrNull(ID8_LIVE_RECORD) || {};
     var key = [shaOrNull(mainJs()), VERSION, shaOrNull(privacyTool())].join(' ');
@@ -1505,13 +2170,14 @@ function syncLiveId8() {
     process.stdout.write = function () { return true; };
     try {
         if (rec.on) return { state: 'ok', reason: fallbackPresent() ? 'on' : 'turned off since it was turned on' };
-        if (fallbackPresent()) return { state: 'ok', reason: done('on') };
+        if (fallbackPresent()) return { state: 'ok', reason: statusReadOnly ? 'on' : done('on') };
         if (rec.key === key) return { state: 'ok', reason: 'off: ' + rec.why };
-        if (!FAKE && process.getuid() !== 0) return { state: 'pending', reason: 'status not run as root' };
+        var held = statusHeld();
+        if (held) return { state: 'pending', reason: held };
         if (!runningInstalled() && !FAKE) return { state: 'pending', reason: 'this deploy tool is not the installed one' };
         var busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
-        locked = statusLock();
+        locked = statusAcquireLock();
         if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
         if (fallbackPresent()) return { state: 'ok', reason: done('on') };
         try { preflightFallback(); } catch (e) {
@@ -1521,6 +2187,10 @@ function syncLiveId8() {
         }
         busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
+        // ensureFallback reads CFG.recmgr, so commit any queued boot-list edit first
+        if (statusBatch && statusBatch.ops.some(function (op) { return op.path === CFG.recmgr; })) {
+            flushStatusBatch(reloadBy);
+        }
         var state = loadState();
         takeSnapshot('live-installs', fallbackTouched());
         ensureFallback(state, false);
@@ -1532,7 +2202,7 @@ function syncLiveId8() {
         process.stderr.write('mgu-deploy: live app installs not turned on: ' + e.message + '\n');
         return { state: 'error', reason: e.message };
     } finally {
-        if (locked) releaseLock();
+        statusReleaseLock(locked);
         process.stdout.write = out;
     }
 }
@@ -1560,39 +2230,90 @@ function snapshotEntry(p) {
     }
     return { path: p, kind: 'other', mode: st.mode & 0o7777, uid: st.uid, gid: st.gid };
 }
-/* Stored copies and manifests are root's alone. */
+/* Index of sha256 -> stored file path across existing snapshots. Stored
+ * copies are root-only and never written in place, so matching sha256 and
+ * file size avoids re-hashing stored backups on flash. */
+function storedIndex() {
+    var idx = {};
+    try {
+        fs.readdirSync(BACKUPS_DIR).forEach(function (n) {
+            var data = readJsonOrNull(path.join(BACKUPS_DIR, n, 'manifest.json'));
+            (data && data.entries || []).forEach(function (e) {
+                if (e.kind === 'file' && e.sha256 && e.stored && !(e.sha256 in idx)) {
+                    idx[e.sha256] = path.join(BACKUPS_DIR, n, e.stored);
+                }
+            });
+        });
+    } catch (e) { /* no snapshots yet */ }
+    return idx;
+}
+/* A stored file with sha256 sha that the new snapshot can link to: one of
+ * an earlier snapshot, or the kept package of the same name. Stored copies
+ * and kept packages are never written in place (a new one replaces one by
+ * rename), so a link holds the same bytes for as long as it is kept. */
+function storedLike(sha, size, p, idx) {
+    var f = idx && idx[sha], st = f ? lstatOrNull(f) : null;
+    if (st && st.isFile() && st.size === size) return f;
+    var m = /^(.+)@(\d+\.\d+\.\d+)\.tgz$/.exec(path.basename(p)), kept = m && keptFile(m[1], m[2]);
+    st = kept ? lstatOrNull(kept) : null;
+    try { return st && st.isFile() && st.size === size && sha256File(kept) === sha ? kept : null; } catch (e) { return null; }
+}
+/* Stored copies and manifests are root's alone. A file an earlier snapshot
+ * or kept package holds already is linked to it, not written again. */
 function writeSnapshot(dir, command, paths) {
-    var filesDir = path.join(dir, 'files'), manifest = [], n = 0;
+    // An interrupted stock snapshot must not stand in for the first
+    // complete one. cleanStale also knows this temporary name.
+    var tmp = path.join(DEPLOY_DIR, 'snapshot.tmp-' + process.pid);
+    rmrf(tmp); // cleanStale skips our pid, even when reused after a reboot.
+    fs.mkdirSync(tmp, 0o700);
+    try {
+        fillSnapshot(tmp, command, paths);
+        fs.renameSync(tmp, dir);
+        return dir;
+    } catch (e) {
+        rmrf(tmp);
+        throw e;
+    }
+}
+function fillSnapshot(dir, command, paths) {
+    var filesDir = path.join(dir, 'files'), manifest = [], n = 0, idx = storedIndex();
+    var mainPath = mainJs(), mainEntry = null, touchesMain = paths.indexOf(mainPath) >= 0;
+    if (command === 'install') installSpace(paths);
     mkdirp(filesDir, 0o700);
     paths.forEach(function (p) {
         /* the copy bound over main.js is not main.js: a snapshot copies
          * main.js only while nothing is bound over it */
-        if (p === mainJs() && binds() && bindMounted(p)) return;
+        if (p === mainPath && binds() && bindMounted(p)) return;
         var e = snapshotEntry(p);
+        if (p === mainPath) mainEntry = e;
         if (e.kind === 'file') {
             e.stored = 'files/' + n;
-            fs.writeFileSync(path.join(dir, e.stored), fs.readFileSync(p), { mode: 0o600 });
-            fs.chmodSync(path.join(dir, e.stored), 0o600);
+            var to = path.join(dir, e.stored), st = lstatOrNull(p);
+            var like = st ? storedLike(e.sha256, st.size, p, idx) : null, linked = false;
+            if (like) { try { fs.linkSync(like, to); linked = true; } catch (err) { /* written below */ } }
+            if (!linked) copyFileFd(p, to, 0o600);
+            if (!(e.sha256 in idx)) idx[e.sha256] = to;
             n++;
         }
         manifest.push(e);
     });
-    var rec = snapshotEntry(mainJs());
-    manifest.push({ path: mainJs(), kind: 'record',
-        sha256: rec.kind === 'file' ? rec.sha256 : null,
-        bind_mounted: bindMounted(mainJs()) });
+    if (touchesMain) {
+        var rec = mainEntry || snapshotEntry(mainPath);
+        manifest.push({ path: mainPath, kind: 'record',
+            sha256: rec.kind === 'file' ? rec.sha256 : null,
+            bind_mounted: bindMounted(mainPath) });
+    }
     writeAtomic(path.join(dir, 'manifest.json'), JSON.stringify({ command: command, created: new Date().toISOString(),
         firmware: unitInfo().firmware, entries: manifest }, null, 2) + '\n');
-    return dir;
 }
 /* Every snapshot also records the files any command may leave changed:
- * this tool's state, the fallback's unit, link, copy and app list, the
+ * this tool's state, the fallback's unit, link and app list, the
  * check-at-the-next-start unit and link, the recmgr list and the crash
  * handler's list and the names this tool added to each, the cleanup unit,
  * its link and the files it removes. The updater owns its
- * sources and credentials. */
+ * sources and credentials; the fallback copy is rebuilt from stock main.js. */
 function alwaysSnapshotted() {
-    return [STATE_FILE, CFG.recmgr, CFG.crashList, CRASH_OWNED, RECMGR_OWNED, customAppsFile(), FALLBACK_COPY,
+    return [STATE_FILE, CFG.recmgr, CFG.crashList, CRASH_OWNED, RECMGR_OWNED, customAppsFile(),
         path.join(CFG.systemd, FALLBACK_UNIT),
         path.join(CFG.systemd, 'multi-user.target.wants', FALLBACK_UNIT),
         path.join(CFG.systemd, VERIFY_UNIT), path.join(CFG.systemd, APPLY_WANTS, VERIFY_UNIT),
@@ -1656,11 +2377,30 @@ function putBackEntry(dir, e) {
         replaceLink(e.path, e.target);
         return;
     }
-    rmrf(e.path);
-    fs.writeFileSync(e.path, fs.readFileSync(path.join(dir, e.stored)), { mode: 0o600 });
-    fs.chmodSync(e.path, e.mode);
-    chownMaybe(e.path, e.uid, e.gid);
+    /* whole, with its mode and owner, before it takes the path: a power cut
+     * leaves the file as it was or as the snapshot has it, never half */
+    var tmp = e.path + '.tmp-' + process.pid;
+    rmrf(tmp);
+    try {
+        copyFileFd(path.join(dir, e.stored), tmp, 0o600);
+        fs.chmodSync(tmp, e.mode);
+        chownMaybe(tmp, e.uid, e.gid);
+        var fd = fs.openSync(tmp, 'r');
+        try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    } catch (err) { rmrf(tmp); throw err; }
+    if (st && st.isDirectory() && !st.isSymbolicLink()) rmrf(e.path);
+    fs.renameSync(tmp, e.path);
+    fsyncDir(path.dirname(e.path));
 }
+/* For registry entry file about to be put back with entry: the app MainApp
+ * gave entry's uid to meanwhile (uidTakenBy), not one of leaving (entries
+ * the same restore removes), or null. */
+function uidHolder(file, entry, leaving) {
+    return entry && entry.userId ? uidTakenBy(entry.userId, path.basename(file, '.json'), leaving) : null;
+}
+/* The registry entries the last restoreSnapshot left out (uidHolder), which
+ * its check does not hold against it. */
+var restoreSkipped = {};
 function entryMatches(e) {
     var now = snapshotEntry(e.path);
     if (e.kind !== now.kind) return false;
@@ -1708,7 +2448,16 @@ function restoreSnapshot(dir, only) {
     });
     /* the hooks' marks (noteHook) record hooks that ran, which no snapshot undoes */
     var marks = readJsonOrNull(STATE_FILE);
-    plain.forEach(function (e) { putBackEntry(dir, e); });
+    // registry entries this restore removes hold no uid against the ones it puts back
+    var leaving = plain.filter(function (e) { return e.kind === 'absent' && path.dirname(e.path) === appsDir(); })
+        .map(function (e) { return path.basename(e.path, '.json'); });
+    restoreSkipped = {};
+    plain.forEach(function (e) {
+        var holder = e.kind === 'file' && path.dirname(e.path) === appsDir() && uidHolder(e.path, readJsonOrNull(path.join(dir, e.stored)), leaving);
+        if (holder) restoreSkipped[e.path] = true;
+        if (holder) { warn(path.basename(e.path, '.json') + "'s registry entry is not put back: MainApp gave its uid to " + holder + ' meanwhile'); return; }
+        putBackEntry(dir, e);
+    });
     if (marks && typeof marks === 'object' && plain.some(function (e) { return e.path === STATE_FILE; })) persistMarks(marks);
     /* The lists' entries cover every unit on disk at each step: entries the
      * snapshot has go in first (added only), the units, links and drop-ins
@@ -1731,6 +2480,11 @@ function restoreSnapshot(dir, only) {
     }).map(function (e) { return path.dirname(e.path); });
     emptied.filter(function (d) { return !isRootfsPath(d); }).forEach(function (d) { fs.rmdirSync(d); });
     rootfsWindow(emptied.filter(isRootfsPath).map(function (d) { return { type: 'rmdir', path: d }; }));
+    /* units, links and drop-ins put back or removed take effect once systemd
+     * loads them again; a failed reload does not stop the rollback that called */
+    if (plain.concat(rest).some(function (e) { return e.path.indexOf(CFG.systemd + '/') === 0; }) && systemctl(['daemon-reload']).status !== 0) {
+        warn('systemctl daemon-reload failed after putting units back');
+    }
     /* a copy put back or removed while bound leaves main.js on the file it
      * replaced: the copy there is bound again while its unit is */
     if (dropStaleBind() && fallbackPresent()) bindCopy();
@@ -1742,7 +2496,7 @@ function verifySnapshot(dir) {
     data.entries.forEach(function (e) {
         /* rewritten after every restore: the state, and the fallback copy
          * rebuilt from the stock file */
-        if (e.path === STATE_FILE || e.path === FALLBACK_COPY || selfPath(e.path) || updaterStatePath(e.path)) return;
+        if (e.path === STATE_FILE || e.path === FALLBACK_COPY || selfPath(e.path) || updaterStatePath(e.path) || restoreSkipped[e.path]) return;
         if (e.kind === 'file') {
             try { if (sha256File(e.path) !== e.sha256) bad.push(e.path); }
             catch (err) { bad.push(e.path); }
@@ -1755,13 +2509,25 @@ function verifySnapshot(dir) {
     return bad;
 }
 
-/* Runs when the command ends, after any rollback from its snapshots. The
- * run's own snapshots stay even when the clock has gone back behind older
- * names. */
+/* Prefer this run's snapshots even if the clock has gone backwards.
+ * While a batch can still roll back, keep all of its snapshots. */
 var snapshotsTaken = [];
-function pruneBackups() {
+function pruneBackups(finished) {
+    if (finished) snapshotsTaken = snapshotsTaken.slice(-KEEP_BACKUPS);
+    var state = loadState(), fl = state.inflight, pending = [];
+    // Fresh installs have no recovery backup in inflight. Even without
+    // a record, cleanInterrupted needs the snapshot proving who placed them.
+    if (!isId8()) {
+        var listed = readCustomApps();
+        Object.keys(Object.assign({}, listed, state.placed)).forEach(function (id) {
+            if (entryPresent(id)) return;
+            var by = placedBy(id);
+            if (by) pending.push(by.dir);
+        });
+    }
     var older = fs.readdirSync(BACKUPS_DIR).filter(function (n) {
-        return n !== 'stock' && snapshotsTaken.indexOf(n) < 0;
+        return n !== 'stock' && snapshotsTaken.indexOf(n) < 0 && pending.indexOf(n) < 0 &&
+            !(fl && fl.backup === path.join(BACKUPS_DIR, n));
     }).sort();
     older.slice(0, Math.max(0, older.length - Math.max(0, KEEP_BACKUPS - snapshotsTaken.length))).forEach(function (n) {
         rmrf(path.join(BACKUPS_DIR, n));
@@ -1782,11 +2548,15 @@ function lockState() {
     return { pid: pid, live: live };
 }
 function breakStaleLock() {
-    try { fs.writeFileSync(LOCK_BREAK, String(process.pid), { flag: 'wx' }); }
+    try { fs.writeFileSync(LOCK_BREAK, process.pid + ' ' + bootId() + '\n', { flag: 'wx' }); }
     catch (e) {
         if (e.code !== 'EEXIST') throw e;
-        var brk = lstatOrNull(LOCK_BREAK);
-        if (brk && Date.now() - brk.mtime.getTime() > 30000) rmrf(LOCK_BREAK);
+        var f = null, brk = lstatOrNull(LOCK_BREAK);
+        try { f = fs.readFileSync(LOCK_BREAK, 'utf8').trim().split(' '); } catch (e2) { /* gone */ }
+        var pid = f ? Number(f[0]) : 0, sameBoot = !!(f && f[1] === String(bootId()));
+        var stale = !brk || (f && f[1] ? (!sameBoot || !pid || !pidAlive(pid) || Date.now() - brk.mtime.getTime() > 30000) :
+            (Date.now() - brk.mtime.getTime() > 30000));
+        if (stale && brk) rmrf(LOCK_BREAK);
         return;
     }
     try {
@@ -1813,22 +2583,55 @@ function acquireLock() {
 /* Files a killed run left: its staging, rootfs-window and temp files (named
  * after its pid, gone now), its in-place request, and a deploy/hu kit
  * folder a day old. */
-var RUN_TEMP = /^(?:stage-|window-|main\.fallback-|CertificateManager\.tmp-|app-home-|lock\.|\.mgu-deploy-probe-)(\d+)(?:\.sh|\.js)?$|^write-(\d+)-\d+$|\.(?:tmp|partial|old)-(\d+)$/;
+var RUN_TEMP = /^(?:stage-|preflight-|window-|main\.fallback-|CertificateManager\.tmp-|app-home-|lock\.|\.mgu-deploy-probe-|\.crash-key\.)(\d+)(?:\.sh|\.js)?$|^write-(\d+)-\d+$|\.(?:(?:tmp|partial|old)-|tmp\.)(\d+)$|\.(\d+)\.tmp$/;
 function pidAlive(pid) {
     if (pid === process.pid) return true;
     try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
+/* Only the upload names created by copyFileMode and keepToolCopy.
+ * Final packages may still be needed to repair or roll back an app. */
+function cleanStalePackages() {
+    function directory(p) {
+        var st = lstatOrNull(p);
+        return st && st.isDirectory();
+    }
+    function sweep(dir, id) {
+        if (!directory(dir)) return;
+        fs.readdirSync(dir).forEach(function (name) {
+            var m = /^([a-zA-Z0-9_.-]+)@\d+\.\d+\.\d+(\.recover)?\.tgz\.tmp-(\d+)$/.exec(name);
+            if (m && (!id || (m[1] === id && !m[2])) && !pidAlive(Number(m[3]))) rmrf(path.join(dir, name));
+            var partial = id && /^\d+\.\d+\.\d+\.partial-(\d+)$/.exec(name);
+            if (partial && !pidAlive(Number(partial[1]))) rmrf(path.join(dir, name));
+        });
+    }
+    if (directory(KEPT_DIR)) fs.readdirSync(KEPT_DIR).forEach(function (id) { sweep(keptDir(id), id); });
+    if (directory(ID8_DIR)) sweep(ID8_QUEUE, null);
+}
 function cleanStale() {
-    var dirs = [CFG.varOpt, DEPLOY_DIR, INPLACE_DIR, updaterDir(), credentialsDir(), path.dirname(customAppsFile())];
+    // The folders and snapshot of a cut-short update belong to recover-update, even after its pid exits.
+    var fl = loadState().inflight;
+    var dirs = [CFG.varOpt, DEPLOY_DIR, INPLACE_DIR, updaterDir(), credentialsDir(), path.dirname(customAppsFile()), appsDir(), CFG.run];
     rmrf(INPLACE_REQUEST);
+    settleSafeMode(false);
+    cleanStalePackages();
     fs.readdirSync(CFG.varOpt).forEach(function (n) {
         if (n !== 'public' && fs.existsSync(path.join(CFG.varOpt, n, 'versions'))) dirs.push(path.join(CFG.varOpt, n, 'versions'));
     });
     dirs.forEach(function (d) {
         if (!fs.existsSync(d)) return;
         fs.readdirSync(d).forEach(function (n) {
-            var m = RUN_TEMP.exec(n), pid = m && Number(m[1] || m[2] || m[3]);
-            if (pid && !pidAlive(pid)) rmrf(path.join(d, n));
+            var m = RUN_TEMP.exec(n), pid = m && Number(m[1] || m[2] || m[3] || m[4]);
+            if (!pid || pidAlive(pid)) return;
+            if (d === DEPLOY_DIR && fl && fl.uid && fl.backup && n === 'app-home-' + fl.pid) return;
+            /* a version folder a killed install moved aside (placeVersion)
+             * and did not replace: back in place, where current may point */
+            var aside = /^(.+)\.old-\d+$/.exec(n);
+            if (aside && path.basename(d) === 'versions' && !lstatOrNull(path.join(d, aside[1]))) {
+                fs.renameSync(path.join(d, n), path.join(d, aside[1]));
+                say(path.join(d, aside[1]) + ': the version folder a stopped install moved aside is back');
+                return;
+            }
+            rmrf(path.join(d, n));
         });
     });
     fs.readdirSync(CFG.varOpt).forEach(function (n) {
@@ -1863,67 +2666,138 @@ function releaseLock() {
 
 function syncDisks() { runOk(CFG.sync, []); }
 
-/* An op with `data` instead of `src` is staged under DEPLOY_DIR for the
+/* An op with `data` instead of `src` is staged in RAM (CFG.run) for the
  * window and removed after it. */
+/* Several recmgr ops in one window (a status's steps, a removal's) each
+ * hold the whole list as it was read: one op takes the place of the first,
+ * each one's names added and removed in turn over the list, so none drops
+ * what another added. */
+function composeRecmgr(ops) {
+    var recs = ops.filter(function (op) { return op.path === CFG.recmgr && op.type === 'copy' && op.add; });
+    if (recs.length < 2) return ops;
+    var text = recmgrText();
+    recs.forEach(function (op) { text = recmgrWith(text, op.add, op.remove); });
+    var one = { type: 'copy', data: text, path: CFG.recmgr, mode: recs[0].mode };
+    /* where the first of them was: a list entry goes in before the unit it names */
+    return ops.map(function (op) { return op === recs[0] ? one : op; }).filter(function (op) { return recs.indexOf(op) < 0; });
+}
 function rootfsWindow(ops) {
-    var staged = [];
-    if (ops.some(function (op) { return op.path === CFG.recmgr; })) noteRecmgrAtBoot();
+    ops = composeRecmgr(ops);
+    var staged = [], rec = ops.some(function (op) { return op.path === CFG.recmgr; });
+    if (rec) noteRecmgrAtBoot();
     ops.forEach(function (op, i) {
         if (op.data === undefined) return;
-        mkdirp(DEPLOY_DIR);
-        op.src = path.join(DEPLOY_DIR, 'write-' + process.pid + '-' + i);
+        mkdirp(CFG.run);
+        op.src = path.join(CFG.run, 'write-' + process.pid + '-' + i);
         fs.writeFileSync(op.src, op.data);
         staged.push(op.src);
     });
     try { rootfsWindowRun(ops); }
-    finally { staged.forEach(function (f) { try { fs.unlinkSync(f); } catch (e) { /* staged */ } }); }
+    finally {
+        staged.forEach(function (f) { try { fs.unlinkSync(f); } catch (e) { /* staged */ } });
+        if (rec) try { noteRecmgrSeen(true); } catch (e) { warn('recmgr-seen.json: ' + e.message); }
+    }
+}
+/* Splits ops into ordered batches separated at boot-list files (recmgr and
+ * crash handler) and duplicate paths, so each batch syncs once after staging
+ * its copies and once after committing them while keeping list/unit ordering. */
+function rootfsBatches(ops) {
+    var batches = [], cur = [], curList = null, seen = {};
+    ops.forEach(function (op) {
+        var isList = op.path === CFG.recmgr || op.path === CFG.crashList;
+        if (cur.length && (isList !== curList || seen[op.path])) {
+            batches.push(cur);
+            cur = [];
+            seen = {};
+        }
+        curList = isList;
+        seen[op.path] = true;
+        cur.push(op);
+    });
+    if (cur.length) batches.push(cur);
+    return batches;
+}
+/* A cut between syncing a package and renaming it can leave its temporary
+ * copy on the read-only system partition across boots. */
+function rootTemp(p) {
+    return p + (path.dirname(p) === preinstalledDir() ? '.mgu-deploy' : '') + '.tmp-' + process.pid;
 }
 function rootfsWindowRun(ops) {
     if (!ops.length) return;
+    var batches = rootfsBatches(ops);
     if (FAKE && !FAKE_SH_WINDOW) {
-        ops.forEach(function (op) {
-            if (op.type === 'delete') rmrf(op.path);
-            else if (op.type === 'mkdir') mkdirp(op.path, op.mode || 0o755);
-            else if (op.type === 'rmdir') fs.rmdirSync(op.path);
-            else if (op.type === 'symlink') { mkdirp(path.dirname(op.path)); rmrf(op.path); fs.symlinkSync(op.target, op.path); }
-            else if (op.type === 'copy') {
-                var tmp = op.path + '.tmp-' + process.pid;
-                mkdirp(path.dirname(op.path)); fs.writeFileSync(tmp, fs.readFileSync(op.src));
-                if (op.mode !== undefined) fs.chmodSync(tmp, op.mode);
-                syncDisks(); fs.renameSync(tmp, op.path); syncDisks();
-            }
-            else if (op.type === 'tree') { rmrf(op.path); copyTree(op.src, op.path); }
-            else if (op.type === 'mode') { if (op.uid !== undefined) fs.chownSync(op.path, op.uid, op.gid); fs.chmodSync(op.path, op.mode); }
-        });
-        syncDisks();
+        var fakeTmps = [];
+        try {
+            batches.forEach(function (batch) {
+                var copies = batch.filter(function (op) { return op.type === 'copy'; });
+                copies.forEach(function (op) {
+                    var tmp = rootTemp(op.path);
+                    mkdirp(path.dirname(op.path));
+                    fakeTmps.push(tmp);
+                    copyFileFd(op.src, tmp, op.mode);
+                });
+                if (copies.length) syncDisks();
+                batch.forEach(function (op) {
+                    if (op.type === 'unlink') fs.unlinkSync(op.path);
+                    else if (op.type === 'delete') rmrf(op.path);
+                    else if (op.type === 'mkdir') mkdirp(op.path, op.mode || 0o755);
+                    else if (op.type === 'rmdir') fs.rmdirSync(op.path);
+                    else if (op.type === 'symlink') { mkdirp(path.dirname(op.path)); rmrf(op.path); fs.symlinkSync(op.target, op.path); }
+                    else if (op.type === 'copy') fs.renameSync(rootTemp(op.path), op.path);
+                    else if (op.type === 'tree') { rmrf(op.path); copyTree(op.src, op.path); }
+                    else if (op.type === 'mode') { if (op.uid !== undefined) fs.chownSync(op.path, op.uid, op.gid); fs.chmodSync(op.path, op.mode); }
+                });
+                syncDisks();
+            });
+        } finally {
+            fakeTmps.forEach(function (tmp) { try { fs.unlinkSync(tmp); } catch (e) { /* renamed or absent */ } });
+        }
         return;
     }
-    var before = rootMountMode(), lines = ['set -e'];
+    var before = rootMountMode(), lines = ['set -e'], tmps = [];
+    batches.forEach(function (batch) {
+        batch.forEach(function (op) {
+            if (op.type === 'copy') tmps.push(shQuote(rootTemp(op.path)));
+        });
+    });
     if (before === 'rw') {
         say('/ is read-write; leaving it as found');
-    } else {
-        lines.push("trap '" + CFG.sync + "; " + CFG.mount + " -o remount,ro /' EXIT INT TERM HUP");
-        lines.push(CFG.mount + ' -o remount,rw /');
-    }
-    ops.forEach(function (op) {
-        var d = shQuote(path.dirname(op.path)), p = shQuote(op.path);
-        if (op.type === 'delete') lines.push('rm -rf ' + p);
-        else if (op.type === 'mkdir') lines.push('mkdir -p ' + p);
-        else if (op.type === 'rmdir') lines.push('rmdir ' + p);
-        else if (op.type === 'tree') lines.push('mkdir -p ' + d + '; rm -rf ' + p + '; cp -a ' + shQuote(op.src) + ' ' + p);
-        else if (op.type === 'symlink') lines.push('mkdir -p ' + d + '; rm -rf ' + p + '; ln -s ' + shQuote(op.target) + ' ' + p);
-        /* chown first: it clears setuid, which the chmod sets again */
-        else if (op.type === 'mode') lines.push((op.uid !== undefined ? 'chown ' + op.uid + ':' + op.gid + ' ' + p + '; ' : '') + 'chmod ' + op.mode.toString(8) + ' ' + p);
-        else if (op.type === 'copy') {
-            lines.push('mkdir -p ' + d + '; cat ' + shQuote(op.src) + ' > ' + p + '.tmp-' + process.pid);
-            if (op.mode !== undefined) lines.push('chmod ' + (op.mode & 0o7777).toString(8) + ' ' + p + '.tmp-' + process.pid);
-            if (op.uid !== undefined) lines.push('chown ' + op.uid + ':' + op.gid + ' ' + p + '.tmp-' + process.pid);
-            lines.push(shQuote(CFG.sync) + '; mv ' + p + '.tmp-' + process.pid + ' ' + p + '; ' + shQuote(CFG.sync));
+        if (tmps.length) {
+            lines.push('cleanup() { trap - EXIT INT TERM HUP; rm -f ' + tmps.join(' ') + ' || true; }');
+            lines.push('trap cleanup EXIT INT TERM HUP');
         }
+    } else {
+        lines.push('cleanup() { trap - EXIT INT TERM HUP; ' +
+            (tmps.length ? 'rm -f ' + tmps.join(' ') + ' || true; ' : '') +
+            shQuote(CFG.sync) + '; ' + shQuote(CFG.mount) + ' -o remount,ro /; }');
+        lines.push('trap cleanup EXIT INT TERM HUP');
+        lines.push(shQuote(CFG.mount) + ' -o remount,rw /');
+    }
+    batches.forEach(function (batch) {
+        var copies = batch.filter(function (op) { return op.type === 'copy'; });
+        copies.forEach(function (op) {
+            var d = shQuote(path.dirname(op.path)), p = shQuote(rootTemp(op.path));
+            lines.push('mkdir -p ' + d + '; cat ' + shQuote(op.src) + ' > ' + p);
+            if (op.mode !== undefined) lines.push('chmod ' + (op.mode & 0o7777).toString(8) + ' ' + p);
+            if (op.uid !== undefined) lines.push('chown ' + op.uid + ':' + op.gid + ' ' + p);
+        });
+        if (copies.length) lines.push(shQuote(CFG.sync));
+        batch.forEach(function (op) {
+            var d = shQuote(path.dirname(op.path)), p = shQuote(op.path);
+            if (op.type === 'unlink') lines.push('rm -f ' + p);
+            else if (op.type === 'delete') lines.push('rm -rf ' + p);
+            else if (op.type === 'mkdir') lines.push('mkdir -p ' + p);
+            else if (op.type === 'rmdir') lines.push('rmdir ' + p);
+            else if (op.type === 'tree') lines.push('mkdir -p ' + d + '; rm -rf ' + p + '; cp -a ' + shQuote(op.src) + ' ' + p);
+            else if (op.type === 'symlink') lines.push('mkdir -p ' + d + '; rm -rf ' + p + '; ln -s ' + shQuote(op.target) + ' ' + p);
+            /* chown first: it clears setuid, which the chmod sets again */
+            else if (op.type === 'mode') lines.push((op.uid !== undefined ? 'chown ' + op.uid + ':' + op.gid + ' ' + p + '; ' : '') + 'chmod ' + op.mode.toString(8) + ' ' + p);
+            else if (op.type === 'copy') lines.push('mv ' + shQuote(rootTemp(op.path)) + ' ' + p);
+        });
+        lines.push(shQuote(CFG.sync));
     });
-    lines.push(shQuote(CFG.sync));
-    var stage = path.join(DEPLOY_DIR, 'window-' + process.pid + '.sh');
-    mkdirp(DEPLOY_DIR);
+    var stage = path.join(CFG.run, 'window-' + process.pid + '.sh');
+    mkdirp(CFG.run);
     fs.writeFileSync(stage, lines.join('\n') + '\n');
     try { runOk(CFG.sh, [stage]); }
     finally { try { fs.unlinkSync(stage); } catch (e) { /* staged script */ } }
@@ -1934,28 +2808,133 @@ function rootfsWindowRun(ops) {
 
 /* ---- artifacts ------------------------------------------------------------ */
 
+/* A run's scratch folder is in RAM (CFG.run), so unpacking, preparing and
+ * checking a package writes nothing to the eMMC; an artifact without room
+ * there unpacks into its twin under DEPLOY_DIR (diskStage). removeStage
+ * removes both. */
+var RAM_STAGE_MAX = Number(env('MGU_DEPLOY_RAM_STAGE_MAX', String(128 << 20)));
+var RAM_RESERVE = 64 << 20;
+var ramStaged = 0;
 function stageDir() {
+    var d = path.join(CFG.run, 'stage-' + process.pid);
+    try { rmrf(d); mkdirp(d); return d; }
+    catch (e) { return diskStage(); }
+}
+function diskStage() {
     var d = path.join(DEPLOY_DIR, 'stage-' + process.pid);
-    rmrf(d); mkdirp(d);
+    if (!fs.existsSync(d)) mkdirp(d);
     return d;
+}
+function removeStage(stage) {
+    rmrf(stage);
+    ramStaged = 0;
+    rmrf(path.join(DEPLOY_DIR, 'stage-' + process.pid));
+}
+/* Bytes free on the file system holding dir (df), or 0 when df cannot tell. */
+function freeBytes(dir) {
+    var r = run(CFG.df, ['-Pk', dir], { allowFail: true });
+    var f = (r.stdout || '').trim().split('\n').pop().split(/\s+/);
+    return r.status === 0 && Number(f[3]) >= 0 ? Number(f[3]) * 1024 : 0;
+}
+/* Space available to the car's services. Root can still write when
+ * other users have no blocks left. The reserve is separate from the
+ * temporary and final copies charged to each install. A repair puts back
+ * an app the unit had, so it leaves only what the file system needs. */
+var MIB = 1048576;
+var INSTALL_RESERVE = { data: 512 * MIB, dataNodes: 2048, system: 5 * MIB, systemNodes: 64 };
+var REPAIR_RESERVE = { data: 16 * MIB, dataNodes: 128, system: MIB, systemNodes: 16 };
+var reserve = INSTALL_RESERVE;
+function storage(dir) {
+    var r = run('stat', ['-f', '-c', '%a %s %d', dir], { allowFail: true });
+    var m = /^(\d+) (\d+) (\d+)$/.exec(r.stdout.trim());
+    if (r.status !== 0 || !m || !Number(m[2])) return null;
+    return { available: Number(m[1]) * Number(m[2]), inodes: Number(m[3]) };
+}
+/* A capacity check that stops a repair before MainApp takes it
+ * leaves that repair eligible at the next boot. */
+function noCapacity(msg) { return Object.assign(fail(msg), { noCapacity: true }); }
+function requireStorage(dir, bytes, files) {
+    var s = storage(dir), system = dir === CFG.rootfs;
+    var need = bytes + (system ? reserve.system : reserve.data), nodes = files + (system ? reserve.systemNodes : reserve.dataNodes);
+    var volume = system ? 'System partition (/)' : 'Data partition (/var/opt)';
+    if (!s || !Number.isSafeInteger(need)) throw noCapacity('cannot measure storage for ' + volume);
+    if (s.available < need || s.inodes < nodes) {
+        throw noCapacity(volume + ': ' + Math.floor(s.available / MIB) + ' MiB and ' + s.inodes + ' inodes available, ' +
+            Math.ceil(need / MIB) + ' MiB and ' + nodes + ' inodes required including reserve');
+    }
+}
+function installSpace(files) {
+    var bytes = 0, count = 0;
+    files.forEach(function (file) {
+        var st = lstatOrNull(file);
+        if (st && st.isFile()) { bytes += st.size + 4096; count++; }
+    });
+    requireStorage(CFG.varOpt, bytes, count);
+}
+function memAvailable() {
+    try { return Number(/^MemAvailable:\s+(\d+) kB/m.exec(fs.readFileSync(path.join(CFG.proc, 'meminfo'), 'utf8'))[1]) * 1024; }
+    catch (e) { return 0; }
+}
+/* Whether bytes more fit in the RAM stage: within RAM_STAGE_MAX for the
+ * run, a quarter of the memory available, and leaving RAM_RESERVE of the
+ * file system free. */
+function ramRoom(bytes) {
+    var total = ramStaged + bytes;
+    return total <= RAM_STAGE_MAX && total <= memAvailable() / 4 && bytes <= freeBytes(CFG.run) - RAM_RESERVE;
 }
 function safeRel(p) {
     return typeof p === 'string' && p && p[0] !== '/' && p !== '.' &&
         p.split('/').indexOf('..') < 0 && p.indexOf('\\') < 0;
 }
+/* Bound unpacked bytes and inodes before extracting, including the
+ * directories created for members with no directory entries. */
+function inspectTgz(file) {
+    var list = run(CFG.tar, ['-tvzf', file], { allowFail: true });
+    if (list.status !== 0) throw refuse('unreadable tgz: ' + file);
+    var gnu = /^([\-dlhcbps])\S+\s+\S+\s+(\d+|\d+,\s*\d+)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})? (.+)$/;
+    var bsd = /^([\-dlhcbps])\S+\s+\d+\s+\S+\s+\S+\s+(\d+|\d+,\s*\d+)\s+\S+\s+\d+\s+\S+ (.+)$/;
+    var lines = list.stdout.split('\n'), total = 0, nodes = new Set(), i, line, m, kind, raw, name;
+    for (i = 0; i < lines.length; i++) {
+        line = lines[i];
+        if (!line) continue;
+        m = gnu.exec(line) || bsd.exec(line);
+        if (!m) throw refuse('cannot determine unpacked size: ' + file);
+        kind = m[1];
+        raw = m[3];
+        name = kind === 'l' ? raw.replace(/ -> .*$/, '') : kind === 'h' ? raw.replace(/(?: link to | -> ).*$/, '') : raw;
+        // "./": the archive's own root, as tar -C <dir> . packs it
+        if (name && name !== './' && !safeRel(name.replace(/\/$/, ''))) throw refuse('unsafe path in ' + file + ': ' + name);
+        if (kind === 'l') throw refuse('symlink in artifact: ' + name);
+        if (kind === 'h') throw refuse('hardlink in artifact: ' + name);
+        if (kind !== '-' && kind !== 'd') throw refuse('special file in artifact: ' + name);
+        var member = path.normalize(name).replace(/\/$/, '');
+        while (member && member !== '.' && !nodes.has(member)) {
+            nodes.add(member);
+            member = path.dirname(member);
+        }
+        total += Number(m[2]);
+    }
+    if (!Number.isSafeInteger(total)) throw refuse('cannot determine unpacked size: ' + file);
+    return { bytes: total + nodes.size * 4096, files: nodes.size };
+}
 /* Extracts and validates one artifact without changing anything outside
  * the staging directory. Returns a tool or app descriptor. */
 function validateArtifact(file, stage) {
     if (!fs.existsSync(file)) throw refuse('artifact not found: ' + file);
-    var list = run(CFG.tar, ['-tzf', file], { allowFail: true });
-    if (list.status !== 0) throw refuse('unreadable tgz: ' + file);
-    list.stdout.split('\n').forEach(function (n) {
-        // "./": the archive's own root, as tar -C <dir> . packs it
-        if (n && n !== './' && !safeRel(n.replace(/\/$/, ''))) throw refuse('unsafe path in ' + file + ': ' + n);
-    });
-    var dir = path.join(stage, 'a' + Math.floor(Math.random() * 1e9));
+    var inRam = path.dirname(stage) === CFG.run, size = inspectTgz(file);
+    /* in RAM with room for it unpacked, prepared and unpacked again; else on disk */
+    var need = 2 * (size.bytes + fs.statSync(file).size), ram = inRam && ramRoom(need);
+    if (!ram) requireStorage(CFG.varOpt, need, 2 * size.files);
+    var name = 'a' + Math.floor(Math.random() * 1e9), dir = path.join(inRam && !ram ? diskStage() : stage, name);
     mkdirp(dir);
     var x = run(CFG.tar, ['-xzf', file, '-C', dir], { allowFail: true });
+    if (x.status !== 0 && ram) {
+        rmrf(dir);
+        requireStorage(CFG.varOpt, need, 2 * size.files);
+        dir = path.join(diskStage(), name);
+        mkdirp(dir);
+        x = run(CFG.tar, ['-xzf', file, '-C', dir], { allowFail: true });
+    } else if (ram) ramStaged += need;
     // its listing read the whole archive: this is the unit's failure (space, I/O)
     if (x.status !== 0) throw fail('cannot extract ' + file + ': ' + (x.stderr || '').trim());
     walk(dir, '', []).forEach(function (e) {
@@ -1980,6 +2959,31 @@ function validateArtifact(file, stage) {
     }
     throw refuse(file + ': no component.json, mgu-app.json, package.json, package/package.json or .mgu layout at its root');
 }
+/* Why a tool stays out while the Store is installed: another Store's updater
+ * or deploy tool under the ids of this one's. This Store
+ * needs its own (native/mgu-store-guard/README.md). */
+function foreignStore(a) {
+    if (a.kind !== 'tool' || !installedApp(STORE_APP)) return null;
+    var why = null;
+    function text(name) {
+        var f = path.join(a.dir, 'files', name);
+        return lstatOrNull(f) ? fs.readFileSync(f, 'utf8') : '';
+    }
+    if (a.id === 'mgu-updater') {
+        var conf = {};
+        text('updater.conf').split('\n').forEach(function (l) {
+            var m = /^(\w+)\s*=\s*(.*?)\s*$/.exec(l);
+            if (m) conf[m[1]] = m[2];
+        });
+        if (conf.store_app && conf.store_app !== STORE_APP) why = conf.store_app;
+        else if (conf.builtin_repo && conf.builtin_repo !== STORE_REPO) why = conf.builtin_repo;
+        else if (conf.builtin_url) why = conf.builtin_url;
+    } else if (a.id === 'mgu-deploy') {
+        var js = text('mgu-deploy.js');
+        if (js.indexOf('STORE_APP') >= 0 && js.indexOf("\nvar STORE_APP = '" + STORE_APP + "';") < 0) why = 'another STORE_APP';
+    }
+    return why && a.id + ' ' + a.version + " is another Store's (" + oneLine(why) + '); ' + STORE_APP + ' keeps its own';
+}
 function validateTool(file, dir, c) {
     if (!c || typeof c !== 'object') throw refuse(file + ': component.json does not parse');
     if (!/^[a-z0-9][a-z0-9-]*$/.test(c.id || '')) throw refuse(file + ': bad id ' + c.id);
@@ -1997,6 +3001,7 @@ function validateTool(file, dir, c) {
     (c.units || []).forEach(function (u) {
         if (!safeRel(u.name) || u.name.indexOf('/') >= 0) throw refuse(file + ': bad unit name ' + u.name);
         if (!fs.existsSync(path.join(dir, 'units', u.name))) throw refuse(file + ': payload missing units/' + u.name);
+        if (u.runsInSafeMode !== undefined && u.runsInSafeMode !== true) throw refuse(file + ': runsInSafeMode of ' + u.name + ' is true or absent');
     });
     (c.enable || []).forEach(function (en) {
         if (!safeRel(en.unit) || !safeRel(en.target)) throw refuse(file + ': bad enable entry');
@@ -2056,7 +3061,8 @@ function validateApp(file, dir, pkgDir) {
     checkPkg(file, pkg);
     var a = { kind: 'app', file: file, dir: dir, pkgDir: pkgDir, pkg: pkg, id: pkg.name, version: pkg.version };
     a.prepare = pkgDir !== dir || pkg.mguLocalOnly !== true || linker().needsSdk(pkgDir) ||
-        linker().needsCertification(pkgDir) || linker().unknownInterfaces(pkgDir, unitInterfaces()).length ? 'package' : null;
+        linker().needsCertification(pkgDir) || linker().unknownInterfaces(pkgDir, unitInterfaces()).length ||
+        id7PartsEdits(pkgDir).length ? 'package' : null;
     appHmi(a, file, pkg.mguHmi, [path.join(pkgDir, 'rhmiData'), path.join(dir, 'rhmiData')]);
     return a;
 }
@@ -2108,6 +3114,251 @@ function incompatible(a) {
     if (!a.hmi || !unit || a.hmi.indexOf(unit) >= 0) return null;
     return a.id + ' ' + a.version + ' is for ' + a.hmi.map(hmiName).join(' and ') +
         (a.hmiFrom === 'rhmiData' ? ' (its rhmiData)' : '') + '; this head unit is ' + hmiName(unit);
+}
+
+/* ---- an app's HMI parts (iDrive 7) ------------------------------------------------ */
+/* At an install MainApp copies, of the app's rhmiData, the first
+ * uiDescriptions entry and the variantGroups whose "hmi" lists the HMI
+ * Telematics reports (provisioningAttributes.hmiVersion: 2 ID7, 3 ID8, any
+ * other ID7), the groups also only for the brand its coding names
+ * (HMI_BRAND: 0 BMW, 1 BMW_I, 2 MINI, 3 RR, any other BMW), into
+ * rhmiData/{uiDescription,strings,resources} of the app's home. Some iDrive 7
+ * units report 3: MainApp then installs an app's iDrive 8 parts, or none
+ * for an app with only iDrive 7 ones, which then has no tile.
+ *
+ * On such a unit (an iDrive 7 MainApp, unitInfo) an app's package lists
+ * the reported HMI in application.json wherever it lists ID7 and nowhere
+ * else before MainApp gets it, so MainApp installs the iDrive 7 parts; and
+ * status puts the package's iDrive 7 parts in place for an installed app
+ * whose installed parts differ from them, which shows from the next start. */
+var HMI_REPORTED = { 2: 'ID7', 3: 'ID8' };
+var HMI_BRANDS = { 0: 'BMW', 1: 'BMW_I', 2: 'MINI', 3: 'RR' };
+var PROVISIONING_JSON = 'de_bmw_infotainment_telematic_provisioning_Provisioning.json';
+/* Prints { hmiVersion, brand } as MainApp reads them: its coding module,
+ * and the Provisioning field over the SOME/IP binding (argv: interface
+ * file, binding, coding module); what it cannot read is left out. */
+var HMI_READER = [
+    "'use strict';",
+    'var a = process.argv, out = {}, done = false;',
+    'function end() { if (done) return; done = true; process.stdout.write("\\n" + JSON.stringify(out) + "\\n"); process.exit(0); }',
+    'setTimeout(end, 5000);',
+    'try { var c = new (require(a[3]).CodingNavigationProxy)(); if (!c.isCodingValid || c.isCodingValid()) out.brand = c.getHMI_BRAND(); } catch (e) {}',
+    'try {',
+    '    var cfg = JSON.parse(require("fs").readFileSync(a[1], "utf8"));',
+    '    require(a[2]).buildProxy(cfg, Object.keys(cfg.instances)[0]).then(function (p) { return p.init().then(function () {',
+    '        p.subscribeToAvailability(function (up) {',
+    '            if (up) p.getValue("provisioningAttributes").then(function (v) { if (v && v.hmiVersion !== undefined) out.hmiVersion = String(v.hmiVersion); end(); }, end);',
+    '        });',
+    '    }); }).catch(end);',
+    '} catch (e) { end(); }'
+].join('\n');
+function hmiReadFile() { return path.join(CFG.run, 'hmi-reported.json'); }
+var HMI_READ;
+/* { hmi, brand } MainApp installs for: hmi null when unread. A read is
+ * kept for the rest of this start of the head unit. */
+function mainappHmi() {
+    if (HMI_READ) return HMI_READ;
+    var raw = { hmiVersion: process.env.MGU_DEPLOY_HMI_VERSION || undefined, brand: process.env.MGU_DEPLOY_HMI_BRAND }, boot = bootId();
+    if (raw.hmiVersion === undefined && !FAKE) {
+        var kept = readJsonOrNull(hmiReadFile());
+        if (kept && kept.boot === boot && typeof kept.hmiVersion === 'string') raw = kept;
+        else {
+            var iface = [path.join(CFG.mainapp, 'src-gen', PROVISIONING_JSON), path.join(CFG.mainapp, 'src-gen', 'someip', PROVISIONING_JSON)]
+                .filter(function (f) { return fs.existsSync(f); })[0];
+            var r = iface ? run(CFG.node, ['-e', HMI_READER, iface, env('MGU_DEPLOY_SOMEIP', '/usr/lib/someip.node'),
+                path.join(CFG.mainapp, 'node_modules', 'codings.node')], { allowFail: true, timeout: 15000 }) : null;
+            raw = (r && lastJsonLine(r.stdout)) || {};
+            // unread: the next status reads it again
+            if (typeof raw.hmiVersion !== 'string') answerHoldsUntil(0);
+            if (typeof raw.hmiVersion === 'string' && !statusReadOnly) {
+                try { mkdirp(CFG.run); writeAtomic(hmiReadFile(), JSON.stringify({ boot: boot, hmiVersion: raw.hmiVersion, brand: raw.brand })); }
+                catch (e) { /* read again next time */ }
+            }
+        }
+    }
+    HMI_READ = { hmi: raw.hmiVersion === undefined ? null : HMI_REPORTED[raw.hmiVersion] || 'ID7',
+        brand: HMI_BRANDS[raw.brand] || 'BMW' };
+    return HMI_READ;
+}
+/* The HMI an iDrive 7 unit reports when it is not ID7, else null. */
+function otherHmiReported() {
+    if (unitInfo().hmi !== 'ID7') return null;
+    var h = mainappHmi().hmi;
+    return h && h !== 'ID7' ? h : null;
+}
+function listsId7(e) { return !!e && Array.isArray(e.hmi) && e.hmi.indexOf('ID7') >= 0; }
+/* application.json's text with `as` listed wherever ID7 is and nowhere
+ * else, or null when that changes nothing or it lists no iDrive 7 UI. */
+function id7PartsFor(text, as) {
+    var j, changed = false;
+    try { j = JSON.parse(text); } catch (e) { return null; }
+    var app = j && j.application;
+    if (!app || !Array.isArray(app.uiDescriptions) || !app.uiDescriptions.some(listsId7)) return null;
+    app.uiDescriptions.concat(Array.isArray(app.variantGroups) ? app.variantGroups : []).forEach(function (e) {
+        if (!e || !Array.isArray(e.hmi)) return;
+        var has = e.hmi.indexOf(as) >= 0, id7 = e.hmi.indexOf('ID7') >= 0;
+        if (id7 && !has) { e.hmi = e.hmi.concat([as]); changed = true; }
+        if (!id7 && has) { e.hmi = e.hmi.filter(function (h) { return h !== as; }); changed = true; }
+    });
+    return changed ? JSON.stringify(j, null, 2) + '\n' : null;
+}
+/* The edits that make MainApp install a package tree's iDrive 7 parts on
+ * this unit: [{ file, text }], none where it reports ID7. */
+function id7PartsEdits(tree) {
+    var as = otherHmiReported(), out = [];
+    if (!as) return out;
+    ['rhmiData', 'rhmiDataStartWidget'].forEach(function (d) {
+        var f = path.join(tree, d, 'application.json'), t = null;
+        try { t = id7PartsFor(fs.readFileSync(f, 'utf8'), as); } catch (e) { /* none */ }
+        if (t) out.push({ file: f, text: t });
+    });
+    return out;
+}
+function editId7Parts(a, tree) {
+    var edits = id7PartsEdits(tree);
+    edits.forEach(function (e) { fs.writeFileSync(e.file, e.text); });
+    if (edits.length) say(a.id + ' ' + a.version + ': its iDrive 7 HMI parts listed for ' + otherHmiReported() + ', which this head unit reports');
+}
+/* rel (application.json's "./a/b") inside src, or null. */
+function insideRhmi(src, rel) {
+    var r = typeof rel === 'string' ? path.normalize(rel) : null;
+    return r && safeRel(r) ? path.join(src, r) : null;
+}
+/* The iDrive 7 parts of the rhmiData folder src for brand, as MainApp
+ * merges them: { uiDescription: {name: path}, strings: {name: text},
+ * resources: {name: path} }, regular files inside src only, or null when it
+ * has no iDrive 7 UI there. */
+function id7Parts(src, brand) {
+    var app = (readJsonOrNull(path.join(src, 'application.json')) || {}).application;
+    var ui = app && Array.isArray(app.uiDescriptions) ? app.uiDescriptions.filter(listsId7)[0] : null;
+    var uiFiles = ui ? [insideRhmi(src, ui.applicationFilePath), insideRhmi(src, ui.uiDescriptionFilePath)] : [null];
+    var regular = function (p) { var st = p && lstatOrNull(p); return !!st && st.isFile(); };
+    if (!uiFiles.every(regular)) return null;
+    var out = { uiDescription: {}, strings: {}, resources: {} }, texts = {};
+    uiFiles.forEach(function (p) { out.uiDescription[path.basename(p)] = p; });
+    (Array.isArray(app.variantGroups) ? app.variantGroups : []).forEach(function (g) {
+        if (!listsId7(g) || !Array.isArray(g.brands) || g.brands.indexOf(brand) < 0) return;
+        function each(rel, fn) {
+            var dir = insideRhmi(src, rel);
+            if (!dir) return;
+            try {
+                fs.readdirSync(dir).sort().forEach(function (n) { if (regular(path.join(dir, n))) fn(n, path.join(dir, n)); });
+            } catch (e) { /* none */ }
+        }
+        each(g.stringsPath, function (n, p) { if (/\.json$/.test(n)) (texts[n] = texts[n] || []).push(p); });
+        each(g.resourcesPath, function (n, p) { out.resources[n] = p; });
+    });
+    Object.keys(texts).forEach(function (n) {
+        out.strings[n] = JSON.stringify(Object.assign.apply(null, [{}].concat(texts[n].map(readJson))));
+    });
+    return out;
+}
+var PART_MODES = { uiDescription: 0o644, strings: 0o660, resources: 0o644 };
+function sameJsonFile(p, text) {
+    try { return JSON.stringify(readJson(p)) === text; } catch (e) { return false; }
+}
+/* The installed HMI files of an app, as a signature of names, sizes and times. */
+function partsSignature(uid, pkg) {
+    var dir = path.join(appHome(uid), 'rhmiData'), st = statOrNull(pkg), out = [String(st && st.size), String(st && st.mtime.getTime())];
+    Object.keys(PART_MODES).forEach(function (k) {
+        var names = [];
+        try { names = fs.readdirSync(path.join(dir, k)).sort(); } catch (e) { /* none */ }
+        names.forEach(function (n) {
+            var s = statOrNull(path.join(dir, k, n));
+            out.push(k + '/' + n + ':' + (s ? s.size + ':' + s.mtime.getTime() : '-'));
+        });
+    });
+    return out.join('|');
+}
+/* The installed apps of an iDrive 7 unit whose installed HMI files are not
+ * their kept package's iDrive 7 parts: [{ id, version, uid, package, parts:
+ * [{ dest, from | text, mode }] }]. Those the last look found right and
+ * that have not changed since (state.hmi_parts) are not looked into. */
+function id7PartsOff(state, stage) {
+    if (unitInfo().hmi !== 'ID7' || !mgrDataReady()) return [];
+    var known = state.hmi_parts || {}, seen = {}, todo = [], out = [];
+    installedApps().forEach(function (app) {
+        var pkg = keptFile(app.id, app.version);
+        if (!fs.existsSync(pkg) || !lstatOrNull(path.join(appHome(app.uid), 'rhmiData', 'uiDescription'))) return;
+        var sig = app.version + '|' + app.uid + '|' + partsSignature(app.uid, pkg);
+        if (known[app.id] === sig) seen[app.id] = sig;
+        else todo.push({ app: app, pkg: pkg, sig: sig });
+    });
+    /* only a unit that reports another HMI: one that reports ID7, or whose
+     * report is not read yet, keeps what MainApp installed */
+    if (todo.length && !otherHmiReported()) {
+        /* their records stay as they were: status writes nothing */
+        todo.forEach(function (t) { if (known[t.app.id]) seen[t.app.id] = known[t.app.id]; });
+        todo = [];
+    }
+    todo.forEach(function (t) {
+        var app = t.app, dir = path.join(stage, app.id), parts = [], want = null;
+        try {
+            fs.mkdirSync(dir);
+            if (run(CFG.tar, ['-xzf', t.pkg, '-C', dir], { allowFail: true }).status !== 0) return;
+            var src = ['rhmiData', 'package/rhmiData', 'source/rhmiData'].map(function (r) { return path.join(dir, r); })
+                .filter(function (d) { return fs.existsSync(path.join(d, 'application.json')); })[0];
+            want = src ? id7Parts(src, mainappHmi().brand) : null;
+        } catch (e) {
+            /* stderr: status --json keeps stdout for its JSON */
+            process.stderr.write('warning: ' + app.id + ' ' + app.version + "'s iDrive 7 HMI files are not looked at: " + e.message + '\n');
+            return;
+        }
+        if (want) {
+            Object.keys(PART_MODES).forEach(function (k) {
+                Object.keys(want[k]).forEach(function (n) {
+                    var dest = path.join(appHome(app.uid), 'rhmiData', k, n), v = want[k][n];
+                    if (k === 'strings' ? sameJsonFile(dest, v) : bytesEqualFile(fs.readFileSync(v), dest)) return;
+                    parts.push(k === 'strings' ? { dest: dest, text: v, mode: PART_MODES[k] } : { dest: dest, from: v, mode: PART_MODES[k] });
+                });
+            });
+        }
+        if (parts.length) out.push({ id: app.id, version: app.version, uid: app.uid, package: t.pkg, parts: parts });
+        else seen[app.id] = t.sig;
+    });
+    state.hmi_parts = seen;
+    return out;
+}
+var PENDING_HMI_PARTS = 'its tile shows from the next start (its iDrive 7 HMI files were put in place)';
+/* status, as root: the installed apps' iDrive 7 HMI files put in place. */
+function syncId7Parts() {
+    if (unitInfo().hmi !== 'ID7') return;
+    statusStep('HMI files', function () {
+        var s = loadState(), was = JSON.stringify(s.hmi_parts || {}), stage = stageDir(), off;
+        try {
+            off = id7PartsOff(s, stage);
+            off.forEach(function (app) {
+                app.parts.forEach(function (p) {
+                    var tmp = p.dest + '.tmp-' + process.pid;
+                    if (p.text !== undefined) {
+                        var fd = fs.openSync(tmp, 'w', p.mode);
+                        try { fs.writeFileSync(fd, p.text); fs.fchmodSync(fd, p.mode); fs.fsyncSync(fd); }
+                        finally { fs.closeSync(fd); }
+                    } else {
+                        copyFileFd(p.from, tmp, p.mode, true);
+                    }
+                    chownMaybe(tmp, MGR_UID, MGR_UID);
+                    fs.renameSync(tmp, p.dest);
+                });
+                say(app.id + ' ' + app.version + ': ' + app.parts.length + ' iDrive 7 HMI file(s) put in place from its package');
+                addPending(s, app.id, PENDING_HMI_PARTS);
+            });
+            if (off.length) { rmrf(stage); fs.mkdirSync(stage); id7PartsOff(s, stage); }
+        } finally { removeStage(stage); }
+        if (off.length || JSON.stringify(s.hmi_parts) !== was) saveState(s);
+    });
+}
+/* The installed apps whose iDrive 7 HMI files are not in place, for
+ * status to report: [{ id, version, files }]. */
+function id7PartsReport() {
+    if (unitInfo().hmi !== 'ID7') return [];
+    var stage = null;
+    try {
+        stage = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-deploy-parts-'));
+        return id7PartsOff(loadState(), stage).map(function (a) {
+            return { id: a.id, version: a.version, files: a.parts.map(function (p) { return path.relative(appHome(a.uid), p.dest); }) };
+        });
+    } catch (e) { return []; } finally { if (stage) rmrf(stage); }
 }
 
 /* ---- capabilities (mguProvides) --------------------------------------------------- */
@@ -2250,8 +3501,8 @@ function validateService(file, dir, pkgDir, pkg) {
     var hmi = hmiList(pkg.mguHmi, file + ' package.json'), unit = s.name + '.service';
     var kit = path.join(path.dirname(dir), 'svc' + Math.floor(Math.random() * 1e9));
     mkdirp(path.join(kit, 'files')); mkdirp(path.join(kit, 'units'));
-    fs.writeFileSync(path.join(kit, 'files', s.name), fs.readFileSync(bin));
-    fs.writeFileSync(path.join(kit, 'files', 'package.json'), fs.readFileSync(path.join(pkgDir, 'package.json')));
+    copyFileFd(bin, path.join(kit, 'files', s.name));
+    copyFileFd(path.join(pkgDir, 'package.json'), path.join(kit, 'files', 'package.json'));
     fs.writeFileSync(path.join(kit, 'units', unit), serviceUnit(path.join(CFG.varOpt, s.name, 'current', s.name)));
     var c = { id: s.name, kind: 'tool', version: pkg.version,
         title: typeof pkg.productName === 'string' && pkg.productName ? pkg.productName : s.title,
@@ -2281,7 +3532,8 @@ function validateSource(file, dir) {
     try { m = linker().readManifest(dir); } catch (e) { throw refuse(file + ': ' + e.message); }
     var pkg = readJson(path.join(dir, m.tree, 'package.json'));
     checkPkg(file, pkg);
-    var a = { kind: 'app', file: file, dir: dir, pkgDir: null, pkg: pkg, id: m.id, version: m.version, prepare: 'build' };
+    var a = { kind: 'app', file: file, dir: dir, pkgDir: null, tree: path.join(dir, m.tree), pkg: pkg, id: m.id, version: m.version,
+        prepare: 'build' };
     var raw = readJsonOrNull(path.join(dir, 'mgu-app.json')) || {};
     appHmi(a, file, raw.mguHmi !== undefined ? raw.mguHmi : pkg.mguHmi, [path.join(dir, m.tree, 'rhmiData')]);
     return a;
@@ -2292,10 +3544,93 @@ function validateSource(file, dir) {
 var UNIT_INTERFACES;
 function unitInterfaces() {
     if (UNIT_INTERFACES !== undefined) return UNIT_INTERFACES;
-    var db = isId8() ? null : readJsonOrNull(path.join(CFG.etc, 'oap', 'someip', 'someip-interfaces.json'));
+    var db = unitIfDb();
     UNIT_INTERFACES = db && db.interfaces && typeof db.interfaces === 'object' && !Array.isArray(db.interfaces) ?
         Object.keys(db.interfaces) : null;
     return UNIT_INTERFACES;
+}
+/* The unit's interface database (iDrive 7), read once. */
+var UNIT_IF_DB;
+function unitIfDb() {
+    if (UNIT_IF_DB === undefined) UNIT_IF_DB = isId8() ? null : readJsonOrNull(path.join(CFG.etc, 'oap', 'someip', 'someip-interfaces.json'));
+    return UNIT_IF_DB;
+}
+function someipDb() {
+    var db = unitIfDb();
+    return db && db.interfaces && typeof db.interfaces === 'object' && db.instanceIDs && typeof db.instanceIDs === 'object' ? db : null;
+}
+/* The SOME/IP manifest of the package in pkgDir checked as MainApp's
+ * installer checks it against the same database (its AclGenerator): every
+ * interface, its instance map, each instance name with a non-zero id, and
+ * every method, broadcast and field asked for, with a getter, setter or
+ * notifier for each r, w or s. The problems found, in words; none on
+ * iDrive 8, without the database, or without a manifest. */
+function someipProblems(pkgDir) {
+    var db = someipDb(), r = db ? linker().readSomeipManifest(pkgDir) : null, out = [];
+    if (!r) return out;
+    var m = r.manifest, isMap = function (v) { return !!v && typeof v === 'object' && !Array.isArray(v); };
+    var list = function (v) { return Array.isArray(v) ? v : [v]; };
+    function members(ifData, key, depth) {
+        var base = ifData.extends && depth < 20 ? db.interfaces[ifData.extends] : null;
+        if (ifData.extends && !base) throw new Error('its base interface ' + ifData.extends + ' is not on this unit');
+        return Object.assign({}, base ? members(base, key, depth + 1) : {}, ifData[key]);
+    }
+    function instances(id, names) {
+        var map = db.instanceIDs[id];
+        if (!isMap(map)) { out.push(id + ': no instances on this unit'); return; }
+        if (names === '*' || names === undefined) return;
+        list(names).forEach(function (n) {
+            /* MainApp puts the app's uid there, which the map has */
+            if (!map[n] && !/\$\{userId\}/.test(n)) out.push(id + ': instance "' + n + '" is not on this unit (it has ' + Object.keys(map).join(', ') + ')');
+        });
+    }
+    function names(id, ifData, want, key, what) {
+        if (want === undefined || want === '*' || !Object.keys(want).length) return;
+        var have = members(ifData, key, 0);
+        list(want).forEach(function (n) { if (!have[n]) out.push(id + ': ' + what + ' "' + n + '" is not on this unit'); });
+    }
+    function fields(id, ifData, want) {
+        if (want === undefined || want === '*' || !Object.keys(want).length) return;
+        var have = members(ifData, 'fields', 0);
+        Object.keys(want).forEach(function (n) {
+            var f = have[n], p = String(want[n]);
+            if (!f) { out.push(id + ': field "' + n + '" is not on this unit'); return; }
+            if (p === '*') return;
+            [['r', 'getter', 'read'], ['w', 'setter', 'written'], ['s', 'notifier', 'subscribed to']].forEach(function (k) {
+                if (p.indexOf(k[0]) >= 0 && !f[k[1]]) out.push(id + ': field "' + n + '" cannot be ' + k[2] + ' on this unit');
+            });
+        });
+    }
+    function each(key, fn) {
+        if (!isMap(m[key])) return;
+        Object.keys(m[key]).forEach(function (id) {
+            var ifData = db.interfaces[id];
+            if (!ifData) { out.push(id + ': not on this unit'); return; }
+            try { fn(id, ifData, m[key][id]); } catch (e) { out.push(id + ': ' + e.message); }
+        });
+    }
+    each('services', function (id, ifData, cfg) { instances(id, cfg === '*' ? '*' : (cfg || {}).instances); });
+    each('proxies', function (id, ifData, cfg) {
+        (cfg === '*' ? [] : list(cfg)).forEach(function (c) {
+            c = c || {};
+            instances(id, c.instances);
+            names(id, ifData, c.methods, 'methods', 'method');
+            names(id, ifData, c.broadcasts, 'events', 'broadcast');
+            fields(id, ifData, c.attributes);
+        });
+        if (cfg === '*') instances(id, '*');
+    });
+    return out;
+}
+/* Refused, with nothing changed, when MainApp's installer would reject the
+ * package's SOME/IP manifest. */
+function checkSomeip(a) {
+    var problems = a.pkgDir ? someipProblems(a.pkgDir) : [];
+    if (problems.length) {
+        throw refuse(a.id + ' ' + a.version + ' cannot be installed on this head unit: its SOME/IP manifest asks for what the unit ' +
+            'does not have (' + problems.slice(0, 5).join('; ') + (problems.length > 5 ? '; ' + (problems.length - 5) + ' more' : '') + ')');
+    }
+    return a;
 }
 /* The donor bundles on this unit, in search order (oap_link.js). */
 function unitDonors() {
@@ -2312,17 +3647,18 @@ var ENV_ERRORS = ['ENOSPC', 'EDQUOT', 'EIO', 'EROFS', 'EMFILE', 'ENFILE', 'ENOME
 function unknownSaid(u) {
     return u ? ', ' + u.dropped.join(', ') + ' (not on this unit) taken out of ' + u.manifest : '';
 }
-function prepareApp(a, stage) {
+function prepareApp(a) {
     if (!a.prepare) return a;
-    var out = path.join(stage, 'built-' + a.id + '@' + a.version + '.tgz'), r, link = linker();
+    var stage = path.dirname(a.dir), out = path.join(stage, 'built-' + a.id + '@' + a.version + '.tgz'), r, link = linker();
     try {
+        editId7Parts(a, a.prepare === 'build' ? a.tree : a.pkgDir);
         if (a.prepare === 'build') {
-            r = link.build(a.dir, out, { donors: unitDonors(), workDir: stage, interfaces: unitInterfaces() });
+            r = link.build(a.dir, out, { donors: unitDonors(), workDir: stage, interfaces: unitInterfaces(), level: 1 });
             say('built ' + a.id + ' ' + a.version + ' from its source package (' + r.moduleCount +
                 ' modules, oap-sdk from ' + r.donor + (r.entry ? ', main from ' + r.entry : '') +
                 (r.certification ? ', the certification service added to ' + r.certification : '') + unknownSaid(r.unknown) + ')');
         } else {
-            r = link.preparePackage(a.pkgDir, out, { donors: unitDonors(), interfaces: unitInterfaces() });
+            r = link.preparePackage(a.pkgDir, out, { donors: unitDonors(), interfaces: unitInterfaces(), level: 1 });
             say('prepared ' + a.id + ' ' + a.version + ': marked local-only' +
                 (r.sdk ? ', node_modules/oap-sdk generated from ' + r.sdk.donor + ' (' + r.sdk.api.join(', ') + ')' : '') +
                 (r.shrinkwrap ? ', npm-shrinkwrap.json added' : '') +
@@ -2334,12 +3670,13 @@ function prepareApp(a, stage) {
         throw refuse(a.file + ': cannot ' + (a.prepare === 'build' ? 'build ' : 'prepare ') + a.id + ' ' + a.version +
             ' on this unit: ' + e.message);
     }
-    var b = validateArtifact(out, stage);
+    var b = a.prepare === 'build' ? validateArtifact(out, stage) : validateApp(out, a.pkgDir, a.pkgDir);
     if (b.kind !== 'app' || b.prepare || b.id !== a.id || b.version !== a.version) {
         throw refuse(a.file + ': the prepared package is not ' + a.id + ' ' + a.version);
     }
     b.file = out;
     b.from = a.file;
+    if (a.recorderInstall) b.recorderInstall = true;
     return b;
 }
 function kitArtifacts() {
@@ -2385,8 +3722,7 @@ function registryEntries() {
     });
     return out;
 }
-function installedApp(id) {
-    var entry = readJsonOrNull(appEntryFile(id));
+function installedAppFromEntry(id, entry) {
     if (!entry || !entry.userId) return null;
     var pkg = readJsonOrNull(path.join(appHome(entry.userId), 'source', 'package.json'));
     if (!pkg || pkg.name !== id) return null;
@@ -2394,8 +3730,11 @@ function installedApp(id) {
         installationSource: entry.installationSource === undefined ? null : entry.installationSource,
         entry: entry, pkg: pkg };
 }
+function installedApp(id) {
+    return installedAppFromEntry(id, readJsonOrNull(appEntryFile(id)));
+}
 function installedApps() {
-    return registryEntries().map(function (r) { return installedApp(r.id); })
+    return registryEntries().map(function (r) { return installedAppFromEntry(r.id, r.entry); })
         .filter(function (a) { return a; });
 }
 function appRunning(uid) {
@@ -2484,7 +3823,10 @@ function syncDropIns() {
 /* ---- tool paths --------------------------------------------------------------- */
 
 function bytesEqualFile(buf, p) {
-    try { return fs.readFileSync(p).equals(buf); } catch (e) { return false; }
+    try {
+        if (fs.statSync(p).size !== buf.length) return false;
+        return fs.readFileSync(p).equals(buf);
+    } catch (e) { return false; }
 }
 /* The deploy tool's own current link is kept out of snapshots: a restore
  * never removes the tool that holds the backups. */
@@ -2496,7 +3838,7 @@ function toolTouched(c) {
         paths.push(path.join(CFG.systemd, en.target + '.wants', en.unit));
     });
     (c.dropins || []).forEach(function (d) { paths.push(dropinPath(d)); });
-    limitedUnits(c).forEach(function (u) { paths.push(limitsPath(u)); });
+    unitNames(c).forEach(function (u) { paths.push(limitsPath(u)); });
     return paths;
 }
 function recmgrBase(unit) { return unit.replace(/\.(service|socket|target)$/, ''); }
@@ -2935,17 +4277,21 @@ function installTool(a, state, tx) {
     var i7 = i7Takeover(a);
     tx.root = root; tx.before = before; tx.rootExisted = fs.existsSync(root);
     tx.versionExisted = fs.existsSync(dest); tx.socketsActive = {};
-    /* set up under another firmware, no hook of it run on this one: no hook
-     * of a version it replaces runs (the firmware put back what they set up) */
+    /* set up under another firmware, no hook of it run on this one (the
+     * firmware put back what its versions set up) */
     var moved = tx.moved = a.firmwareMoved || toolMoved(state, c.id);
     /* an older version, or one from another source (a.otherSource): the
      * version it replaces runs its deactivate first, with all of it in
      * place, as at its removal; a failed one keeps that version current.
-     * Firmware-moved, it is recorded as deactivated instead, so no later
+     * Firmware-moved, an older version still runs it (the version it
+     * replaces may have changed the firmware's files since, through its
+     * own tool, and the older one does not know what it changed); one from
+     * another source is recorded as deactivated instead, so no later
      * install runs it. */
-    var replaces = !!prev && !!prev.deactivate && before !== c.version && (a.otherSource || semverCmp(c.version, before) < 0);
-    if (replaces && moved) noteHook(state, c.id, before, 'deactivate');
-    if (replaces && !moved) {
+    var older = !!prev && before !== c.version && semverCmp(c.version, before) < 0;
+    var replaces = !!prev && !!prev.deactivate && before !== c.version && (a.otherSource || older);
+    if (replaces && moved && !older) noteHook(state, c.id, before, 'deactivate');
+    if (replaces && (!moved || older)) {
         tx.deactivated = true;
         var dr = runHook(c.id, path.join(versions, before), prev, 'deactivate', state);
         if (!dr.ok) throw refuse(c.id + ' ' + before + ': deactivate ' + dr.why + '; ' + before + ' stays current');
@@ -3002,18 +4348,26 @@ function installTool(a, state, tx) {
     say('installing tool ' + c.id + ' ' + c.version);
     if (!samePayload) {
         var partial = dest + '.partial-' + process.pid, aside = dest + '.old-' + process.pid;
+        var canMove = path.resolve(a.dir).indexOf(path.resolve(path.join(DEPLOY_DIR, 'stage-' + process.pid)) + path.sep) === 0;
         mkdirp(versions);
         rmrf(partial); mkdirp(partial);
         c.files.forEach(function (f) {
-            var d = path.join(partial, f.path);
+            var src = path.join(a.dir, 'files', f.path), d = path.join(partial, f.path), mode = octalMode(f.mode);
             mkdirp(path.dirname(d));
-            fs.writeFileSync(d, fs.readFileSync(path.join(a.dir, 'files', f.path)));
-            fs.chmodSync(d, octalMode(f.mode));
+            if (canMove) {
+                try {
+                    fs.renameSync(src, d);
+                    fs.chmodSync(d, mode);
+                    return;
+                } catch (e) {
+                    if (e.code !== 'EXDEV') throw e;
+                }
+            }
+            copyFileFd(src, d, mode);
         });
         walk(partial, '', []).forEach(function (e) { if (e.stat.isDirectory()) fs.chmodSync(e.path, 0o755); });
         fs.chmodSync(partial, 0o755);
-        fs.writeFileSync(path.join(partial, 'component.json'),
-            fs.readFileSync(path.join(a.dir, 'component.json')));
+        copyFileFd(path.join(a.dir, 'component.json'), path.join(partial, 'component.json'), 0o644);
         placeVersion(partial, dest, aside);
     }
     if (before !== c.version) switchCurrent(root, c.version);
@@ -3059,7 +4413,7 @@ function installTool(a, state, tx) {
     i7.units.forEach(function (u) { ops.push({ type: 'delete', path: path.join(CFG.systemd, u) }); unitChanged = true; });
     var del = gone ? deleteOps(gone) : [];
     if (del.length) { ops = ops.concat(del); unitChanged = true; }
-    var limits = limitsPlan(installedTools(), limitedUnits(c).concat(gone ? limitedUnits(gone) : []));
+    var limits = limitsPlan(installedTools(), unitNames(c).concat(gone ? unitNames(gone) : []));
     if (limits.ops.length) { ops = ops.concat(limits.ops); unitChanged = true; }
     var recGone = gone && recmgrPresent() ? recmgrNamesGone(gone, installedTools()) : [];
     if (recGone.length) {
@@ -3070,7 +4424,7 @@ function installTool(a, state, tx) {
         }
     }
     if (crashRemove) ops.push(crashRemove);
-    if (ops.length) { syncDisks(); rootfsWindow(ops); }
+    if (ops.length) rootfsWindow(ops);
     if (ops.some(function (op) { return op.path === CFG.recmgr; })) recmgrOwnedDone(recText);
     crashListDone(crash, remounts);
     if (unitChanged) runOk(CFG.systemctl, ['daemon-reload']);
@@ -3123,9 +4477,15 @@ function installTool(a, state, tx) {
         if (hr.reboot) addPending(state, c.id, hr.reboot);
     }
     if (c.postInstall) postInstall(c, root);
-    /* a new version that runs only from the next start is checked then */
+    /* a new version that runs only from the next start is checked then; when
+     * the version it replaces is not checked yet, the one before that stays
+     * the one to go back to, kept beside them */
     if (before !== c.version && pendingNow(state, c.id)) {
-        if (verifyWanted(c)) noteVerify(state, c, before);
+        if (verifyWanted(c)) {
+            var back = uncheckedPrevious(c, before, versions);
+            if (back) tx.keep.push(back);
+            noteVerify(state, c, before, back);
+        }
     } else if (before !== c.version && c.check) {
         var why = runCheck(c, root);
         if (why) {
@@ -3180,7 +4540,10 @@ function keepToolCopy(a) {
         fs.readdirSync(keptDir(c.id)).forEach(function (n) {
             if (semverParts(n) && !fs.existsSync(path.join(CFG.varOpt, c.id, 'versions', n))) rmrf(path.join(keptDir(c.id), n));
         });
-    } catch (e) { warn(c.id + ' ' + c.version + "'s units are not kept: " + e.message); }
+    } catch (e) {
+        warn(c.id + ' ' + c.version + "'s units are not kept: " + e.message);
+        try { rmrf(tmp); } catch (e2) { /* cleanStalePackages */ }
+    }
 }
 /* Lays again from tool t's kept copy the units, enablement links and
  * drop-ins its version lists that are missing (ones a change to another
@@ -3209,7 +4572,7 @@ function layMissing(t, state) {
     });
     if (!ops.length) return [];
     var recText = recmgrText(), rec = recmgrOp(recmgrNamesOf(c), []);
-    rootfsWindow((rec ? [rec] : []).concat(ops, limitsPlan(installedTools(), limitedUnits(c)).ops));
+    rootfsWindow((rec ? [rec] : []).concat(ops, limitsPlan(installedTools(), unitNames(c)).ops));
     if (rec) recmgrOwnedDone(recText);
     runOk(CFG.systemctl, ['daemon-reload']);
     say(t.id + ' ' + t.version + ': laid again from the copy kept here: ' +
@@ -3300,7 +4663,7 @@ function cmdRelay(args) {
         done.push(t.id);
     });
     if (done.length) { syncDropIns(); saveState(state); }
-    if (whole.length) return cmdInstall({ artifacts: [], positional: [], setup: whole });
+    if (whole.length) return cmdInstall({ artifacts: [], positional: [], setup: whole, keepSafeMode: args.keepSafeMode });
     if (!done.length) say('nothing to lay again');
     return 0;
 }
@@ -3372,9 +4735,12 @@ function bootServices(c) {
     });
 }
 function verifyWanted(c) { return !!c.check || bootServices(c).length > 0; }
-/* verify.json: { <id>: { version, previous, boot } }, the tools whose new
- * version runs from the next start. mgu-deploy-verify.service checks them
- * at that start and rolls back one that does not work. */
+/* verify.json: { <id>: { version, previous, boot, unchecked } }, the tools
+ * whose new version runs from the next start. mgu-deploy-verify.service
+ * checks them at that start and rolls back one that does not work to
+ * previous. A version that replaced one still due for its check keeps that
+ * one's previous, and lists the versions between, never checked, in
+ * unchecked: they go once it passes. */
 var VERIFY_FILE = path.join(DEPLOY_DIR, 'verify.json');
 var VERIFY_LAST = path.join(DEPLOY_DIR, 'last-verify.json');
 var VERIFY_UNIT = 'mgu-deploy-verify.service';
@@ -3387,12 +4753,40 @@ function writeVerify(v) {
     if (!Object.keys(v).length) { rmrf(VERIFY_FILE); return; }
     writeAtomic(VERIFY_FILE, JSON.stringify(v, null, 2) + '\n', 0o600);
 }
-function noteVerify(state, c, before) {
-    var v = readVerify();
-    v[c.id] = { version: c.version, previous: before, boot: bootId() };
+function noteVerify(state, c, before, back) {
+    var v = readVerify(), was = v[c.id], previous = back || before;
+    v[c.id] = { version: c.version, previous: previous, boot: bootId() };
+    if (back) {
+        v[c.id].unchecked = (Array.isArray(was.unchecked) ? was.unchecked : []).concat([before]).filter(function (x, i, all) {
+            return x !== back && x !== c.version && all.indexOf(x) === i;
+        });
+    }
     ensureBootUnit(state, VERIFY_UNIT, VERIFY_NAME);
     writeVerify(v);
-    say(c.id + ' ' + c.version + ' is checked at the next start' + (before ? ', and ' + before + ' comes back if it does not work' : ''));
+    say(c.id + ' ' + c.version + ' is checked at the next start' + (previous ? ', and ' + previous + ' comes back if it does not work' : '') +
+        (back ? ' (' + before + ' was not checked yet)' : ''));
+}
+/* The version a new install of c replaces, when its check at a start is
+ * still due: the version noted to go back to from it, when that one is
+ * kept; else null. */
+function uncheckedPrevious(c, before, versions) {
+    var was = readVerify()[c.id];
+    if (!before || before === c.version || !was || was.version !== before || typeof was.previous !== 'string' ||
+        !semverParts(was.previous) || was.previous === c.version) return null;
+    return fs.existsSync(path.join(versions, was.previous, 'component.json')) ? was.previous : null;
+}
+/* Once a version passed its check: the versions between it and the one to
+ * go back to, never checked, go (one owed its deactivate stays). */
+function dropUnchecked(t, e) {
+    var state = null;
+    (Array.isArray(e.unchecked) ? e.unchecked : []).forEach(function (ver) {
+        var dir = path.join(t.root, 'versions', String(ver));
+        if (!semverParts(String(ver)) || ver === t.version || ver === e.previous || !fs.existsSync(dir)) return;
+        state = state || loadState();
+        if (noted(state, 'deactivate_owed', t.id, ver)) return;
+        rmrf(dir);
+        noteHook(state, t.id, ver, 'gone');
+    });
 }
 function dropVerify(id) {
     var v = readVerify();
@@ -3400,6 +4794,20 @@ function dropVerify(id) {
 }
 function uptimeS() {
     try { return parseFloat(fs.readFileSync(path.join(CFG.proc, 'uptime'), 'utf8')); } catch (e) { return Infinity; }
+}
+function dueVerify(v) {
+    var boot = bootId();
+    return Object.keys(v).filter(function (id) { return v[id].boot !== boot; });
+}
+/* The wait for verifyAfterS, run between the start's clean-up under the
+ * deploy lock and cmdVerify under it again: the queued iDrive 8 app changes
+ * (apply-pending, before the app platform starts) and installs go ahead
+ * meanwhile, and cmdVerify reads verify.json again. */
+function verifyWait() {
+    var due = dueVerify(readVerify());
+    if (!due.length || readSafeMode()) return;
+    var wait = CFG.verifyAfterS - uptimeS();
+    if (wait > 0) { say('checking ' + due.join(', ') + ' once the head unit has been up ' + CFG.verifyAfterS + 's'); sleepMs(wait * 1000); }
 }
 /* verify: at a start after the install, each tool noted in verify.json
  * whose noted version is current gets its boot services' health check
@@ -3410,10 +4818,10 @@ function uptimeS() {
  * and no start repeats it. The results: last-verify.json, status'
  * last_verify. */
 function cmdVerify() {
-    var v = readVerify(), boot = bootId(), due = Object.keys(v).filter(function (id) { return v[id].boot !== boot; });
+    var v = readVerify(), due = dueVerify(v);
     if (!due.length) { say('nothing to check at this start'); return 0; }
-    var wait = CFG.verifyAfterS - uptimeS();
-    if (wait > 0) { say('checking ' + due.join(', ') + ' once the head unit has been up ' + CFG.verifyAfterS + 's'); sleepMs(wait * 1000); }
+    /* their services did not start: checked at a start without safe mode */
+    if (readSafeMode()) { say('safe mode is on: ' + due.join(', ') + ' checked at a start without it'); return 0; }
     var left = {};
     Object.keys(v).forEach(function (id) { if (due.indexOf(id) < 0) left[id] = v[id]; });
     writeVerify(left);
@@ -3444,7 +4852,11 @@ function cmdVerify() {
             return;
         }
         why = healthCheck(bootServices(t.component)) || (t.component.check ? runCheck(t.component, t.root) : null);
-        if (!why) { results.push({ id: id, version: e.version, ok: true }); return; }
+        if (!why) {
+            results.push({ id: id, version: e.version, ok: true });
+            try { dropUnchecked(t, e); } catch (err) { warn(id + ': the versions before ' + e.version + ' not checked stay: ' + err.message); }
+            return;
+        }
         process.stderr.write(id + ' ' + e.version + ' does not work: ' + why + '\n');
         var r = { id: id, version: e.version, ok: false, error: why, previous: e.previous || null, rolledBack: false };
         results.push(r);
@@ -3625,11 +5037,11 @@ function selfInstall() {
     } else if (cur && semverCmp(cur.version, VERSION) > 0) {
         say('deploy tool ' + cur.version + ' stays current (this one is ' + VERSION + ')');
     } else {
-        var text = JSON.stringify(selfManifest(), null, 2) + '\n', dest = path.join(versions, VERSION);
+        var manifest = selfManifest(), text = JSON.stringify(manifest, null, 2) + '\n', dest = path.join(versions, VERSION);
         if (!bytesEqualFile(Buffer.from(text), path.join(dest, 'component.json'))) {
             var partial = dest + '.partial-' + process.pid, aside = dest + '.old-' + process.pid;
             rmrf(partial); mkdirp(partial);
-            selfManifest().files.forEach(function (f) {
+            manifest.files.forEach(function (f) {
                 copyFileMode(selfFile(f.path), path.join(partial, f.path), octalMode(f.mode));
             });
             fs.writeFileSync(path.join(partial, 'component.json'), text);
@@ -3681,9 +5093,418 @@ var START_TYPES = ['autostart', 'lum', 'manually'];
 
 function filesOwnedBy(uid) {
     if (FAKE) return null;
-    var r = run('find', [CFG.varOpt, '-xdev', '-uid', String(uid)], { allowFail: true, timeout: 60000 });
+    var listed = quotaListed();
+    if (listed && !listed[String(uid)]) return null;
+    var r = run('find', [CFG.varOpt, '-xdev', '-uid', String(uid), '-print', '-quit'], { allowFail: true, timeout: 60000 });
     var first = (r.stdout || '').split('\n').filter(function (l) { return l; })[0];
+    if (!first && r.status !== 0 && /unrecognized|unknown|invalid/i.test(r.stderr || '')) {
+        r = run('find', [CFG.varOpt, '-xdev', '-uid', String(uid)], { allowFail: true, timeout: 60000 });
+        first = (r.stdout || '').split('\n').filter(function (l) { return l; })[0];
+    }
     return first || null;
+}
+/* ---- app uids ---------------------------------------------------------------- */
+/* MainApp gives a new app the lowest uid of its range (base.json
+ * usableUidsAndGids) that no registry entry holds and that repquota on
+ * /var/opt does not list, that is, that owns no file there. When MainApp
+ * installs an app again under a new uid (its registry entry dropped at a
+ * start), the old home stays with the old uid's files, and that uid is
+ * never handed out again. Once every uid of the range is held, no app
+ * installs ("No free user Ids left"). */
+function appUidRange() {
+    var r = (readJsonOrNull(path.join(mainappRoot(), 'config', 'base.json')) || {}).usableUidsAndGids;
+    var min = r ? Number(r.min) : NaN, max = r ? Number(r.max) : NaN;
+    return min > 0 && max >= min ? { min: min, max: max } : null;
+}
+/* The uids repquota lists on /var/opt, as MainApp reads it ({uid: true}), or null. */
+function quotaListed() {
+    var r = run(CFG.repquota, [CFG.varOpt], { allowFail: true });
+    if (r.status !== 0) return null;
+    var out = {};
+    r.stdout.split(/\s+/).forEach(function (t) {
+        var m = /^#(\d+)$/.exec(t);
+        if (m) out[m[1]] = true;
+    });
+    return out;
+}
+/* An unreadable claim could hold any uid. A duplicate holds a known
+ * uid, so it blocks only the apps sharing it. */
+function registryUids(entries) {
+    var claims = {}, complete = true, valid = entries.length > 0;
+    entries.forEach(function (r) {
+        var uid = r.entry && r.entry.userId;
+        if (typeof uid === 'string' && /^\d+$/.test(uid)) { valid = false; uid = Number(uid); }
+        if (!Number.isSafeInteger(uid) || uid <= 0) { complete = false; return; }
+        if (claims[uid]) valid = false;
+        (claims[uid] || (claims[uid] = [])).push(r.id);
+    });
+    return { claims: claims, complete: complete, valid: complete && valid };
+}
+function soleClaim(registry, app) {
+    var ids = registry.claims[app.uid];
+    return registry.complete && Number.isSafeInteger(app.uid) && ids && ids.length === 1 && ids[0] === app.id;
+}
+/* A package in source_tmp alone identifies an unfinished install. Never
+ * use it to identify a home whose installed source cannot be read. */
+function homePackage(home) {
+    var source = path.join(home, 'source');
+    return readJsonOrNull(path.join(source, 'package.json')) ||
+        (lstatOrNull(source) ? null : readJsonOrNull(path.join(home, 'source_tmp', 'package.json')));
+}
+/* held lists quota entries without a registry claim. A matching name
+ * under another uid alone is never permission to remove a home. */
+function appUids() {
+    var range = appUidRange(), listed = range && quotaListed();
+    if (!listed) return null;
+    var registry = registryUids(registryEntries()), superseded = {};
+    supersededHomes(registry).forEach(function (h) { superseded[h.uid] = h; });
+    var now = Date.now(), out = { min: range.min, max: range.max, free: 0, held: [],
+        sampled_at: new Date(now).toISOString(), registered: registry.claims, registry_valid: registry.valid };
+    for (var uid = range.min; uid <= range.max; uid++) {
+        if (registry.claims[uid]) continue;
+        if (!listed[uid]) { out.free++; continue; }
+        var home = appHome(uid), pkg = homePackage(home);
+        var id = pkg && typeof pkg.name === 'string' ? pkg.name : null;
+        var ours = !!pkg && pkg.mguLocalOnly === true;
+        var recent = Math.max.apply(null, homeParents().map(function (d) { return homeSettledAt(path.join(d, 'oap_' + uid)); })) > now;
+        out.held.push({ uid: uid, id: id, ours: ours, temporary: !!pkg && !lstatOrNull(path.join(home, 'source')),
+            reclaimable: !!superseded[uid] && !recent && !appRunning(uid) });
+    }
+    return out;
+}
+/* When a home, its data, its source and the source MainApp builds an
+ * install in have gone leftoverAgeS unchanged (epoch ms): until then an
+ * install may be under way in it. */
+function homeSettledAt(home) {
+    return Math.max.apply(null, ['', 'data', 'source', 'source_tmp'].map(function (n) {
+        var p = path.join(home, n);
+        var st = lstatOrNull(p);
+        return st ? st.mtime.getTime() + CFG.leftoverAgeS * 1000 : 0;
+    }));
+}
+/* Before an app's first install, when MainApp has no uid left to give it:
+ * the old homes of Store apps (appUids reclaimable) go, archived first,
+ * with their profile copies and their uids' quota, so MainApp can hand
+ * those uids out again. */
+function freeAppUids() {
+    psSnapshot = psLines();
+    try { freeAppUidsNow(); } finally { psSnapshot = null; }
+}
+function freeAppUidsNow() {
+    var u = appUids();
+    if (!u || u.free) return;
+    if (workerRunning()) throw noCapacity('no free app uid while the app manager is installing');
+    var gone = [], stop = false;
+    sweepHomeBackups();
+    u.held.forEach(function (h) {
+        if (stop || !h.reclaimable || !backUpHome(h)) return;
+        // the app manager started installing: none further; otherwise this home stays
+        if (!stillLeftover(h)) { stop = workerRunning(); return; }
+        try { removeHomeCopies(h.uid); } catch (e) { warn(appHome(h.uid) + ' stays: ' + e.message); return; }
+        gone.push(h.uid);
+    });
+    if (gone.length) releaseUids(gone);
+    gone = gone.length;
+    if (gone) say('removed ' + gone + ' old homes of Store apps in ' + CFG.oap + ' (no app runs from them), freeing their uids');
+    var after = gone ? appUids() : u;
+    if (after && !after.free) throw noCapacity('the app manager has no free app uid (' + u.min + '-' + u.max + '): ' +
+        after.held.length + ' held by no app');
+}
+/* ---- homes of apps installed again under another uid (iDrive 7) ------------ */
+/* MainApp installs an app again under a new uid when it finds the app's
+ * registry entry gone at its start (the head unit went off during the
+ * app's update, say). The old home keeps its files and, owning files on
+ * /var/opt, its uid for good. Such a home is superseded: no registry entry
+ * holds its uid and its source (or, from an install that never finished,
+ * the source MainApp was building) is of an app MainApp has registered
+ * under another uid. status removes superseded homes of apps the Store
+ * installed (storeApp), which frees their uids; the app runs from its new
+ * home with the data it has there. The homes of every other app, BMW's
+ * own included, are left as they are. Before a home goes, its data (data, kvs and share folders and the
+ * driver profiles' copies) is archived (backUpHome); a home whose data
+ * cannot be archived stays.
+ *
+ * A home stays while its data waits to move into its app's new install
+ * (state.json homes_moving: from the start of an update of this tool until
+ * the move), while it holds data a move did not take (homes_kept), while
+ * an update may still need it (inflight), when it changed within
+ * leftoverAgeS or a process runs from it; none goes while a registry
+ * entry cannot be read, the MainApp guard is off or MainApp's install
+ * worker runs. The home goes with its copies in the driver profiles'
+ * folders (/var/opt/personal/<profile>/oap), which hold the uid too. Each
+ * is first renamed out of MainApp's way, so that MainApp cannot give the uid
+ * to an install while it is being removed. MainApp writes uids.txt again
+ * from its registry, so the old uid's line goes at its next write. */
+var GONE_HOME = /^\.mgu-deploy-gone-(\d+)-(\d+)$/;
+/* The encrypted storage of the homes and of the driver profiles is there:
+ * the profiles' folder is mounted when the homes' is (both or neither). */
+function storageReady() {
+    var mounts = '';
+    try { mounts = fs.readFileSync(CFG.procMounts, 'utf8'); } catch (e) { /* none */ }
+    var mounted = function (p) { return mounts.split('\n').some(function (l) { return l.split(' ')[1] === p; }); };
+    var pub = path.dirname(CFG.oap), personal = path.join(CFG.varOpt, 'personal');
+    return fs.existsSync(appsDir()) && (!fs.existsSync(personal) || mounted(pub) === mounted(personal));
+}
+/* The folders holding the app homes: MainApp's and each driver profile's. */
+function homeParents() {
+    var personal = path.join(CFG.varOpt, 'personal');
+    return [CFG.oap].concat((fs.existsSync(personal) ? fs.readdirSync(personal) : []).map(function (pr) {
+        return path.join(personal, pr, 'oap');
+    }).filter(function (d) { var st = lstatOrNull(d); return st && st.isDirectory(); }));
+}
+function supersededHomes(registry) {
+    var range = appUidRange(), apps = {}, out = [], state = loadState(), kept = keptHomeUids(state);
+    registry = registry || registryUids(registryEntries());
+    if (!range || !registry.complete || !storageReady()) return out;
+    installedApps().forEach(function (a) { apps[a.id] = a; });
+    fs.readdirSync(CFG.oap).sort().forEach(function (n) {
+        var m = /^oap_(\d+)$/.exec(n), uid = m ? Number(m[1]) : 0;
+        if (!m || uid < range.min || uid > range.max || registry.claims[uid] || kept[uid]) return;
+        var home = appHome(uid), hs = lstatOrNull(home);
+        if (!hs || !hs.isDirectory()) return;
+        var pkg = homePackage(home);
+        var app = pkg && typeof pkg.name === 'string' && Object.prototype.hasOwnProperty.call(apps, pkg.name) ? apps[pkg.name] : null;
+        if (app && app.uid !== uid && soleClaim(registry, app) && storeApp(state, app, pkg)) out.push({ id: app.id, uid: uid, home: home });
+    });
+    return out;
+}
+/* Whether app (installedApp's), whose old home has source package pkg, is
+ * one the Store installed, beyond doubt: both its old home's source and its
+ * install's carry the "mguLocalOnly" mark this tool puts in every app
+ * package it installs (BMW's carry none) and name the app, this tool's
+ * record (state.json apps) has the app, and BMW's provisioning, read in
+ * full, does not name it (provisioningClear; one that cannot be read
+ * counts as naming it). Anything else is left alone. */
+function storeApp(state, app, pkg) {
+    return !!pkg && pkg.mguLocalOnly === true && pkg.name === app.id && app.pkg.mguLocalOnly === true &&
+        !!(state.apps && Object.prototype.hasOwnProperty.call(state.apps, app.id)) && provisioningClear(app.id);
+}
+/* BMW's provisioning, read in full, does not name app id: every das file
+ * the unit has and its signed provisioning when it has one, at least one
+ * of them, each read whole and non-empty, none naming the app as an app
+ * (<app ...>id</app>) or a section (<id ...>). False when any cannot be
+ * read: in doubt, an app counts as BMW's. */
+function provisioningClear(id) {
+    var files = [], texts = [];
+    try {
+        DAS.map(dasFile).concat([provSignedFile()]).forEach(function (f) {
+            try { fs.lstatSync(f); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
+            files.push(f);
+        });
+        if (!files.length || !SOURCE_ID.test(id)) return false;
+        files.forEach(function (f) { texts.push(fs.readFileSync(f, 'utf8')); });
+    } catch (e) { return false; }
+    var re = new RegExp('<' + reEscape(id) + '[\\s/>]|>\\s*' + reEscape(id) + '\\s*<');
+    return texts.every(function (t) { return t.trim() && !re.test(t); });
+}
+/* The uids whose homes stay for their data: one a move did not take, or
+ * the one an update of this tool may still put back or move (inflight). */
+function keptHomeUids(state) {
+    var out = {};
+    Object.keys(state.homes_kept || {}).concat(Object.keys(state.homes_moving || {})).forEach(function (u) { out[u] = true; });
+    if (state.inflight && state.inflight.uid) out[state.inflight.uid] = true;
+    return out;
+}
+/* Marks with nothing left to keep: the home runs its app again, or no data
+ * folder of it is left. */
+function staleMarks(state) {
+    var out = [];
+    // while the storage is not there, its folders look gone: no mark is judged
+    if (!storageReady()) return out;
+    ['homes_moving', 'homes_kept'].forEach(function (key) {
+        Object.keys(state[key] || {}).forEach(function (u) {
+            var app = installedApp(state[key][u]);
+            var left = dataFolders(Number(u)).some(function (p) { var st = lstatOrNull(p); return st && st.isDirectory(); });
+            if ((app && app.uid === Number(u)) || !left) out.push({ key: key, uid: u });
+        });
+    });
+    return out;
+}
+/* Homes whose data waits to move into an app's new install that does not run. */
+function movesDue(state) {
+    return Object.keys(state.homes_moving || {}).filter(function (u) {
+        var app = installedApp(state.homes_moving[u]);
+        return app && app.pkg.mguLocalOnly === true && app.uid !== Number(u) && !appRunning(app.uid) && !appRunning(Number(u));
+    });
+}
+/* What a removal of a superseded home left when its run was stopped. */
+function goneHomes() {
+    var out = [];
+    homeParents().forEach(function (d) {
+        (fs.existsSync(d) ? fs.readdirSync(d) : []).forEach(function (n) {
+            var m = GONE_HOME.exec(n);
+            if (m && !pidAlive(Number(m[2]))) out.push(path.join(d, n));
+        });
+    });
+    return out;
+}
+/* Right before removing superseded or leftover home h (after its archive,
+ * which can take a while): MainApp has not started an install, no process
+ * runs from it, the registry is there and readable, no entry holds its uid
+ * (h's app's own included) and MainApp gave the uid to no app. */
+function stillLeftover(h) {
+    psSnapshot = null;
+    psSnapshot = psLines();
+    var registry = registryUids(registryEntries()), app = installedApp(h.id), state = loadState();
+    return app && soleClaim(registry, app) && !registry.claims[h.uid] && storageReady() && !keptHomeUids(state)[h.uid] &&
+        storeApp(state, app, homePackage(appHome(h.uid))) &&
+        !workerRunning() && !appRunning(h.uid) && !uidTakenBy(h.uid, h.id);
+}
+/* status, as root, on iDrive 7: data waiting to move goes to the app's new
+ * install, then superseded homes go. */
+function syncAppHomes() {
+    if (isId8()) return;
+    var state = loadState();
+    // a move waiting for its app to stop: the answer holds only until it runs
+    if (Object.keys(state.homes_moving || {}).some(function (u) {
+        var app = installedApp(state.homes_moving[u]);
+        return app && app.pkg.mguLocalOnly === true && app.uid !== Number(u);
+    })) answerHoldsUntil(0);
+    if (!supersededHomes().length && !goneHomes().length && !staleMarks(state).length && !movesDue(state).length) return;
+    statusStep('homes of apps installed again', function () {
+        if (guardWhy() || workerRunning()) { answerHoldsUntil(0); return; }
+        psSnapshot = psLines();
+        try { settleHomes(); } finally { psSnapshot = null; }
+    });
+}
+function settleHomes() {
+    var now = Date.now(), gone = [], state = loadState(), changed = false;
+    sweepHomeBackups();
+    goneHomes().forEach(function (p) {
+        try { rmrf(p); } catch (e) { warn(p + ' stays: ' + e.message); }
+    });
+    staleMarks(state).forEach(function (m) { if (unmarkHome(state, m.key, m.uid)) changed = true; });
+    movesDue(state).forEach(function (u) { if (carryFromUid(state, state.homes_moving[u], Number(u))) changed = true; });
+    if (changed) saveState(state);
+    /* within a time budget, so status answers its caller in time; the rest
+     * at the next status */
+    var stop = false;
+    supersededHomes().forEach(function (h) {
+        if (stop || Date.now() - now > CFG.homesBudgetMs) { stop = true; answerHoldsUntil(0); return; }
+        // MainApp may start installing as soon as a uid is free
+        psSnapshot = null;
+        psSnapshot = psLines();
+        if (workerRunning()) { stop = true; answerHoldsUntil(0); return; }
+        var settled = Math.max.apply(null, homeParents().map(function (d) { return homeSettledAt(path.join(d, 'oap_' + h.uid)); }));
+        if (settled > now) { answerHoldsUntil(settled); return; }
+        if (appRunning(h.uid)) { answerHoldsUntil(0); return; }
+        if (!backUpHome(h)) { answerHoldsUntil(0); return; }
+        if (!stillLeftover(h)) { stop = true; answerHoldsUntil(0); return; }
+        try { removeHomeCopies(h.uid); } catch (e) { warn(h.home + ' stays: ' + e.message); answerHoldsUntil(0); return; }
+        gone.push(h.uid);
+        say('removed the home MainApp left behind when it installed ' + h.id + ' again (uid ' + h.uid + ')');
+    });
+    if (gone.length) releaseUids(gone);
+}
+/* Uid's home and its copies in the driver profiles' folders, each renamed
+ * out of MainApp's way first, the home last (while it is there, a run that
+ * stops is taken up again); then the uid's quota, as an uninstall's. */
+function removeHomeCopies(uid) {
+    var name = '.mgu-deploy-gone-' + uid + '-' + process.pid;
+    homeParents().reverse().forEach(function (d) {
+        var p = path.join(d, 'oap_' + uid), aside = path.join(d, name);
+        if (!lstatOrNull(p)) return;
+        fs.renameSync(p, aside);
+        rmrf(aside);
+    });
+    if (!FAKE) run(CFG.setquota, ['-u', String(uid), '0', '0', '0', '0', CFG.varOpt], { allowFail: true });
+}
+function folderSpace(parts) {
+    var bytes = 0, files = 0;
+    function count(p, st) { files++; if (st.isFile()) bytes += st.size; }
+    parts.forEach(function (p) {
+        var st = lstatOrNull(p), fd, w;
+        if (!st) return;
+        count(p, st);
+        if (!st.isDirectory()) return;
+        fd = openDir(p);
+        try {
+            w = { dev: fs.fstatSync(fd).dev, deadline: Infinity, whole: true, visit: count };
+            atWalk(fd, w);
+        } finally { fs.closeSync(fd); }
+        if (!w.whole) throw fail(p + ' could not be read whole');
+    });
+    return { bytes: bytes, files: files };
+}
+/* beside the homes, in the same encrypted storage */
+var HOME_BACKUPS = path.join(path.dirname(CFG.oap), 'mgu-deploy-home-backups');
+/* The data of superseded home h (dataFolders), archived before it goes:
+ * <public>/mgu-deploy-home-backups/<time>-<app>-<uid>.tar.gz, as root,
+ * the newest within homeBackupMax in all. True when there is nothing to
+ * keep or the archive holds it; a home whose data is larger than that,
+ * cannot be read or cannot be archived stays. */
+function backUpHome(h) {
+    var parts = dataFolders(h.uid).filter(function (p) { return lstatOrNull(p); }), size, space;
+    if (!parts.length) return true;
+    try {
+        space = folderSpace(parts);
+        size = space.bytes;
+    } catch (e) { warn((h.home || appHome(h.uid)) + ' stays: its data could not be read: ' + e.message); return false; }
+    if (size > CFG.homeBackupMax) {
+        warn((h.home || appHome(h.uid)) + ' stays: its data (' + size + ' bytes) is more than its archive may hold (' + CFG.homeBackupMax + ')');
+        return false;
+    }
+    // The staging copy and its archive coexist with the original home.
+    try { requireStorage(CFG.varOpt, size * 2 + space.files * 8192 + MIB, space.files + 1); }
+    catch (e) { warn('home stays: ' + e.message); return false; }
+    mkdirp(HOME_BACKUPS, 0o700);
+    var file = path.join(HOME_BACKUPS, timestamp() + '-' + (h.id || 'unknown') + '-' + h.uid + '.tar.gz'), tmp = file + '.tmp-' + process.pid;
+    /* tar reads root's own copy of the data (copyTree), under the data's own paths */
+    var stage = path.join(HOME_BACKUPS, 'stage.tmp-' + process.pid), rel = parts.map(function (p) { return p.replace(/^\/+/, ''); }), r;
+    try {
+        rmrf(stage);
+        rel.forEach(function (p) { copyTree('/' + p, path.join(stage, p), true); });
+        r = run(CFG.tar, ['-czf', tmp, '-C', stage].concat(rel), { allowFail: true, timeout: 60000 });
+    } catch (e) {
+        r = { status: 1, stderr: e.message };
+    } finally { try { rmrf(stage); } catch (e) { /* swept later (sweepHomeBackups) */ } }
+    var st = r.status === 0 && lstatOrNull(tmp);
+    if (!st || st.size > CFG.homeBackupMax) {
+        rmrf(tmp);
+        warn((h.home || appHome(h.uid)) + ' stays: its data could not be archived' + (st ? ' within ' + CFG.homeBackupMax + ' bytes' : (r.stderr ? ': ' + r.stderr.trim().split('\n')[0] : '')));
+        return false;
+    }
+    fs.chmodSync(tmp, 0o600);
+    var afd = fs.openSync(tmp, 'r');
+    try { fs.fsyncSync(afd); } finally { fs.closeSync(afd); }
+    fs.renameSync(tmp, file);
+    fsyncDir(HOME_BACKUPS);
+    var total = 0;
+    fs.readdirSync(HOME_BACKUPS).filter(function (n) { return /\.tar\.gz$/.test(n); }).sort().reverse().forEach(function (n) {
+        var p = path.join(HOME_BACKUPS, n);
+        total += (lstatOrNull(p) || { size: 0 }).size;
+        if (p !== file && total > CFG.homeBackupMax) rmrf(p);
+    });
+    return true;
+}
+/* What an archive a stopped run was writing left. */
+function sweepHomeBackups() {
+    (fs.existsSync(HOME_BACKUPS) ? fs.readdirSync(HOME_BACKUPS) : []).forEach(function (n) {
+        var m = /\.tmp-(\d+)$/.exec(n);
+        if (m && !pidAlive(Number(m[1]))) rmrf(path.join(HOME_BACKUPS, n));
+    });
+}
+/* Uids whose homes went: one still listed only for files the kernel keeps
+ * while unused cache entries refer to them (a folder removed from a driver
+ * profile's encrypted folder, say) is free at the next start. When MainApp
+ * then has no uid to give at all, the unused dentries and inodes are
+ * dropped (drop_caches 2: no data is written or lost; what is dropped is
+ * read again when needed), which frees them now. */
+function releaseUids(uids) {
+    var listed = quotaListed();
+    var held = listed ? uids.filter(function (u) { return listed[u]; }) : [];
+    if (!held.length) return;
+    var u = appUids();
+    if (u && !u.free) {
+        run(CFG.sync, [], { allowFail: true });
+        try { fs.writeFileSync(CFG.dropCaches, '2\n'); } catch (e) { warn('the cache entries holding uids ' + held.join(', ') + ' were not released: ' + e.message); }
+        var now = quotaListed() || {};
+        var freed = held.filter(function (x) { return !now[x]; });
+        if (freed.length) say('MainApp had no free uid: released the cache entries holding ' + freed.join(', '));
+        held = held.filter(function (x) { return now[x]; });
+        if (!held.length) return;
+    }
+    say((held.length > 1 ? 'uids ' + held.join(', ') + ' are' : 'uid ' + held[0] + ' is') + ' free from the next start of the head unit');
 }
 /* <id>@<version>.tgz and <id>-<version>.tgz: every package of this app. */
 function isPackageOf(id, name) {
@@ -3704,12 +5525,15 @@ function appTouched(a, existing) {
 }
 function aclFile(uid) { return path.join(appHome(uid), 'someipInterfaces', 'acl.json'); }
 function appDecision(a, skipOlder) {
+    if (a.id === RECORDER && !unitInfo().hmi) throw refuse('Drive Recorder needs a known head unit');
+    if (sharedRecorder(a.id)) checkRecorderInstall(a, a.recorderInstall);
     var existing = installedApp(a.id), entry = readJsonOrNull(appEntryFile(a.id));
     if (entry && !existing) {
         throw refuse(a.id + ': registry entry exists without a matching source; uninstall it first');
     }
     if (!existing) return { action: 'fresh' };
     var cmp = semverCmp(a.version, existing.version);
+    if (cmp <= 0 && sharedRecorder(a.id) && recorderOwner() !== 'local') throw refuse('Drive Recorder needs a newer local package');
     if (cmp === 0) return { action: 'current', existing: existing };
     if (cmp < 0 && skipOlder) return { action: 'older', existing: existing };
     if (cmp < 0) throw refuse(a.id + ' ' + existing.version + ' is installed; ' + a.version + ' is a downgrade, uninstall first');
@@ -3743,7 +5567,7 @@ function ensureLocalOnlyListed() {
     var file = localOnlyFile(), cur = readJsonOrNull(file), listed = Array.isArray(cur) ? cur.slice() : [];
     var add = Object.keys(readCustomApps()).filter(function (id) {
         var a = installedApp(id);
-        return a && a.pkg.mguLocalOnly !== true && listed.indexOf(id) < 0;
+        return a && (!sharedRecorder(id) || recorderOwner() === 'local') && a.pkg.mguLocalOnly !== true && listed.indexOf(id) < 0;
     });
     if (!add.length) return;
     writeAtomic(file, JSON.stringify(listed.concat(add)) + '\n', 0o644);
@@ -3820,12 +5644,13 @@ function customAppsRemove(id) {
     return true;
 }
 function placePreinstalled(a) {
+    requireStorage(CFG.rootfs, fs.statSync(a.file).size, 1);
     var dest = path.join(preinstalledDir(), a.id + '@' + a.version + '.tgz');
     var sha = sha256File(a.file), ops = [];
     preinstalledFor(a.id).forEach(function (p) {
         if (p !== dest) ops.push({ type: 'delete', path: p });
     });
-    ops.push({ type: 'copy', data: fs.readFileSync(a.file), path: dest, mode: 0o644, uid: 0, gid: 0 });
+    ops.push({ type: 'copy', src: a.file, path: dest, mode: 0o644, uid: 0, gid: 0 });
     rootfsWindow(ops);
     if (sha256File(dest) !== sha) throw fail('preinstalled package checksum mismatch at ' + dest);
 }
@@ -3930,6 +5755,20 @@ function waitStartedUp(what) {
         m = now;
     }
 }
+/* The running manager's in-place hook, as it is now: { pid } when it
+ * takes requests; { why } when not; { why, started, pid, early } while the
+ * manager has not announced a hook yet. */
+function hookNow() {
+    var m = managerStart(), st = readJsonOrNull(inplaceStatusFile());
+    if (!m) return { why: 'no app manager is running' };
+    if (m.started === null) return { why: 'its start time is unreadable' };
+    if (bundlesWritten() > m.started) return { why: 'its main.js or AppManagement.js was written after it started' };
+    if (st && st.pid === m.pid && typeof st.start === 'number' && Math.abs(st.start / 1000 - m.started) < 5) {
+        /* MainApp-21's hook stays off for the boot after a restart it may have caused */
+        return st.state === 'off' ? { why: 'its in-place hook is off until the next start: ' + st.why } : { pid: m.pid };
+    }
+    return { why: 'the running app manager has no in-place hook', pid: m.pid, started: m.started, early: true };
+}
 /* The running manager, when it runs the hook: it announced itself with its
  * pid and start, and started after the bundles were last written, so it
  * runs the copy bound now. A manager younger than the bounce minimum gets
@@ -3937,15 +5776,9 @@ function waitStartedUp(what) {
 function inplaceManager() {
     var told = false;
     for (;;) {
-        var m = managerStart(), st = readJsonOrNull(inplaceStatusFile());
-        if (!m) return { why: 'no app manager is running' };
-        var pid = m.pid, started = m.started;
-        if (started === null) return { why: 'its start time is unreadable' };
-        if (bundlesWritten() > started) return { why: 'its main.js or AppManagement.js was written after it started' };
-        if (st && st.pid === pid && typeof st.start === 'number' && Math.abs(st.start / 1000 - started) < 5) {
-            /* MainApp-21's hook stays off for the boot after a restart it may have caused */
-            return st.state === 'off' ? { why: 'its in-place hook is off until the next start: ' + st.why } : { pid: pid };
-        }
+        var h = hookNow();
+        if (!h.early) return h.pid ? { pid: h.pid } : { why: h.why };
+        var pid = h.pid, started = h.started;
         var left = started + CFG.bounceMinUpS - nowS();
         if (left <= 0) return { why: 'the running app manager has no in-place hook' };
         if (!told) {
@@ -4033,9 +5866,11 @@ function ranAndFailed(st, app) {
 }
 /* The manager's failure in one line: what the copy of CertificateManager.js
  * said, else its first line without the wrappers of the stub and
- * AppManager around the cause. */
-function managerReason(err) {
-    var text = String(err || 'no reason given'), line = text.split('\n')[0];
+ * AppManager around the cause. r is installInPlace's answer: its cause
+ * (the manager's message) when the manager gave one beside the reason
+ * code, else its error. */
+function managerReason(r) {
+    var text = String(r.cause || r.error || 'no reason given'), line = text.split('\n')[0];
     var told = /keychain of \S+ [^\n]*/.exec(text), m = /uidrun exited with return code (\d+)/.exec(line);
     if (told) return "MainApp's CertificateManager: " + told[0];
     if (/CertificateManager\.js/.test(text)) {
@@ -4043,9 +5878,32 @@ function managerReason(err) {
         return "MainApp's CertificateManager did not create the app's keychain (" +
             (m ? 'uidrun exited ' + m[1] : killed ? 'killed after ' + killed[1] + ' s' : 'failed') + ')';
     }
-    line = line.replace(/^AppManagerStub::_callMethod appManager\.\w+\([^)]*\) failed due to (Error: )?/, '')
-        .replace(/^AppManager::\w+ Failed due to \{? ?(Error: )?/, '');
-    return line.length > 200 ? line.slice(0, 200) + '...' : line;
+    line = line.replace(/^AppManagerStub::_callMethod appManager\.\w+\([^)]*\) failed due to ((OAP)?Error: )?/, '')
+        .replace(/^AppManager::update \([^)]*\)(\([^)]*\))? Package update failed due to ((OAP)?Error: )?/, '')
+        .replace(/^AppManager::\w+ Failed due to \{? ?((OAP)?Error: )?/, '');
+    if (r.cause && r.error && line.indexOf(r.error) < 0) line = r.error + ': ' + line;
+    var note = diskBudgetNote(line);
+    line = line.length > 200 ? line.slice(0, 200) + '...' : line;
+    return note ? line.replace(/\.$/, '') + note : line;
+}
+/* MainApp's installer reserves each app's maxDiskUsage out of one budget
+ * for all apps (provisioning's total_disk_space, less the npm cache), and
+ * refuses any install or update, even one that reserves no more, while the
+ * apps already registered reserve more than it: the apps that reserve the
+ * most, when that is the failure. */
+function diskBudgetNote(line) {
+    var m = /AppDiskSpaceManager::allocate .*?allocate (-?\d+) Bytes, there are only (-?\d+) Bytes available/.exec(line);
+    if (!m) return '';
+    var mb = function (n) { return Math.ceil(n / 1048576) + ' MB'; }, apps;
+    try {
+        /* every registered app counts, as the manager counts them */
+        apps = registryEntries().map(function (r) {
+            var pkg = r.entry && r.entry.userId ? readJsonOrNull(path.join(appHome(r.entry.userId), 'source', 'package.json')) : null;
+            return { id: r.id, bytes: pkg && pkg.oapAppSettings ? parseInt(pkg.oapAppSettings.maxDiskUsage, 10) || 0 : 0 };
+        }).filter(function (a) { return a.bytes > 0; }).sort(function (x, y) { return y.bytes - x.bytes; }).slice(0, 3);
+    } catch (e) { apps = []; }
+    return '; the disk space the head unit gives apps is ' + mb(Number(m[1]) - Number(m[2])) + ' short' +
+        (apps.length ? ', the largest reservations: ' + apps.map(function (a) { return a.id + ' ' + mb(a.bytes); }).join(', ') : '');
 }
 /* { uid } when the running manager installed or updated it in place.
  * { why } when the manager never had the install in hand, so a bounce is
@@ -4074,7 +5932,7 @@ function installInPlace(a, existing) {
         }
         if (st.state === 'refused' || st.state === 'failed') {
             return { why: 'the app manager ' + st.state + ' the in-place ' + action + (st.error ? ' (' + oneLine(st.error) + ')' : ''),
-                state: st.state, error: st.error,
+                state: st.state, error: st.error, cause: st.cause || null,
                 ranFailed: st.state === 'failed' && !/^APP_ALREADY_/.test(String(st.error)) && !s.done && ranAndFailed(st, a.id) };
         }
         if (st.state === 'done' && s.done && (!existing || s.uid === existing.uid)) {
@@ -4102,7 +5960,7 @@ function updateAfterBounce(a, existing) {
     var r = installInPlace(a, existing);
     if (r.uid) return r.uid;
     throw fail('the app manager could not update ' + a.id + ' ' + a.version + ' after its restart: ' +
-        (r.ranFailed ? managerReason(r.error) : r.why));
+        (r.ranFailed ? managerReason(r) : r.why));
 }
 /* The install of a fresh app by the restarted manager, for MainApp 6.5.5:
  * in place when it has not installed the app by itself once started up,
@@ -4114,7 +5972,7 @@ function installAfterBounce(a) {
         if (!installState(a).done) {
             var r = installInPlace(a, null);
             if (r.uid) return r.uid;
-            if (r.ranFailed) throw fail('the app manager could not install ' + a.id + ' ' + a.version + ': ' + managerReason(r.error));
+            if (r.ranFailed) throw fail('the app manager could not install ' + a.id + ' ' + a.version + ': ' + managerReason(r));
         }
     }
     return watchInstall(a);
@@ -4190,7 +6048,9 @@ function bindCertCopy() {
     if (!bytesEqualFile(Buffer.from(built), CERT_COPY)) {
         var tmp = path.join(DEPLOY_DIR, 'CertificateManager.tmp-' + process.pid + '.js');
         writeAtomic(tmp, built, 0o755);
-        if (run(CFG.node, ['--check', tmp], { allowFail: true, timeout: 60000 }).status !== 0) {
+        try {
+            checkJsSyntax(tmp, stock);
+        } catch (e) {
             rmrf(tmp);
             rmrf(CERT_COPY);
             warn('the copy of ' + stock + ' does not parse: MainApp keeps its 30 s keychain wait, without the diagnosis');
@@ -4206,6 +6066,224 @@ function unbindCertCopy() {
     rmrf(CERT_COPY);
 }
 
+/* ---- an app update cut short (iDrive 7) ------------------------------------ */
+/* MainApp's update of an app deletes its registry entry and the folders
+ * UPDATE_REMOVES names, and writes them again; when the head unit goes off
+ * in between, MainApp finds no entry at its next start and installs the
+ * app again under a new uid, leaving its data in the old home. An update
+ * records in state.json inflight the uid it updates and the snapshot taken
+ * before it, marks that uid's home as one whose data follows the app
+ * (homes_moving), and keeps those folders copied aside (app-home-<pid>)
+ * while it runs. At the next start, before MainApp
+ * (mgu-app-fallback.service), recover-update puts an update whose run is
+ * gone and whose app has no readable registry entry back as it was before:
+ * the folders from the copy, the app's packages and custom_apps.json from
+ * the snapshot, then the entry, whole, so MainApp loads the app as before,
+ * under its uid and with its data; the update can then be installed again.
+ * Then, while no app runs, the data of every home in homes_moving whose
+ * app MainApp has registered under another uid moves into the new install
+ * (carryFromUid). status moves it too once that install is not running,
+ * and the mark keeps the home whatever happens to inflight meanwhile. */
+function recoverUpdate() {
+    if (isId8()) return;
+    var state = loadState(), fl = state.inflight, changed = false;
+    /* what a write of a registry entry left when the head unit went off:
+     * before MainApp, under the lock, no write of one is under way */
+    (fs.existsSync(appsDir()) ? fs.readdirSync(appsDir()) : []).forEach(function (n) {
+        if (/\.json\.tmp-\d+$/.test(n)) rmrf(path.join(appsDir(), n));
+    });
+    if (fl && fl.boot !== bootId() && fl.uid > 0 && typeof fl.backup === 'string') changed = putBackUpdate(state, fl);
+    /* the data of homes left by an update, into the app's new install
+     * while no app runs */
+    Object.keys(state.homes_moving || {}).forEach(function (u) {
+        if (settleMove(state, state.homes_moving[u], Number(u))) changed = true;
+    });
+    if (changed) saveState(state);
+}
+/* The cut-short update fl put back as it was before; true when state changed. */
+function putBackUpdate(state, fl) {
+    var saved = path.join(DEPLOY_DIR, 'app-home-' + fl.pid), home = appHome(fl.uid);
+    var man = readJsonOrNull(path.join(fl.backup, 'manifest.json'));
+    var hs = lstatOrNull(home), ss = lstatOrNull(path.join(saved, 'source'));
+    if (!hs || !hs.isDirectory() || !mgrDataReady()) return false;
+    /* An entry that names a uid: MainApp's update ended (under this uid or
+     * another, whose data homes_moving takes there). One that does not read
+     * or names no uid (written when the head unit went off) is none: the
+     * snapshot's replaces it. */
+    var cur = readJsonOrNull(appEntryFile(fl.id));
+    if (cur && cur.userId) { endAppRecord(state, fl.id); return true; }
+    var entry = man && Array.isArray(man.entries) && man.entries.filter(function (e) {
+        return e.path === appEntryFile(fl.id) && e.kind === 'file';
+    })[0];
+    if (!entry || !ss || !ss.isDirectory() || uidTakenBy(fl.uid, fl.id)) return false;
+    // Only the entry being restored may be half written.
+    var others = registryUids(registryEntries().filter(function (r) { return r.id !== fl.id; }));
+    if (!others.complete || others.claims[fl.uid]) return false;
+    // Maintenance and removals can change other listings before this boot.
+    var list = man.entries.filter(function (e) { return e.path === customAppsFile(); })[0];
+    var before = list && list.kind === 'file' ? readJson(path.join(fl.backup, list.stored)) : {};
+    var current = readJsonOrNull(customAppsFile());
+    if (!current || typeof current !== 'object' || Array.isArray(current)) current = before;
+    else if (Object.prototype.hasOwnProperty.call(before, fl.id)) current[fl.id] = before[fl.id];
+    else delete current[fl.id];
+    var rest = man.entries.filter(function (e) {
+        return path.dirname(e.path) === preinstalledDir() && isPackageOf(fl.id, path.basename(e.path));
+    }).map(function (e) { return e.path; });
+    say('the update of ' + fl.id + ' to ' + fl.version + ' was cut short: putting ' + fl.id + ' back as it was before (uid ' + fl.uid + ')');
+    /* the folders, the packages and the app list first, the entry last: until
+     * the entry is back, a failure or a power cut leaves all of it for the
+     * next start; the entry goes in whole (putBackEntry) */
+    var acl = (!FAKE || FAKE_ACL) && fs.existsSync(path.join(saved, 'acl.txt')) ? path.join(saved, 'acl.txt') : null;
+    UPDATE_REMOVES.forEach(function (n) { putBackFolder(path.join(home, n), path.join(saved, n), acl); });
+    if (rest.length) restoreSnapshot(fl.backup, rest);
+    if (!writeCustomApps(current)) return false;
+    // on the flash before the entry that makes MainApp load them
+    run(CFG.sync, [], { allowFail: true });
+    restoreSnapshot(fl.backup, [entry.path]);
+    endAppRecord(state, fl.id);
+    rmrf(saved);
+    run(CFG.logger, ['-t', 'mgu-deploy', fl.id + ': its update to ' + fl.version + ' was cut short; put back as it was before'], { allowFail: true });
+    return true;
+}
+/* state[key] (homes_moving or homes_kept): {<uid>: <app id>}. */
+function markHome(state, key, uid, id) {
+    state[key] = Object.assign({}, state[key]);
+    state[key][String(uid)] = id;
+}
+function unmarkHome(state, key, uid) {
+    if (!state[key] || !(String(uid) in state[key])) return false;
+    delete state[key][String(uid)];
+    if (!Object.keys(state[key]).length) delete state[key];
+    return true;
+}
+/* The data of app id's home of oldUid (homes_moving), once MainApp has the
+ * app registered: nothing to move while it runs from that home, else into
+ * its new one; with idle, not while the new one runs (it would write over
+ * what comes in), which the next start or status takes up. True when state
+ * changed. */
+function settleMove(state, id, oldUid, idle) {
+    var app = installedApp(id);
+    if (!app || app.pkg.mguLocalOnly !== true) return false;
+    if (app.uid === oldUid) return unmarkHome(state, 'homes_moving', oldUid);
+    if (idle && (appRunning(app.uid) || appRunning(oldUid))) return false;
+    return carryFromUid(state, id, oldUid);
+}
+/* The folders of uid's home that hold its data: its data, kvs (the app's
+ * key-value storage) and share folders and its copies in the driver
+ * profiles' folders. */
+var DATA_FOLDERS = ['data', 'kvs', 'share'];
+function dataFolders(uid) {
+    return DATA_FOLDERS.map(function (n) { return path.join(appHome(uid), n); })
+        .concat(homeParents().slice(1).map(function (d) { return path.join(d, 'oap_' + uid); }));
+}
+/* App id registered under another uid than oldUid: the data folders
+ * (dataFolders) of oldUid's home replace those its new install started
+ * with, which are set aside (state displaced, removed with the
+ * app). Data that cannot be moved keeps its home (homes_kept). True when
+ * state changed. */
+function carryFromUid(state, id, oldUid) {
+    var app = installedApp(id), moved = true, hs = app && lstatOrNull(appHome(app.uid));
+    if (!app || app.uid === oldUid || app.pkg.mguLocalOnly !== true || !storageReady()) return false;
+    var registry = registryUids(registryEntries());
+    if (!soleClaim(registry, app) || uidTakenBy(app.uid, id)) return false;
+    if (registry.claims[oldUid] && registry.claims[oldUid].length > 1) return false;
+    // a uid MainApp gave to another app holds nothing of this one's any more
+    if (registry.claims[oldUid] || uidTakenBy(oldUid, id)) {
+        var a = unmarkHome(state, 'homes_moving', oldUid), b = unmarkHome(state, 'homes_kept', oldUid);
+        return a || b;
+    }
+    var to = dataFolders(app.uid), cur = lstatOrNull(to[0]), held = [], later = false;
+    /* as carryData: not while the old uid runs, nor over a data folder that is no folder */
+    if (!hs || !hs.isDirectory() || (cur && !cur.isDirectory()) || appGid(app.uid) === null || appRunning(oldUid)) moved = false;
+    carryLater = false;
+    try {
+        /* each folder held open and handed over first, all within one budget: none moves before all are */
+        dataFolders(oldUid).forEach(function (from, i) {
+            var st = lstatOrNull(from), fd, h;
+            if (!moved || !st || !st.isDirectory()) return;
+            try { fd = openDir(from); } catch (e) { moved = false; return; }
+            held.push({ i: i, from: from, fd: fd, top: fs.fstatSync(fd) });
+            h = handData(fd, held[held.length - 1].top, oldUid, app.uid, false);
+            if (h !== true) { moved = false; if (carryLater) later = true; }
+        });
+        /* then each in place of the new install's, which is set aside (beside the homes, out of the app's own);
+         * once one has moved, the rest stay due until they follow */
+        var placed = false;
+        held.forEach(function (x) {
+            var aside = null, ok = false;
+            if (!moved) return;
+            try {
+                aside = setAside(state, id, to[x.i], x.i < DATA_FOLDERS.length ? CFG.oap : path.dirname(to[x.i]));
+                ok = x.i === 0 ? placeData(id, app.uid, x.from, to[0], null, false, x.top) : placeFolder(x.from, to[x.i], x.top);
+            } catch (e) { warn(id + "'s data was not carried over: " + e.message); }
+            if (!ok && (carryLater || placed)) later = true;
+            if (ok) placed = true;
+            // put back when the move failed; an empty one goes once it succeeded
+            if (aside && (!ok ? !lstatOrNull(to[x.i]) && tryRename(aside, to[x.i]) : emptyDir(aside) && tryRmdir(aside))) {
+                state.displaced[id] = state.displaced[id].filter(function (d) { return d !== aside; });
+                if (!state.displaced[id].length) delete state.displaced[id];
+                if (!Object.keys(state.displaced).length) delete state.displaced;
+            }
+            moved = ok;
+        });
+    } finally { held.forEach(function (x) { fs.closeSync(x.fd); }); }
+    /* not finished: the move stays due, for a later run */
+    if (later) { say(id + "'s data moves on at a later run"); return true; }
+    unmarkHome(state, 'homes_moving', oldUid);
+    if (moved) { unmarkHome(state, 'homes_kept', oldUid); return true; }
+    warn(id + ' runs as uid ' + app.uid + ' now; its data stays in ' + appHome(oldUid));
+    markHome(state, 'homes_kept', oldUid, id);
+    return true;
+}
+function emptyDir(p) { var st = lstatOrNull(p); return !!st && st.isDirectory() && !fs.readdirSync(p).length; }
+function tryRename(a, b) { try { fs.renameSync(a, b); return true; } catch (e) { return false; } }
+function tryRmdir(p) { try { fs.rmdirSync(p); return true; } catch (e) { return false; } }
+/* Folder p of app id's new install out of the way: renamed into folder
+ * into (on p's filesystem) and recorded (state displaced). Returns where
+ * it went, or null. */
+function setAside(state, id, p, into) {
+    var st = lstatOrNull(p);
+    if (!st) return null;
+    var base = path.join(into, '.mgu-deploy-displaced-' + id + '@' + path.basename(p) + '-' + process.pid), aside = base, n = 1;
+    while (lstatOrNull(aside)) aside = base + '-' + n++;
+    fs.renameSync(p, aside);
+    state.displaced = Object.assign({}, state.displaced);
+    state.displaced[id] = (state.displaced[id] || []).concat([aside]);
+    if (!emptyDir(aside)) say(id + ': what its new install had in ' + p + ' is kept in ' + aside);
+    return aside;
+}
+/* A folder of an app's home handed over (kvs, share, a driver profile's
+ * copy; top: its fstat) renamed to to, when it is still the one handed
+ * over; else what was put in its place goes. */
+function placeFolder(from, to, top) {
+    try { fs.renameSync(from, to); } catch (e) { carryLater = true; return false; }
+    var moved = lstatOrNull(to);
+    if (moved && moved.isDirectory() && moved.ino === top.ino && moved.dev === top.dev) return true;
+    rmrf(to);
+    carryLater = true;
+    return false;
+}
+/* Only install runs this, with the deploy lock held. An unmarked copy
+ * needs the interrupted install's exact package and writer in state.json.
+ * No finished package or recovery input is a temporary copy. */
+function cleanRootTemps(state) {
+    var dir = preinstalledDir(), st = lstatOrNull(dir);
+    if (!st || !st.isDirectory() || st.uid !== 0 || (st.mode & 0o022) || rootBusy()) return;
+    var top = fs.lstatSync(CFG.rootfs), mounts = mountPoints(), fl = state.inflight, ops = [];
+    if (mounts.indexOf('/') < 0) return;
+    fs.readdirSync(dir).forEach(function (name) {
+        var m = /^([a-zA-Z0-9_.-]+)@(\d+\.\d+\.\d+)\.tgz(\.mgu-deploy)?\.tmp-([1-9]\d{0,6})$/.exec(name);
+        if (!m || Number(m[4]) > 4194304 || pidAlive(Number(m[4]))) return;
+        if (!m[3] && !(fl && fl.id === m[1] && fl.version === m[2] && fl.pid === Number(m[4]))) return;
+        var file = path.join(dir, name);
+        var info = stockFileStat(path.relative(CFG.rootfs, file), top, mounts);
+        if (info && info.uid === 0 && info.nlink === 1 && !(info.mode & 0o022)) ops.push({ type: 'unlink', path: file });
+    });
+    if (ops.length) {
+        rootfsWindow(ops);
+        ops.forEach(function (op) { say('removed interrupted package copy ' + op.path); });
+    }
+}
 /* ---- interrupted installs ---------------------------------------------------- */
 /* An app install this tool started and that did not finish (the head unit
  * restarted, the run was stopped) leaves the app listed in custom_apps.json
@@ -4251,7 +6329,7 @@ function entryPresent(id) {
     try { fs.lstatSync(appEntryFile(id)); return true; } catch (e) { return e.code !== 'ENOENT'; }
 }
 function endAppRecord(state, id) {
-    delete state.inflight;
+    if (state.inflight && state.inflight.id === id) delete state.inflight;
     if (state.placed) delete state.placed[id];
     if (state.placed && !Object.keys(state.placed).length) delete state.placed;
 }
@@ -4296,8 +6374,147 @@ function cleanInterrupted(state) {
  * cached: an app provisioning once dropped caches both false, and the
  * manager installs no app the listing disables. */
 function listApp(a, entry) {
-    customAppsPut(a.id, Object.assign({}, entry ? entry.provisioningCache : null, { '-enabled': 'true', '-allowed': 'true' }),
+    return customAppsPut(a.id, Object.assign({}, entry ? entry.provisioningCache : null, { '-enabled': 'true', '-allowed': 'true' }),
         a.pkg.mguAppStartType || 'manually');
+}
+/* The code cache the stock OAP entry point (package.json main, the
+ * firmware's runner.js) keeps of an app's bundle: <data>/<bundle>.bytecode,
+ * both paths from the runnerConfig.json beside the entry point (default
+ * ../../data and ./app.js). The firmware's V8 takes a cache made for any
+ * source of the same length, so a cache another version of the app left
+ * runs that version's code; without it the entry point compiles the
+ * bundle and writes a new cache. The app owns what is in its data folder:
+ * the cache goes only when the home, its data folder and every folder on
+ * the way are real folders, no links. */
+function codeCacheOf(uid) {
+    if (!uid) return null;
+    var home = appHome(uid), source = path.join(home, 'source'), data = path.join(home, 'data');
+    var pkg = readJsonOrNull(path.join(source, 'package.json'));
+    var main = pkg && typeof pkg.main === 'string' ? path.join(source, pkg.main) : path.join(source, 'javascript', 'runner.js');
+    var cfg = readJsonOrNull(path.join(path.dirname(main), 'runnerConfig.json')) || {};
+    var dataRel = typeof cfg.DATA_RELATIVE_PATH === 'string' ? cfg.DATA_RELATIVE_PATH : '../../data';
+    var jsRel = typeof cfg.JS_RELATIVE_PATH === 'string' ? cfg.JS_RELATIVE_PATH : './app.js';
+    var cache = path.join(path.dirname(main), dataRel, jsRel + '.bytecode'), rel = path.relative(data, cache);
+    if (!rel || rel.split(path.sep)[0] === '..' || path.isAbsolute(rel)) return null;
+    var dir = home, parts = ['data'].concat(rel.split(path.sep).slice(0, -1)), st;
+    for (var i = 0; i <= parts.length; i++) {
+        st = lstatOrNull(dir);
+        if (!st || !st.isDirectory()) return null;
+        if (i < parts.length) dir = path.join(dir, parts[i]);
+    }
+    return { pkg: pkg, main: main, js: path.join(path.dirname(main), jsRel), cache: cache, dir: dir, owner: st };
+}
+/* The cache is reached from the app's home through descriptors (atPath),
+ * one folder at a time: a folder swapped for a link meanwhile leads
+ * nowhere else. */
+function clearCodeCache(id, uid) {
+    var c = codeCacheOf(uid), fd = null;
+    if (!c) return;
+    var parts = path.relative(appHome(uid), c.cache).split(path.sep), name = Buffer.from(parts.pop());
+    try {
+        fd = openDir(appHome(uid));
+        parts.forEach(function (n) { var sub = openDir(atPath(fd, Buffer.from(n))); fs.closeSync(fd); fd = sub; });
+        var prefix = name.toString() + '.mgu-deploy-';
+        fs.readdirSync(SELF_FD + fd).forEach(function (n) {
+            var m = n.indexOf(prefix) === 0 && /^(\d+)-[0-9a-f]{12}$/.exec(n.slice(prefix.length));
+            if (!m || pidAlive(Number(m[1]))) return;
+            var tmp = atPath(fd, Buffer.from(n)), t = lstatOrNull(tmp);
+            if (t && t.isFile() && (t.uid === process.geteuid() || t.uid === uid)) fs.unlinkSync(tmp);
+        });
+        var p = atPath(fd, name), st = lstatOrNull(p);
+        if (!st || !st.isFile()) return;
+        fs.unlinkSync(p);
+        say(id + ': its code cache goes (' + c.cache + ')');
+    } catch (e) {
+        if (fd !== null) warn(id + ': its code cache ' + c.cache + ' stays: ' + e.message + '; the app may run its earlier code until it is removed');
+    } finally { if (fd !== null) fs.closeSync(fd); }
+}
+/* The code cache the stock entry point would make at the app's first start
+ * (runner.js, which compiles the bundle in a child process: a second Node
+ * counted in the app's memory), made right after the install instead: the
+ * unit's node compiles the bundle as the app's uid, with the V8 flags the
+ * app manager starts apps with (libOapControllerLib: --expose-gc
+ * --serialize_eager --max_old_space_size=<oapAppSettings.memoryThresholdKB
+ * in MB>), which V8 records in the cache and checks. The bundle goes in on
+ * stdin and the cache comes back on stdout (the app's own groups, which
+ * reach its home, are the app manager's to give); the cache is written
+ * beside its place as the app's (uid, its data folder's group, 0660, as
+ * the entry point writes it) and renamed into place. When anything fails
+ * there is no cache, and the entry point makes one as before. */
+var COMPILE = "var fs = require('fs'), vm = require('vm');\n" +
+    "var script = new vm.Script(fs.readFileSync(0, 'utf-8'), { produceCachedData: true });\n" +
+    "if (!script.cachedDataProduced || !script.cachedData || !script.cachedData.length) throw new Error('V8 made no code cache');\n" +
+    'process.stdout.write(script.cachedData);\n';
+/* A regular file under base, of at most max bytes, reached through real
+ * folders only (no links on the way, nothing outside base). */
+function fileUnder(base, file, max) {
+    var rel = path.relative(base, file), dir = base, st;
+    if (!rel || rel.split(path.sep)[0] === '..' || path.isAbsolute(rel)) return false;
+    var parts = rel.split(path.sep);
+    for (var i = 0; i < parts.length; i++) {
+        st = lstatOrNull(dir);
+        if (!st || !st.isDirectory()) return false;
+        dir = path.join(dir, parts[i]);
+    }
+    st = lstatOrNull(dir);
+    return !!st && st.isFile() && st.size <= max;
+}
+var CODE_CACHE_MAX_JS = 64 << 20, CODE_CACHE_MAX_MAIN = 1 << 20;
+function buildCodeCache(id, uid) {
+    var c = codeCacheOf(uid);
+    var settings = c && c.pkg && c.pkg.oapAppSettings, kb = settings && settings.memoryThresholdKB;
+    var home = appHome(uid), source = path.join(home, 'source'), homeSt = lstatOrNull(home);
+    if (!c || lstatOrNull(c.cache)) return;
+    /* The bundle and entry point are the app's own, read as root: inside its
+     * source folder only. The cache is written as root into the app's data
+     * folder: directly in it, whose parent the app cannot change, so no
+     * folder on the way can turn into a link while the bundle compiles. */
+    if (!fileUnder(source, c.main, CODE_CACHE_MAX_MAIN) || !fileUnder(source, c.js, CODE_CACHE_MAX_JS) ||
+        path.dirname(c.cache) !== path.join(home, 'data') || !homeSt || (!FAKE && homeSt.uid === uid) || (homeSt.mode & 0o022)) return;
+    /* iDrive 8's app manager compiles one at the install, which its entry point takes first */
+    if (lstatOrNull(path.join(source, 'pregenerated.bytecode'))) return;
+    var tmp = c.cache + '.mgu-deploy-' + process.pid + '-' + crypto.randomBytes(6).toString('hex'), t0 = Date.now(), r, fd = null, made = false;
+    try {
+        if (!/outOfProcessCompile/.test(fs.readFileSync(c.main, 'utf8'))) return;
+        if (typeof kb !== 'number' || !(kb >= 1024)) {
+            say(id + ': no code cache made at the install: its package.json names no memoryThresholdKB');
+            return;
+        }
+        r = cp.spawnSync(CFG.node, ['--expose-gc', '--serialize_eager', '--max_old_space_size=' + Math.floor(kb / 1024), '-e', COMPILE], {
+            cwd: '/', env: {}, input: fs.readFileSync(c.js), timeout: CFG.codeCacheMs, killSignal: 'SIGKILL', maxBuffer: 256 << 20,
+            uid: FAKE ? undefined : uid, gid: FAKE ? undefined : c.owner.gid
+        });
+        if (!r.error && r.status === 0 && r.stdout && r.stdout.length) {
+            /* the app's folder: a new file only (O_EXCL takes no link), set up through its descriptor */
+            requireStorage(CFG.varOpt, r.stdout.length, 1);
+            fd = fs.openSync(tmp, 'wx', 0o600);
+            made = true;
+            for (var off = 0; off < r.stdout.length;) off += fs.writeSync(fd, r.stdout, off, r.stdout.length - off);
+            if (!FAKE) fs.fchownSync(fd, uid, c.owner.gid);
+            fs.fchmodSync(fd, 0o660);
+            fs.closeSync(fd);
+            fd = null;
+            fs.renameSync(tmp, c.cache);
+            say(id + ': code cache made (' + r.stdout.length + ' bytes, ' + (Date.now() - t0) + ' ms)');
+            return;
+        }
+    } catch (e) {
+        r = { error: e };
+    }
+    if (fd !== null) { try { fs.closeSync(fd); } catch (e) { /* closed */ } }
+    try { if (made) fs.unlinkSync(tmp); } catch (e) { /* the entry point's own compile replaces it */ }
+    var last = String(r.stderr || '').split('\n').filter(function (l) { return l.trim(); }).slice(-1)[0];
+    warn(id + ': no code cache made at the install (' + (r.error ? r.error.message : r.signal ? 'killed (' + r.signal + ')' :
+        'node exited ' + r.status + (last ? ': ' + last.trim() : '')) + '); the app makes it at its first start');
+}
+/* The app's code cache, of what is installed now: made by the install and
+ * rollback commands (buildCaches; the owner's, or the updater's own repairs
+ * and trial rollbacks), never by the deploy tool's boot runs; an app being
+ * reinstalled gets it once its data folder is back. */
+var buildCaches = false;
+function freshCodeCache(id, uid) {
+    clearCodeCache(id, uid);
+    if (buildCaches && !reinstalling[id]) buildCodeCache(id, uid);
 }
 /* Privacy, the fallback, the package, the app listed by the fallback; then
  * the running manager installs or updates it in place, or else one bounce:
@@ -4330,9 +6547,11 @@ function installApp(a, state, decision) {
         bounceManager();
     }
     if (existing) waitStartedUp('placing ' + a.id + ' ' + a.version);
+    if (existing) clearCodeCache(a.id, existing.uid);
     entry = existing ? readJsonOrNull(appEntryFile(a.id)) : null;
     var kc = existing ? lstatOrNull(keychainFile(existing.uid)) : null;
     a.noKeychain = existing && !(kc && kc.size > 0) ? existing.uid : null;
+    if (!existing) freeAppUids();
     placePreinstalled(a);
     listApp(a, entry);
     var r = installInPlace(a, existing), uid = r.uid;
@@ -4340,7 +6559,7 @@ function installApp(a, state, decision) {
      * manager runs the same install, and restarting it stops every app. */
     if (r.ranFailed) {
         throw fail('the app manager could not ' + (existing ? 'update ' : 'install ') + a.id + ' ' + a.version + ': ' +
-            managerReason(r.error));
+            managerReason(r));
     }
     /* A fresh app the manager may be installing by itself: looked at once
      * the bounce's wait is over, unless the manager failed the request for
@@ -4379,8 +6598,11 @@ function installApp(a, state, decision) {
         }
         uid = existing && !managerRecordsSource() ? updateAfterBounce(a, existing) :
             !existing && bytecodeStubs() ? installAfterBounce(a) : watchInstall(a);
-        if (existing && uid !== existing.uid) warn(a.id + ' runs as uid ' + uid + ' now; its data stays in ' + appHome(existing.uid));
+        if (existing && uid !== existing.uid) {
+            say(a.id + ' runs as uid ' + uid + ' now; its data follows once the install stands');
+        }
     }
+    freshCodeCache(a.id, uid);
     var tf = tileFlags(readJsonOrNull(appEntryFile(a.id)));
     if (!tf.visible && (tf.allowed || tf.enabled)) {
         warn(a.id + "'s tile stays hidden: provisioning has its own section for " + a.id + ' (-allowed ' +
@@ -4408,36 +6630,105 @@ function appStale(app) {
  * app manager waits for its update, else null. */
 function setUpElsewhere(a, existing, stage) {
     var why = appStale(existing);
-    return why ? { why: why, artifact: a.prepare ? prepareApp(a, stage) : a } : null;
+    return why ? { why: why, artifact: a.prepare ? prepareApp(a) : a } : null;
 }
 /* Moves the data folder set aside at stash into app id's home as installed
- * now, what was oldUid's (and oldGid's) becoming the new uid's (and the
- * new folder's group). A reinstall's own (fresh true) replaces the data
- * folder the new install has; one recorded earlier goes in only while the
- * app has no data folder or an empty one, else it stays where it is. The
- * home and its data folder are lstat'ed, never followed. True when moved. */
-function carryData(id, stash, oldUid, oldGid, fresh) {
-    var now = installedApp(id);
-    if (!now || !fs.existsSync(stash)) return false;
+ * now, what was oldUid's becoming the new uid's. A reinstall's own (fresh
+ * true) replaces the data folder the new install has; one recorded
+ * earlier goes in only while the app has no data folder or an empty one,
+ * else it stays where it is. True when moved; false when not now (a later
+ * run takes it up again; carryLater when out of time or its folder came
+ * back meanwhile); null when it never can be
+ * (folders nested deeper than AT_DEPTH_MAX). unbounded: a reinstall's own,
+ * not held to carryBudgetMs: it runs within the time its caller allows
+ * (the updater's deploy_timeout_s), and one killed midway is taken up
+ * again by a later run. */
+function carryData(id, stash, oldUid, fresh, unbounded) {
+    var now = installedApp(id), ss = lstatOrNull(stash);
+    carryLater = false;
+    if (!now || !ss || !ss.isDirectory()) return false;
     var home = appHome(now.uid), dest = path.join(home, 'data'), hs = lstatOrNull(home), cur = lstatOrNull(dest);
-    if (!hs || !hs.isDirectory()) return false;
-    if (!fresh && cur && !(cur.isDirectory() && !fs.readdirSync(dest).length)) return false;
-    /* Under another uid, while the folder is still out of the new home
-     * where no process of the new uid reaches it. Links are left alone:
-     * chown follows them. */
-    var st = cur || hs;
-    if (now.uid !== oldUid) {
-        walk(stash, '', []).concat([{ path: stash, stat: fs.lstatSync(stash) }]).forEach(function (e) {
-            if (e.stat.isSymbolicLink()) return;
-            var u = e.stat.uid === oldUid ? now.uid : e.stat.uid, g = e.stat.gid === oldGid ? st.gid : e.stat.gid;
-            if (u !== e.stat.uid || g !== e.stat.gid) chownMaybe(e.path, u, g);
-        });
+    if (!hs || !hs.isDirectory() || (cur && !cur.isDirectory())) return false;
+    if (!fresh && cur && fs.readdirSync(dest).length) return false;
+    if (now.uid !== oldUid && (appGid(now.uid) === null || appRunning(oldUid))) return false;
+    var fd;
+    try { fd = openDir(stash); } catch (e) { return false; }
+    try {
+        var top = fs.fstatSync(fd);
+        if (now.uid !== oldUid) {
+            var handed = handData(fd, top, oldUid, now.uid, unbounded);
+            if (handed !== true) return handed;
+        }
+        return placeData(id, now.uid, stash, dest, cur, fresh, top);
+    } finally { fs.closeSync(fd); }
+}
+/* The folder held open as fd (top: its fstat) and what is in it under
+ * another uid, through descriptors (atWalk), while the folder is out of
+ * the new home: the old uid's files go to the new uid, and what has the
+ * old app's own group to the new app's own group. Links, sockets and
+ * device nodes are left as they are (never opened). A second walk finds
+ * what a process of the old uid made meanwhile, which leaves it to a
+ * later run, as does a walk cut short (out of time, cut off): each run
+ * takes up what is left. True when done, false or null as carryData. */
+function handData(fd, top, oldUid, newUid, unbounded) {
+    var t0 = monoMs(), left = unbounded ? Infinity : CFG.carryBudgetMs - carrySpentMs;
+    carryLater = left <= 0;
+    if (carryLater) return false;
+    try { return handDataBy(fd, top, oldUid, newUid, t0 + left); } finally { carrySpentMs += monoMs() - t0; }
+}
+function handDataBy(fd, top, oldUid, newUid, deadline) {
+    var oldGid = appGid(oldUid), newGid = appGid(newUid);
+    var owner = function (st) { return [st.uid === oldUid ? newUid : st.uid, oldGid !== null && st.gid === oldGid ? newGid : st.gid]; };
+    var left = function (st) { var o = owner(st); return o[0] !== st.uid || o[1] !== st.gid; };
+    var opened = function (st) { return st.isFile() || st.isDirectory() || st.isFIFO(); };
+    var walk = function (visit) {
+        var w = { dev: top.dev, deadline: deadline, visit: visit, whole: true };
+        try { atWalk(fd, w); } catch (e) {
+            if (w.tooDeep) return null;
+            carryLater = true;
+            return false;
+        }
+        return w.whole;
+    };
+    var r = walk(function (p, st) { return !opened(st) || !left(st) || chownNoFollow(p, st, owner(st)[0], owner(st)[1]); });
+    if (r !== true) return r;
+    try { if (left(top)) fchownMaybe(fd, owner(top)[0], owner(top)[1]); } catch (e) { return false; }
+    var done = walk(function (p, st) { return !opened(st) || !left(st); });
+    if (done === false) carryLater = true;
+    return done;
+}
+/* The handed-over folder at stash (top: its fstat) becomes dest: renamed
+ * over an empty one, or for a reinstall's (fresh) in place of the one the
+ * new install made, which goes, or comes back when the rename fails. The
+ * new home's data is the very folder handed over; whatever was put in its
+ * place goes, and the home keeps a data folder. */
+function placeData(id, uid, stash, dest, cur, fresh, top) {
+    var gone = null;
+    try { if (fresh && cur) gone = discardTree(dest); } catch (e) { warn(dest + ' stays: ' + e.message); return false; }
+    try { fs.renameSync(stash, dest); } catch (e) {
+        if (gone && !lstatOrNull(dest)) tryRename(gone, dest);
+        carryLater = true;
+        return false;
     }
-    if (fresh) rmrf(dest);
-    else if (cur) fs.rmdirSync(dest);
-    fs.renameSync(stash, dest);
+    var moved = lstatOrNull(dest);
+    if (!moved || !moved.isDirectory() || moved.ino !== top.ino || moved.dev !== top.dev) {
+        discardOrKeep(dest);
+        if (!(gone && tryRename(gone, dest)) && cur) remakeDir(dest, cur);
+        return false;
+    }
     say(id + "'s data carried over");
+    var again = reinstalling[id];
+    delete reinstalling[id];
+    freshCodeCache(id, uid);
+    if (again) reinstalling[id] = again;
     return true;
+}
+function remakeDir(p, st) {
+    try {
+        fs.mkdirSync(p, 0o700);
+        var fd = openDir(p);
+        try { fchownMaybe(fd, st.uid, st.gid); fs.fchmodSync(fd, st.mode & 0o7777); } finally { fs.closeSync(fd); }
+    } catch (e) { warn(p + ': ' + e.message); }
 }
 /* state.json data_stash, {<id>: [{path, uid, gid}, ...]}, oldest first:
  * the data folders this tool set aside for the app and did not put back.
@@ -4452,46 +6743,86 @@ function stashesOf(state, id) {
     return d;
 }
 function keepStash(id, stash, uid, gid) {
-    if (!fs.existsSync(stash)) return;
+    if (!lstatOrNull(stash)) return;
+    recordStash(id, stash, uid, gid, false);
+    say(id + "'s data is kept in " + stash + ' for its next install');
+}
+/* The record of a folder set aside, before it moves; fresh: on iDrive 8,
+ * a reinstall's, which the start after one cut short puts back over what
+ * the app made meanwhile (recoverId8). */
+function recordStash(id, stash, uid, gid, fresh) {
     var s = loadState(), list = stashesOf(s, id);
-    if (!list.some(function (d) { return d.path === stash; })) list.push({ path: stash, uid: uid, gid: gid });
+    if (!list.some(function (d) { return d.path === stash; })) {
+        list.push(Object.assign({ path: stash, uid: uid, gid: gid }, fresh ? { fresh: true } : {}));
+    }
     s.data_stash = Object.assign({}, s.data_stash);
     s.data_stash[id] = list;
     saveState(s);
-    say(id + "'s data is kept in " + stash + ' for its next install');
+}
+function dropStash(id, stash) {
+    var s = loadState(), list = stashesOf(s, id).filter(function (d) { return d.path !== stash; });
+    if (!s.data_stash) return;
+    if (list.length) s.data_stash[id] = list; else delete s.data_stash[id];
+    saveState(s);
 }
 var reinstalling = {};
 /* The newest folder set aside for app id into its home; not while a
  * reinstall of the app puts the folder it set aside in this run back. True
  * when state changed. */
 function takeNewestStash(state, id) {
-    var list = stashesOf(state, id), d = list[list.length - 1];
-    if (!d || reinstalling[id] || !carryData(id, d.path, d.uid, d.gid, false)) return false;
-    list.pop();
-    if (!list.length) delete state.data_stash[id];
+    var list = stashesOf(state, id), d = list.filter(function (x) { return !x.drop; }).pop(), r;
+    if (!d || d.deep || reinstalling[id]) return false;
+    r = carryData(id, d.path, d.uid, false);
+    if (r === null) { tooDeep(id, d); return true; }
+    if (!r) return false;
+    list = list.filter(function (x) { return x !== d; });
+    if (list.length) state.data_stash[id] = list; else delete state.data_stash[id];
     return true;
 }
+/* A folder set aside (d, a record in state) that can never be handed over
+ * stays set aside, recorded (deep), and is not tried again. */
+function tooDeep(id, d) {
+    if (!d) return;
+    d.deep = true; d.held = true; delete d.fresh;
+    say(id + ': its data stays set aside in ' + d.path + ': its folders are nested deeper than ' + AT_DEPTH_MAX);
+}
+function tooDeepSaved(id, stash) {
+    var s = loadState();
+    tooDeep(id, stashesOf(s, id).filter(function (x) { return x.path === stash; })[0]);
+    saveState(s);
+}
+/* One that cannot go stays recorded (drop), never to be put back, and
+ * goes at a later status (settleStashes). */
 function forgetStash(state, id) {
-    stashesOf(state, id).forEach(function (d) {
-        rmrf(d.path);
+    var left = stashesOf(state, id).filter(function (d) {
+        if (!discardOrKeep(d.path)) { d.drop = true; return true; }
         say(id + ': the data folder set aside for it goes (' + d.path + ')');
+        return false;
     });
-    if (state.data_stash) delete state.data_stash[id];
+    if (!state.data_stash) return;
+    if (left.length) state.data_stash[id] = left; else delete state.data_stash[id];
 }
 /* For each app registered again, its newest folder goes in (not while the
- * MainApp guard is off); one whose app has data of its own stays, said
- * once (held). Folders no longer there drop out. True when state changed. */
+ * MainApp guard is off, nor while recover has the app); one whose app has
+ * data of its own stays, said once (held). Folders no longer there drop
+ * out. True when state changed. */
 function settleStashes(state) {
     var changed = false;
+    var recovering = readRecover().map(function (r) { return r.id; });
     Object.keys(state.data_stash || {}).forEach(function (id) {
-        var list = stashesOf(state, id), there = list.filter(function (d) { return d && fs.existsSync(d.path); });
+        if (sharedRecorder(id)) return; // the data may belong to either recorder
+        var list = stashesOf(state, id), there = list.filter(function (d) { return d && lstatOrNull(d.path); });
         if (there.length !== list.length) changed = true;
+        there = there.filter(function (d) { if (d.drop && discardOrKeep(d.path)) { changed = true; return false; } return true; });
         if (!there.length) { delete state.data_stash[id]; return; }
         state.data_stash[id] = there;
-        if (!installedApp(id) || guardWhy()) return;
+        /* while a reinstall is under way or cut short (recover), its folder is the start's to put back */
+        if (!installedApp(id) || guardWhy() || recovering.indexOf(id) >= 0) return;
+        carryLater = false;
         if (takeNewestStash(state, id)) { changed = true; return; }
-        var d = there[there.length - 1];
-        if (!d.held) {
+        if (carryLater) { answerHoldsUntil(0); return; }      // not finished: a later run takes it up
+        var d = there.filter(function (x) { return !x.drop; }).pop();
+        if (d && !d.deep && !d.held) {
             d.held = true;
             changed = true;
             say(id + ' has data of its own: the data folder set aside for it stays in ' + d.path);
@@ -4499,23 +6830,46 @@ function settleStashes(state) {
     });
     return changed;
 }
-/* Uninstalls app (installedApp's), then installs file (at version); its
- * data folder goes to the new install's home. When that install fails,
- * again (a package, or null) is installed instead, the data going there.
- * Returns the failed install's error, or null. A trip on the way keeps the
- * app's record at version, with its kept package, so the next start
- * installs it again, and the data folder: carried over when the app is
- * installed, else recorded (data_stash) for that install. */
+/* Uninstalls app (installedApp's) and installs file (at version), its data
+ * folder carried over; when that install fails, again instead. Returns the
+ * failed install's error, or null. The data folder is recorded before it
+ * moves, so a run cut short leaves it for the app's next install; on
+ * iDrive 8 every step is in place, and recover brings the app back at the
+ * next start when it is gone. */
 function reinstallApp(app, file, again, version) {
-    var id = app.id;
-    /* beside the homes: the same filesystem as the data folder */
-    var data = path.join(appHome(app.uid), 'data'), stash = path.join(CFG.oap, '.mgu-deploy-data-' + id + '-' + process.pid), n = 1;
+    var id = app.id, id8 = isId8();
+    preflightApp(file);
+    if (again && again !== file && fs.existsSync(again)) preflightApp(again);
+    /* in root's own folder beside the homes: the same filesystem as the data folder */
+    var data = path.join(appHome(app.uid), 'data'), aside = rootDirMade(asideDir()), stash = path.join(aside, id + '-' + process.pid), n = 1;
     /* a name of its own beside the folders kept from earlier runs */
-    while (lstatOrNull(stash)) stash = path.join(CFG.oap, '.mgu-deploy-data-' + id + '-' + process.pid + '-' + n++);
-    var oldGid = (lstatOrNull(data) || {}).gid;
-    if (fs.existsSync(data)) fs.renameSync(data, stash);
+    while (lstatOrNull(stash)) stash = path.join(aside, id + '-' + process.pid + '-' + n++);
+    var dataSt = lstatOrNull(data);
+    if (dataSt && !dataSt.isDirectory()) throw refuse(id + ': ' + data + ' is not a folder');
+    if (id8 && !(again && fs.existsSync(again))) throw refuse(id + ' ' + app.version + ': its package is not kept to come back to');
+    var oldGid = dataSt ? dataSt.gid : undefined;
+    if (dataSt) recordStash(id, stash, app.uid, oldGid, id8);
+    if (id8) recoverId8Put(id, app.version, again);
+    if (dataSt) {
+        try { fs.renameSync(data, stash); } catch (e) {
+            try { if (id8) recoverId8Drop(id); } catch (e2) { warn(id + ': ' + e2.message); }
+            try { dropStash(id, stash); } catch (e2) { warn(id + ': ' + e2.message); }
+            throw e;
+        }
+    }
+    /* true once the data is in the app's home (or there was none), or can never go there (tooDeep) */
     var putBack = function () {
-        if (!carryData(id, stash, app.uid, oldGid, true)) keepStash(id, stash, app.uid, oldGid);
+        var r = lstatOrNull(stash) ? carryData(id, stash, app.uid, true, true) : true;
+        if (r === null) {
+            tooDeepSaved(id, stash);
+            return true;
+        }
+        if (r) {
+            dropStash(id, stash);
+            return true;
+        }
+        say(id + "'s data is kept in " + stash + ' for its next install');
+        return false;
     };
     /* the install under way: what a trip records when the app is not registered */
     var target = { version: version, file: file };
@@ -4528,13 +6882,19 @@ function reinstallApp(app, file, again, version) {
     });
     function reinstallBody() {
         try {
-            cmdUninstall({ positional: [id], keepPackages: true });
+            cmdUninstall({ positional: [id], keepPackages: true, liveOnly: id8 });
         } catch (e) {
-            if (installedApp(id) && fs.existsSync(stash) && !fs.existsSync(data)) fs.renameSync(stash, data);
-            else keepStash(id, stash, app.uid, oldGid);
+            if (e.taken) {
+                say(id + "'s data stays set aside in " + stash + ': the app manager may still be uninstalling ' + id +
+                    '; it comes back with its data at the next start');
+            } else {
+                backData();
+                if (id8) recoverId8Drop(id);
+            }
             throw e;
         }
         var err = null;
+        liveOnlyId8 = id8;
         try {
             cmdInstall({ artifacts: [file], positional: [] });
         } catch (e) {
@@ -4546,9 +6906,48 @@ function reinstallApp(app, file, again, version) {
                 try { cmdInstall({ artifacts: [again], positional: [] }); }
                 catch (e2) { process.stderr.write(id + ' ' + app.version + ' did not install either: ' + e2.message + '\n'); }
             }
-        }
-        putBack();
+            if (!installedApp(id) && !id8) {
+                var s = loadState();
+                holdApp(s, id, target.version, 'its reinstall did not install (' + oneLine(e.message) + '); not installed again ' +
+                    'automatically until it is installed from the Store');
+                saveState(s);
+            }
+        } finally { liveOnlyId8 = false; }
+        var back = putBack();
+        if (id8 && installedApp(id) && back) recoverId8Drop(id);
+        else if (id8) say(id + (installedApp(id) ? "'s data goes" : ' ' + app.version + ' comes') + ' back at the next start of the head unit');
         return err;
+    }
+    /* After a failed uninstall the app is as it was: its data back, over
+     * what was made in its place meanwhile (the app or the updater, within
+     * the uninstall's seconds). */
+    function backData() {
+        if (!installedApp(id) || !lstatOrNull(stash)) return keepStash(id, stash, app.uid, oldGid);
+        if (lstatOrNull(data)) {
+            say(id + ': what was made in ' + data + ' during the failed uninstall goes; its data goes back');
+            if (!discardOrKeep(data)) return keepStash(id, stash, app.uid, oldGid);
+        }
+        fs.renameSync(stash, data);
+        dropStash(id, stash);
+    }
+}
+
+/* The package at file as an install would take it (read, prepared, its
+ * SOME/IP manifest checked), in a folder of its own; refused before
+ * anything changes when it would not install. */
+function preflightApp(file) {
+    var dir = path.join(CFG.run, 'preflight-' + process.pid), twin = path.join(DEPLOY_DIR, 'stage-' + process.pid);
+    var twinThere = fs.existsSync(twin), staged = ramStaged;
+    rmrf(dir);
+    mkdirp(dir);
+    try {
+        var a = validateArtifact(file, dir);
+        if (a.kind === 'app' && !isId8()) a = checkSomeip(prepareApp(a));
+        checkInstallSpace([a]);
+    } finally {
+        ramStaged = staged;
+        rmrf(dir);
+        if (!twinThere) rmrf(twin);
     }
 }
 
@@ -4574,7 +6973,8 @@ function cleanNpmCache(id) {
  * it stops the app, unregisters it, which takes its tile off the HMI at
  * once, and removes its folders. { done } once the hook says done; { why }
  * when the manager did not uninstall it: no hook, the request not taken,
- * refused or failed, not done in time, or the manager restarted. */
+ * refused or failed, not done in time, or the manager restarted; taken
+ * when the manager may have removed some of it, or may still. */
 function uninstallInPlace(id, version) {
     var q = inplaceAsk(id, version, 'uninstall');
     if (!q.pid) return { why: q.why };
@@ -4586,19 +6986,21 @@ function uninstallInPlace(id, version) {
             say('the app manager is on it (' + secs() + '): ' + inplaceTrace(st, id));
         }
         cur = managerPid();
-        if (cur && cur !== q.pid) return { why: 'the app manager restarted during the in-place uninstall' };
+        if (cur && cur !== q.pid) return { why: 'the app manager restarted during the in-place uninstall', taken: true };
         if (st.state === 'failed' || st.state === 'done') {
             say('the app manager ' + st.state + ' after ' + secs() + ': ' + inplaceTrace(st, id));
         }
         if (st.state === 'refused' || st.state === 'failed') {
-            return { why: 'the app manager ' + st.state + ' the in-place uninstall' + (st.error ? ' (' + oneLine(st.error) + ')' : '') };
+            return { why: 'the app manager ' + st.state + ' the in-place uninstall' + (st.error ? ' (' + oneLine(st.error) + ')' : ''),
+                taken: st.state === 'failed' };
         }
         if (st.state === 'done') {
             say(id + ' uninstalled in place by the app manager (pid ' + q.pid + ')');
             return { done: true };
         }
         if (Date.now() - t0 >= CFG.watchTimeoutMs) {
-            return { why: 'the app manager did not uninstall ' + id + ' in place within ' + Math.round(CFG.watchTimeoutMs / 1000) + 's' };
+            return { why: 'the app manager did not uninstall ' + id + ' in place within ' + Math.round(CFG.watchTimeoutMs / 1000) + 's',
+                taken: true };
         }
         sleepMs(poll);
         st = inplaceAnswer(q.id) || st;
@@ -4622,13 +7024,22 @@ function uninstallApp(id, state, keepPackages) {
         : { why: 'its home is not provably ' + id + "'s" };
     rmrf(appEntryFile(id));
     rmrf(appEntryFile(id) + '.tmp');
-    if (ownDir) rmrf(home);
+    /* MainApp hands a uid out again as soon as no file of it is left, its
+     * own uninstall's removal included: a home that is another app's now
+     * stays, with that uid's quota */
+    // only a home that was the app's can have been given out meanwhile
+    var taken = ownDir && uidTakenBy(uid, id), now = readJsonOrNull(path.join(home, 'source', 'package.json'));
+    if (taken) say('MainApp gave uid ' + uid + ' to ' + taken + ' meanwhile: its home stays');
+    // after MainApp's own uninstall, a home without the app's source may be a new install's
+    else if (ownDir && (!r.done || (now && now.name === id))) rmrf(home);
     else if (fs.existsSync(home)) leftovers.push(home + ' left in place: not provably ' + id + "'s; inspect manually");
+    removeDisplaced(state, id);
     var ops = preinstalledFor(id).map(function (p) { return { type: 'delete', path: p }; });
     if (ops.length) rootfsWindow(ops);
     if (fallbackPresent()) rebuildFallback(!!r.done);
     cleanNpmCache(id);
-    if (!FAKE) {
+    var unknownHome = r.done && fs.existsSync(home) && !(now && now.name === id);
+    if (!FAKE && !unknownHome && !(taken = taken || uidTakenBy(uid, id))) {
         if (which(CFG.setquota)) {
             var q = run(CFG.setquota, ['-u', String(uid), '0', '0', '0', '0', CFG.varOpt], { allowFail: true });
             if (q.status !== 0) leftovers.push('could not clear quota for uid ' + uid);
@@ -4644,10 +7055,27 @@ function uninstallApp(id, state, keepPackages) {
         onGuardStop(function () { if (!keepPackages) dropAppRecord(id); }, bounceManager);
     }
     if (fs.existsSync(appEntryFile(id))) throw fail('registry entry still present');
-    if (ownDir && fs.existsSync(home)) throw fail('app home still present');
+    if (ownDir && !r.done && fs.existsSync(home) && !(taken || uidTakenBy(uid, id))) throw fail('app home still present');
     if (state.apps) delete state.apps[id];
     leftovers.forEach(function (l) { say('leftover: ' + l); });
     say(id + ' uninstalled');
+}
+/* The app MainApp gave uid to after app id's removal: one whose registry
+ * entry holds it (not one of leaving), whose source or install under way
+ * is in its home, or that uids.txt maps it to; else null. */
+function uidTakenBy(uid, id, leaving) {
+    var out = (leaving || []).concat([id]);
+    var r = registryEntries().filter(function (x) { return out.indexOf(x.id) < 0 && x.entry && x.entry.userId === uid; })[0];
+    if (r) return r.id;
+    for (var dir of ['source', 'source_tmp']) {
+        var pkg = readJsonOrNull(path.join(appHome(uid), dir, 'package.json'));
+        if (pkg && typeof pkg.name === 'string' && out.indexOf(pkg.name) < 0) return pkg.name;
+    }
+    var line = (fs.existsSync(uidsFile()) ? fs.readFileSync(uidsFile(), 'utf8').split('\n') : []).filter(function (l) {
+        var f = l.split('=');
+        return Number(f[0]) === uid && f[1] && out.indexOf(f[1].trim()) < 0;
+    })[0];
+    return line ? line.split('=')[1].trim() : null;
 }
 /* What tool component c and every other version kept beside it
  * (root/versions/<v>/component.json) install: their units, enablement
@@ -4720,7 +7148,7 @@ function recmgrNamesGone(c, rest) {
  * handler's names rest no longer wants, in one rootfs window: units before
  * list entries. */
 function removeToolPieces(c, rest, state) {
-    var ops = deleteOps(c).concat(limitsPlan(rest, limitedUnits(c)).ops);
+    var ops = deleteOps(c).concat(limitsPlan(rest, unitNames(c)).ops);
     var recText = recmgrText(), rec = recmgrOp([], recmgrRemovals(recmgrNamesGone(c, rest), recText));
     if (rec) ops.push(rec);
     var unitOps = ops.length;
@@ -4737,6 +7165,24 @@ function removeToolPieces(c, rest, state) {
 var deactivated = null;
 /* The units stopUnits left running until the next start. */
 var leftRunning = [];
+/* The hooks of tool id's removal (root its folder, c its current
+ * component.json): its current version's deactivate runs with all of it
+ * still in place, then that of each kept version whose deactivate is due
+ * (deactivateDue), which reverts what only it set up; a failed one refuses,
+ * saying `stays`. onCurrent(dir) is told the current version's folder as
+ * its deactivate starts. A restart one asks for is pending under the deploy
+ * tool, since the tool's own entries go with it. */
+function deactivateRemoved(id, root, c, state, stays, onCurrent) {
+    [currentTarget(root)].concat(deactivateDue(state, id, root, c.version)).forEach(function (v, i) {
+        var vc = i ? readJsonOrNull(path.join(root, 'versions', v, 'component.json')) : c;
+        if (!vc || vc.id !== id || !vc.deactivate) return;
+        var dir = path.join(root, 'versions', v);
+        if (!i) onCurrent(dir);
+        var hr = runHook(id, dir, vc, 'deactivate', state);
+        if (!hr.ok) throw refuse(id + ' ' + vc.version + ': deactivate ' + hr.why + '; ' + stays);
+        if (hr.reboot) addPending(state, 'mgu-deploy', id + ' removed: ' + hr.reboot);
+    });
+}
 function uninstallTool(id, state) {
     var tools = installedTools().filter(function (t) { return t.id === id; });
     if (!tools.length) throw refuse(id + ': no installed tool with that id');
@@ -4744,19 +7190,7 @@ function uninstallTool(id, state) {
     say('uninstalling tool ' + id + ' ' + c.version);
     /* the stock bundles go back first; a failed revert keeps the tool */
     if (id === 'app-privacy' && privacyRevert()) privacyReverted();
-    /* the tool's deactivate runs with all of it still in place, then that of
-     * each kept version whose deactivate is due (deactivateDue), which
-     * reverts what only it set up; a failed one keeps the tool. A restart one asks for is
-     * pending under the deploy tool, since the tool's own entries go with it. */
-    [currentTarget(root)].concat(deactivateDue(state, id, root, c.version)).forEach(function (v, i) {
-        var vc = i ? readJsonOrNull(path.join(root, 'versions', v, 'component.json')) : c;
-        if (!vc || vc.id !== id || !vc.deactivate) return;
-        var dir = path.join(root, 'versions', v);
-        if (!i) deactivated = dir;
-        var hr = runHook(id, dir, vc, 'deactivate', state);
-        if (!hr.ok) throw refuse(id + ' ' + vc.version + ': deactivate ' + hr.why + '; ' + id + ' stays installed');
-        if (hr.reboot) addPending(state, 'mgu-deploy', id + ' removed: ' + hr.reboot);
-    });
+    deactivateRemoved(id, root, c, state, id + ' stays installed', function (dir) { deactivated = dir; });
     var declared = toolDeclared(root, c);
     stopUnits(declared, state);
     removeToolPieces(declared, installedTools().filter(function (t) { return t.id !== id; }), state);
@@ -4767,15 +7201,25 @@ function uninstallTool(id, state) {
 }
 /* An app on iDrive 8: its removal queued for the next start (or a queued
  * install dropped), in a snapshot of the boot unit's files. */
-function uninstallQueuedId8(id, state) {
-    var backup = takeSnapshot('uninstall', applyTouched().concat(id8LiveTouched(id, null), uplinkDropIns(id)));
+/* A failure once MainApp-21 took the uninstall (taken) puts back what the
+ * snapshot has but the app's registry entry, which MainApp-21 may have
+ * removed with the app's home. */
+function uninstallQueuedId8(id, state, liveOnly) {
+    var backup = takeSnapshot('uninstall', applyTouched().concat(id8LiveTouched(id, null), uplinkDropIns(id))), made = false;
     try {
-        uninstallAppId8(id, state);
+        made = ['live', 'taken'].indexOf(uninstallAppId8(id, state, false, liveOnly)) >= 0;
         saveState(state); selfInstall();
     } catch (e) {
+        if (made) e.taken = true;
         if (e.code !== 2) {
             process.stderr.write('uninstall failed, rolling back from ' + backup + '\n');
-            try { rollbackAppId8(backup, state); } catch (e2) { process.stderr.write('rollback failed: ' + e2.message + '\n'); }
+            try {
+                if (e.taken) {
+                    restoreSnapshot(backup, readJson(path.join(backup, 'manifest.json')).entries
+                        .map(function (x) { return x.path; }).filter(function (p) { return p !== appEntryFile(id); }));
+                    pruneCreatedDirs(state);
+                } else rollbackAppId8(backup, state);
+            } catch (e2) { process.stderr.write('rollback failed: ' + e2.message + '\n'); }
         }
         throw e;
     }
@@ -4819,10 +7263,113 @@ var APPLY_NAME = 'mgu-deploy-apply';
 var APPLY_WANTS = 'late.target.wants';
 var ID8_INSTALLS = 'installs at the next start';
 var ID8_REMOVES = 'removed at the next start';
+var ID8_RECOVERS = 'comes back, with its data, at the next start';
 var DAS = ['das_000', 'das_001', 'das_002', 'das_003', 'das_004', 'das_005'];
 /* stock apps: their das lines look like ours; never changed */
 var ID8_PROTECTED = ['oap-mainapp21', 'main_app', 'oapcontroller', 'secure_time', 'cdc_jobmanager', 'x_call',
     'ts_diagnostic_service', 'oap-cdc-2018', 'trigger_service'];
+/* BMW and IterioDev use the same camera identity. Neither a version, a
+ * fallback listing nor a privacy override says who owns the registration.
+ * Older IterioDev packages name the player but lack mguLocalOnly. */
+var RECORDER = 'oap-driverecorder-next';
+function sharedRecorder(id) { return id === RECORDER && isId8(); }
+function recorderPackage(pkg) {
+    return pkg && pkg.name === RECORDER && pkg.author === 'IterioDev' &&
+        (pkg.mguLocalOnly === true || !!(pkg.mguRequires && pkg.mguRequires['iteriodev-drplay']));
+}
+function recorderOwner() {
+    var app = installedApp(RECORDER);
+    if (!app) {
+        try { fs.lstatSync(appEntryFile(RECORDER)); } catch (e) { if (e.code === 'ENOENT') return 'absent'; }
+        return 'unknown';
+    }
+    if (!semverParts(app.version) || uidTakenBy(app.uid, RECORDER) || !soleClaim(registryUids(registryEntries()), app)) return 'unknown';
+    if (app.installationSource === 'PREINSTALLED' && recorderPackage(app.pkg)) return 'local';
+    if (app.installationSource === 'BACKEND' && app.pkg.mguLocalOnly !== true && app.pkg.author !== 'IterioDev' &&
+        !(app.pkg.mguRequires && app.pkg.mguRequires['iteriodev-drplay'])) return 'backend';
+    return 'unknown';
+}
+function localRecorderArchive(file) {
+    if (!fs.lstatSync(file).isFile()) return false;
+    var r = run(CFG.tar, ['-xOzf', file, 'package/package.json'], { allowFail: true });
+    try { return r.status === 0 && recorderPackage(JSON.parse(r.stdout)); } catch (e) { return false; }
+}
+/* Never replace an unreadable shared list with an empty one. */
+function recorderLists() {
+    var file = localOnlyFile(), st = lstatOrNull(file), list = st ? readJsonOrNull(file) : [];
+    var custom = lstatOrNull(customAppsFile()), apps = custom ? readJsonOrNull(customAppsFile()) : {};
+    if ((st && !st.isFile()) || !Array.isArray(list) || (custom && !custom.isFile()) ||
+        !apps || typeof apps !== 'object' || Array.isArray(apps)) throw refuse('cannot read the app manager lists');
+    return { list: list, st: st, apps: apps, custom: custom };
+}
+function releaseRecorderLists() {
+    var l = recorderLists();
+    function save(file, value, st) {
+        writeAtomic(file, JSON.stringify(value, null, 2) + '\n', st.mode & 0o7777);
+        chownMaybe(file, st.uid, st.gid);
+    }
+    if (RECORDER in l.apps) {
+        delete l.apps[RECORDER];
+        save(customAppsFile(), l.apps, l.custom);
+    }
+    if (l.list.indexOf(RECORDER) >= 0) {
+        save(localOnlyFile(), l.list.filter(function (id) { return id !== RECORDER; }), l.st);
+    }
+}
+/* MainApp also checks preinstalled packages for the local-only marker
+ * when there is no registration. Only remove verified local packages and
+ * the exact fallback lines the deploy tool writes. */
+function releaseRecorder(removing) {
+    var files = preinstalledFor(RECORDER).filter(localRecorderArchive);
+    var paths = files.concat(DAS.map(dasFile), [customAppsFile(), localOnlyFile()]);
+    var ops = files.map(function (p) { return { type: 'delete', path: p }; }).concat(removing || files.length ? dasOps(dasEdits(RECORDER, false)) : []);
+    if (ops.length) {
+        recorderLists();
+        takeSnapshot('recorder', paths);
+        rootfsWindow(ops);
+    }
+    releaseRecorderLists();
+}
+function syncRecorder() {
+    if (!isId8() || !mgrDataReady()) return;
+    var list = readJsonOrNull(localOnlyFile());
+    if (!(Array.isArray(list) && list.indexOf(RECORDER) >= 0) && !(RECORDER in readCustomApps()) &&
+        !preinstalledFor(RECORDER).length && dasApps().indexOf(RECORDER) < 0) return;
+    if (recorderOwner() === 'local') return;
+    statusStep('Drive Recorder', function () {
+        if (workerRunning() || readPending().concat(readUnconfirmed(), readRecover()).some(function (c) { return c.id === RECORDER; })) {
+            answerHoldsUntil(0); return;
+        }
+        var owner = recorderOwner();
+        if (owner === 'backend' || owner === 'absent') releaseRecorder();
+    });
+}
+function checkRecorderInstall(a, explicit) {
+    var owner = recorderOwner();
+    if (!recorderPackage(a.pkg) || a.pkg.mguLocalOnly !== true || owner === 'unknown' ||
+        (owner !== 'local' && !explicit)) throw refuse('select Install on IterioDev Drive Recorder with a known registration');
+    recorderLists();
+    if (!preinstalledFor(RECORDER).every(localRecorderArchive)) throw refuse('another Drive Recorder package is present');
+}
+/* At boot, while MainApp is stopped. Its ordinary uninstall deletes the
+ * entire home, which may contain data from both apps. Keep the home, all
+ * profiles and diagnostic history. Drop the registration last so a failed
+ * cleanup can be retried from the Store. */
+function removeRecorder(c) {
+    var app = installedApp(RECORDER);
+    if (recorderOwner() !== 'local' || !app || app.uid !== c.uid || app.version !== c.version) {
+        throw fail('Drive Recorder registration changed; select Remove again');
+    }
+    recorderLists();
+    releaseRecorder(true);
+    var file = uidsFile();
+    if (fs.existsSync(file)) {
+        var lines = fs.readFileSync(file, 'utf8').split('\n');
+        var keep = lines.filter(function (line) { return line !== app.uid + '=' + RECORDER; });
+        if (keep.length !== lines.length) fs.writeFileSync(file, keep.join('\n'));
+    }
+    fs.unlinkSync(appEntryFile(RECORDER));
+}
 function isId8() { return unitInfo().hmi === 'ID8'; }
 function dasAppLine(id) { return '<app supportedECUs="HU" initialPreferPreinstalled="true">' + id + '</app>'; }
 function dasEnableLine(id) {
@@ -4845,6 +7392,38 @@ function readPending() {
 function readUnconfirmed() {
     var p = readJsonOrNull(ID8_PENDING);
     return p && Array.isArray(p.unconfirmed) ? p.unconfirmed : [];
+}
+/* id8/recover.json: the apps a reinstall (a rollback) has under way, each
+ * with its version to come back and that package. The start after a
+ * reinstall cut short puts the app back when it is gone, and its data
+ * folder set aside (data_stash, fresh) into its home before MainApp-21
+ * starts; the record goes once that is done. A file of its own: a deploy
+ * tool before it neither rewrites nor applies it. */
+var ID8_RECOVER = path.join(ID8_DIR, 'recover.json');
+function readRecover() {
+    var r = readJsonOrNull(ID8_RECOVER);
+    return Array.isArray(r) ? r : [];
+}
+function writeRecover(list) {
+    if (!list.length) { rmrf(ID8_RECOVER); return; }
+    mkdirp(ID8_DIR, 0o700);
+    writeAtomic(ID8_RECOVER, JSON.stringify(list, null, 2) + '\n', 0o600);
+}
+function recoverId8Put(id, version, from) {
+    var st = loadState();
+    ensureApplyUnit(st);
+    saveState(st);
+    recoverId8Drop(id);
+    var file = path.join(ID8_QUEUE, id + '@' + version + '.recover.tgz');
+    mkdirp(ID8_QUEUE, 0o700);
+    copyFileMode(from, file, 0o600);
+    writeRecover(readRecover().concat([{ id: id, version: version, file: file, sha256: sha256File(file) }]));
+}
+function recoverId8Drop(id) {
+    var list = readRecover(), left = list.filter(function (r) { return r.id !== id; });
+    if (left.length === list.length) return;
+    list.forEach(function (r) { if (r.id === id && r.file) rmrf(r.file); });
+    writeRecover(left);
 }
 /* Without unconfirmed, the file's own stay. */
 function writePending(changes, unconfirmed) {
@@ -4889,7 +7468,6 @@ function ensureBootUnit(state, unit, name) {
         ops.push({ type: 'symlink', path: link, target: '../' + unit });
     }
     if (ops.length) {
-        syncDisks();
         rootfsWindow(ops);
         runOk(CFG.systemctl, ['daemon-reload']);
         say(unit + ' installed');
@@ -4906,7 +7484,9 @@ function ensureBootUnit(state, unit, name) {
  * those given in this run, and Hmi8's built-in applets'. A source that
  * cannot be read fails the install (the unit's failure, not the package's)
  * rather than leave an id out; a package of another app that cannot be read
- * is passed over, warning. */
+ * is passed over, warning, and so is an empty application.json, which
+ * declares no applet. One that does not parse counts each "appletId": <n>
+ * in its text. */
 var HMI_APPLET_IDS = [20000, 29999];
 var id8Assigned = {}; // appletIds given in this run, by app id
 function appletIdOf(appJson) {
@@ -4922,13 +7502,41 @@ function statIfThere(p) {
         throw idReadFailure(p, e);
     }
 }
-/* An application.json's appletId: null without the file or the id. */
-function fileAppletId(f) {
-    if (!statIfThere(f)) return null;
-    try { return appletIdOf(parseJsonText(fs.readFileSync(f, 'utf8'))); } catch (e) { throw idReadFailure(f, e); }
+var id8FileAppletCache = {}, id8TgzAppletCache = {}, id8BuiltinAppletCache = null;
+function appletStatKey(st) {
+    return st.size + ':' + (typeof st.mtimeMs === 'number' ? st.mtimeMs : st.mtime.getTime()) + ':' + (st.ino || 0);
+}
+/* An application.json's appletIds: none without the file, the id, or any
+ * text; of one that does not parse, each "appletId": <n> in its text. */
+function fileAppletIds(f) {
+    var st = statIfThere(f);
+    if (!st) return [];
+    var k = appletStatKey(st), hit = id8FileAppletCache[f];
+    if (hit && hit.k === k) return hit.v;
+    var t, res;
+    try { t = fs.readFileSync(f, 'utf8'); } catch (e) { throw idReadFailure(f, e); }
+    if (!t.replace(/^﻿/, '').trim()) {
+        warn(f + ' is empty: no appletId in it');
+        res = [];
+    } else {
+        try {
+            var v = appletIdOf(parseJsonText(t));
+            res = v === null ? [] : [v];
+        } catch (e) {
+            var ids = [], re = /"appletId"\s*:\s*(\d+)/g, m;
+            while ((m = re.exec(t))) ids.push(Number(m[1]));
+            warn(f + ' does not parse (' + e.message + '): ' + (ids.length ? 'appletId ' + ids.join(', ') + ' in its text kept clear' : 'no appletId in its text'));
+            res = ids;
+        }
+    }
+    id8FileAppletCache[f] = { k: k, v: res };
+    return res;
 }
 /* A package's appletId; one that cannot be read is passed over (null). */
 function tgzAppletId(file) {
+    var st = null, k = null;
+    try { st = fs.statSync(file); k = appletStatKey(st); } catch (e) { /* handled below */ }
+    if (k && id8TgzAppletCache[file] && id8TgzAppletCache[file].k === k) return id8TgzAppletCache[file].v;
     var j = null;
     try {
         var members = linker().untar(fs.readFileSync(file));
@@ -4938,9 +7546,12 @@ function tgzAppletId(file) {
         });
     } catch (e) {
         warn('the appletId of ' + file + ' is not known, passed over: ' + e.message);
+        if (k) id8TgzAppletCache[file] = { k: k, v: null };
         return null;
     }
-    return appletIdOf(j);
+    var out = appletIdOf(j);
+    if (k) id8TgzAppletCache[file] = { k: k, v: out };
+    return out;
 }
 /* The files below dir, symlinks followed (depth-bounded against loops). */
 function filesBelow(dir, depth) {
@@ -4958,6 +7569,7 @@ function filesBelow(dir, depth) {
  * data folder must be there; an applets folder a unit does not have holds
  * none. An empty id is passed over; ids are decimal or 0x hex. */
 function builtinAppletIds() {
+    if (id8BuiltinAppletCache !== null) return id8BuiltinAppletCache.slice();
     var ids = [], read = function (f) {
         try { return fs.readFileSync(f, 'utf8'); } catch (e) { throw idReadFailure(f, e); }
     }, list = function (d, ext) {
@@ -4979,7 +7591,8 @@ function builtinAppletIds() {
         var re = /key="AppletId"\s+value="\s*([^"]*?)\s*"/g, m, x = read(f);
         while ((m = re.exec(x))) add(f, m[1]);
     });
-    return ids;
+    id8BuiltinAppletCache = ids;
+    return ids.slice();
 }
 /* The appletIds on this unit, as { others: [...], own: id's or null }. */
 function id8AppletIds(id) {
@@ -4988,12 +7601,13 @@ function id8AppletIds(id) {
         if (v === null) return;
         if (mine) own = v; else others.push(v);
     };
-    add(fileAppletId(path.join(mainappRoot(), 'rhmiData', 'application.json')), false);
+    fileAppletIds(path.join(mainappRoot(), 'rhmiData', 'application.json')).forEach(function (v) { add(v, false); });
     if (!statIfThere(CFG.oap)) throw idReadFailure('the apps\' homes', CFG.oap + ' is missing');
     var homes;
     try { homes = fs.readdirSync(CFG.oap); } catch (e) { throw idReadFailure(CFG.oap, e); }
     homes.forEach(function (n) {
-        if (/^oap_\d+$/.test(n)) add(fileAppletId(path.join(CFG.oap, n, 'rhmiData', 'application.json')), n === ownHome);
+        if (!/^oap_\d+$/.test(n)) return;
+        fileAppletIds(path.join(CFG.oap, n, 'rhmiData', 'application.json')).forEach(function (v) { add(v, n === ownHome); });
     });
     var mine = preinstalledFor(id), pre = [];
     try { pre = statIfThere(preinstalledDir()) ? fs.readdirSync(preinstalledDir()) : []; } catch (e) { throw e.code === 1 ? e : idReadFailure(preinstalledDir(), e); }
@@ -5002,6 +7616,7 @@ function id8AppletIds(id) {
         if (/\.tgz$/.test(n)) add(tgzAppletId(f), mine.indexOf(f) >= 0);
     });
     readPending().forEach(function (c) { if (c.file && c.id !== id) add(tgzAppletId(c.file), false); });
+    readRecover().forEach(function (r) { if (r.file && fs.existsSync(r.file)) add(tgzAppletId(r.file), r.id === id); });
     Object.keys(id8Assigned).forEach(function (k) { if (k !== id) add(id8Assigned[k], false); });
     return { others: others, own: own };
 }
@@ -5041,16 +7656,16 @@ function id8Complete(a) {
 /* The package MainApp-21 installs, in npm format (files under package/):
  * one published so, as it is unless id8Complete adds to it; a source
  * package built here; any other one (flat, .mgu) repacked. */
-function id8Package(a, stage) {
-    if (a.prepare === 'build') a = prepareApp(a, stage);
-    var npm = a.pkgDir === path.join(a.dir, 'package'), added = id8Complete(a);
+function id8Package(a) {
+    if (a.prepare === 'build') a = prepareApp(a);
+    var stage = path.dirname(a.dir), npm = a.pkgDir === path.join(a.dir, 'package'), added = id8Complete(a);
     if (npm && !added.length) return a;
     var out = path.join(stage, 'id8-' + a.id + '@' + a.version + '.tgz');
     var entries = walk(a.pkgDir, '', []).filter(function (e) { return e.stat.isFile(); }).map(function (e) {
         return { name: 'package/' + e.rel, data: fs.readFileSync(e.path), mode: e.stat.mode & 0o777 };
     });
     var pack = require(selfFile('oap_pack.js'));
-    fs.writeFileSync(out, pack.tgz(entries, pack.MTIME));
+    fs.writeFileSync(out, pack.tgz(entries, pack.MTIME, { level: 1 }));
     say('repacked ' + a.id + ' ' + a.version + (npm ? '' : ' in npm format (files under package/)') +
         (added.length ? ': ' + added.join(', ') : ''));
     return Object.assign({}, a, { file: out, from: a.from || a.file });
@@ -5074,34 +7689,69 @@ function ensurePrivacyId8(state) {
     var pr = privacyApplyAndBounce(state);
     if (!pr.ok) throw refuse('app-privacy ' + pr.why + '; refusing the app install');
 }
+/* True when the running MainApp-21 installed it in place; else it is
+ * queued, or, during a reinstall (liveOnlyId8), fails. */
+var liveOnlyId8 = false;
 function installAppId8(a, state, decision, backup) {
     var existing = decision.existing || null, file = path.join(ID8_QUEUE, a.id + '@' + a.version + '.tgz');
     ensurePrivacyId8(state);
-    if (installLiveId8(a, existing, state, backup)) return;
+    if (installLiveId8(a, existing, state, backup)) return true;
+    if (liveOnlyId8 || a.id === RECORDER) throw fail(a.id + ' ' + a.version + ' is not installed in place, and a reinstall is not queued');
     say('queueing app ' + a.id + ' ' + a.version + (existing ? ' (update of ' + existing.version + ')' : '') + ' for the next start');
     ensureApplyUnit(state);
     mkdirp(ID8_QUEUE, 0o700);
     copyFileMode(a.file, file, 0o600);
-    queueId8({ action: 'install', id: a.id, version: a.version, file: file, sha256: sha256File(file) });
+    var change = { action: 'install', id: a.id, version: a.version, file: file, sha256: sha256File(file) };
+    queueId8(change);
+    if (existing && updateWaitsForHook(change)) {
+        say(a.id + ' ' + a.version + ' installs once MainApp-21 can update it in place, after the next start of the head unit; ' +
+            existing.version + ' stays until then');
+        return false;
+    }
     say(a.id + ' ' + a.version + ' ' + ID8_INSTALLS + ' of the head unit' +
         (existing ? '; ' + existing.version + ' is uninstalled first and comes back, with its data, if MainApp-21 does not install ' +
             a.version : ''));
+    return false;
 }
-function uninstallAppId8(id, state, queueOnly) {
+/* liveOnly: one the running MainApp-21 does not uninstall in place fails
+ * instead of being queued (a rollback's). Returns live (MainApp-21's own
+ * uninstall), taken (MainApp-21 took it and did not finish; queued too),
+ * queued or dropped (a queued install). */
+function uninstallAppId8(id, state, queueOnly, liveOnly) {
     if (ID8_PROTECTED.indexOf(id) >= 0) throw refuse(id + ' is a system app');
+    if (id === RECORDER) {
+        var app = installedApp(id);
+        if (!app || recorderOwner() !== 'local' || liveOnly) throw refuse('no removable IterioDev Drive Recorder');
+        recorderLists();
+        ensureApplyUnit(state);
+        queueId8({ action: 'remove', id: id, uid: app.uid, version: app.version });
+        say(id + ' is ' + ID8_REMOVES + ' of the head unit');
+        return 'queued';
+    }
     var queued = readPending().filter(function (c) { return c.id === id; })[0];
     var present = !!readJsonOrNull(appEntryFile(id)) || dasApps().indexOf(id) >= 0 || preinstalledFor(id).length > 0;
     if (!present && !queued) throw refuse(id + ': not installed');
-    if (!present) { queueId8({ id: id }); say('the queued install of ' + id + ' is dropped'); return; }
+    if (!present) { queueId8({ id: id }); say('the queued install of ' + id + ' is dropped'); return 'dropped'; }
     if (!queueOnly) {
         var r = uninstallLiveId8(id);
-        if (r.done) return;
+        if (r.done) return 'live';
+        if (liveOnly) {
+            var nf = fail(id + ' is not uninstalled in place: ' + r.why);
+            nf.taken = !!r.taken;
+            throw nf;
+        }
         say(id + ' is not uninstalled in place: ' + r.why);
     }
-    ensureApplyUnit(state);
-    customAppsRemove(id);
-    queueId8({ action: 'remove', id: id });
+    try {
+        ensureApplyUnit(state);
+        customAppsRemove(id);
+        queueId8({ action: 'remove', id: id });
+    } catch (e) {
+        if (r && r.taken) e.taken = true;
+        throw e;
+    }
     say(id + ' is ' + ID8_REMOVES + ' of the head unit');
+    return r && r.taken ? 'taken' : 'queued';
 }
 /* ---- iDrive 8: our apps' listing under backend provisioning -------------------------- */
 /* Telematics serves the das files until the car's first sync with BMW's
@@ -5136,6 +7786,7 @@ function id8Unlisted() {
     var listed = readCustomApps(), removing = readPending().filter(function (c) { return c.action === 'remove'; })
         .map(function (c) { return c.id; });
     return dasApps().filter(function (id) {
+        if (id === RECORDER && recorderOwner() !== 'local') return false;
         return !Object.prototype.hasOwnProperty.call(listed, id) && removing.indexOf(id) < 0 &&
             (!!lstatOrNull(appEntryFile(id)) || preinstalledFor(id).length > 0) && !!dasFlags(id);
     });
@@ -5158,6 +7809,53 @@ function provisioningNames(id) {
     if (provSignedText === null) return !!dasFlags(id);
     return new RegExp('<' + reEscape(id) + '[\\s/>]').test(provSignedText);
 }
+/* A queued update of an app MainApp-21 has registered, under the backend's
+ * provisioning without the app's section, while the copy of the next
+ * start lists nothing for it (listsAtStartId8): MainApp-21 installs no
+ * placed package at its start then, so the update is not applied at the
+ * start (apply-pending). The installed version stays, and the updater has
+ * the running MainApp-21 update it in place, with its data, once the hook
+ * runs (unprovisionedId8). */
+function updateWaitsForHook(c) {
+    /* provisioningNames reads provSignedText: a string is the backend's */
+    return c.id !== RECORDER && c.action === 'install' && !!c.file && fs.existsSync(c.file) && !!lstatOrNull(appEntryFile(c.id)) &&
+        provisioningNames(c.id) === false && typeof provSignedText === 'string' && !listsAtStartId8(c.id);
+}
+/* A copy of MainApp-21's main.js lists, in installable_apps as its das
+ * line does whatever provisioning Telematics serves, each app
+ * custom_apps.json lists whose package (<id>@<version>.tgz) is in
+ * preinstalled_apps (fallback_build.js); MainApp-21 then installs the app
+ * from that package whenever it is not registered. */
+function listableId8(id) {
+    return Object.prototype.hasOwnProperty.call(readCustomApps(), id) && preinstalledFor(id).some(function (p) {
+        var n = path.basename(p);
+        return n.charAt(id.length) === '@' && /^\d+\.\d+\.\d+\.tgz$/.test(n.slice(id.length + 1));
+    });
+}
+/* Whether MainApp-21 lists the app at its next start: the fallback is on
+ * and the builder its boot unit runs then makes copies that list our apps
+ * (INSTALLABLE_MARK). The same at boot, before or after the boot unit has
+ * bound the copy, as while MainApp-21 runs. */
+var buildListsText;
+function listsAtStartId8(id) {
+    if (!isId8() || !fallbackPresent()) return false;
+    if (buildListsText === undefined) {
+        try { buildListsText = fs.readFileSync(FALLBACK_BUILD_INSTALLED, 'utf8').indexOf(INSTALLABLE_MARK) >= 0; }
+        catch (e) { buildListsText = false; }
+    }
+    return buildListsText && listableId8(id);
+}
+/* Whether the running MainApp-21, started on the main.js bound now, lists
+ * the app: the copy bound carries INSTALLABLE_MARK. */
+var boundListsText;
+function copyListsId8(id) {
+    if (!isId8() || !fallbackPresent() || (binds() && !bindMounted(mainJs()))) return false;
+    if (boundListsText === undefined) {
+        try { boundListsText = fs.readFileSync(binds() ? mainJs() : FALLBACK_COPY, 'utf8').indexOf(INSTALLABLE_MARK) >= 0; }
+        catch (e) { boundListsText = false; }
+    }
+    return boundListsText && listableId8(id);
+}
 /* The apps whose missing section the running MainApp-21's copy filled. */
 function filledByManager() {
     var r = readJsonOrNull(listedRecordFile()), pid = managerPid();
@@ -5175,21 +7873,27 @@ function syncListingId8() {
     process.stdout.write = function () { return true; };
     try {
         if (!id8Unlisted().length && !fallbackUnitOld()) return { state: 'ok', reason: 'every app of ours is listed' };
-        if (!FAKE && process.getuid() !== 0) return { state: 'pending', reason: 'status not run as root' };
+        var held = statusHeld();
+        if (held) return { state: 'pending', reason: held };
         if (!runningInstalled() && !FAKE) return { state: 'pending', reason: 'this deploy tool is not the installed one' };
         if (!mgrDataReady()) return { state: 'pending', reason: 'the app manager has not created its data folder yet' };
-        locked = statusLock();
+        locked = statusAcquireLock();
         if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
         var ids = relistId8(), done = ids.length ? ['listed ' + ids.join(', ')] : [];
         if (ids.length) process.stderr.write('listed for the provisioning fallback, from the next start: ' + ids.join(', ') + '\n');
         if (fallbackUnitOld()) {
             var busy = rootBusy();
             if (busy) return { state: ids.length ? 'changed' : 'pending', reason: done.concat(['boot unit: ' + busy]).join('; ') };
-            takeSnapshot('listing', [path.join(CFG.systemd, FALLBACK_UNIT)]);
-            syncDisks();
-            rootfsWindow([{ type: 'copy', src: fallbackUnitSource(), path: path.join(CFG.systemd, FALLBACK_UNIT), mode: 0o644 }]);
-            runOk(CFG.systemctl, ['daemon-reload']);
-            pruneBackups();
+            if (statusBatch) {
+                var res = { state: 'changed', reason: done.concat(['boot unit brought up to date']).join('; ') };
+                return queueStatusRootfs('listing', [path.join(CFG.systemd, FALLBACK_UNIT)],
+                    [{ type: 'copy', src: fallbackUnitSource(), path: path.join(CFG.systemd, FALLBACK_UNIT), mode: 0o644 }],
+                    res, true, null, function (e) {
+                        process.stderr.write('mgu-deploy: our apps not listed again: ' + e.message + '\n');
+                        res.state = 'error'; res.reason = e.message;
+                    });
+            }
+            refreshFallbackUnit();
             done.push('boot unit brought up to date');
         }
         return { state: 'changed', reason: done.join('; ') };
@@ -5197,7 +7901,66 @@ function syncListingId8() {
         process.stderr.write('mgu-deploy: our apps not listed again: ' + e.message + '\n');
         return { state: 'error', reason: e.message };
     } finally {
-        if (locked) releaseLock();
+        statusReleaseLock(locked);
+        process.stdout.write = out;
+    }
+}
+/* The fallback's boot unit file as this version has it, from the next start
+ * (main.js stays bound as it is). */
+function refreshFallbackUnit() {
+    takeSnapshot('listing', [path.join(CFG.systemd, FALLBACK_UNIT)]);
+    rootfsWindow([{ type: 'copy', src: fallbackUnitSource(), path: path.join(CFG.systemd, FALLBACK_UNIT), mode: 0o644 }]);
+    daemonReload();
+    pruneBackups();
+}
+/* status on iDrive 7, run as root: lists the apps id7Unlisted() names, and,
+ * on a unit known to be iDrive 7 (unitInfo), brings the fallback's boot
+ * unit file up to date. The running manager
+ * reads the listing when provisioning reaches it, so their tiles show from
+ * the manager's next start, or, with the fallback lost, once an install
+ * turns it on again; an install restarts the manager that has not taken
+ * them. Null on a unit with neither the fallback nor an app of ours. */
+function syncListingId7() {
+    if (isId8() || (!fallbackPresent() && !ourInstalledApps().length)) return null;
+    var out = process.stdout.write, locked = false;
+    process.stdout.write = function () { return true; };
+    try {
+        var unitOld = function () { return unitInfo().hmi === 'ID7' && fallbackUnitOld(); };
+        if (!id7Unlisted().length && !unitOld()) return { state: 'ok', reason: 'every app of ours is listed' };
+        var held = statusHeld();
+        if (held) return { state: 'pending', reason: held };
+        if (!runningInstalled() && !FAKE) return { state: 'pending', reason: 'this deploy tool is not the installed one' };
+        locked = statusAcquireLock();
+        if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
+        var s = loadState(), ids = listUnlistedId7(s), done = [];
+        if (ids.length) {
+            saveState(s);
+            var when = fallbackLost() ? 'once an install turns the provisioning fallback on again' : 'from the next start of the app manager';
+            process.stderr.write('listed for the provisioning fallback, ' + when + ': ' + ids.join(', ') + '\n');
+            done.push('listed ' + ids.join(', ') + '; their tiles show ' + when);
+        }
+        if (unitOld()) {
+            var busy = rootBusy();
+            if (busy) return { state: ids.length ? 'changed' : 'pending', reason: done.concat(['boot unit: ' + busy]).join('; ') };
+            if (statusBatch) {
+                var res = { state: 'changed', reason: done.concat(['boot unit brought up to date']).join('; ') };
+                return queueStatusRootfs('listing', [path.join(CFG.systemd, FALLBACK_UNIT)],
+                    [{ type: 'copy', src: fallbackUnitSource(), path: path.join(CFG.systemd, FALLBACK_UNIT), mode: 0o644 }],
+                    res, true, null, function (e) {
+                        process.stderr.write('mgu-deploy: our apps not listed again: ' + e.message + '\n');
+                        res.state = 'error'; res.reason = e.message;
+                    });
+            }
+            refreshFallbackUnit();
+            done.push('boot unit brought up to date');
+        }
+        if (!done.length) return { state: 'ok', reason: 'every app of ours is listed' };
+        return { state: 'changed', reason: done.join('; ') };
+    } catch (e) {
+        process.stderr.write('mgu-deploy: our apps not listed again: ' + e.message + '\n');
+        return { state: 'error', reason: e.message };
+    } finally {
+        statusReleaseLock(locked);
         process.stdout.write = out;
     }
 }
@@ -5248,7 +8011,7 @@ function id8LiveTouched(id, version) {
 function rollbackAppId8(backup, state, tx) {
     var fb = fallbackPresent();
     restoreSnapshot(backup);
-    if (fallbackPresent() !== fb) { runOk(CFG.systemctl, ['daemon-reload']); settleFallback(); }
+    if (fallbackPresent() !== fb) settleFallback();
     pruneCreatedDirs(state);
     if (tx && tx.saved && restoreAppFolders(tx.saved)) {
         say('MainApp-21 unregistered ' + tx.saved.id + ' during the update: ' + tx.saved.id + ' ' + tx.saved.version +
@@ -5259,7 +8022,7 @@ function rollbackAppId8(backup, state, tx) {
  * entry after them; what they replace is in the install's snapshot. */
 function placeId8(a) {
     var dest = path.join(preinstalledDir(), a.id + '@' + a.version + '.tgz'), sha = sha256File(a.file);
-    if (rootFreeKB() < fs.statSync(a.file).size / 1024 + 5120) throw fail('not enough space on the system partition');
+    requireStorage(CFG.rootfs, fs.statSync(a.file).size, 1);
     var ops = preinstalledFor(a.id).filter(function (p) { return p !== dest; }).map(function (p) { return { type: 'delete', path: p }; });
     ops.push({ type: 'copy', src: a.file, path: dest, mode: 0o644, uid: 0, gid: 0 });
     rootfsWindow(ops.concat(dasOps(dasEdits(a.id, true))));
@@ -5280,6 +8043,13 @@ function installLiveId8(a, existing, state, backup) {
     var m = inplaceManager();
     if (!m.pid) { say(a.id + ' ' + a.version + ' is not installed in place: ' + m.why); return false; }
     if (existing) waitStartedUp('updating ' + a.id + ' ' + a.version);
+    if (a.id === RECORDER) {
+        checkRecorderInstall(a, a.recorderInstall);
+        var now = installedApp(a.id);
+        if (existing ? !now || now.uid !== existing.uid || now.version !== existing.version ||
+            now.installationSource !== existing.installationSource : now) throw refuse('Drive Recorder registration changed');
+    }
+    if (existing) clearCodeCache(a.id, existing.uid);
     var kc = existing ? lstatOrNull(keychainFile(existing.uid)) : null;
     a.noKeychain = existing && !(kc && kc.size > 0) ? existing.uid : null;
     var placed = DAS.map(dasFile).concat([customAppsFile()], id8LiveTouched(a.id, a.version)
@@ -5288,7 +8058,7 @@ function installLiveId8(a, existing, state, backup) {
     var r = installInPlace(a, existing), uid = r.uid;
     if (r.ranFailed) {
         throw fail('MainApp-21 could not ' + (existing ? 'update ' : 'install ') + a.id + ' ' + a.version + ': ' +
-            managerReason(r.error));
+            managerReason(r));
     }
     if (!uid && (r.error === 'APP_ALREADY_INSTALLED' || r.error === 'APP_ALREADY_UPDATED' ||
             r.state === 'refused' && !existing)) {
@@ -5300,6 +8070,8 @@ function installLiveId8(a, existing, state, backup) {
         restoreSnapshot(backup, placed);
         return false;
     }
+    if (a.id === RECORDER && recorderOwner() !== 'local') throw fail('Drive Recorder local installation not confirmed');
+    freshCodeCache(a.id, uid);
     queueId8({ id: a.id });
     return true;
 }
@@ -5315,34 +8087,223 @@ function uninstallLiveId8(id) {
     say('uninstalling app ' + id + ' (uid ' + entry.userId + ')');
     var r = uninstallInPlace(id, typeof pkg.version === 'string' ? pkg.version : null);
     if (!r.done) return r;
-    rootfsWindow(preinstalledFor(id).map(function (p) { return { type: 'delete', path: p }; })
-        .concat(dasOps(dasEdits(id, false))));
-    customAppsRemove(id);
-    rmrf(appEntryFile(id));
-    rmrf(appEntryFile(id) + '.tmp');
-    rmrf(home);
-    queueId8({ id: id });
-    writePending(readPending(), readUnconfirmed().filter(function (u) { return u.id !== id; }));
-    listLocalOnly(id);
+    try {
+        rootfsWindow(preinstalledFor(id).map(function (p) { return { type: 'delete', path: p }; })
+            .concat(dasOps(dasEdits(id, false))));
+        customAppsRemove(id);
+        rmrf(appEntryFile(id));
+        rmrf(appEntryFile(id) + '.tmp');
+        discardOrKeep(home);
+        queueId8({ id: id });
+        writePending(readPending(), readUnconfirmed().filter(function (u) { return u.id !== id; }));
+        listLocalOnly(id);
+    } catch (e) {
+        e.taken = true;
+        throw e;
+    }
     say(id + ' uninstalled');
     return { done: true };
 }
-function copyTree(src, dst) {
-    var st = fs.lstatSync(src);
+/* src copied to dst with its owners and modes, links as links, through
+ * descriptors on both sides (openDir, atPath): no link in src is followed
+ * and nothing swapped in on either side is entered, whatever an app moves
+ * meanwhile. Each folder made is root's alone (0700) until it is filled,
+ * then takes its owner and mode (and with times, its times). A folder is
+ * filled under a name of root's beside dst (what a stopped run left there
+ * goes first, sweepCopies), takes acl (aclFor's record: its own owner,
+ * mode and ACLs when the record has them) from within it while no one
+ * else can enter it, and is renamed to dst last. Only files, folders and links are copied: a socket, pipe or
+ * device node holds no data. Anything of another filesystem in src fails
+ * the copy before it is in place. */
+function copyTree(src, dst, times, acl) {
     mkdirp(path.dirname(dst));
-    if (st.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(src), dst);
-    else if (st.isDirectory()) {
-        fs.mkdirSync(dst, st.mode & 0o7777);
-        fs.readdirSync(src).forEach(function (n) { copyTree(path.join(src, n), path.join(dst, n)); });
-    } else fs.writeFileSync(dst, fs.readFileSync(src), { mode: st.mode & 0o7777 });
-    if (st.isSymbolicLink()) {
-        /* Node 8 has lchown on macOS only */
-        if (!FAKE) run('chown', ['-h', st.uid + ':' + st.gid, dst], { allowFail: true });
+    var C = fs.constants, dfd = fs.openSync(path.dirname(dst), C.O_RDONLY | C.O_DIRECTORY), st = fs.lstatSync(src);
+    var name = Buffer.from(path.basename(dst)), sfd, wfd, tmp;
+    try {
+        if (!st.isDirectory()) { copyAt(src, st, dfd, name, 0, times, st.dev); return; }
+        sfd = openDir(src);
+        try {
+            st = fs.fstatSync(sfd);
+            sweepCopies(path.dirname(dst), monoMs() + CFG.discardBudgetMs);
+            /* one moved away or swapped before it is held open: what is in its place goes, and another is made */
+            for (var tries = 0; ; tries++) {
+                tmp = madeDirIn(dfd, '.mgu-deploy-copy-' + process.pid);
+                wfd = null;
+                try { wfd = openDir(atPath(dfd, tmp)); } catch (e) {
+                    if (e.code !== 'ELOOP' && e.code !== 'ENOTDIR' && e.code !== 'ENOENT') { dropTemp(dfd, tmp); throw e; }
+                }
+                if (wfd !== null && rootOnly(fs.fstatSync(wfd))) break;
+                if (wfd !== null) fs.closeSync(wfd);
+                dropTemp(dfd, tmp);
+                if (tries >= 10) throw fail(dst + ': the folder it is copied into was replaced');
+            }
+            try {
+                fillDir(sfd, wfd, 1, times, st.dev);
+                var own = !(acl && restoreAclAt(wfd, acl));
+                if (lstatOrNull(atPath(dfd, name))) throw fail(dst + ' is there already');
+                fs.renameSync(atPath(dfd, tmp), atPath(dfd, name));
+                tmp = null;
+                if (own) ownAs(wfd, st, times);
+            } finally {
+                fs.closeSync(wfd);
+                if (tmp) dropTemp(dfd, tmp);
+            }
+        } finally { fs.closeSync(sfd); }
+    } finally { fs.closeSync(dfd); }
+}
+function rootOnly(st) { return st.uid === process.geteuid() && !(st.mode & 0o077); }
+function dropTemp(dfd, name) { try { rmrf(atPath(dfd, name)); } catch (e) { warn(atPath(dfd, name) + ' stays: ' + e.message); } }
+/* The folders copyTree fills, left in dir by a run that stopped, go
+ * until deadline (monoMs); what is left goes at a later run. Not among
+ * status's inputs (fsReaddir): they are no part of its answer. */
+var COPY_TEMP = /^\.mgu-deploy-copy-(\d+)-\d+$/;
+function copiesLeft(dir) {
+    try { return fsReaddir(dir).filter(function (n) { var m = COPY_TEMP.exec(n); return m && !pidAlive(Number(m[1])); }); } catch (e) { return []; }
+}
+function sweepCopies(dir, deadline) {
+    copiesLeft(dir).forEach(function (n) {
+        if (monoMs() > deadline) return;
+        try { rmrfBy(path.join(dir, n), deadline); } catch (e) { warn(path.join(dir, n) + ' stays: ' + e.message); }
+    });
+}
+/* A folder made root's alone (0700) in the folder held open as fd, under
+ * prefix and a number that makes it new there; returns its name. */
+function madeDirIn(fd, prefix) {
+    for (var n = 0; ; n++) {
+        var name = Buffer.from(prefix + '-' + n);
+        try { fs.mkdirSync(atPath(fd, name), 0o700); return name; } catch (e) { if (e.code !== 'EEXIST' || n > 1000) throw e; }
+    }
+}
+/* What is in the folder held open as sfd copied into the one held open as wfd. */
+function fillDir(sfd, wfd, depth, times, dev) {
+    fs.readdirSync(SELF_FD + sfd, { encoding: 'buffer' }).forEach(function (n) {
+        var p = atPath(sfd, n), s = lstatOrNull(p);
+        if (s) copyAt(p, s, wfd, n, depth, times, dev);
+    });
+}
+/* sp (st: its lstat) copied as name into the folder held open as dfd. */
+function copyAt(sp, st, dfd, name, depth, times, dev) {
+    var C = fs.constants, dp = atPath(dfd, name), sfd, wfd;
+    if (st.isSymbolicLink()) { copyLink(sp, st, dfd, name); return; }
+    if (!st.isDirectory() && !st.isFile()) return;
+    if (st.dev !== dev) throw fail(sp + ' is on another filesystem');
+    if (st.isDirectory()) {
+        if (depth >= AT_DEPTH_MAX) throw fail(sp + ': folders nested deeper than ' + AT_DEPTH_MAX);
+        sfd = openDir(sp);
+        try {
+            st = fs.fstatSync(sfd);
+            if (st.dev !== dev) throw fail(sp + ' is on another filesystem');
+            fs.mkdirSync(dp, 0o700);
+            wfd = openDir(dp);
+            try {
+                if (!rootOnly(fs.fstatSync(wfd))) throw fail(dp + ' was replaced while it was copied');
+                fillDir(sfd, wfd, depth + 1, times, dev);
+                ownAs(wfd, st, times);
+            } finally { fs.closeSync(wfd); }
+        } finally { fs.closeSync(sfd); }
         return;
     }
-    if (!FAKE) fs.chownSync(dst, st.uid, st.gid);
-    /* the mode as it was, whatever the umask took off (after chown, which clears setuid) */
-    fs.chmodSync(dst, st.mode & 0o7777);
+    sfd = fs.openSync(sp, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK);
+    try {
+        st = fs.fstatSync(sfd);
+        if (!st.isFile()) return;
+        wfd = fs.openSync(dp, C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, 0o600);
+        try {
+            var buf = Buffer.allocUnsafe(IO_CHUNK), n, off;
+            while ((n = fs.readSync(sfd, buf, 0, buf.length, null)) > 0) {
+                off = 0;
+                while (off < n) off += fs.writeSync(wfd, buf, off, n - off);
+            }
+            ownAs(wfd, st, times);
+        } finally { fs.closeSync(wfd); }
+    } finally { fs.closeSync(sfd); }
+}
+/* The owner, then the mode as it was (chown clears setuid), whatever the umask took off. */
+function ownAs(fd, st, times) {
+    fchownMaybe(fd, st.uid, st.gid);
+    fs.fchmodSync(fd, st.mode & 0o7777);
+    if (times) fs.futimesSync(fd, st.atime, st.mtime);
+}
+/* A link takes its owner only in a folder of root's no one else can
+ * write in (each one this copy makes, while it is filled), made under a
+ * name new there and renamed: chown -h takes a path, and the link's own
+ * name may not be one. Node 8 has lchown on macOS only. */
+function copyLink(sp, st, dfd, name) {
+    var target = fs.readlinkSync(sp, { encoding: 'buffer' }), d = fs.fstatSync(dfd), tmp, n;
+    if ((FAKE && !FAKE_CHOWN) || (st.uid === process.geteuid() && st.gid === process.getegid()) || d.uid !== process.geteuid() || (d.mode & 0o022)) {
+        fs.symlinkSync(target, atPath(dfd, name));
+        return;
+    }
+    for (n = 0; ; n++) {
+        tmp = Buffer.from('.mgu-deploy-link-' + process.pid + '-' + n);
+        try { fs.symlinkSync(target, atPath(dfd, tmp)); break; } catch (e) { if (e.code !== 'EEXIST' || n > 1000) throw e; }
+    }
+    try {
+        run('chown', ['-h', st.uid + ':' + st.gid, '/proc/' + process.pid + '/fd/' + dfd + '/' + tmp], { allowFail: true });
+        fs.renameSync(atPath(dfd, tmp), atPath(dfd, name));
+    } catch (e) {
+        try { fs.unlinkSync(atPath(dfd, tmp)); } catch (e2) { /* gone */ }
+        throw e;
+    }
+}
+/* The blocks of getfacl's record in file for p and what is under it, their
+ * names relative to p, p's own last (restoreAclAt); null when none. */
+function aclFor(file, p) {
+    var text, top = null, rest = [];
+    try { text = fs.readFileSync(file).toString('latin1'); } catch (e) { return null; }
+    text.split(/\n\n+/).forEach(function (b) {
+        var m = /^# file: (.*)\n/.exec(b), rel;
+        if (!m) return;
+        rel = m[1] === p ? '.' : m[1].indexOf(p + '/') === 0 ? m[1].slice(p.length + 1) : null;
+        if (rel === null) return;
+        b = '# file: ' + rel + b.slice(m[0].length - 1);
+        if (rel === '.') top = b; else rest.push(b);
+    });
+    if (top === null && !rest.length) return null;
+    return rest.concat(top === null ? [] : [top]).join('\n\n') + '\n';
+}
+/* setfacl --restore of record (aclFor's) from within the folder held open
+ * as fd: each name is reached from that very folder, so what lies above it
+ * plays no part, and none below it can be swapped while no one else can
+ * enter it (it is opened last, by its own block). A block whose name
+ * crosses or ends at a link, or is not there, is left out: the record is
+ * of the folder as it was, not of this copy. Each other name goes to
+ * setfacl as ./<name>: setfacl skips blanks before a name, and one the
+ * app gave a leading blank would lead elsewhere. True when the folder's
+ * own block went on (its owner, mode, flags and ACLs). */
+function restoreAclAt(fd, record) {
+    var top = false, keep = [];
+    record.split(/\n\n+/).forEach(function (b) {
+        var m = /^# file: (.*)\n/.exec(b);
+        if (!m || !aclNameSafe(fd, m[1])) return;
+        if (m[1] === '.') top = true;
+        keep.push(m[1] === '.' ? b : '# file: ./' + m[1] + b.slice(m[0].length - 1));
+    });
+    if (!keep.length) return false;
+    var r = cp.spawnSync(CFG.setfacl, ['--restore=-'], { cwd: '/proc/' + process.pid + '/fd/' + fd, encoding: 'utf8', timeout: 120000,
+        input: Buffer.from(keep.join('\n\n') + '\n', 'latin1') });
+    if (r.error) throw fail(CFG.setfacl + ': ' + r.error.message);
+    if (r.status !== 0) throw fail(CFG.setfacl + ' --restore exited ' + r.status + (r.stderr ? ': ' + r.stderr.trim() : ''));
+    return top;
+}
+/* Name rel of getfacl's record (its bytes \ooo-quoted, latin1) reached
+ * from the folder held open as fd through folders only, ending at no link.
+ * Any backslash outside getfacl's quoting (\000 to \377) is refused. */
+function aclNameSafe(fd, rel) {
+    if (rel === '.') return true;
+    if (/[\r\n]|\\(?![0-3][0-7]{2})/.test(rel)) return false;
+    var parts = rel.replace(/\\([0-3][0-7]{2})/g, function (x, o) { return String.fromCharCode(parseInt(o, 8)); }).split('/');
+    var cur = fd, held = [], st;
+    try {
+        for (var i = 0; i < parts.length; i++) {
+            if (!parts[i] || parts[i] === '.' || parts[i] === '..') return false;
+            var p = atPath(cur, Buffer.from(parts[i], 'latin1'));
+            if (i === parts.length - 1) { st = lstatOrNull(p); return !!st && !st.isSymbolicLink(); }
+            try { cur = openDir(p); } catch (e) { return false; }
+            held.push(cur);
+        }
+        return false;
+    } finally { held.forEach(function (h) { fs.closeSync(h); }); }
 }
 /* An app's home, personal copies and vsomeip policy folder. */
 function id8AppFolders(uid) {
@@ -5352,11 +8313,19 @@ function id8AppFolders(uid) {
     });
     return out.concat([path.join(CFG.etc, 'vsomeip', uid + '_' + uid)]);
 }
-function moveTree(src, dst) {
+/* src moved to dst; acl (aclFor's record) goes on a folder before it is
+ * in place: on src (out of everyone's reach) when they share a device, so
+ * it is renamed; on its copy when it moves to another filesystem. */
+function moveTree(src, dst, acl) {
     mkdirp(path.dirname(dst));
+    var st = lstatOrNull(src), to = lstatOrNull(path.dirname(dst));
+    if (acl && st && st.isDirectory() && to && st.dev === to.dev) {
+        var fd = openDir(src);
+        try { restoreAclAt(fd, acl); } finally { fs.closeSync(fd); }
+    }
     try { fs.renameSync(src, dst); } catch (e) {
         if (e.code !== 'EXDEV') throw e;
-        copyTree(src, dst); rmrf(src);
+        copyTree(src, dst, false, acl); rmrf(src);
     }
 }
 /* Moves p into bin under its own path (/var/opt/x -> <bin>/var/opt/x),
@@ -5433,12 +8402,6 @@ function dasOps(edits) {
         return { type: 'copy', data: e.text, path: e.path, mode: e.st.mode & 0o7777, uid: e.st.uid, gid: e.st.gid };
     });
 }
-function rootFreeKB() {
-    if (FAKE) return Infinity;
-    var r = run(CFG.df, ['-k', '/'], { allowFail: true });
-    var f = (r.stdout || '').trim().split('\n').pop().split(/\s+/);
-    return r.status === 0 && Number(f[3]) >= 0 ? Number(f[3]) : Infinity;
-}
 function uidsFile() { return path.join(mgrHome(), 'security', 'uids.txt'); }
 /* One queued change, at boot with MainApp not running. The das edits are
  * worked out before anything moves, so a das file without its anchors
@@ -5448,10 +8411,17 @@ function uidsFile() { return path.join(mgrHome(), 'security', 'uids.txt'); }
 function applyId8(c, bin, log) {
     var ops = [], install = c.action === 'install', dest = null, edits, moved = [], kept = null;
     if (ID8_PROTECTED.indexOf(c.id) >= 0) throw fail('a system app');
+    if (c.id === RECORDER) {
+        if (c.action !== 'remove') throw fail('select Install on IterioDev Drive Recorder in the Store');
+        removeRecorder(c);
+        return null;
+    }
     if (!install && c.action !== 'remove') throw fail('unknown action ' + c.action);
     if (install) {
         if (!fs.existsSync(c.file) || sha256File(c.file) !== c.sha256) throw fail('the queued package is missing or changed');
-        if (rootFreeKB() < fs.statSync(c.file).size / 1024 + 5120) throw fail('not enough space on the system partition');
+        requireStorage(CFG.rootfs, fs.statSync(c.file).size, 1);
+        var size = inspectTgz(c.file);
+        requireStorage(CFG.varOpt, 2 * size.bytes, 2 * size.files);
         dest = path.join(preinstalledDir(), c.id + '@' + c.version + '.tgz');
     }
     edits = dasEdits(c.id, install);
@@ -5480,7 +8450,7 @@ function keepPreviousId8(c, uid, bin) {
     if (FAKE || !present.length) return kept;
     mkdirp(bin, 0o700);
     kept.acl = path.join(bin, c.id + '.acl');
-    fs.writeFileSync(kept.acl, runOk(CFG.getfacl, ['-R', '-p'].concat(present)).stdout, { mode: 0o600 });
+    aclRecord(present, kept.acl);
     return kept;
 }
 /* At the start after an update, before MainApp-21: with no registry entry
@@ -5491,7 +8461,13 @@ function keepPreviousId8(c, uid, bin) {
  * What is under /var/opt goes back first; in the rootfs window the new
  * package goes after the old one is back. */
 function confirmId8(u, bin) {
-    if (lstatOrNull(appEntryFile(u.id))) { say(u.id + ' ' + u.version + ': installed by MainApp-21'); return null; }
+    if (lstatOrNull(appEntryFile(u.id))) {
+        if (u.id === RECORDER) return null;
+        say(u.id + ' ' + u.version + ': installed by MainApp-21');
+        var placed0 = path.join(preinstalledDir(), u.id + '@' + u.version + '.tgz');
+        if (fs.existsSync(placed0)) keepPackage({ id: u.id, version: u.version, file: placed0 });
+        return null;
+    }
     var res = { id: u.id, action: 'restore', version: u.previous, rejected: u.version, ok: false, log: [] };
     var log = function (l) { res.log.push(l); };
     try {
@@ -5503,8 +8479,11 @@ function confirmId8(u, bin) {
             if (!isRootfsPath(p) && lstatOrNull(p)) throw fail(p + ' is there again');
         });
         if (!(u.moved || []).length) throw fail('nothing of it was kept');
-        u.moved.forEach(function (p) { if (!isRootfsPath(p)) { moveTree(path.join(u.bin, p), p); log(p); } });
-        if (u.acl && lstatOrNull(u.acl)) runOk(CFG.setfacl, ['--restore=' + u.acl]);
+        u.moved.forEach(function (p) {
+            if (isRootfsPath(p)) return;
+            moveTree(path.join(u.bin, p), p, u.acl ? aclFor(u.acl, p) : null);
+            log(p);
+        });
         if (fs.existsSync(uidsFile())) {
             var lines = fs.readFileSync(uidsFile(), 'utf8').split('\n').filter(function (l) { return l.split('=')[1] !== u.id; });
             lines.splice(lines[lines.length - 1] === '' ? lines.length - 1 : lines.length, 0, u.line);
@@ -5529,20 +8508,69 @@ function confirmId8(u, bin) {
     }
     return res;
 }
+/* A reinstall cut short (recover's r), at the start, before MainApp-21:
+ * the app's data folder set aside goes back into the app's home once it is
+ * registered, in any version; while it is not, its package is placed for
+ * MainApp-21 to install at this start, and its data follows at the next. */
+function recoverId8(r, bin) {
+    if (r.id === RECORDER) {
+        // A legacy reinstall's data can belong to either recorder.
+        recoverId8Drop(r.id);
+        return null;
+    }
+    var res = { id: r.id, action: 'recover', version: r.version, ok: false, log: [] };
+    try {
+        if (installedApp(r.id)) {
+            var d = stashesOf(loadState(), r.id).filter(function (x) { return x.fresh && !x.drop; }).pop();
+            if (d && lstatOrNull(d.path)) {
+                var c = carryData(r.id, d.path, d.uid, true);
+                if (c === null) tooDeepSaved(r.id, d.path);
+                else if (!c) throw fail('its data stays in ' + d.path);
+                else { dropUpdaterSecret(r.id, installedApp(r.id).uid); res.log.push(d.path); dropStash(r.id, d.path); }
+            } else if (d) dropStash(r.id, d.path);
+            recoverId8Drop(r.id);
+            if (c !== null) say(r.id + ': back, with its data');
+        } else {
+            if (!fs.existsSync(r.file) || sha256File(r.file) !== r.sha256) throw fail('its kept package is missing or changed');
+            applyId8({ action: 'install', id: r.id, version: r.version, file: r.file, sha256: r.sha256 }, bin,
+                function (l) { res.log.push(l); });
+            say(r.id + ' ' + r.version + ': installed for MainApp after a reinstall cut short; its data follows at the next start');
+        }
+        res.ok = true;
+    } catch (e) {
+        res.error = e.message;
+        process.stderr.write(r.id + ': putting it back failed: ' + e.message + '\n');
+    }
+    return res;
+}
+/* The updater's secret in the Store's data folder is the updater's: one
+ * put back from before is out of date, and without it the updater writes
+ * its own again. unlink takes the entry itself, a link included. */
+function dropUpdaterSecret(id, uid) {
+    if (id !== STORE_APP) return;
+    try { fs.unlinkSync(path.join(appHome(uid), 'data', 'updater-secret')); } catch (e) { /* none, or a folder: left */ }
+}
 function cmdApplyPending() {
     if (!isId8()) throw refuse('apply-pending applies queued iDrive 8 app changes; this head unit is ' + hmiName(unitInfo().hmi || 'unknown'));
     var changes = readPending(), unconfirmed = readUnconfirmed(), results = [], kept = [];
-    if (!changes.length && !unconfirmed.length) {
+    if (!changes.length && !unconfirmed.length && !readRecover().length) {
         say('nothing queued');
         if (fs.existsSync(REMOVE_ALL_FILE)) removeSelfAtStart();
         return 0;
     }
     if (managerPid()) throw refuse('the app manager is running; queued changes apply before it starts (' + APPLY_UNIT + ')');
     var bin = path.join(ID8_TRASH, timestamp());
+    readRecover().forEach(function (r) { var res = recoverId8(r, bin); if (res) results.push(res); });
+    changes = readPending();
     /* each update is looked at once: its record goes before anything moves */
     if (unconfirmed.length) writePending(changes, []);
     unconfirmed.forEach(function (u) { var r = confirmId8(u, bin); if (r) results.push(r); });
-    changes.forEach(function (c) {
+    var waiting = changes.filter(updateWaitsForHook);
+    waiting.forEach(function (c) {
+        say(c.id + ' ' + c.version + ': waits for MainApp-21 to update it in place; ' +
+            ((installedApp(c.id) || {}).version || 'the installed version') + ' stays until then');
+    });
+    changes.filter(function (c) { return waiting.indexOf(c) < 0; }).forEach(function (c) {
         var res = { id: c.id, action: c.action, version: c.version || null, ok: false, log: [] };
         try {
             var k = applyId8(c, bin, function (l) { res.log.push(l); });
@@ -5563,8 +8591,8 @@ function cmdApplyPending() {
         } catch (e) { process.stderr.write('listing for the provisioning fallback failed: ' + e.message + '\n'); }
     }
     if (results.length) writeAtomic(ID8_LAST, JSON.stringify({ at: new Date().toISOString(), results: results }, null, 2) + '\n', 0o644);
-    changes.forEach(function (c) { if (c.file) rmrf(c.file); });
-    writePending([], kept);
+    changes.forEach(function (c) { if (c.file && waiting.indexOf(c) < 0) rmrf(c.file); });
+    writePending(waiting, kept);
     if (fs.existsSync(ID8_TRASH)) {
         var keep = kept.map(function (k) { return path.basename(k.bin); });
         var old = fs.readdirSync(ID8_TRASH).sort().filter(function (n) { return keep.indexOf(n) < 0; });
@@ -5731,7 +8759,7 @@ function amMoveQueue(state, stage) {
             var a = null, why = 'its staged package is not that app';
             try {
                 a = validateArtifact(staged, stage);
-                a = a.kind === 'app' && a.id === c.appId && a.version === c.version ? id8Package(a, stage) : null;
+                a = a.kind === 'app' && a.id === c.appId && a.version === c.version ? id8Package(a) : null;
             } catch (e) {
                 if (!isRefusal(e)) throw e;
                 a = null; why = e.message;
@@ -5773,7 +8801,7 @@ function amRenderer(state, stage) {
     if (!r) return null;
     var dir = path.join(stage, 'am-renderer'), pkgDir = path.join(dir, 'package');
     mkdirp(pkgDir);
-    fs.writeFileSync(path.join(pkgDir, 'mgu-renderd'), fs.readFileSync(r.bin));
+    copyFileFd(r.bin, path.join(pkgDir, 'mgu-renderd'));
     fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'mgu-renderd', version: r.version,
         productName: 'GPU renderer', mguService: 'renderer' }, null, 2) + '\n');
     var a = validateService(r.bin, dir, pkgDir, readJson(path.join(pkgDir, 'package.json'))), tx = {};
@@ -5854,12 +8882,11 @@ function amCommand(command, fn) {
             if (!fs.existsSync(AM.home) && fs.existsSync(AM_REMOVED)) fs.renameSync(AM_REMOVED, AM.home);
             restoreSnapshot(backup);
             if (!hadRenderer) rmrf(renderer);
-            systemctl(['daemon-reload']);
             if (ran && unitState(AM.daemon, 'is-active') !== 'active') systemctl(['start', AM.daemon]);
             pruneCreatedDirs(state);
         } catch (e2) { process.stderr.write('rollback failed: ' + e2.message + '\n'); }
         throw e;
-    } finally { rmrf(stage); }
+    } finally { removeStage(stage); }
     return 0;
 }
 function cmdAppManager(args) {
@@ -5913,26 +8940,34 @@ function fallbackUnitSource() { return path.join(HERE, isId8() ? 'mgu-app-fallba
 function fallbackTouched() {
     return [path.join(CFG.systemd, FALLBACK_UNIT),
         path.join(CFG.systemd, 'multi-user.target.wants', FALLBACK_UNIT),
-        CFG.recmgr, FALLBACK_COPY, customAppsFile()];
+        CFG.recmgr, customAppsFile()];
+}
+function checkJsSyntax(file, label) {
+    var body = fs.readFileSync(file, 'utf8');
+    if (body.charAt(0) === '#' && body.charAt(1) === '!') {
+        var nl = body.slice(2).search(/[\r\n]/);
+        body = nl < 0 ? '' : body.slice(nl + 2);
+    }
+    if (body.charCodeAt(0) === 0xFEFF) body = body.slice(1);
+    try { new (require('vm').Script)(require('module').wrap(body), { filename: file, displayErrors: true }); }
+    catch (e) {
+        throw refuse('the fallback copy of ' + label + ' does not parse (' + e.name + ': ' + e.message +
+            '); not binding it, MainApp keeps its own main.js');
+    }
 }
 /* The fallback copy of the stock main.js (or of input) with the
  * app-privacy patch on it, in a temporary file; refused when either
  * refuses or the copy does not parse: MainApp would crash on it at every
  * start. */
 function buildPatchedCopy(input) {
-    var tmp = path.join(DEPLOY_DIR, 'main.fallback-' + process.pid + '.js');
-    mkdirp(DEPLOY_DIR);
+    var tmp = path.join(CFG.run, 'main.fallback-' + process.pid + '.js');
+    mkdirp(CFG.run);
     try {
         buildFallbackCopy(tmp, input);
         if (fs.existsSync(privacyTool())) {
             var pr = privacyApplyQuiet(['--main', tmp]);
             if (!pr || pr.status !== 0) throw refuse('app-privacy refused the fallback copy; not binding it');
-        }
-        var syntax = run(CFG.node, ['--check', tmp], { allowFail: true, timeout: 60000 });
-        if (syntax.status !== 0) {
-            var why = (syntax.stderr || '').split('\n').filter(function (l) { return /^[A-Za-z]*Error: /.test(l); })[0];
-            throw refuse('the fallback copy of ' + (input || mainJs()) + ' does not parse' +
-                (why ? ' (' + why.trim() + ')' : '') + '; not binding it, MainApp keeps its own main.js');
+            checkJsSyntax(tmp, input || mainJs());
         }
     } catch (e) { rmrf(tmp); throw e; }
     return tmp;
@@ -6019,6 +9054,8 @@ function unbindFallback() {
     var wasBound = binds() && bindMounted(mainJs());
     if (wasBound) runOk(CFG.umount, [mainJs()]);
     rmrf(FALLBACK_COPY);
+    rmrf(FALLBACK_COPY + '.stamp');
+    rmrf(RELIST_STAMP);
     /* The boot unit binds the copy before app-privacy's boot run, so the
      * stock main.js under it may hold an older patch or none. With the
      * guard off it stays as it is until the next start. */
@@ -6051,9 +9088,8 @@ function ensureFallback(state, keepRunning) {
         ops.push({ type: 'symlink', path: link, target: '../' + FALLBACK_UNIT });
     }
     if (ops.length) {
-        syncDisks();
         rootfsWindow(ops);
-        runOk(CFG.systemctl, ['daemon-reload']);
+        daemonReload();
     }
     if (!fs.existsSync(customAppsFile())) writeCustomApps({});
     var kept = rebuildFallback(keepRunning);
@@ -6071,14 +9107,45 @@ function fallbackLost() {
     if (!Object.keys(readCustomApps()).length) return false;
     return !(fallbackPresent() && (!binds() || boundToCopy()));
 }
+/* iDrive 7: apps of ours the app manager has registered, from whatever
+ * source, that custom_apps.json does not list: the fallback gives them no
+ * section, so their tiles stay hidden. A manager that reinstalls an app
+ * from preinstalled_apps on its own registers it without this tool. The
+ * retired installer's leftovers list apps by themselves. */
+function id7Unlisted() {
+    if (isId8() || retiredBackups().length || !mgrDataReady()) return [];
+    var listed = readCustomApps();
+    return ourInstalledApps().filter(function (a) { return !Object.prototype.hasOwnProperty.call(listed, a.id); });
+}
+/* Lists them, recorded in state.json (listed_unseen: the running manager's
+ * pid and the apps) until the manager restarts: a manager that started
+ * before an app was listed gives it no tile. */
+function listUnlistedId7(state) {
+    var ids = id7Unlisted().filter(function (a) { return listApp(a, a.entry); }).map(function (a) { return a.id; });
+    if (!ids.length) return [];
+    say('listed ' + ids.join(', ') + ' in ' + customAppsFile() + ': registered without a listing, so their tiles were hidden');
+    var pid = managerPid();
+    if (pid) {
+        var was = listedUnseen(state);
+        state.listed_unseen = { pid: pid, apps: was.concat(ids.filter(function (id) { return was.indexOf(id) < 0; })) };
+    }
+    return ids;
+}
+/* The apps listed while the running manager runs, which it has not taken. */
+function listedUnseen(state) {
+    var r = state.listed_unseen;
+    if (r && (!r.pid || r.pid !== managerPid())) { delete state.listed_unseen; r = null; }
+    return r && Array.isArray(r.apps) ? r.apps : [];
+}
 /* What a restarted app manager needs to initialise: without them it fails
  * its start again and again, and oapcontroller wipes every app at the
  * third failure in a row. */
 var PLATFORM_UNITS = ['vsomeipd.service', 'hmi.service'];
-/* An install with no app work on a unit where fallbackLost(): the fallback
- * goes on again and the manager restarts once (bounceManager's rules), so
- * the tiles show; with PLATFORM_UNITS not running, the boot unit lists
- * them from the next start instead. A copy that does not build, or a
+/* An install with no app work on a unit where fallbackLost(),
+ * id7Unlisted() or listedUnseen(): the unlisted apps are listed, the
+ * fallback goes on again and the manager restarts once (bounceManager's
+ * rules), so the tiles show; with PLATFORM_UNITS not running, the boot
+ * unit lists them from the next start instead. A copy that does not build, or a
  * failure, leaves the fallback as it was, recorded in state.json
  * (fallback_refused) for status; the install stands. */
 function relistApps(state) {
@@ -6086,6 +9153,7 @@ function relistApps(state) {
     try {
         preflightFallback();
         backup = takeSnapshot('fallback', fallbackTouched());
+        var listedNow = listUnlistedId7(state).concat(listedUnseen(state));
         ensureFallback(state, false);
         var down = PLATFORM_UNITS.filter(function (u) { return unitState(u, 'is-active') !== 'active'; });
         if (down.length) {
@@ -6095,14 +9163,16 @@ function relistApps(state) {
             return;
         }
         var m = managerStart();
-        if (m && fallbackPresent() && hookAnnounced(m)) return;
+        if (m && fallbackPresent() && hookAnnounced(m) && !listedNow.length) return;
         say('our apps are listed again: restarting the app manager so their tiles show');
-        if (bounceManager() && inplaceHookOf(fs.readFileSync(FALLBACK_COPY, 'utf8')) !== null) inplaceManager();
+        var bounced = bounceManager();
+        if (bounced) delete state.listed_unseen;
+        if (bounced && inplaceHookOf(fs.readFileSync(FALLBACK_COPY, 'utf8')) !== null) inplaceManager();
     } catch (e) {
         warn('our apps\' tiles stay hidden: ' + e.message);
         state.fallback_refused = e.message;
         if (backup) {
-            try { restoreSnapshot(backup); runOk(CFG.systemctl, ['daemon-reload']); settleFallback(); }
+            try { restoreSnapshot(backup); settleFallback(); }
             catch (e2) { process.stderr.write('rollback failed: ' + e2.message + '\n'); }
         }
     }
@@ -6122,7 +9192,11 @@ function managerRunsCopy() {
     if (inplaceHookOf(copy) === null) return !managerStale();
     if (hookAnnounced(m)) return true;
     var lb = lastBounceAt();
-    return m.started !== null && lb > 0 && m.started >= lb - 1 && m.started + CFG.bounceMinUpS > nowS();
+    if (m.started !== null && lb > 0 && m.started >= lb - 1 && m.started + CFG.bounceMinUpS > nowS()) {
+        answerHoldsUntil((m.started + CFG.bounceMinUpS) * 1000);
+        return true;
+    }
+    return false;
 }
 /* The copy's in-place hook announced itself for manager m. */
 function hookAnnounced(m) {
@@ -6143,6 +9217,14 @@ function fallbackOn(state) {
         throw e;
     }
     say('provisioning fallback on');
+}
+/* The updater's, for a unit where fallbackLost(): relistApps, and a
+ * failure when the fallback is still off. */
+function fallbackRelist(state) {
+    if (!fallbackLost()) { say('the provisioning fallback is on; nothing to change'); return; }
+    onGuardStop(function () { saveState(state); }, function () { relistApps(state); });
+    saveState(state);
+    if (fallbackLost()) throw fail("our apps' tiles stay hidden: " + (state.fallback_refused || 'the provisioning fallback is off'));
 }
 function fallbackOff(state, opts) {
     opts = opts || {};
@@ -6374,7 +9456,6 @@ function migrateRetired(state, plan) {
         process.stderr.write('migration failed (' + e.message + '), restoring ' + backup + '\n');
         try {
             restoreSnapshot(backup);
-            if (fallbackPresent() !== fbWas) runOk(CFG.systemctl, ['daemon-reload']);
             settleFallback();
             pruneCreatedDirs(state);
             if (bounced) bounceManager();
@@ -6449,40 +9530,55 @@ function journalTail(unit) {
     return (r.stdout || '').split('\n').filter(function (l) { return l; }).slice(-5);
 }
 function collectStatus(state) {
+    psSnapshot = psLines();
+    try { return collectStatusNow(state); } finally { psSnapshot = null; }
+}
+function collectStatusNow(state) {
     var fb = fallbackState(), components = [], pending = [], seen = {};
     fb.manager_runs_copy = isId8() ? null : managerRunsCopy();
     if (isId8()) fb.listed_by_manager = filledByManager();
     fb.refused = state.fallback_refused || null;
+    fb.lost = fallbackLost() && ourInstalledApps().length > 0;
     function pend(id, reason) {
         var k = id + ':' + reason;
         if (!seen[k]) { seen[k] = true; pending.push({ id: id, reason: reason }); }
     }
     state.pending_reboot.forEach(function (p) { pend(p.id, p.reason); });
     readPending().forEach(function (c) { pend(c.id, c.action === 'install' ? ID8_INSTALLS : ID8_REMOVES); });
-    installedTools().forEach(function (t) {
+    readRecover().forEach(function (r) { pend(r.id, ID8_RECOVERS); });
+    var tools = installedTools(), names = [];
+    tools.forEach(function (t) { names = names.concat(unitNames(t.component)); });
+    var enabled = unitStates(names, 'is-enabled'), active = unitStates(names, 'is-active');
+    if (tools.length && recmgrPresent() && !recmgrSeenNoted(readJsonOrNull(RECMGR_SEEN))) statusStep('recmgr-seen.json', function () { noteRecmgrSeen(); });
+    var listLoaded = recmgrSeenBefore();
+    tools.forEach(function (t) {
         var units = (t.component.units || []).map(function (u) {
-            return { name: u.name, enabled: unitState(u.name, 'is-enabled'),
-                active: unitState(u.name, 'is-active'), journal: journalTail(u.name) };
+            return { name: u.name, enabled: enabled[u.name],
+                active: active[u.name], journal: journalTail(u.name) };
         });
         if (recmgrPresent()) recmgrNamesOf(t.component).forEach(function (n) {
-            if (recmgrHas(n) && !recmgrLoaded(n)) pend(t.id, PENDING_RECMGR);
+            if (recmgrHas(n) && !listLoaded && !recmgrLoaded(n)) pend(t.id, PENDING_RECMGR);
             else if (!recmgrHas(n) && (t.component.restart || []).length) pend(t.id, 'recmgr entry missing');
         });
         var stale = t.id === 'mgu-deploy' ? null : toolStale(t, state);
         components.push({ id: t.id, kind: 'tool', version: t.version, units: units, provides: t.component.mguProvides || null,
             previous: toolPrevious(t), stale: stale, kept: !!keptToolArtifact(t), needs_setup: needsSetup(state, t.id) });
     });
+    /* iDrive 8 goes back only in place (rollbackAppCmd) */
+    var hook = isId8() ? hookNow() : null, backInPlace = !hook || (!!hook.pid && !hook.early);
     installedApps().forEach(function (app) {
         var tile = tileState(app, fb);
         components.push({ id: app.id, kind: 'app', version: app.version, uid: app.uid,
             installationSource: app.installationSource, running: appRunning(app.uid),
             tile_provisioned: tile.provisioned, tile_fallback: tile.fallback, tile_visible: tile.visible, tile_withheld: tile.withheld,
-            previous: isId8() ? null : (keptPrevious(app.id, app.version) || {}).version || null, stale: appStale(app) });
+            previous: backInPlace && !sharedRecorder(app.id) ? (keptPrevious(app.id, app.version) || {}).version || null : null,
+            stale: appStale(app) });
     });
-    var backupCount = 0;
+    var backupCount = 0, lost = lostReport(state);
     if (fs.existsSync(BACKUPS_DIR)) backupCount = fs.readdirSync(BACKUPS_DIR).length;
     var unit = unitInfo();
-    return { version: VERSION, unit: { hmi: unit.hmi, firmware: unit.firmware }, components: components, pending_reboot: pending,
+    return { version: VERSION, unit: { hmi: unit.hmi, firmware: unit.firmware },
+        recorder: isId8() ? recorderOwner() : undefined, components: components, pending_reboot: pending,
         last_apply: readJsonOrNull(ID8_LAST),
         last_verify: readJsonOrNull(VERIFY_LAST),
         remove_when_unused: readUnused(),
@@ -6493,10 +9589,90 @@ function collectStatus(state) {
         updater_tokens: storedTokens().length,
         appmanager: amStatus(),
         idrive7: { apps: i7Apps(state) },
-        mainapp_guard: guardWhy(),
+        mainapp_guard: isId8() ? hookGuardId8() : guardWhy(),
         last_bounce_at: lastBounceAt() || null,
-        lost_apps: lostApps(state),
+        lost_apps: lost.lost,
+        lost_held: lost.held,
+        hmi_parts: id7PartsReport(),
+        app_uids: appUids(),
+        storage: storage(CFG.varOpt),
+        storage_system: storage(CFG.rootfs),
         stock_backup: fs.existsSync(path.join(BACKUPS_DIR, 'stock')) };
+}
+/* status --json's inputs (README.md, "status"): the files this run read,
+ * each stamped as it was first read (one this run wrote, or a folder it
+ * changed the entries of: as the run left it), so a caller can keep the
+ * answer while they hold. Live parts (units, journals, running, app_uids)
+ * and the app manager's process are not among them; inputs_until (epoch
+ * ms) is when an answer that rests on the time runs out. A run whose
+ * answer rests on more (answerHoldsUntil(0)) gives no inputs. */
+var readStamps = null;
+var wrotePaths = null;
+var answerUntil = Infinity;
+var fsStat = fs.statSync;
+var fsLstat = fs.lstatSync;
+var fsRead = fs.readFileSync;
+var fsReaddir = fs.readdirSync;
+var readsFrom = 0;
+function answerHoldsUntil(ms) { answerUntil = Math.min(answerUntil, ms); }
+/* size:mtime:ctime:inode (ms) as lstat gives them, for a link followed by
+ * '>' and its target's ('>-' when it leads nowhere), '-' when absent;
+ * /proc/mounts the sha256 of its text. */
+function inputStamp(p) {
+    var one = function (st) { return st.size + ':' + st.mtime.getTime() + ':' + st.ctime.getTime() + ':' + st.ino; };
+    try {
+        if (p === '/proc/mounts') return crypto.createHash('sha256').update(fsRead(p)).digest('hex').slice(0, 16);
+        var st = fsLstat(p);
+        if (!st.isSymbolicLink()) return one(st);
+        try { return one(st) + '>' + one(fsStat(p)); } catch (e) { return one(st) + '>-'; }
+    } catch (e) { return '-'; }
+}
+function trackReads() {
+    readStamps = {};
+    wrotePaths = {};
+    readsFrom = Date.now();
+    var read = function (p) {
+        if (typeof p !== 'string') return;
+        var r = path.resolve(p);
+        if (!(r in readStamps)) readStamps[r] = inputStamp(r);
+    };
+    // the folder too: its entries are the run's to change
+    var wrote = function (p) {
+        if (typeof p !== 'string') return;
+        wrotePaths[path.resolve(p)] = true;
+        wrotePaths[path.dirname(path.resolve(p))] = true;
+    };
+    var wrap = function (m, each) {
+        var orig = fs[m];
+        fs[m] = function () { each.apply(null, arguments); return orig.apply(fs, arguments); };
+    };
+    ['readFileSync', 'statSync', 'lstatSync', 'existsSync', 'readdirSync', 'readlinkSync', 'realpathSync', 'accessSync']
+        .forEach(function (m) { wrap(m, read); });
+    wrap('openSync', function (p, flags) {
+        var reading = typeof flags === 'number' ? (flags & 3) === 0 : !flags || /^(r|rs|sr)$/.test(flags);
+        (reading ? read : wrote)(p);
+    });
+    ['writeFileSync', 'appendFileSync', 'unlinkSync', 'mkdirSync', 'rmdirSync', 'chmodSync', 'chownSync', 'utimesSync', 'truncateSync']
+        .forEach(function (m) { wrap(m, wrote); });
+    wrap('mkdtempSync', function (prefix) { wrote(prefix + 'x'); });
+    ['renameSync', 'symlinkSync', 'copyFileSync', 'linkSync'].forEach(function (m) {
+        wrap(m, function (a, b) { wrote(a); wrote(b); });
+    });
+}
+function readInputs() {
+    var out = {}, proc = path.resolve(CFG.proc);
+    Object.keys(readStamps).sort().forEach(function (p) {
+        var live = [proc, '/proc', '/sys', '/dev'].some(function (d) { return p === d || p.indexOf(d + '/') === 0; });
+        if (live && p !== '/proc/mounts') return;
+        out[p] = wrotePaths[p] ? inputStamp(p) : readStamps[p];
+        // another writer's change in the second before the run, or while it ran, may share one stamp
+        if (!wrotePaths[p] && p !== '/proc/mounts') {
+            String(out[p]).split('>').forEach(function (one) {
+                if (Number(one.split(':')[2]) >= readsFrom - 1000) answerHoldsUntil(0);
+            });
+        }
+    });
+    return out;
 }
 function cmdStatus(args, crashList, live, limits, listing) {
     var s = collectStatus(loadState());
@@ -6505,7 +9681,23 @@ function cmdStatus(args, crashList, live, limits, listing) {
     if (live) s.live_installs = live;
     if (listing) s.listing = listing;
     s.app_privacy_record = privacyRecord();
-    if (args.json) { say(JSON.stringify(s)); return 0; }
+    s.safe_mode = readSafeMode();
+    s.wipe_guard = wipeGuardStatus();
+    if (args.json) {
+        if (readStamps) {
+            // a repair left pending or failed, or another run under way: the next status looks again
+            if ([crashList, live, limits, listing].some(function (r) { return r && r.state !== 'ok'; })) answerHoldsUntil(0);
+            var lock = lockState();
+            if (lock.live) answerHoldsUntil(0);
+            var inputs = readInputs();
+            if (answerUntil > Date.now()) {
+                s.inputs = inputs;
+                if (answerUntil < Infinity) s.inputs_until = Math.floor(answerUntil);
+            }
+        }
+        say(JSON.stringify(s));
+        return 0;
+    }
     say('crash handler whitelist: ' + crashList.state + ' (' + crashList.reason + ')');
     say('service limits: ' + limits.state + ' (' + limits.reason + ')');
     if (live) say('live app installs: ' + live.state + ' (' + live.reason + ')');
@@ -6550,7 +9742,19 @@ function cmdStatus(args, crashList, live, limits, listing) {
             s.appmanager.daemon + (s.appmanager.record ? ', adopted' : '') : 'removed'));
     }
     if (s.mainapp_guard) say('no app changes until the next start of the head unit: ' + s.mainapp_guard);
-    s.lost_apps.forEach(function (a) { say('not registered: ' + a.id + ' ' + a.version + ' (its package is at ' + a.package + ')'); });
+    if (s.safe_mode) say('safe mode: on' + (s.safe_mode.at ? ' since ' + s.safe_mode.at : '') + "; our tools' units do not start");
+    if (s.wipe_guard) say('crash wipe guard: ' + s.wipe_guard.state + (s.wipe_guard.reason ? ' (' + s.wipe_guard.reason + ')' : ''));
+    s.lost_apps.forEach(function (a) { say('not registered: ' + a.id + ' ' + a.version + ' (its package is at ' + a.package + ')' +
+        (a.short ? '; not installed again at this start: ' + a.short : '')); });
+    s.lost_held.forEach(function (a) { say('not registered, not installed again automatically: ' + a.id + ' ' + a.version + ' (' + a.why + ')'); });
+    if (s.storage_system) say('/: ' + Math.floor(s.storage_system.available / MIB) + ' MiB and ' + s.storage_system.inodes + ' inodes available');
+    if (s.storage) say('/var/opt: ' + Math.floor(s.storage.available / MIB) + ' MiB and ' + s.storage.inodes + ' inodes available');
+    if (s.app_uids) {
+        var ourHeld = s.app_uids.held.filter(function (h) { return h.ours; }).length;
+        say('app uids ' + s.app_uids.min + '-' + s.app_uids.max + ': ' + s.app_uids.free + ' free' +
+            (s.app_uids.held.length ? ', ' + s.app_uids.held.length + ' held by no app (' + ourHeld + ' by homes of ours)' : ''));
+    }
+    s.hmi_parts.forEach(function (a) { say('iDrive 7 HMI files not in place: ' + a.id + ' ' + a.version + ' (' + a.files.join(', ') + ')'); });
     s.pending_reboot.forEach(function (p) { say('pending reboot: ' + p.id + ' - ' + p.reason); });
     if (s.last_apply) {
         say('last apply at the start (' + s.last_apply.at + '):');
@@ -6654,13 +9858,13 @@ function cmdCheck(args) {
                 try {
                     var v = validateArtifact(path.resolve(f), stage), why = incompatible(v);
                     if (why) throw refuse(why);
-                    var a = v.kind !== 'app' ? v : isId8() ? id8Package(v, stage) : prepareApp(v, stage);
+                    var a = v.kind !== 'app' ? v : isId8() ? id8Package(v) : prepareApp(v);
                     say('artifact ' + f + ': ' + (a.service ? 'service ' : '') + a.kind + ' ' + a.id + ' ' + a.version + ' ok' +
                         (a.hmi ? ' (for ' + a.hmi.map(hmiName).join(' and ') + ')' : ''));
                     artifactTouched(a).forEach(function (p) { say('  would touch ' + p); });
                 } catch (e) { line(false, 'artifact ' + f + ' valid: ' + e.message, true); }
             });
-        } finally { rmrf(stage); }
+        } finally { removeStage(stage); }
     }
     return hard.length ? 2 : 0;
 }
@@ -6696,15 +9900,23 @@ function readStdin(max) {
     }
     return Buffer.concat(chunks);
 }
-/* A root-only file written by rename. */
+/* A root-only file written by rename, synced before replace. */
 function writePrivate(file, text) {
     var tmp = file + '.tmp-' + process.pid, fd;
     rmrf(tmp);
-    fd = fs.openSync(tmp, 'wx', 0o600);
-    try { fs.writeSync(fd, text); } finally { fs.closeSync(fd); }
-    fs.chmodSync(tmp, 0o600);
-    chownMaybe(tmp, 0, 0);
-    fs.renameSync(tmp, file);
+    try {
+        fd = fs.openSync(tmp, 'wx', 0o600);
+        try {
+            fs.writeFileSync(fd, text);
+            fs.fchmodSync(fd, 0o600);
+            fs.fsyncSync(fd);
+        } finally { fs.closeSync(fd); }
+        chownMaybe(tmp, 0, 0);
+        fs.renameSync(tmp, file);
+    } catch (e) {
+        rmrf(tmp);
+        throw e;
+    }
 }
 /* The stored tokens: tokens.json's entries whose file is there, then the
  * files it does not name. */
@@ -6799,13 +10011,7 @@ function cmdUpdaterSources() {
         return 0;
     }
     takeSnapshot('updater-sources', [file]);
-    var tmp = file + '.tmp-' + process.pid, fd;
-    rmrf(tmp);
-    fd = fs.openSync(tmp, 'wx', 0o600);
-    try { fs.writeSync(fd, JSON.stringify(doc, null, 2) + '\n'); } finally { fs.closeSync(fd); }
-    fs.chmodSync(tmp, 0o600);
-    chownMaybe(tmp, 0, 0);
-    fs.renameSync(tmp, file);
+    writePrivate(file, JSON.stringify(doc, null, 2) + '\n');
     saveState(state);
     say('updater sources written to ' + file + ': ' + doc.sources.map(function (src) { return src.id; }).join(', '));
     return 0;
@@ -6850,12 +10056,77 @@ function confirmYes(args, what) {
 /* install --leave: the tools a later install of this caller installs, which
  * no install of this run (an app's afresh among them) lays again */
 var leaveIds = [];
+/* The outermost install of this run, null outside one: { short } (an
+ * artifact or tool it, or an install inside it, lays again failed without
+ * failing it). */
+var outerInstall = null;
+/* An install that goes through as a whole leaves safe mode; one that
+ * fails, falls short, stops or is cut short keeps it (settleSafeMode), and
+ * so does one with --keep-safe-mode (the updater's own repairs). Only the
+ * outermost one settles it; one inside it (an app installed afresh) counts
+ * towards it. */
+function cmdInstall(args) {
+    if (args.repair) reserve = REPAIR_RESERVE;
+    try {
+        if (outerInstall) return installAll(args);
+        return asOuterInstall(function () { return installAll(args); }, function (code) { return code === 0; }, args.keepSafeMode);
+    } catch (e) {
+        if (args.repair && !e.notLost) {
+            if (e.noCapacity) noteRepairShort(args.artifacts, e); else holdFailedRepair(args.artifacts, e);
+        }
+        throw e;
+    }
+}
+/* Why this start's repair found no room for an app, { <id>: why }: status
+ * says it. Gone with the restart, whose repair tries again. */
+var REPAIR_SHORT = path.join(CFG.run, 'repair-short.json');
+function noteRepairShort(files, e) {
+    var all = readJsonOrNull(REPAIR_SHORT) || {};
+    files.forEach(function (f) {
+        var m = /^(.+)@\d+\.\d+\.\d+\.tgz$/.exec(path.basename(f));
+        if (m) all[m[1]] = oneLine(e.message);
+    });
+    try { mkdirp(CFG.run); writeAtomic(REPAIR_SHORT, JSON.stringify(all) + '\n', 0o644); }
+    catch (e2) { warn('why the repair stopped is not recorded: ' + e2.message); }
+}
+/* A failed repair, an unreadable package included, holds each lost
+ * app it was for (named <id>@<version>.tgz). */
+function holdFailedRepair(files, e) {
+    try {
+        var s = loadState(), held = false;
+        files.forEach(function (f) {
+            var m = /^(.+)@(\d+\.\d+\.\d+)\.tgz$/.exec(path.basename(f));
+            if (!m || !s.apps[m[1]] || installedApp(m[1])) return;
+            holdApp(s, m[1], m[2], 'installing it again automatically failed (' + oneLine(e.message) + '); ' +
+                'not tried again until it is installed from the Store');
+            held = true;
+        });
+        if (held) saveState(s);
+    } catch (e2) { warn('the failed repair is not recorded: ' + e2.message); }
+}
+/* run() as the outermost install, which settles safe mode: left when
+ * through(its result), nothing in it fell short and keep is not set. */
+function asOuterInstall(run, through, keep) {
+    var outer = outerInstall = { short: false }, ok = false;
+    try {
+        return onGuardStop(function () { settleSafeMode(false); }, function () {
+            var r = run();
+            ok = !keep && through(r) && !outer.short;
+            return r;
+        });
+    } finally {
+        outerInstall = null;
+        settleSafeMode(ok);
+    }
+}
 /* An install, then the current apps it found waiting for an update after a
  * firmware update installed afresh, each with its data folder carried over. */
-function cmdInstall(args) {
+function installAll(args) {
     if (args.leave) leaveIds = args.leave;
     var afresh = [], failed = [];
-    var code = installRun(args, afresh);
+    var code;
+    try { code = installRun(args, afresh); }
+    catch (e) { afresh.forEach(function (r) { rmrf(r.file); }); throw e; }
     afresh.forEach(function (r) {
         try {
             var app = installedApp(r.id);
@@ -6869,19 +10140,51 @@ function cmdInstall(args) {
     if (failed.length) throw fail('installing afresh failed: ' + failed.join('; '));
     return code;
 }
+/* Charge the final copy, the package kept for rollback and an app's
+ * working copy. A previous version still occupies its own space. */
+function checkInstallSpace(work) {
+    var bytes = 0, nodes = 0, root = 0, units = 0;
+    work.forEach(function (a) {
+        var entries = walk(a.dir, '', []), app = a.kind === 'app';
+        entries.forEach(function (e) {
+            bytes += (e.stat.size + 4096) * (app ? 2 : 1);
+            nodes += app ? 2 : 1;
+            if (!app && /^(units|dropins)\//.test(e.rel)) { root += e.stat.size + 4096; units++; }
+        });
+        if (app) {
+            var n = fs.statSync(a.file).size;
+            root += n;
+            bytes += n * 2;
+            units++;
+        }
+    });
+    requireStorage(CFG.varOpt, bytes, nodes);
+    if (units) requireStorage(CFG.rootfs, root, units);
+}
 /* Each artifact is its own transaction: its own snapshot, and on failure
  * only its own changes are undone. Artifacts installed before it in the
  * same call stay installed. */
 function installRun(args, afresh) {
     var files = args.artifacts.length ? args.artifacts.map(function (f) { return path.resolve(f); })
         : args.setup ? [] : kitArtifacts();
+    requireStorage(CFG.varOpt, 0, 0);
     var stage = stageDir(), state = loadState(), done = [], attempted = false, id8 = isId8(), elsewhere = {};
     /* an install after a remove-all keeps the deploy tool */
     rmrf(REMOVE_ALL_FILE);
     try {
         var validated = files.map(function (f) { return validateArtifact(f, stage); });
+        if (args.recorderInstall) {
+            if (validated.length !== 1 || !sharedRecorder(validated[0].id) || validated[0].kind !== 'app' || args.repair) {
+                throw refuse('expected one Drive Recorder app');
+            }
+            validated[0].recorderInstall = true;
+        }
         if (args.otherSource) validated.forEach(function (a) { a.otherSource = a.kind === 'tool'; });
         validated = orderArtifacts(validated);
+        validated.forEach(function (a) {
+            var why = foreignStore(a);
+            if (why) throw refuse(why);
+        });
         /* a kit (--skip-older) installs what is for this unit and leaves the rest */
         validated = validated.filter(function (a) {
             var why = incompatible(a);
@@ -6970,7 +10273,7 @@ function installRun(args, afresh) {
         }
         var work = validated.filter(function (a) {
             return a.kind !== 'app' || ['current', 'older'].indexOf(decisions[a.id].action) < 0;
-        }).map(function (a) { return a.kind !== 'app' ? a : id8 ? id8Package(a, stage) : prepareApp(a, stage); });
+        }).map(function (a) { return a.kind !== 'app' ? a : id8 ? id8Package(a) : checkSomeip(prepareApp(a)); });
         validated.forEach(function (a) {
             if (a.kind === 'app' && decisions[a.id].action === 'older') {
                 say(a.id + ' ' + a.version + ' skipped; ' + decisions[a.id].existing.version + ' is installed');
@@ -6981,12 +10284,26 @@ function installRun(args, afresh) {
                 say(a.id + ' ' + a.version + ' already installed; nothing to change');
             }
         });
+        if (args.repair) {
+            var lostNow = lostApps(state);
+            validated.forEach(function (a) {
+                if (a.kind === 'app' && !lostNow.some(function (l) { return l.id === a.id && l.version === a.version; })) {
+                    throw Object.assign(refuse(a.id + ' ' + a.version + ' is not an app lost from the app manager: nothing to repair'),
+                        { notLost: true });
+                }
+            });
+        }
+        if (!args.repair && state.held) work.forEach(function (a) {
+            if (a.kind === 'app') delete state.held[a.id];
+        });
         var apps = work.some(function (a) { return a.kind === 'app'; }), migrated = id8;
         if (apps || Object.keys(elsewhere).length) guardRefuse('an app install');
+        if (apps) cleanRootTemps(state);
+        checkInstallSpace(work);
         if (apps && !id8) preflightFallback();
         /* every app current, the fallback lost: listed again after the
          * tools, with the one bounce app-privacy's waits for */
-        var relist = !apps && !noOap && !guardWhy() && fallbackLost();
+        var relist = !apps && !noOap && !guardWhy() && (fallbackLost() || id7Unlisted().length > 0 || listedUnseen(state).length > 0);
         privacyMayWait = apps && !id8 && managerListsNoApp() || relist;
         privacyWaitsRelist = relist;
         if (work.length) {
@@ -6996,8 +10313,13 @@ function installRun(args, afresh) {
         /* past every refusal: the files only of the tools the loop above left so */
         relaid = relaid.filter(function (x) {
             try { relayFiles(x.t, state, x.why); attempted = true; return true; }
-            catch (e) { warn(x.t.id + ' ' + x.t.version + ' is not laid again: ' + e.message); return false; }
+            catch (e) { outerInstall.short = true; warn(x.t.id + ' ' + x.t.version + ' is not laid again: ' + e.message); return false; }
         }).map(function (x) { return x.t.id; });
+        /* lifted before the first artifact, so what it starts runs (asOuterInstall settles it) */
+        if (work.length && lstatOrNull(SAFE_MODE_FILE)) {
+            mkdirp(CFG.run);
+            fs.writeFileSync(SAFE_MODE_LIFTED, process.pid + '\n');
+        }
         work.forEach(function (a) {
             /* after the tools, app-privacy among them, before the first app */
             if (a.kind === 'app' && !migrated) {
@@ -7009,50 +10331,98 @@ function installRun(args, afresh) {
                 if (!id8) {
                     try { cleanInterrupted(state); saveState(state); }
                     catch (e) { warn('what interrupted installs left was not looked at: ' + e.message); }
+                    try { if (listUnlistedId7(state).length) saveState(state); }
+                    catch (e) { warn('our unlisted apps were not listed: ' + e.message); }
                 }
             }
             var tx = {}, backup = takeSnapshot('install', artifactTouched(a));
+            checkInstallSpace([a]);
+            if (args.repair && a.kind === 'app') {
+                holdApp(state, a.id, a.version, 'installed again automatically once (' + new Date().toISOString() + '); ' +
+                    (a.id === STORE_APP ? 'again at the next start of the head unit' : 'not again until it is installed from the Store'));
+                saveState(state);
+            }
+            var others = a.kind === 'app' && !id8 ? registeredApps(a.id) : null;
             attempted = true;
             if (a.kind === 'app' && !id8) {
                 beginAppTx(tx, a, decisions[a.id].existing);
                 state.inflight = { id: a.id, version: a.version, pid: process.pid, boot: bootId() };
+                /* an update: what recover-update puts back when the head unit goes off during it */
+                if (tx.saved) {
+                    Object.assign(state.inflight, { uid: tx.saved.uid, backup: backup });
+                    markHome(state, 'homes_moving', tx.saved.uid, a.id);
+                }
                 state.placed = Object.assign({}, state.placed);
                 state.placed[a.id] = { version: a.version, sha256: sha256File(a.file) };
                 saveState(state);
             } else if (a.kind === 'app' && decisions[a.id].existing) saveAppFolders(tx, a, decisions[a.id].existing);
             try {
                 if (a.kind === 'tool') installTool(a, state, tx);
-                else if (id8) installAppId8(a, state, decisions[a.id], backup);
+                else if (id8) {
+                    keepInstalledPackage(a.id);
+                    /* a queued update keeps the installed version's rollback target */
+                    if (installAppId8(a, state, decisions[a.id], backup)) keepPackage(a);
+                    /* an install of an app recover has, but the reinstall's own: the start brings nothing back over it */
+                    if (!reinstalling[a.id]) recoverId8Drop(a.id);
+                }
                 else {
                     keepInstalledPackage(a.id);
                     /* a trip once its package is placed records this version: listed, the
                      * next start installs it, and a later loss installs it again */
                     onGuardStop(function () {
-                        /* it stands: no interrupted install for the next run to clean up */
-                        endAppRecord(state, a.id);
+                        /* it stands: no interrupted install for the next run to clean up;
+                         * an update whose entry MainApp has not written again is the next
+                         * start's to put back (recover-update); one that does not read
+                         * whole counts as not written again */
+                        var back = readJsonOrNull(appEntryFile(a.id));
+                        if (!(tx.saved && !(back && back.userId))) endAppRecord(state, a.id);
                         saveState(state);
                         if (fs.existsSync(path.join(preinstalledDir(), a.id + '@' + a.version + '.tgz'))) recordApp(a.id, a.version, a.file);
                     }, function () { installApp(a, state, decisions[a.id]); });
                     keepPackage(a);
                     takeNewestStash(state, a.id);
+                    onGuardStop(function () { endAppRecord(state, a.id); saveState(state); },
+                        function () { keepOthers(others, 'the install of ' + a.id); });
                 }
                 syncDropIns();
                 /* a tool's earlier current folder stays until here, for a rollback */
                 if (tx.legacy) rmrf(tx.legacy);
-                if (tx.saved) rmrf(tx.saved.dir);
+                if (tx.saved) {
+                    rmrf(tx.saved.dir);
+                    settleMove(state, a.id, tx.saved.uid, true);
+                }
                 endAppRecord(state, a.id);
                 done.push(a.id + ' ' + a.version);
             } catch (e) {
                 process.stderr.write(a.id + ' ' + a.version + ' failed: ' + e.message + '\n');
+                if (args.repair && e.noCapacity && a.kind === 'app') delete state.held[a.id];
                 try {
                     if (a.kind === 'tool') rollbackTool(a, tx, backup, e, state);
-                    else if (id8) rollbackAppId8(backup, state, tx);
+                    else if (id8 && a.id === RECORDER && lstatOrNull(appEntryFile(a.id)) &&
+                        (recorderOwner() !== 'local' || !tx.saved || installedApp(a.id).uid !== tx.saved.uid)) {
+                        // A registration which appeared while MainApp was working wins over our snapshot.
+                        restoreSnapshot(backup, id8LiveTouched(a.id, a.version).filter(function (p) { return p !== appEntryFile(a.id); }));
+                    } else if (id8) rollbackAppId8(backup, state, tx);
                     else rollbackApp(a, tx, backup, state);
                     endAppRecord(state, a.id);
-                    if (tx.saved) rmrf(tx.saved.dir);
+                    if (a.kind === 'app' && !id8) {
+                        onGuardStop(function () { saveState(state); }, function () { keepOthers(others, 'the failed install of ' + a.id); });
+                    }
+                    if (a.kind === 'app' && !id8 && decisions[a.id].existing && !installedApp(a.id)) {
+                        warn(a.id + ' ' + decisions[a.id].existing.version + ' is not registered after the rollback; ' +
+                            'the updater installs it again from its kept package');
+                    }
+                    if (tx.saved) {
+                        rmrf(tx.saved.dir);
+                        settleMove(state, a.id, tx.saved.uid, true);
+                    }
                 } catch (e2) { process.stderr.write('rollback failed: ' + e2.message + '\n'); }
                 /* a tool laid again from its copy: the rest goes on */
-                if (a.repair && (args.setup || []).indexOf(a.id) < 0) { warn(a.id + ' ' + a.version + ' is not laid again: ' + e.message); return; }
+                if (a.repair && (args.setup || []).indexOf(a.id) < 0) {
+                    outerInstall.short = true;
+                    warn(a.id + ' ' + a.version + ' is not laid again: ' + e.message);
+                    return;
+                }
                 if (done.length) say('installed before this failure, and kept: ' + done.join(', '));
                 if (relaid.length) say('laid again before this failure, files only, and kept: ' + relaid.join(', '));
                 if ((done.length || relaid.length) && e.code === 2) e.code = 1;
@@ -7073,8 +10443,12 @@ function installRun(args, afresh) {
         settlePrivacyBounce();
         /* out of the staging folder, which goes before they install */
         Object.keys(elsewhere).forEach(function (id) {
-            var file = path.join(DEPLOY_DIR, id + '.afresh.tmp-' + process.pid);
-            copyFileMode(elsewhere[id].artifact.file, file, 0o600);
+            var src = elsewhere[id].artifact.file, size = fs.statSync(src).size;
+            var ram = ramRoom(size);
+            if (!ram) requireStorage(CFG.varOpt, size, 1);
+            var file = path.join(ram ? CFG.run : DEPLOY_DIR, id + '.afresh.tmp-' + process.pid);
+            ramStaged += size;
+            copyFileMode(src, file, 0o600);
             afresh.push({ id: id, why: elsewhere[id].why, file: file });
         });
     } finally {
@@ -7083,9 +10457,9 @@ function installRun(args, afresh) {
             catch (e) { warn('the app manager was not restarted for app-privacy: ' + e.message); }
             /* the record of what this run installed is kept even when the
              * deploy tool's own install fails; that failure still fails the run */
-            try { if (done.length) selfInstall(); }
+            try { if (done.length) { selfInstall(); laySafeModeGuard(state); layWipeGuard(); } }
             finally { if (attempted) saveState(state); }
-        } finally { rmrf(stage); }
+        } finally { removeStage(stage); }
     }
     return 0;
 }
@@ -7106,18 +10480,25 @@ function beginAppTx(tx, a, existing) {
  * at its next start MainApp drops an app without its acl.json. */
 var UPDATE_REMOVES = ['source', 'someipInterfaces', 'rhmiData', 'rhmiDataStartWidget'];
 function folderDigest(dir) {
-    if (!lstatOrNull(dir)) return 'absent';
-    return walk(dir, '', []).map(function (e) {
-        var st = e.stat;
-        return [e.rel, st.mode, st.uid, st.gid, st.size, st.mtime.getTime(),
-            st.isSymbolicLink() ? fs.readlinkSync(e.path) : ''].join(':');
-    }).sort().join('\n');
+    var top = lstatOrNull(dir), out = [], fd;
+    if (!top) return 'absent';
+    if (!top.isDirectory()) return 'not a folder';
+    fd = openDir(dir);
+    try {
+        atWalk(fd, { dev: fs.fstatSync(fd).dev, deadline: Infinity, deep: function () { out.push('deep'); }, visit: function (p, st, rel) {
+            out.push([rel.toString('latin1'), st.mode, st.uid, st.gid, st.size, st.mtime.getTime(),
+                st.isSymbolicLink() ? fs.readlinkSync(p, { encoding: 'buffer' }).toString('latin1') : ''].join(':'));
+        } });
+    } finally { fs.closeSync(fd); }
+    return out.sort().join('\n');
 }
 /* Copied with their owners and modes; their ACLs (MainApp's grants to
  * the HMI's resource group and the app's groups, without which the HMI
  * cannot read the tile's icon) in getfacl's record. */
 function saveAppFolders(tx, a, existing) {
     var home = appHome(existing.uid), present = [];
+    var space = folderSpace(UPDATE_REMOVES.map(function (n) { return path.join(home, n); }));
+    requireStorage(CFG.varOpt, space.bytes + space.files * 8192, space.files);
     tx.saved = { id: a.id, uid: existing.uid, version: existing.version,
         dir: path.join(DEPLOY_DIR, 'app-home-' + process.pid), digests: {} };
     rmrf(tx.saved.dir);
@@ -7129,19 +10510,30 @@ function saveAppFolders(tx, a, existing) {
     });
     if (FAKE || !present.length) return;
     tx.saved.acl = path.join(tx.saved.dir, 'acl.txt');
-    fs.writeFileSync(tx.saved.acl, runOk(CFG.getfacl, ['-R', '-p'].concat(present)).stdout, { mode: 0o600 });
+    aclRecord(present, tx.saved.acl);
+}
+/* getfacl's record of paths (and all under them) in file, its bytes as
+ * they are: setfacl --restore finds a name that is not UTF-8 by them. */
+function aclRecord(paths, file) {
+    var r = cp.spawnSync(CFG.getfacl, ['-R', '-P', '-p'].concat(paths), { timeout: 120000, maxBuffer: 16 << 20 });
+    if (r.error) throw fail(CFG.getfacl + ': ' + r.error.message);
+    if (r.status !== 0) throw fail(CFG.getfacl + ' exited ' + r.status + (r.stderr && r.stderr.length ? ': ' + r.stderr.toString().trim() : ''));
+    fs.writeFileSync(file, r.stdout, { mode: 0o600 });
+}
+/* Folder p of an app's home as copied aside at from (gone when from is),
+ * with its ACLs from getfacl's record acl. */
+function putBackFolder(p, from, acl) {
+    rmrf(p);
+    if (lstatOrNull(from)) copyTree(from, p, false, acl ? aclFor(acl, p) : null);
 }
 /* The saved folders that changed go back; true when any did. */
 function restoreAppFolders(saved) {
+    var taken = uidTakenBy(saved.uid, saved.id);
+    if (taken) { warn(saved.id + "'s folders are not put back: MainApp gave uid " + saved.uid + ' to ' + taken + ' meanwhile'); return false; }
     var home = appHome(saved.uid), changed = UPDATE_REMOVES.filter(function (n) {
         return folderDigest(path.join(home, n)) !== saved.digests[n];
     });
-    changed.forEach(function (n) {
-        var p = path.join(home, n), from = path.join(saved.dir, n);
-        rmrf(p);
-        if (lstatOrNull(from)) copyTree(from, p);
-    });
-    if (changed.length && saved.acl) runOk(CFG.setfacl, ['--restore=' + saved.acl]);
+    changed.forEach(function (n) { putBackFolder(path.join(home, n), path.join(saved.dir, n), saved.acl); });
     if (changed.length) say('put back ' + changed.join(', ') + ' of ' + saved.id + ' ' + saved.version + ' in ' + home);
     return changed.length > 0;
 }
@@ -7151,6 +10543,7 @@ function restoreAppFolders(saved) {
  * app-privacy patch stays applied: app-privacy remains installed. */
 function rollbackApp(a, tx, backup, state) {
     say('rolling back ' + a.id + ' ' + a.version + ' from ' + backup);
+    var fb = fallbackPresent();
     restoreSnapshot(backup);
     if (fs.existsSync(CFG.oap)) {
         fs.readdirSync(CFG.oap).forEach(function (n) {
@@ -7160,8 +10553,8 @@ function rollbackApp(a, tx, backup, state) {
         });
     }
     var custom = fs.existsSync(customAppsFile()) ? sha256File(customAppsFile()) : null;
-    if (fallbackPresent() !== tx.fallback) runOk(CFG.systemctl, ['daemon-reload']);
-    if (fallbackPresent() !== tx.fallback || custom !== tx.custom) settleFallback();
+    if (fallbackPresent() !== fb || fallbackPresent() !== tx.fallback || custom !== tx.custom ||
+        (!fallbackPresent() && (fs.existsSync(FALLBACK_COPY) || (binds() && bindMounted(mainJs()))))) settleFallback();
     pruneCreatedDirs(state);
     /* a first install the manager stopped after it gave the app a uid
      * leaves that uid's line, as did earlier failed attempts: with no
@@ -7184,6 +10577,58 @@ function rollbackApp(a, tx, backup, state) {
     }
     say('the app-privacy patch stays applied (app-privacy remains installed)');
 }
+/* ---- the other apps through an app change (iDrive 7) ---------------------- */
+/* Every app the manager has registered but except, with its registry entry
+ * as it is now and whether custom_apps.json lists it, for keepOthers. */
+function registeredApps(except) {
+    var custom = readCustomApps();
+    return installedApps().filter(function (a) { return a.id !== except; }).map(function (a) {
+        var p = appEntryFile(a.id), st = fs.lstatSync(p);
+        return { id: a.id, uid: a.uid, version: a.version, pkg: a.pkg, listed: Object.prototype.hasOwnProperty.call(custom, a.id),
+            text: fs.readFileSync(p), mode: st.mode & 0o7777, owner: st.uid, group: st.gid };
+    });
+}
+/* After what (an app's install, update, rollback or removal): every app of
+ * before that the manager no longer has registered, with its entry gone and
+ * its home as it was (the same version's source), gets that entry back, and
+ * one no longer listed is listed again; then the manager restarts once to
+ * load them. An entry that is there but reads otherwise, or a home that
+ * changed, stays as it is: the updater's repair takes up an app of ours
+ * that stays unregistered. Never throws: what it could not do is said. */
+function keepOthers(before, what) {
+    if (!before || !before.length) return;
+    try {
+        var back = [], relisted = [];
+        before.forEach(function (b) {
+            if (installedApp(b.id)) {
+                if (b.listed && !Object.prototype.hasOwnProperty.call(readCustomApps(), b.id) &&
+                    listApp(b, readJsonOrNull(appEntryFile(b.id)))) relisted.push(b.id);
+                return;
+            }
+            var pkg = readJsonOrNull(path.join(appHome(b.uid), 'source', 'package.json'));
+            if (lstatOrNull(appEntryFile(b.id)) || !pkg || pkg.name !== b.id || pkg.version !== b.version) {
+                warn(b.id + ' ' + b.version + ' is not registered after ' + what + ', and its files are not as they were: left as it is');
+                return;
+            }
+            /* whole, and only where the manager has not written one meanwhile */
+            var tmp = appEntryFile(b.id) + '.mgu-deploy-' + process.pid;
+            try {
+                fs.writeFileSync(tmp, b.text, { mode: b.mode });
+                fs.chmodSync(tmp, b.mode);
+                chownMaybe(tmp, b.owner, b.group);
+                fs.linkSync(tmp, appEntryFile(b.id));
+            } catch (e) { if (e.code !== 'EEXIST') throw e; return; } finally { rmrf(tmp); }
+            if (b.listed && !Object.prototype.hasOwnProperty.call(readCustomApps(), b.id)) listApp(b, readJsonOrNull(appEntryFile(b.id)));
+            back.push(b.id);
+        });
+        if (back.length) say('the app manager dropped ' + back.join(', ') + ' during ' + what + ': their registry entries are back');
+        if (relisted.length) say(relisted.join(', ') + ' listed again for the fallback after ' + what);
+        if ((back.length || relisted.length) && managerSoon()) {
+            say('restarting the app manager so it loads them');
+            bounceManager();
+        }
+    } catch (e) { warn('the other apps were not checked after ' + what + ': ' + e.message); }
+}
 /* Our apps: registry entries whose source is marked mguLocalOnly. An
  * entry or source that cannot be read counts as ours. */
 function ourApps() {
@@ -7193,9 +10638,41 @@ function ourApps() {
         return !pkg || pkg.mguLocalOnly === true;
     }).map(function (r) { return r.id; });
 }
+/* What installed component cid requires: its component.json's requires
+ * (own) with those the updater recorded at its install (origins.json). */
+function requiresOf(cid, own, origins) {
+    var rec = Object.prototype.hasOwnProperty.call(origins, cid) ? origins[cid] : null, out = {};
+    [rec && rec.requires, own].forEach(function (r) {
+        if (r && typeof r === 'object') Object.keys(r).forEach(function (k) { out[k] = r[k]; });
+    });
+    return out;
+}
+function updaterOrigins() {
+    var o = readJsonOrNull(path.join(updaterDir(), 'state', 'origins.json'));
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+}
+/* The installed components that keep id: those that require it, and the
+ * tools that need a capability (mguNeeds) only id provides; not an app
+ * whose removal is queued for the next start (iDrive 8). */
+function dependentsOf(id) {
+    var origins = updaterOrigins(), tools = installedTools();
+    var cap = (tools.filter(function (t) { return t.id === id; })[0] || { component: {} }).component.mguProvides;
+    var only = !!cap && !tools.some(function (t) { return t.id !== id && t.component.mguProvides === cap; });
+    function requires(cid, own) {
+        if (sharedRecorder(cid) && recorderOwner() !== 'local') return false;
+        return Object.prototype.hasOwnProperty.call(requiresOf(cid, own, origins), id);
+    }
+    return tools.filter(function (t) {
+        return t.id !== id && (requires(t.id, t.component.requires) ||
+            only && Array.isArray(t.component.mguNeeds) && t.component.mguNeeds.indexOf(cap) >= 0);
+    }).concat(installedApps().filter(function (a) { return a.id !== id && !queuedRemoval(a.id) && requires(a.id, null); }))
+        .map(function (c) { return c.id; });
+}
 function cmdUninstall(args) {
+    deactivated = null;
     var id = args.positional[0];
     if (!id) throw refuse('uninstall needs a component id');
+    if (id === RECORDER && !unitInfo().hmi) throw refuse('Drive Recorder needs a known head unit');
     if (id === 'mgu-deploy') {
         throw refuse('mgu-deploy: the deploy tool goes with remove-all, which removes the Store setup ' +
             '(the installer\'s uninstall)');
@@ -7207,7 +10684,20 @@ function cmdUninstall(args) {
     if (id === 'app-privacy') guardRefuse('the removal of app-privacy');
     var state = loadState();
     var isTool = installedTools().some(function (t) { return t.id === id; });
-    if (!isTool && isId8()) return uninstallQueuedId8(id, state);
+    /* a reinstall (keepPackages) puts it back */
+    var needed = args.keepPackages ? [] : dependentsOf(id);
+    if (needed.length) throw refuse(id + ' is required by ' + needed.join(', ') + '; uninstall ' + (needed.length > 1 ? 'them' : 'it') + ' first');
+    if (!isTool && isId8()) {
+        var code = uninstallQueuedId8(id, state, args.liveOnly);
+        if (!args.keepPackages && id !== RECORDER) {
+            var after = loadState();
+            rmrf(keptDir(id));
+            forgetStash(after, id);
+            recoverId8Drop(id);
+            saveState(after);
+        }
+        return code;
+    }
     if (!isTool && !readJsonOrNull(appEntryFile(id))) throw refuse(id + ': not installed');
     if (!isTool) guardRefuse('an app removal');
     /* an app whose removal is queued for the next start (iDrive 8) is gone before MainApp-21 starts */
@@ -7220,9 +10710,17 @@ function cmdUninstall(args) {
         migrateRetiredFirst(state);
     }
     var backup = takeSnapshot('uninstall', touchedForUninstall(id));
+    var others = !isTool && !isId8() ? registeredApps(id) : null;
+    /* the user's removal: no record from here on, so nothing installs it again */
+    if (!isTool && !args.keepPackages && (state.apps[id] || (state.held || {})[id])) {
+        delete state.apps[id];
+        if (state.held) delete state.held[id];
+        saveState(state);
+    }
     try {
         if (isTool) { uninstallTool(id, state); dropVerify(id); } else uninstallApp(id, state, args.keepPackages);
-        if (!args.keepPackages) { rmrf(keptDir(id)); forgetStash(state, id); }
+        onGuardStop(function () { saveState(state); }, function () { keepOthers(others, 'the removal of ' + id); });
+        if (!args.keepPackages) { rmrf(keptDir(id)); forgetStash(state, id); forgetMoves(state, id); }
         if (isTool && state.tools) delete state.tools[id];
         if (isTool && state.deactivated) delete state.deactivated[id];
         if (isTool && state.deactivate_owed) delete state.deactivate_owed[id];
@@ -7237,6 +10735,9 @@ function cmdUninstall(args) {
         /* the deactivates that ran stay recorded, so none runs twice */
         try {
             var back = loadState();
+            /* removed in part: it stays removed */
+            if (!isTool && !args.keepPackages && !installedApp(id)) forgetApp(back, id);
+            onGuardStop(function () { saveState(back); }, function () { keepOthers(others, 'the failed removal of ' + id); });
             back.deactivated = state.deactivated;
             back.deactivate_owed = state.deactivate_owed;
             if (deactivated) reactivate(id, deactivated, back);
@@ -7254,7 +10755,7 @@ function cmdUninstall(args) {
  *              running MainApp-21 does not uninstall in place go at the
  *              next start, from the queue;
  *   tools      every installed tool but app-privacy, a tool another one
- *              requires after it;
+ *              depends on (dependentsOf) after it;
  *   fallback   the provisioning fallback: unit, copy, binds, app list;
  *   privacy    app-privacy, its patch reverted;
  *   the rest   this tool's boot units and their recmgr entries, any limits
@@ -7286,6 +10787,7 @@ function amAdopted() {
 function removalApps(state) {
     var adopted = amAdopted().apps, custom = readCustomApps(), recorded = state.apps || {}, out = {};
     function add(id, version) {
+        if (sharedRecorder(id) && recorderOwner() !== 'local') return;
         if (adopted.indexOf(id) >= 0 || ID8_PROTECTED.indexOf(id) >= 0 || id === AM.app) return;
         if (!out[id] || !out[id].version) out[id] = { id: id, version: version || null, next_start: queuedRemoval(id) };
     }
@@ -7303,13 +10805,13 @@ function removalTools() {
     var keepRenderer = amAdopted().renderer;
     return installedTools().filter(function (t) { return t.id !== 'mgu-deploy' && !(keepRenderer && t.id === 'mgu-renderd'); });
 }
-/* A tool another remaining tool requires goes after it; else by id. */
+/* A tool another remaining tool keeps (dependentsOf) goes after it; else by id. */
 function removalOrder(tools) {
-    var left = tools.slice(), out = [];
+    var left = tools.slice(), out = [], kept = {};
+    tools.forEach(function (t) { kept[t.id] = dependentsOf(t.id); });
     while (left.length) {
         var next = left.filter(function (t) {
-            return !left.some(function (o) { return o !== t && o.component.requires && typeof o.component.requires === 'object' &&
-                Object.prototype.hasOwnProperty.call(o.component.requires, t.id); });
+            return !left.some(function (o) { return o !== t && kept[t.id].indexOf(o.id) >= 0; });
         })[0] || left[0];
         out.push(next);
         left.splice(left.indexOf(next), 1);
@@ -7357,6 +10859,8 @@ function cmdRemoveAll(args) {
         say(JSON.stringify(removeAllLeft(plan, [])));
         return 1;
     }
+    /* a reinstall under way or cut short brings nothing back at the next start */
+    readRecover().forEach(function (r) { recoverId8Drop(r.id); });
     /* the steps' lines go to stderr; stdout keeps the result, one JSON line */
     var out = process.stdout.write, result;
     process.stdout.write = function (chunk) { return process.stderr.write(chunk); };
@@ -7463,7 +10967,8 @@ function removeSelf(state, queued) {
             if (lstatOrNull(p)) ops.push({ type: 'delete', path: p });
         });
     });
-    var rec = recmgrOp([], names.concat([FALLBACK_NAME]));
+    ops = ops.concat(safeModePlan(true).ops, wipeGuardPlan(true).ops);
+    var rec = recmgrOp([], names.concat([FALLBACK_NAME, SAFE_MODE_NAME, WIPE_GUARD_NAME]));
     if (rec) ops.push(rec);
     /* what a kept tool (adopted from the App Manager) still has stays */
     var keep = installedTools().filter(function (t) { return t.id !== 'mgu-deploy'; });
@@ -7478,6 +10983,7 @@ function removeSelf(state, queued) {
     pruneCreatedDirs(state);
     saveState(state);
     [customAppsFile(), localOnlyFile(), inplaceStatusFile(), listedRecordFile(), path.join(mgrHome(), 'data', GUARD_FILE_NAME)].forEach(rmrf);
+    removeRootDirs();
     if (!installedTools().some(function (t) { return t.id === 'mgu-updater'; })) rmrf(updaterDir());
     if (queued) {
         writeAtomic(REMOVE_ALL_FILE, JSON.stringify({ at: new Date().toISOString() }) + '\n', 0o644);
@@ -7494,20 +11000,23 @@ function removeDeployDir() {
     say('deploy tool removed from ' + DEPLOY_DIR);
 }
 /* At the next start on iDrive 8, after a remove-all's queued removals went
- * through: the queue's boot unit and its entry, then this tool. */
+ * through: the queue's boot unit and its entry, the discard folder, then
+ * this tool. */
 function removeSelfAtStart() {
     var ops = [path.join(CFG.systemd, APPLY_WANTS, APPLY_UNIT), path.join(CFG.systemd, APPLY_UNIT)]
         .filter(function (p) { return !!lstatOrNull(p); }).map(function (p) { return { type: 'delete', path: p }; });
     var rec = recmgrOp([], [APPLY_NAME]);
     if (rec) ops.push(rec);
-    if (ops.length) rootfsWindow(ops);
+    if (ops.length) { rootfsWindow(ops); runOk(CFG.systemctl, ['daemon-reload']); }
     var state = loadState();
     pruneCreatedDirs(state);
     [customAppsFile(), listedRecordFile(), path.join(mgrHome(), 'data', GUARD_FILE_NAME)].forEach(rmrf);
+    removeRootDirs();
     removeDeployDir();
 }
-/* rollback <id>: a tool's current back to the one other version kept
- * (args.to: that version only). The version going runs its deactivate
+/* rollback <id>: a tool's current back to the one other version kept, or
+ * the one verify.json notes to go back to while the current version waits
+ * for its check (args.to: that version only). The version going runs its deactivate
  * first (a failed one refuses the rollback), then the units, links,
  * drop-ins and list names it has and the other does not go. The other's
  * restart[] units follow the install rules and the health check; a failed
@@ -7522,7 +11031,7 @@ function cmdRollback(args) {
     if (!id) throw refuse('rollback needs a tool or app id');
     var tool = installedTools().filter(function (t) { return t.id === id; })[0];
     if (!tool) {
-        if (readJsonOrNull(appEntryFile(id))) return rollbackAppCmd(id);
+        if (readJsonOrNull(appEntryFile(id))) return rollbackAppCmd(id, args.keepSafeMode);
         throw refuse(id + ': no installed tool or app with that id');
     }
     var root = tool.root, cur = currentTarget(root);
@@ -7531,8 +11040,9 @@ function cmdRollback(args) {
     }).sort();
     if (!others.length) throw refuse(id + ' ' + cur + ': no other version is kept to roll back to');
     if (args.to && others.indexOf(args.to) < 0) throw refuse(id + ': ' + args.to + ' is not kept (' + others.join(', ') + ')');
-    if (!args.to && others.length > 1) throw refuse(id + ': several versions are kept (' + others.join(', ') + '); install the one wanted');
-    var target = args.to || others[0], tc = readJsonOrNull(path.join(root, 'versions', target, 'component.json'));
+    var back = args.to ? null : notedPrevious(id, cur, others);
+    if (!args.to && !back && others.length > 1) throw refuse(id + ': several versions are kept (' + others.join(', ') + '); install the one wanted');
+    var target = args.to || back || others[0], tc = readJsonOrNull(path.join(root, 'versions', target, 'component.json'));
     if (!tc || tc.id !== id) throw refuse(id + ': versions/' + target + ' has no readable component.json');
     var state = loadState(), cc = tool.component;
     var backup = takeSnapshot('rollback', toolTouched(cc).concat(toolTouched(tc)));
@@ -7541,6 +11051,8 @@ function cmdRollback(args) {
         dropVerify(id);
         switchCurrent(root, target);
         ensureShim();
+        laySafeModeGuard(state);
+        layWipeGuard();
         saveState(state);
         say('mgu-deploy ' + target + ' is current; the shim runs it from the next call');
         return 0;
@@ -7602,7 +11114,6 @@ function cmdRollback(args) {
         if (switched && !stays) {
             try {
                 restoreSnapshot(backup);
-                runOk(CFG.systemctl, ['daemon-reload']);
                 stopped.forEach(function (u) { runOk(CFG.systemctl, ['start', u]); say('started ' + u); });
                 started.filter(function (u) { return !lstatOrNull(path.join(CFG.systemd, u)); })
                     .forEach(function (u) { systemctl(['stop', u]); say('stopped ' + u); });
@@ -7625,14 +11136,23 @@ function cmdRollback(args) {
     say(id + ' rolled back to ' + target);
     return 0;
 }
-/* The version Undo update returns a tool to: the one other version kept,
- * when it is older. */
+/* The version Undo update returns a tool to: while its current version waits
+ * for its check, the one verify.json notes to go back to; else the one other
+ * version kept. Either only when it is older. */
 function toolPrevious(t) {
     var cur = currentTarget(t.root), others = [];
     try {
         others = fs.readdirSync(path.join(t.root, 'versions')).filter(function (v) { return v !== cur && semverParts(v); });
     } catch (e) { /* no versions folder */ }
+    var back = notedPrevious(t.id, cur, others);
+    if (back) return semverCmp(back, cur) < 0 ? back : null;
     return others.length === 1 && semverCmp(others[0], cur) < 0 ? others[0] : null;
+}
+/* The version verify.json notes to go back to from id's current version cur,
+ * when it is one of the kept versions others; else null. */
+function notedPrevious(id, cur, others) {
+    var e = readVerify()[id];
+    return e && e.version === cur && typeof e.previous === 'string' && others.indexOf(e.previous) >= 0 ? e.previous : null;
 }
 
 /* ---- apps: kept packages and rollback (iDrive 7), unregistered apps ----------- */
@@ -7644,33 +11164,76 @@ function toolPrevious(t) {
  * unprovisionedId8. None while another run holds the lock (it may be
  * removing one), and none while the app manager has not created its data
  * folder (after a factory reset). */
-function lostApps(state) {
-    var lock = lockState();
-    if ((!lock.free && lock.live) || !mgrDataReady()) return [];
-    if (isId8()) return unprovisionedId8();
-    return Object.keys(state.apps).map(function (id) {
+function lostApps(state) { return lostReport(state).lost; }
+var STORE_APP = 'robertn_store';
+var STORE_REPO = 'robertnisipeanu/mgu-store';
+/* Whether the installed updater repairs with install --repair
+ * --keep-safe-mode (0.8.47 and later): one before it would leave safe mode. */
+function repairKeepsSafeMode() {
+    var u = readJsonOrNull(path.join(CFG.varOpt, 'mgu-updater', 'current', 'component.json'));
+    var cmp = u && semverCmp(u.version, '0.8.47');
+    return cmp === 0 || cmp === 1;
+}
+/* { lost, held }: lost apps are installed again by the updater; held ones
+ * are not, each with why: one the repair installed once already (or
+ * failed), one whose rollback did not install (state.json held, until the
+ * user installs it, or the app manager has it registered at a later start;
+ * the Store until the next start, storeHeldNow), and every one while safe mode is on, but
+ * the Store (where safe mode is left) under an updater whose repair keeps safe mode on. While the MainApp
+ * guard is off the updater installs none (mainapp_guard). short: why this
+ * start's repair of a lost app found no room.
+ * An app the user removes has no record from the start of its removal. */
+function lostReport(state) {
+    var lock = lockState(), out = { lost: [], held: [] };
+    if (!lock.free && lock.live) answerHoldsUntil(0);
+    if ((!lock.free && lock.live) || !mgrDataReady()) return out;
+    var all = isId8() ? unprovisionedId8() : Object.keys(state.apps).map(function (id) {
         var v = state.apps[id] && state.apps[id].version;
         return !lstatOrNull(appEntryFile(id)) && v && fs.existsSync(keptFile(id, v)) ? { id: id, version: v, package: keptFile(id, v) } : null;
     }).filter(Boolean);
+    var safe = readSafeMode(), held = state.held || {}, storeRepair = safe && repairKeepsSafeMode();
+    var short = readJsonOrNull(REPAIR_SHORT) || {};
+    all.forEach(function (a) {
+        if (typeof short[a.id] === 'string') a.short = short[a.id];
+        var why = safe && !(a.id === STORE_APP && storeRepair) ? 'safe mode is on' : storeHeldNow(held, a.id) ? held[a.id].why : null;
+        if (why) out.held.push(Object.assign({}, a, { why: why })); else out.lost.push(a);
+    });
+    return out;
+}
+/* Whether held keeps the app from the repair now. The Store, which can
+ * only be installed again from itself, is held for the start its hold
+ * was made in: the repair tries it once at each start. */
+function storeHeldNow(held, id) {
+    var h = held[id];
+    return !!h && !(id === STORE_APP && h.boot !== bootId());
+}
+/* Held from the repair until the user installs it. */
+function holdApp(state, id, version, why) {
+    state.held = state.held || {};
+    state.held[id] = { version: version, why: why, at: new Date().toISOString(), boot: bootId() };
 }
 /* iDrive 8: apps placed at a start (their package in preinstalled_apps,
- * their das lines) that MainApp-21 never installs because Telematics
- * serves the backend's provisioning, which does not list them: each with
- * its package, for the updater to install in place once the running
- * manager runs the hook (as inplaceManager has it). None with a change
- * queued for it, nor an update applied at the start: confirmId8 puts the
- * version before back, with its data, at the next one. Not IterioDev's
- * App Manager, which the Store replaces. */
+ * their das lines) that MainApp-21 has not registered (no registry entry,
+ * or one that does not parse, which MainApp-21 drops) and does not install
+ * by itself: neither the provisioning Telematics serves nor the copy
+ * bound lists them (copyListsId8). Each with its package, for the updater
+ * to install in place once the running manager runs the hook (as
+ * inplaceManager has it). None with a change queued for it, nor an update
+ * applied at the start: confirmId8 puts the version before back, with its
+ * data, at the next one. With them, each queued update that waits for the
+ * hook (updateWaitsForHook), with its queued package. Not IterioDev's App
+ * Manager, which the Store replaces. */
 function unprovisionedId8() {
-    var hook = readJsonOrNull(inplaceStatusFile()), m = managerStart(), skip = [AM.app];
-    if (!m || m.started === null || !hook || hook.pid !== m.pid || typeof hook.start !== 'number' ||
-        Math.abs(hook.start / 1000 - m.started) >= 5 || bundlesWritten() > m.started || hook.state === 'off') return [];
+    var h = hookNow(), skip = [AM.app, RECORDER];
+    if (!h.pid || h.early) return [];
+    var waiting = readPending().filter(function (c) { return c.id !== AM.app && updateWaitsForHook(c); })
+        .map(function (c) { return { id: c.id, version: c.version, package: c.file }; });
     readPending().concat(readUnconfirmed()).forEach(function (c) { skip.push(c.id); });
     return dasApps().map(function (id) {
         var pkgs = preinstalledFor(id), v = pkgs.length === 1 && /@(\d+\.\d+\.\d+)\.tgz$/.exec(pkgs[0]);
-        if (!v || skip.indexOf(id) >= 0 || lstatOrNull(appEntryFile(id)) || provisioningNames(id) !== false) return null;
+        if (!v || skip.indexOf(id) >= 0 || readJsonOrNull(appEntryFile(id)) || provisioningNames(id) !== false || copyListsId8(id)) return null;
         return { id: id, version: v[1], package: pkgs[0] };
-    }).filter(Boolean);
+    }).filter(Boolean).concat(waiting);
 }
 /* The manager takes no older package for an installed app, so an app goes
  * back by uninstall and install. The packages for that are kept here, the
@@ -7698,7 +11261,7 @@ function keptPrevious(id, version) {
  * kept unless it is already. */
 function keepInstalledPackage(id) {
     var app = installedApp(id);
-    if (!app || fs.existsSync(keptFile(id, app.version))) return;
+    if (!app || fs.existsSync(keptFile(id, app.version)) || (sharedRecorder(id) && recorderOwner() !== 'local')) return;
     var p = path.join(preinstalledDir(), id + '@' + app.version + '.tgz');
     if (!fs.existsSync(p)) return;
     try { mkdirp(keptDir(id), 0o700); copyFileMode(p, keptFile(id, app.version), 0o600); }
@@ -7708,29 +11271,98 @@ function keepInstalledPackage(id) {
 function keepPackage(a) {
     try {
         mkdirp(keptDir(a.id), 0o700);
-        copyFileMode(a.file, keptFile(a.id, a.version), 0o600);
+        if (!fs.existsSync(keptFile(a.id, a.version)) || sha256File(keptFile(a.id, a.version)) !== sha256File(a.file)) {
+            copyFileMode(a.file, keptFile(a.id, a.version), 0o600);
+        }
         var prev = keptPrevious(a.id, a.version);
         keptVersions(a.id).forEach(function (v) {
             if (v !== a.version && !(prev && v === prev.version)) rmrf(keptFile(a.id, v));
         });
     } catch (e) { warn(a.id + ' ' + a.version + "'s package is not kept: " + e.message); }
 }
+/* install --older: an app artifact older than the installed version goes
+ * in as a rollback goes (reinstallApp): the app uninstalled, its data set
+ * aside, the artifact installed and the data carried over; when that
+ * fails, the installed version comes back from its kept package. Refused
+ * before anything changes when that package is not kept, or when an
+ * install would be refused (another head unit, the coding or the app
+ * manager's data folder missing, the MainApp guard, the fallback that
+ * cannot be prepared). On iDrive 8 only
+ * while the running MainApp-21 makes app changes in place. Anything else
+ * installs as without --older (a tool takes an older version as it is). */
+function installOlder(args) {
+    if (args.artifacts.length !== 1) throw refuse('--older takes one --artifact');
+    var file = path.resolve(args.artifacts[0]), a, staged = ramStaged;
+    var dir = path.join(CFG.run, 'older-' + process.pid), twin = path.join(DEPLOY_DIR, 'stage-' + process.pid), twinThere = fs.existsSync(twin);
+    rmrf(dir);
+    mkdirp(dir);
+    try { a = validateArtifact(file, dir); checkInstallSpace([a]); } finally {
+        ramStaged = staged;
+        rmrf(dir);
+        if (!twinThere) rmrf(twin);
+    }
+    var app = a.kind === 'app' ? installedApp(a.id) : null;
+    if (!app || semverCmp(a.version, app.version) >= 0) return cmdInstall(args);
+    if (a.id === RECORDER && unitInfo().hmi !== 'ID7') throw refuse('Drive Recorder cannot be downgraded in place');
+    var why = incompatible(a), noOap = codingStopsOap();
+    if (why) throw refuse(why);
+    if (noOap && !managerPid()) throw refuse(codingMissing(noOap));
+    if (!mgrDataReady()) throw refuse('the app manager has not created its data folder yet; install the app once it runs');
+    guardRefuse('an app install');
+    if (!isId8()) preflightFallback();
+    if (isId8()) {
+        var m = inplaceManager();
+        if (!m.pid) throw refuse(a.id + ': goes back to an earlier version once the app manager makes app changes in place (' + m.why + ')');
+    }
+    keepInstalledPackage(a.id);
+    if (!fs.existsSync(keptFile(a.id, app.version))) throw refuse(a.id + ' ' + app.version + ': its package is not kept to come back to');
+    say('installing ' + a.id + ' ' + a.version + ' over ' + app.version);
+    var err = asOuterInstall(function () { return reinstallApp(app, file, keptFile(a.id, app.version), a.version); },
+        function (e) { return !e; }, args.keepSafeMode);
+    if (err) throw fail(a.id + ': installing ' + a.version + ' failed: ' + err.message);
+    say(a.id + ' ' + a.version + ' installed');
+    return 0;
+}
 /* rollback <app>: uninstall, then install the newest kept older package.
  * The app's data folder is carried over to the new install's home. When
  * that install fails, the version that was there is installed again from
- * its kept package. */
-function rollbackAppCmd(id) {
-    if (isId8()) throw refuse(id + ': apps go back to an earlier version on iDrive 7 only');
+ * its kept package (reinstallApp). On iDrive 8 only while the running
+ * MainApp-21 makes app changes in place, and every step is MainApp-21's in
+ * place or fails. */
+function rollbackAppCmd(id, keep) {
+    if (id === RECORDER && unitInfo().hmi !== 'ID7') throw refuse('Drive Recorder cannot be downgraded in place');
     var app = installedApp(id);
     if (!app) throw refuse(id + ': not installed');
     guardRefuse('an app rollback');
     var prev = keptPrevious(id, app.version), cur = keptFile(id, app.version);
     if (!prev) throw refuse(id + ' ' + app.version + ': no earlier version is kept to roll back to');
+    if (isId8()) {
+        var m = inplaceManager();
+        if (!m.pid) throw refuse(id + ': goes back to an earlier version once the app manager makes app changes in place (' + m.why + ')');
+        keepInstalledPackage(id);
+    }
     say('rolling back ' + id + ' ' + app.version + ' -> ' + prev.version);
-    var err = reinstallApp(app, prev.file, cur, prev.version);
+    /* one install as to safe mode: a failed one with the version before installed again keeps it */
+    var err = asOuterInstall(function () { return reinstallApp(app, prev.file, cur, prev.version); }, function (e) { return !e; }, keep);
     if (err) throw fail(id + ': the rollback to ' + prev.version + ' failed: ' + err.message);
     say(id + ' rolled back to ' + prev.version);
     return 0;
+}
+/* The installed tools (but the deploy tool) a restore of the backup data
+ * moves off the version current now: the backup records the tool's current
+ * as absent (the tool goes: goes) or as a link to another version.
+ * [{ id, root, dir (the current version's folder), c (its component.json),
+ * goes }] */
+function restoreLeaves(data) {
+    var rec = {}, out = [];
+    data.entries.forEach(function (e) { rec[e.path] = e; });
+    installedTools().forEach(function (t) {
+        var e = rec[path.join(t.root, 'current')], cur = currentTarget(t.root);
+        if (t.id === 'mgu-deploy' || !e || !cur) return;
+        if (e.kind !== 'absent' && !(e.kind === 'symlink' && path.basename(e.target) !== cur)) return;
+        out.push({ id: t.id, root: t.root, dir: path.join(t.root, 'versions', cur), c: t.component, goes: e.kind === 'absent' });
+    });
+    return out;
 }
 function cmdRestore(args) {
     var name = args.positional[0] || 'stock';
@@ -7757,8 +11389,24 @@ function cmdRestore(args) {
     var backup;
     try { backup = takeSnapshot('restore', paths); }
     catch (e) { if (unbound) bindCopy(); throw e; }
-    var appsBefore = installedApps().map(function (a) { return a.id; });
+    var appsBefore = installedApps().map(function (a) { return a.id; }), deactivated = [];
     try {
+        /* each tool the restore moves off its version runs that version's
+         * deactivate first, with all of it in place, as a rollback does, and
+         * each tool it removes runs the hooks of its removal; a failed one
+         * refuses the restore */
+        var leaves = restoreLeaves(data);
+        leaves.forEach(function (t) {
+            if (t.goes) {
+                deactivateRemoved(t.id, t.root, t.c, state, 'nothing restored', function () { deactivated.push(t); });
+                return;
+            }
+            if (!t.c.deactivate) return;
+            deactivated.push(t);
+            var dr = runHook(t.id, t.dir, t.c, 'deactivate', state);
+            if (!dr.ok) throw refuse(t.id + ' ' + t.c.version + ': deactivate ' + dr.why + '; nothing restored');
+            if (dr.reboot) addPending(state, t.id, dr.reboot);
+        });
         var fbWas = fallbackState();
         var privacyCurrent = path.join(CFG.varOpt, 'app-privacy', 'current'), reverted = false;
         if (data.entries.some(function (e) { return e.path === privacyCurrent && e.kind === 'absent'; }) &&
@@ -7784,7 +11432,6 @@ function cmdRestore(args) {
                 removeAppSources(am[1]);
             }
         });
-        runOk(CFG.systemctl, ['daemon-reload']);
         var bad = verifySnapshot(dir);
         if (bad.length) throw fail('restore verification failed for: ' + bad.join(', '));
         var limits = limitsPlan(installedTools(), null);
@@ -7792,13 +11439,20 @@ function cmdRestore(args) {
             rootfsWindow(limits.ops);
             runOk(CFG.systemctl, ['daemon-reload']);
         }
-        if (fbWas.unit_present || fallbackPresent()) settleFallback();
+        if (fbWas.unit_present || fallbackPresent() || fs.existsSync(FALLBACK_COPY)) settleFallback();
         pruneCreatedDirs(state);
         var removed = appsBefore.filter(function (id) { return !installedApp(id); });
         /* removed as an uninstall removes them, once its bounce is done or
          * stopped: no record, no kept package, no data set aside */
         var finish = function () {
             removed.forEach(function (id) { forgetApp(state, id); });
+            /* a tool's version made current by the restore keeps no deactivate
+             * record; a tool removed keeps none at all, as after its removal */
+            leaves.forEach(function (t) {
+                if (!t.goes) { noteHook(state, t.id, currentTarget(t.root), 'gone'); return; }
+                if (state.deactivated) delete state.deactivated[t.id];
+                if (state.deactivate_owed) delete state.deactivate_owed[t.id];
+            });
             if (!lstatOrNull(privacyCurrent)) {
                 state.pending_reboot = state.pending_reboot.filter(function (p) { return p.id !== 'app-privacy'; });
             }
@@ -7816,6 +11470,16 @@ function cmdRestore(args) {
             try { restoreSnapshot(backup); settleFallback(); } catch (e2) { process.stderr.write('rollback failed: ' + e2.message + '\n'); }
         } else if (unbound && !bindMounted(mainJs())) {
             bindCopy();
+        }
+        /* the versions deactivated are current again and run their activate
+         * again; a tool the restore removed before it failed has no version
+         * folder left to activate */
+        if (deactivated.length) {
+            deactivated.forEach(function (t) {
+                if (fs.existsSync(path.join(t.dir, 'component.json'))) reactivate(t.id, t.dir, state);
+                else warn(t.id + ' ' + t.c.version + ': removed before the restore failed; not activated again');
+            });
+            try { saveState(state); } catch (e3) { warn('state.json: ' + e3.message); }
         }
         throw e;
     }
@@ -7921,27 +11585,34 @@ function cmdFallback(args) {
     }
     if (sub === 'migrate' && isId8()) throw refuse('fallback migrate is for iDrive 7');
     if (sub === 'migrate') guardRefuse('the migration');
+    if (sub === 'relist') { guardRefuse('listing our apps again'); fallbackRelist(state); return 0; }
     if (sub === 'on') { fallbackOn(state); saveState(state); return 0; }
     if (sub === 'off') { fallbackOff(state, {}); saveState(state); return 0; }
     if (sub === 'migrate') { if (fallbackMigrate(state)) saveState(state); return 0; }
-    throw refuse('fallback needs on, off, status or migrate');
+    throw refuse('fallback needs on, off, status, relist or migrate');
 }
 var HELP = [
     'mgu-deploy ' + VERSION,
     'usage: mgu-deploy.sh <command> ...',
     '  check [--artifact <file>...]     read-only checks; exits 2 on a hard problem',
-    '  install [--artifact <file>...] [--skip-older] [--leave <id>...] [--yes]',
-    '                                    install tools/apps (default: ./artifacts/*.tgz)',
+    '  install [--artifact <file>...] [--skip-older] [--leave <id>...] [--keep-safe-mode] [--yes]',
+    '                                    install tools/apps (default: ./artifacts/*.tgz); --keep-safe-mode: safe mode stays on',
+    '  install --older --artifact <file> [--keep-safe-mode] [--yes]',
+    '                                    an app older than the installed one, its data carried over (as rollback)',
     '  status [--json]                  installed components and pending reboots',
-    '  relay [<id>...] --yes            lay a stale tool\'s files again from the copy kept here, without its install step',
+    '  status --read-only [--json]      the same, its upkeep left undone: changes nothing',
+    '  relay [<id>...] [--keep-safe-mode] --yes',
+    '                                    lay a stale tool\'s files again from the copy kept here, without its install step',
     '  setup <id> --yes                 a tool laid again from the copy kept here, its install step included',
     '  uninstall <id> [--yes]           remove one tool or app',
     '  remove-all [--json]              what the Store setup put on this unit',
     '  remove-all --yes                 remove all of it, this tool last',
-    '  rollback <id> [--yes]            a tool back to its other kept version, an app to its kept older package',
+    '  rollback <id> [--keep-safe-mode] [--yes]',
+    '                                    a tool back to its other kept version, an app to its kept older package',
     '  restore [name] [--yes]           restore a backup (default stock); verified',
     '  backups                          list backups (stock marked)',
     '  fallback <on|off|status>         provisioning fallback for our apps',
+    '  fallback relist                  turn a lost fallback on again, so our apps\' tiles show',
     '  fallback migrate                 move our apps off the retired installer\'s leftovers onto the fallback',
     '  updater-token                    store a token for the updater from stdin',
     '  updater-token --list [--json]    the updater\'s tokens: id, label, account',
@@ -7949,9 +11620,12 @@ var HELP = [
     '  updater-sources                  seed the updater\'s sources.json from stdin (kept when present)',
     '  sdk-donor [--json]               a readable copy of the oap-sdk donor bundle, and its oap-sdk module',
     '  apply-pending                    iDrive 8: apply the queued app changes (at boot, before MainApp)',
+    '  recover-update                   iDrive 7: put back an app whose update the head unit cut short (at boot, before MainApp)',
     '  relist                           iDrive 8: list our das-listed apps in custom_apps.json (at boot, before MainApp)',
     '  verify                           check the tools updated for this start; roll back one that does not work (at boot)',
     '  remove-unused                    remove the files tools handed over that no process runs (at boot)',
+    '  safe-mode [--json]               whether safe mode keeps our tools\' units off',
+    '  safe-mode off --yes              leave safe mode: our tools start at the next start',
     '  appmanager [--json]              IterioDev\'s App Manager on this unit: its service and what was adopted',
     '  appmanager adopt [--yes]         take over what it installed; uninstall oap-appmanager removes it',
     '  help                             this text',
@@ -7960,14 +11634,20 @@ var HELP = [
 function parseArgs(argv) {
     var out = { command: argv[0] || 'help', artifacts: [], positional: [], json: false, yes: false, remove: null,
         list: false }, i;
+    // A deploy tool without the ownership check must reject the command.
+    if (out.command === 'install-recorder') { out.command = 'install'; out.recorderInstall = true; }
     for (i = 1; i < argv.length; i++) {
         if (argv[i] === '--artifact') { out.artifacts.push(argv[++i]); }
         else if (argv[i] === '--json') out.json = true;
         else if (argv[i] === '--skip-older') out.skipOlder = true;
+        else if (argv[i] === '--older') out.older = true;
         else if (argv[i] === '--other-source') out.otherSource = true;
+        else if (argv[i] === '--keep-safe-mode') out.keepSafeMode = true;
+        else if (argv[i] === '--repair') out.repair = true;
         else if (argv[i] === '--yes') out.yes = true;
         else if (argv[i] === '--remove') out.remove = argv[++i] || '';
         else if (argv[i] === '--list') out.list = true;
+        else if (argv[i] === '--read-only') out.readOnly = true;
         else if (argv[i] === '--leave') (out.leave = out.leave || []).push(argv[++i]);
         else out.positional.push(argv[i]);
     }
@@ -7984,15 +11664,18 @@ function main() {
 }
 function runCommand() {
     var args = parseArgs(process.argv.slice(2)), locked = false;
+    buildCaches = args.command === 'install' || args.command === 'rollback';
     var rootOnly = ['install', 'relay', 'setup', 'uninstall', 'remove-all', 'rollback', 'restore', 'fallback', 'updater-token', 'updater-sources', 'apply-pending',
-        'appmanager', 'verify', 'remove-unused']
+        'appmanager', 'verify', 'remove-unused', 'safe-mode']
         .indexOf(args.command) >= 0;
     try {
+        if (args.readOnly && args.command !== 'status') throw refuse('--read-only is only for status');
         if (!FAKE && typeof process.getuid === 'function' && process.getuid() !== 0 && rootOnly) {
             throw refuse('run as root');
         }
         if (rootOnly && !(args.command === 'fallback' && args.positional[0] === 'status') &&
-            !(args.command === 'appmanager' && !args.positional[0]) && !(args.command === 'remove-all' && !args.yes)) {
+            !(args.command === 'appmanager' && !args.positional[0]) && !(args.command === 'remove-all' && !args.yes) &&
+            !(args.command === 'safe-mode' && args.positional[0] !== 'off')) {
             acquireLock(); locked = true;
             try { cleanStale(); } catch (e) { warn('could not remove a killed run\'s files: ' + e.message); }
             var off = guardWhy();
@@ -8001,9 +11684,48 @@ function runCommand() {
             catch (e) { warn('the data folders set aside were not looked at: ' + e.message); }
         }
         if (args.command === 'help' || args.command === '--help') { say(HELP); return 0; }
+        /* at boot, before MainApp: never waits for the lock, so the boot unit
+         * never holds up the start */
+        if (args.command === 'recover-update') {
+            if (!FAKE && typeof process.getuid === 'function' && process.getuid() !== 0) throw refuse('run as root');
+            if (!statusLock()) { say('another run of the deploy tool holds its lock: nothing put back'); return 0; }
+            try { recoverUpdate(); } finally { releaseLock(); }
+            return 0;
+        }
         if (args.command === 'check') return cmdCheck(args);
-        if (args.command === 'install') return cmdInstall(args);
-        if (args.command === 'status') { syncMgrHome(); syncGuard(); syncStashes(); return cmdStatus(args, syncBootLists(), syncLiveId8(), syncLimits(), syncListingId8()); }
+        if (args.command === 'install') return args.older ? installOlder(args) : cmdInstall(args);
+        if (args.command === 'status') {
+            if (args.json) trackReads();
+            statusReadOnly = !!args.readOnly;
+            syncMgrHome(); syncGuard(); syncApplyUnit(); syncStashes(); syncHeld(); syncRecorder(); syncAppHomes(); syncId7Parts(); syncCopies();
+            var crashList, live, limits, listing, reloadBy = [];
+            deferReload = true;
+            statusBatch = { locked: false, paths: [], ops: [], steps: [] };
+            try {
+                crashList = syncBootLists();
+                reloadNeeded = false; live = syncLiveId8(reloadBy); if (reloadNeeded) reloadBy.push(live);
+                reloadNeeded = false; limits = syncLimits(); if (reloadNeeded) reloadBy.push(limits);
+                reloadNeeded = false; listing = isId8() ? syncListingId8() : syncListingId7(); if (reloadNeeded) reloadBy.push(listing);
+                flushStatusBatch(reloadBy);
+            } finally {
+                var releaseStatus = statusBatch && statusBatch.locked;
+                statusBatch = null;
+                if (releaseStatus) releaseLock();
+                deferReload = false; reloadNeeded = false;
+            }
+            if (reloadBy.length) {
+                var rr = systemctl(['daemon-reload']);
+                if (rr.error || rr.status !== 0) {
+                    var rerr = rr.error ? CFG.systemctl + ': ' + rr.error.message :
+                        CFG.systemctl + ' daemon-reload exited ' + rr.status + (rr.stderr ? ': ' + rr.stderr.trim() : '');
+                    process.stderr.write('mgu-deploy: ' + rerr + '\n');
+                    reloadBy.forEach(function (r) {
+                        if (r && r.state !== 'error') { r.state = 'error'; r.reason = rerr; }
+                    });
+                }
+            }
+            return cmdStatus(args, crashList, live, limits, listing);
+        }
         if (args.command === 'relist') {
             if (!FAKE && typeof process.getuid === 'function' && process.getuid() !== 0) throw refuse('run as root');
             return cmdRelist();
@@ -8020,17 +11742,31 @@ function runCommand() {
         if (args.command === 'updater-sources') return cmdUpdaterSources();
         if (args.command === 'sdk-donor') return cmdSdkDonor(args);
         if (args.command === 'apply-pending') return cmdApplyPending();
-        if (args.command === 'verify') return cmdVerify();
+        if (args.command === 'verify') {
+            releaseLock(); locked = false;
+            verifyWait();
+            acquireLock(); locked = true;
+            return cmdVerify();
+        }
         if (args.command === 'remove-unused') return cmdRemoveUnused();
         if (args.command === 'appmanager') return cmdAppManager(args);
+        if (args.command === 'safe-mode') return cmdSafeMode(args);
         throw refuse('unknown command ' + args.command + '\n' + HELP);
     } catch (e) {
         process.stderr.write('mgu-deploy: ' + e.message + '\n');
         return e.code === 2 ? 2 : 1;
     } finally {
-        try { if (snapshotsTaken.length) pruneBackups(); }
+        try { if (snapshotsTaken.length) pruneBackups(true); }
         catch (e) { warn('could not prune old backups: ' + e.message); }
         if (locked) releaseLock();
     }
 }
-process.exit(main());
+/* exitCode, not process.exit: the run ends once stdout and stderr have
+ * taken everything written to them. A pipe takes a long answer (status
+ * --json) in parts, and process.exit drops the parts not taken yet. A
+ * reader that goes away before the end (| head) gets no more, quietly, and
+ * the run keeps its exit status. */
+process.exitCode = main();
+[process.stdout, process.stderr].forEach(function (s) {
+    s.on('error', function (e) { if (e.code !== 'EPIPE') throw e; });
+});

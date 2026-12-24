@@ -1,0 +1,14 @@
+mgu-render
+Copyright (C) 2026 Robert Nisipeanu and IterioDev
+
+The combined renderer is licensed under the GNU General Public License,
+version 3 or later (GPL-3.0-or-later). See LICENSE for the full text.
+
+LICENSE.mgu-renderd contains the MIT notice for the code incorporated
+from cauliflowermossgrape's idrive7-apps renderer and IterioDev's
+mgu-renderd. Other third-party components retain their own licenses.
+
+For the source and build instructions for an official release, open
+https://github.com/robertnisipeanu/mgu-store at the tag mgu-render@<version>
+using the version in component.json. See native/mgu-render and the
+repository's THIRD_PARTY_NOTICES.md.

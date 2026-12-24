@@ -20,7 +20,7 @@ struct cfg {
     int embed;                  /* embed mode offered */
     char hmi_display[64];       /* the HMI's embedded compositor */
     uint32_t embed_surface_id;  /* the ivi id the page template samples */
-    int embed_area[4];          /* the template's box on the screen */
+    int embed_area[4];          /* the page template's box when the marker names none */
     int embed_zero_copy;        /* draw embed frames into the compositor's GPU buffers when it takes dmabufs */
     int tick_early;             /* embed: TICK once the app's frame is drawn, not when the compositor shows it */
     int readback_pbo;           /* embed readback through a pixel buffer (GLES 3) */
@@ -30,7 +30,7 @@ struct cfg {
     char local_conf[256];       /* this unit's own settings, outside the version folder: read last, kept across updates */
     char foreground_gate[256];  /* command reporting "foreground [uid ...]" on fd 3; empty: none */
     int gate_legacy;            /* upstream / iterio apps (layer) hidden while another app is in front */
-    uint32_t yield_surfaces[CFG_MAX_YIELD]; /* layer mode hides while one of these is visible */
+    uint32_t yield_surfaces[CFG_MAX_YIELD]; /* layer mode hides while one of these is visible with a buffer */
     int n_yield;
     int touch;                  /* touch routing */
     char touch_iface[32];       /* "auto": vlan73 when it exists, else lo */

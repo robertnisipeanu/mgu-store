@@ -2,7 +2,133 @@
 
 ## Unreleased
 
-- iDrive 7 too: a yield surface hides the layer apps only while it is visible and has a buffer (as on iDrive 8 since 0.6.10). On a G05 (iDrive 7) dasvideo keeps SID_VIDEO_DIGITAL_HU 0x198 visible from boot with no buffer (`ivi-control scene`: visibility 1, size 0x0, frames 0), which hid every layer app for good: their pages stayed black under the HMI's title. While a yield surface is visible with no buffer, its properties are asked again every second (a new proxy gets them at once), so a picture that starts is seen within 1 s even where the compositor does not report the size change.
+- iDrive 7: layer apps hide for a camera or video surface only while it has a picture, as on iDrive 8, not whenever it is visible. On a G05, `dasvideo` keeps surface 0x198 visible from boot with no picture, which left every layer app's page black.
+
+## 0.8.4
+
+- BMW's Notifications page has its black background when it opens over an app in the `wide-noback` or `wide-noback-tall` layout, instead of the app's picture.
+
+## 0.8.3
+
+- When several app folders have the same display ID, the renderer follows the registered install even if the app manager rewrites its entry in place or stores the user ID as text. The log distinguishes leftover folders from multiple registered owners.
+
+## 0.8.2
+
+- The renderer package includes its GPL-3.0-or-later license, the upstream MIT notice and directions to the matching source.
+
+## 0.8.1
+
+- On smaller iDrive 7 displays, the Store and other rendered apps fit BMW's page and touch follows the picture.
+
+## 0.8.0
+
+- In-page apps can start 12 rows higher on the full-screen page, right under BMW's title bar (`wide-noback-tall` layout, 1920×644), with BMW's Home tab over the box's top-left corner; the other layouts stay as they are.
+
+## 0.7.0
+
+- In-page apps can have the whole width of the screen under the title bar, with or without BMW's back arrow (`wide` and `wide-noback` layouts); every other app keeps its page as it is.
+
+## 0.6.34
+
+- On iDrive 8, apps can use the controller gate in Hmi8 and hold individual controls when the gate supports it.
+
+## 0.6.33
+
+- Up to 64 apps connected at once, so a head unit with many kit apps installed (each stays connected from its
+  start) still lets the Store and every other app connect.
+- Cached layers (LAYER) share 128 MiB among the apps not on screen, by the rules of the other shared room: the app
+  on screen gets room by freeing what apps seen least recently hold, and those connect again once shown. The app on
+  screen gets every layer it sends, past 128 MiB once no other app holds any. A layer the GPU refuses frees apps
+  ranked below, as fonts and pictures do.
+- A layer app that has not asked to show for 10 s gives up its buffers (w × h × 4 bytes each: about 5.5 MB at
+  1920x720, 8.8 MB at 2880x764), except the 4 hidden apps on screen most recently; display-bridge apps keep theirs.
+  Once it asks to show, its newest frame is drawn into new ones.
+- A client silent for 1 s has its emptied receive buffer cut back to 256 KiB.
+- Apps share a glyph atlas only when its pixels (their CRC-32) are the same too: two apps that give one id and size
+  to different glyphs each draw their own.
+
+## 0.6.32
+
+- An app on screen draws all its text, ramps and pictures whatever other apps hold and in whatever order they
+  started. Glyph atlases, ramp rows and images are shared by all apps; when the app on screen needs room, the apps
+  seen least recently have everything freed. Such an app keeps its last frame on screen and is disconnected once it is
+  on screen (every client then sends everything again): at once if it was freed in the background, otherwise when the
+  app that took its room is not on screen above it. Display-bridge apps included; their picture is never freed while
+  they are on screen. An app is refused only past its own limits.
+
+## 0.6.31
+
+- The native foreground gate runs on every head unit software: on vsomeip 3.1, and on vsomeip 2 from 2.10 on (the
+  oldest iDrive 7 software has 2.10 or 2.14; current software carries a vsomeip 2 layer over vsomeip 3), with the
+  libstdc++ of the oldest software (GCC 5), so the Node gate is gone: foreground_gate.js only starts the native
+  gate, for a renderer still running with a configuration that names it. A description without the HMI's notify
+  event still reports the app in front, and a gate that cannot run on the unit counts as unavailable, so the apps
+  show their own screens.
+
+## 0.6.30
+
+- The foreground gate is a native program on the unit's vsomeip, in place of the Node one: it watches only the apps the HMI shows, reports the app in front sooner after the renderer starts, and takes about 12 MB of memory instead of 77 MB. Units without vsomeip 3.1's libvsomeip3, or where the native gate cannot run (an older libstdc++), keep the Node gate.
+- Decodes PNG pictures and inflates compressed glyph atlases itself for apps that send them that way (X_PNG,
+  X_ATLAS_Z; X_READY caps 512), so an app's first screens show their icons and text without decoding them in
+  JavaScript. Apps that send pixels keep working as they are.
+
+## 0.6.29
+
+- Keeps the renderer service stable on the head unit across restarts and Store navigation.
+
+## 0.6.28
+
+- Uses less GPU, video memory (especially for Chinese, Japanese and Korean fonts), and idle CPU, and installs a smaller binary.
+
+## 0.6.27
+
+- Uses less memory and idle CPU while keeping text, images and embedded screens responsive, allocating fallback buffers and font pages only as needed. Reclaims gradient and font resources cleanly when apps close.
+
+## 0.6.26
+
+- A frame that repeats the one on screen, with nothing it draws changed since, is not drawn and shown again; the app still gets its next tick. The app client's `alive()` tells mgu-render an app is running without sending a frame.
+
+## 0.6.25
+
+- iDrive 7: `touch_area = auto` is the whole screen, 0,0,1920,720. Apps may claim any part of the screen, the back column included; a tap no app claims goes to the HMI. `touch_area` in the configuration sets any other area.
+
+## 0.6.24
+
+- Comments in the configuration and source only; no change on the unit.
+- Video frame files can be NV12, the layout hardware decoders write (the header's format word 1), so a player hands
+  over decoded frames without converting them to I420 on the CPU. X_READY caps 256 (`info.videoNv12` in the JS client)
+  tells a player the renderer reads NV12; I420 files stay as they are.
+
+## 0.6.23
+
+- Text stays drawn when several apps with large fonts (Chinese, Japanese, Korean) are open or opened one after another:
+  an app's glyphs are freed when it closes.
+
+## 0.6.22
+
+- An app can hold only some parts of the iDrive controller: X_GRAB's second word (1 knob, 2 press, 4 tilt; 0 or left
+  out: all three), `grab(on, 'knob')` or `grab(on, ['knob', 'press'])` in the JS client. Where the HMI's gate reads the
+  parts (X_READY caps 128, `info.controllerHold`), the others stay the HMI's: a tilt still leaves an app that holds the
+  knob and the press. Every other gate holds all three, as before.
+
+## 0.6.21
+
+- Multi-touch: a gesture in a claim keeps every finger until the last one is up; a native app that sends X_FINGERS 1 gets
+  each finger with its id (X_FINGER, `fingers()` / `finger` in the JS client, caps bit 64). TOUCH stays the first finger's.
+- Touch: a finger whose UP was lost (missing from a report, or down again) is let go before the next gesture with no
+  TOUCH; an app that sent X_FINGERS 1 gets X_FINGER cancel (phase 4) for it while the app is on screen.
+
+## 0.6.20
+
+- Build: the build image's tag is a hash of its definition, so builds from different definitions never share an image.
+- The car test's `reboot` records the restart for the deploy tool's safe mode before it asks for it.
+- Touch and the iDrive controller go back to the HMI as soon as it shows something over an app that takes the input: a popup, the header menu, the voice assistant, or a screen opened from there. The foreground gate follows the HMI's focus on the app's states and reports the app covered once none of them has had it for 150 ms; the renderer then takes the touch divert out and releases `@mgu-renderd-ccu` (`covered by the HMI: <uid>`), and takes them again when the focus comes back (`covered by the HMI: no app`). An app in the HMI's box stays drawn under the popup; an app on a layer is taken off until it goes. Touch and the controller stayed with the app in front: the popup could not be closed, and a screen opened from the header menu answered neither, its touches going to the app hidden under it.
+- An app whose picture stays as it was through 4 touches or controller turns in a row (within 10 s) gets neither for 10 s; they go to the HMI, and an app on a layer is taken off meanwhile (`<app>: 4 inputs left its picture as it was - touch and the controller go to the HMI for 10 s`, then `<app>: takes touch and the controller again`).
+No changes.
+
+## 0.6.19
+
+- No Remove in the Store: the Renderer stays while the Store is installed.
 
 ## 0.6.18
 

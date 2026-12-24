@@ -20,7 +20,10 @@
  * draws the focus ring there, a press on one presses the item. Touch in the
  * renderer's claimed area hits the items themselves; a drag scrolls. With
  * the HMI's controller gate (the renderer's `controller`), the dial moves
- * the focus and a push presses; in embed mode without it, FrontCCU does.
+ * the focus, a tilt moves it to the nearest item that way (left with
+ * nothing there closes the page) and a push presses; in embed mode
+ * without it, FrontCCU does, with only the tilts east and south (the HMI
+ * takes north and west itself).
  *
  * Emits 'mode' (null, 'layer' or 'embed') when what the renderer offers
  * changes (null: the widget screens show), and 'page-focus' (the page) when
@@ -31,18 +34,20 @@ const { RenderClient } = require('./mgu_render_client.js');
 const fs = require('fs');
 const kit = require('./kit_record.js');
 const png = require('./kit_png.js');
-const { setPicture } = require('./am_widgets.js');
-const { frame, layoutOf, dragOf, dragFrame, hit, placement } = require('./store_frame.js');
+const { setPicture, setPictureSource } = require('./am_widgets.js');
+const { frame, layoutOf, dragOf, dragFrame, hit, placement, toward } = require('./store_frame.js');
 
+const { repositories } = require('./store_view.js');
+const { TABS, FILTERS } = require('./store_ui.js');
+const SELECTOR = TABS.length + 1 + FILTERS.length;   // after the optional header button and filters
 const DEPTHS = 3;
 const ICON_BYTES = 128 * 1024;          // a package picture: at most this big
 const ICONS_KEPT = 48;                  // decoded pictures kept, the most recently shown
 const FPS = 60;                         // frames a second at most (mgu-render's fps setting can give another)
-const KEEPALIVE_MS = 1000;              // the renderer hides an app silent for 3 s
+const KEEPALIVE_MS = 1000;              // the renderer hides an app silent for 3 s: something at least this often
 const CLOSED_RESHOW_MS = 700;           // a touch outside that left the page where it was
 const DRAG_PX = 14;
 const DRAG_ROWS_PX = 2048;                // a drag's cached rows: at most this high on the device (mgu-render takes 4096)
-const PREBUILD_MS = 300;                  // a drag's layers made ahead once the page has stayed this long
 const PICTURES_MS = 100;                  // a new page's first frame waits at most this long for its pictures
 const STATS_LOG = '/run/mgu-render/stats-log';  // mgu-render's per-second stats switch: the Store's own then too
 const STATS_OUT = '/dev/shm/robertn_store-stats.log';   // where they go (an OAP app's own log goes to DLT)
@@ -53,9 +58,61 @@ const TRACE_MAX = 8 * 1024 * 1024;
 const PUSHED = ['DREHGEBER_KURZ_GEDRUECKT', 'DREHGEBER_LANG_GEDRUECKT', 1, 2];
 const RELEASED = ['KEINE_BETAETIGUNG', 0];
 const DIAL_MAX_STEP = 24;
+// FrontCCU frontRotaryEncoderDeflection: a short or long tilt north, east, south or west, by name or ordinal
+const TILT = { NORD_KURZ_GEDRUECKT: 'N', NORD_LANG_GEDRUECKT: 'N', OST_KURZ_GEDRUECKT: 'E', OST_LANG_GEDRUECKT: 'E',
+    SUED_KURZ_GEDRUECKT: 'S', SUED_LANG_GEDRUECKT: 'S', WEST_KURZ_GEDRUECKT: 'W', WEST_LANG_GEDRUECKT: 'W',
+    1: 'N', 2: 'N', 4: 'E', 5: 'E', 7: 'S', 8: 'S', 10: 'W', 11: 'W' };
+// centred; any other value not in TILT (invalid, ineffective) keeps the last tilt state
+const CENTRED = ['MITTELSTELLUNG', 0];
+const tiltOf = (v, last) => TILT[v] || (CENTRED.indexOf(v) >= 0 ? null : last);
+// the tilts FrontCCU drives: the HMI gets every tilt too and takes north (its header menu) and west (BACK) itself
+const FRONT_TILTS = ['E', 'S'];
 
 const msNow = () => { const t = process.hrtime(); return t[0] * 1e3 + t[1] / 1e6; };
 const usNow = () => { const t = process.hrtime(); return t[0] * 1e6 + Math.floor(t[1] / 1e3); };   // CLOCK_MONOTONIC, as mgu-render's
+
+function deepEqual(a, b) {
+    if (a === b) {
+        return true;
+    }
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') {
+        return false;
+    }
+    if (Array.isArray(a)) {
+        if (!Array.isArray(b) || a.length !== b.length) {
+            return false;
+        }
+        for (let i = 0; i < a.length; i++) {
+            if (!deepEqual(a[i], b[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (Array.isArray(b)) {
+        return false;
+    }
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    if (ka.length !== kb.length) {
+        return false;
+    }
+    for (let i = 0; i < ka.length; i++) {
+        const k = ka[i];
+        if (!Object.prototype.hasOwnProperty.call(b, k) || !deepEqual(a[k], b[k])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function snapshotModel(m) {
+    return Object.assign({}, m, {
+        stack: m.stack.map((p) => Object.assign({}, p)),
+        login: m.login ? Object.assign({}, m.login) : m.login,
+        held: m.held ? { apps: m.held.apps, services: m.held.services, restart: m.held.restart } : null
+    });
+}
 
 /* While mgu-render's stats-log is on, once a second a line into out: the frames built and sent, their build and send
  * times, the touch events and the time they took, and the process's CPU, so its share outside drawing shows. */
@@ -68,9 +125,21 @@ class Timing {
         this.sent = 0;                      // frames sent and touches had on this connection
         this.touchesIn = 0;
         this.on = false;
+        this.timer = null;
         this._reset();
-        this.timer = setInterval(() => this._second(), 1000);
-        if (this.timer.unref) this.timer.unref();
+    }
+    setActive(on) {
+        if (on && !this.timer) {
+            this._reset();
+            this.timer = setInterval(() => this._second(), 1000);
+            if (this.timer.unref) this.timer.unref();
+        } else if (!on && this.timer) {
+            clearInterval(this.timer);
+            this.timer = null;
+            if (this.on && (this.lines.length || this.builds || this.drags || this.touches)) {
+                this._second();
+            }
+        }
     }
     _reset() {
         Object.assign(this, { builds: 0, build: 0, buildMax: 0, model: 0, layout: 0, drags: 0, dragMs: 0, frames: 0, send: 0, touches: 0,
@@ -116,7 +185,7 @@ class Timing {
             this._reset();
         });
     }
-    close() { clearInterval(this.timer); }
+    close() { clearInterval(this.timer); this.timer = null; }
 }
 
 class Drawn extends EventEmitter {
@@ -130,7 +199,8 @@ class Drawn extends EventEmitter {
         super();
         this.host = host;
         this.log = host.log;
-        this.gpu = (opts && opts.client) || new RenderClient('robertn_store', this.log, { kit, mode: 'layer' });
+        this.gpu = (opts && opts.client) || new RenderClient('robertn_store', this.log, { kit, mode: null });
+        this._connecting = false;
         this.gpu.fps(FPS);
         this.timing = new Timing((opts && opts.statsLog) || STATS_LOG, (opts && opts.statsOut) || STATS_OUT, (opts && opts.traceOut) || TRACE_OUT);
         this.mode = null;
@@ -140,10 +210,14 @@ class Drawn extends EventEmitter {
         this.viewport = null;
         this.stack = [{ name: 'main' }];
         this.tab = 'store';
-        this.filter = 'all';
+        this.filter = 'app';
         this.focus = 0;
         this.scroll = {};
         this.items = [];
+        this.proxyItems = [];
+        this.sourceIds = [];
+        this.sourceFilter = [];
+        this.storeHeader = null;
         this.regions = [];
         this.lists = null;                  // the Installed lists' rows as drawn: { apps, services } (ids) and restart (Restart now shown), kept under its pages
         this.listsItems = [];               // and the Installed screen's items then
@@ -159,10 +233,9 @@ class Drawn extends EventEmitter {
         this.touch = null;
         this.drag = null;                   // a drag's cached layers (_dragFrame), for the page as at gen
         this.gen = 0;                       // counts changes to what the page draws besides a grid's or list's scroll
-        this.drawn = null;                  // the model the page was last built from (JSON), and its focus
+        this.drawn = null;                  // snapshot of the model the page was last built from, and its focus
         this.drawnFocus = 0;
         this.settleKey = null;              // a released drag's region whose last position is still to be drawn
-        this.prebuild = null;
         this.pageAt = 0;                    // when the page last changed (_page)
         this.held = null;                   // a new page's frame held for its pictures
         this.showing = false;               // _updateShow's frame: sent at once
@@ -172,6 +245,11 @@ class Drawn extends EventEmitter {
         this.embedProxies = false;          // the HMI routes presses to embed proxies
         this.pics = new Map();              // picture file -> { img, used }
         this.decoding = new Set();
+        this.visibleIcons = [];
+        this.picRefresh = null;
+        this.picDecoded = false;
+        this.packed = false;                // the renderer decodes the pictures (info.packed)
+        setPictureSource((f) => this._packedPicture(f));
         this.gpu.on('ready', (screen, info) => {
             this.timing.connected();
             this._ready(info);
@@ -193,6 +271,7 @@ class Drawn extends EventEmitter {
         this.gpu.on('closed', () => {
             this.closedHide = true;
             this.on_ = false;
+            this.timing.setActive(false);
             this._dropKept();
             setTimeout(() => {
                 this.closedHide = false;
@@ -200,23 +279,37 @@ class Drawn extends EventEmitter {
             }, CLOSED_RESHOW_MS);
         });
         this.gpu.on('ccu', (e) => this._ccu(e));
+        this.gpu.on('picture', (id, w) => {
+            if (!w) {
+                this._pictureFailed(id);
+            }
+        });
     }
 
     connect() {
+        if (this._connecting) {
+            return;
+        }
+        this._connecting = true;
         this.gpu.connect();
     }
 
     /* At shutdown: the connection ends without switching to the widget screens. */
     close() {
         clearInterval(this.keepalive);
-        clearTimeout(this.prebuild);
         clearTimeout(this.held);
+        clearImmediate(this.picRefresh);
+        this.picRefresh = null;
         this.timing.close();
         this.gpu.removeAllListeners('close');
         this.gpu.close();
     }
 
     _ready(info) {
+        this.packed = !!(info && info.packed);
+        if (!this.packed) {
+            this._forgetPacked();
+        }
         let mode = null;
         if (info) {
             if (info.modes.indexOf('embed') >= 0 && this.host.modes.indexOf('embed') >= 0) {
@@ -286,7 +379,12 @@ class Drawn extends EventEmitter {
             return null;
         }
         const top = this.top();
-        top.focus = this.focus;                 // where the HMI's focus comes back to
+        top.focus = this.focus;
+        if (page.name === 'repositories') {
+            delete this.scroll['store.sourceList'];
+            top.focus = this.storeHeader.funnel;
+        }
+        this.focus = 0;
         let replaced = null;
         if (this.stack.length >= DEPTHS) {
             replaced = top;
@@ -295,7 +393,6 @@ class Drawn extends EventEmitter {
             this.stack.push(page);
             this.host.openState(this.hostOf(this.stack.length));
         }
-        this.focus = 0;
         this._page();
         this.render();
         return replaced;
@@ -336,6 +433,11 @@ class Drawn extends EventEmitter {
         while (this.stack.length > 1) {
             this.pop();
         }
+        if (tab !== this.tab && this.focus >= TABS.length) {
+            this.focus = -1;
+        }
+        this.storeHeader = null;
+        if (tab === 'sources' && this.tab !== tab) delete this.scroll['sources.repos'];
         this.tab = tab;
         this._page();
         this.render();
@@ -344,6 +446,41 @@ class Drawn extends EventEmitter {
     setFilter(filter) {
         this.filter = filter;
         this._page();
+        this.render();
+    }
+
+    setSources(sources) {
+        const ids = repositories(sources).map((s) => s.id);
+        const moved = this.sourceIds.some((id, i) => ids[i] !== id);
+        this.sourceIds = ids;
+        if (moved) {
+            if (this.sourceFilter.length) {
+                this._filterSources(this.sourceFilter.filter((id) => ids.includes(id)));
+            }
+            // A press in flight must not select the successor of a removed row.
+            this.closePage((p) => p.name === 'repositories');
+        }
+    }
+
+    _filterSources(ids) {
+        this.sourceFilter = ids.length === this.sourceIds.length ? [] : ids;
+        delete this.scroll['store.grid'];
+    }
+
+    _press(act, index = 0) {
+        if (act && (act.do === 'repository-page' || act.do === 'branch-page')) {
+            // The HMI keeps focus on the pressed button while its host stays open.
+            this.top().start = act.start;
+            this.focus = index;
+            this._page();
+        } else if (act && act.do === 'repository') {
+            const ids = this.sourceFilter;
+            const next = ids.includes(act.id) ? ids.filter((id) => id !== act.id) : ids.concat(act.id);
+            this._filterSources(act.id ? next : []);
+        } else {
+            this.host.act(act);
+            return;
+        }
         this.render();
     }
 
@@ -389,17 +526,19 @@ class Drawn extends EventEmitter {
     }
 
     proxyFocus(depth, i, value) {
-        if (depth === this.stack.length && value) {
-            this.focus = i;
+        const index = this.proxyItems[i];
+        if (depth === this.stack.length && this.proxyPage === this.top() && value && this.items[index]) {
+            this.focus = index;
             this.render();
         }
     }
 
     proxyPress(depth, i) {
-        this._proxyInput();
-        if (depth === this.stack.length && this.items[i]) {
-            this.focus = i;
-            this.host.act(this.items[i].act);
+        const index = this.proxyItems[i];
+        if (depth === this.stack.length && this.proxyPage === this.top() && this.items[index]) {
+            this._proxyInput();
+            this.focus = index;
+            this._press(this.items[index].act, index);
         }
     }
 
@@ -422,6 +561,7 @@ class Drawn extends EventEmitter {
             return;
         }
         this.on_ = on;
+        this.timing.setActive(on);
         if (!on) {
             this._dropKept();
         }
@@ -435,34 +575,77 @@ class Drawn extends EventEmitter {
         }
         this.gpu.show(on);
         clearInterval(this.keepalive);
+        // a page that stays as it is: the renderer hears from it without a frame; a frame held for a tick that has
+        // not come goes now
         this.keepalive = on ? setInterval(() => {
-            if (Date.now() - this.sentAt >= KEEPALIVE_MS) {
+            if (Date.now() - this.sentAt < KEEPALIVE_MS) {
+                return;
+            }
+            if (this.dirty) {
                 this.render(true);
+            } else {
+                this.gpu.alive();
             }
         }, KEEPALIVE_MS) : null;
     }
 
-    /* Draws the frame (sent while the renderer is ready and the page is
-     * shown, one at a time) and writes the top host state's proxies. same:
-     * nothing but a scroll changed since the last build (the keepalive). */
-    render(same) {
-        if (!this.mode || !this.w) {
+    /* Draws the frame (sent while the renderer is ready, one at a time) and
+     * then writes the top host state's proxies. A page not shown is built
+     * when it shows (_updateShow). same: nothing but a scroll changed since
+     * the last build. */
+    render(same, pre, forceGen) {
+        if (!this.mode || !this.w || !this.on_) {
             return;
         }
         this.settleKey = null;
         const b0 = this.timing.on ? usNow() : 0;
         const t0 = this.timing.on ? msNow() : 0;
-        const m = this._model();
-        const json = JSON.stringify(m);
-        if (!same || json !== this.drawn) {
-            this.gen++;
-            same = false;
-        }
-        this.drawn = json;
+        const m = pre || this._model();
+        const modelSame = !forceGen && !!this.drawn && deepEqual(m, this.drawn);
+        const prevScroll = Object.assign({}, this.scroll);
+        this.drawn = snapshotModel(m);
         this.drawnFocus = this.focus;
         const tm = t0 ? msNow() : 0;
-        const r = frame(m, { textScale: this.scale, focus: this.focus, scroll: this.scroll, layout: this.layout });
+        let r = frame(m, { textScale: this.scale, focus: this.focus, scroll: this.scroll, layout: this.layout });
+        // Optional header controls can appear while a tile or the funnel has focus.
+        if (r.screen === 'store' && !r.values.sourceList) {
+            const button = !r.values.restartNow.hidden || !r.values.safeModeOff.hidden;
+            const afterTabs = button ? SELECTOR : SELECTOR - 1;
+            const funnel = r.values.sourceFilter.hidden ? null : afterTabs;
+            const grid = funnel === null ? afterTabs : afterTabs + 1;
+            const old = this.storeHeader;
+            if (old && this.focus >= old.grid) {
+                this.focus += grid - old.grid;
+            } else if (old && this.focus === old.funnel) {
+                this.focus = grid - 1;
+            } else if (old && this.focus >= TABS.length && old.button !== button) {
+                this.focus = Math.max(TABS.length, this.focus + (button ? 1 : -1));
+            }
+            this.storeHeader = { button, funnel, grid };
+        }
+        if (this.focus >= r.items.length && r.items.length) {
+            this.focus = r.values.sourceList ? 0 : r.items.length - 1;
+        }
+        if (this.drawnFocus !== this.focus) {
+            this.drawnFocus = this.focus;
+            r = frame(m, { textScale: this.scale, focus: this.focus, scroll: this.scroll, layout: this.layout });
+        }
         if (t0) { this.timing.model += tm - t0; this.timing.layout += msNow() - tm; }
+        let scrollChanged = false;
+        const sk = Object.keys(this.scroll);
+        if (sk.length !== Object.keys(prevScroll).length) {
+            scrollChanged = true;
+        } else {
+            for (let i = 0; i < sk.length; i++) {
+                if (this.scroll[sk[i]] !== prevScroll[sk[i]]) {
+                    scrollChanged = true;
+                    break;
+                }
+            }
+        }
+        if (!modelSame || (!same && scrollChanged)) {
+            this.gen++;
+        }
         const rec = r.rec;
         this.items = r.items;
         this.regions = r.regions;
@@ -473,22 +656,15 @@ class Drawn extends EventEmitter {
         } else if (this.stack.length === 1) {
             this.lists = null;
         }
-        this._proxies();
         this._pictures(r.icons);
         if (this.drag && this.drag.gen !== this.gen) {
             this._dragEnd();                // a drag goes on from this page
-        }
-        if (!same) {
-            this._prebuildSoon();
         }
         if (t0) {
             const ms = msNow() - t0;
             this.timing.builds++; this.timing.build += ms; this.timing.buildMax = Math.max(this.timing.buildMax, ms);
         }
         const b1 = b0 ? usNow() : 0;
-        if (!this.on_) {
-            return;
-        }
         const now = Date.now();
         clearTimeout(this.held);
         this.held = null;
@@ -499,22 +675,30 @@ class Drawn extends EventEmitter {
                 this.held = null;
                 this.render(true);
             }, PICTURES_MS - since);
-            return;
-        }
-        if (!this.showing && this.gpu.waiting && now - this.sentAt < KEEPALIVE_MS) {
+        } else if (!this.showing && this.gpu.waiting && now - this.sentAt < KEEPALIVE_MS) {
             this.dirty = true;
-            return;
+        } else {
+            this.dirty = false;
+            this.sentAt = now;
+            this._send(rec, b0, b1, 'whole');
         }
-        this.dirty = false;
-        this.sentAt = now;
-        this._send(rec, b0, b1, 'whole');
+        this._proxies();
     }
 
     /* The model may have changed (the updater's state, pictures decoded): built again now, or, while a drag
      * moves cached rows, once the drag ends (its release builds the page); decoded pictures redraw the rows. A
-     * state the page was built from already draws nothing; its proxies are written again where they differ. */
+     * state the page was built from already draws nothing; its proxies are written again where they differ. A page
+     * not shown waits until it shows. */
     refresh(pictures) {
-        const same = !pictures && !!this.mode && JSON.stringify(this._model()) === this.drawn;
+        if (!this.on_) {
+            return;
+        }
+        let pre = null;
+        let same = false;
+        if (!pictures && this.mode) {
+            pre = this._model();
+            same = !!this.drawn && deepEqual(pre, this.drawn);
+        }
         if (this.touch && this.touch.drag) {
             if (!same) {
                 this.gen++;
@@ -528,42 +712,12 @@ class Drawn extends EventEmitter {
             this._proxies();                // cells the host asked to be written again
             return;
         }
-        this.render();
-    }
-
-    /* A drag's layers made ahead for the page's largest scrolling grid or
-     * list, once it has stayed PREBUILD_MS, so a drag's first frame is as
-     * quick as the rest. */
-    _prebuildSoon() {
-        clearTimeout(this.prebuild);
-        this.prebuild = setTimeout(() => {
-            this.prebuild = null;
-            if (this.touch) {
-                this._prebuildSoon();
-                return;
-            }
-            if (!this.on_ || (this.drag && this.drag.gen === this.gen)) {
-                return;
-            }
-            const g = this.regions.filter((x) => x.max > 0).sort((a, b) => b.w * b.h - a.w * a.h)[0];
-            if (!g) {
-                return;
-            }
-            this._dragEnd();
-            this.timing.trace('prebuild-start', this.timing.sent);
-            this.drag = this._dragStart(g.key, this.gen);
-            if (this.drag) {
-                this._dragRows(this.drag, this.scroll[g.key] || 0);
-            }
-            this.timing.trace('prebuild-end', this.timing.sent);
-        }, PREBUILD_MS);
-        if (this.prebuild.unref) {
-            this.prebuild.unref();
-        }
+        this.render(false, pre, !!pictures);
     }
 
     _model() {
-        return Object.assign(this.host.model(), { stack: this.stack, tab: this.tab, filter: this.filter, held: this._held() });
+        return Object.assign(this.host.model(), { stack: this.stack, tab: this.tab, filter: this.filter, sourceFilter: this.sourceFilter,
+            held: this._held() });
     }
 
     /* The Installed lists' rows and its Restart now as drawn while the focus
@@ -703,6 +857,7 @@ class Drawn extends EventEmitter {
         this.items = l.items;
         this.regions = l.regions;
         this._proxies();
+        this._pictures(l.icons);
         this.timing.trace('settle-end', this.timing.sent);
         if (this.dirty) {
             this.settleKey = t.region.key;
@@ -715,9 +870,28 @@ class Drawn extends EventEmitter {
     _proxies() {
         const depth = this.stack.length;
         const n = this.host.proxies[depth - 1] || 0;
+        // A delayed chooser press must never reach an app's Install button.
+        // Each half of the second host belongs to one set of pages.
+        let order = this.items.map((it, i) => i);
+        if (depth === 2) {
+            order = order.slice(0, n / 2);
+            if (this.top().name === 'repositories') {
+                order = new Array(n / 2).concat(order);
+            }
+        } else if (depth === 1) {
+            // Keep the funnel's button reserved even when it or the header button is hidden.
+            if (this.tab === 'store' && !this.storeHeader.button) {
+                order.splice(TABS.length, 0, null);
+            }
+            if (this.tab !== 'store' || this.storeHeader.funnel === null) {
+                order.splice(SELECTOR, 0, null);
+            }
+        }
+        this.proxyPage = this.top();
+        this.proxyItems = order;
         for (let i = 0; i < n; i++) {
             const name = this.host.proxyName(this.mode, depth, i);
-            const it = this.items[i];
+            const it = this.items[order[i]];
             if (it) {
                 this.host.set(name, it.label);
             }
@@ -739,6 +913,14 @@ class Drawn extends EventEmitter {
             this.touch.gen = this.gen;
             if (this.touch.region) {
                 this.touch.from = this.scroll[this.touch.region.key] || 0;
+                if (this.on_ && this.touch.region.max > 0 &&
+                    (!this.drag || this.drag.key !== this.touch.region.key || this.drag.gen !== this.gen)) {
+                    this._dragEnd();
+                    this.drag = this._dragStart(this.touch.region.key, this.gen);
+                    if (this.drag) {
+                        this._dragRows(this.drag, this.touch.from);
+                    }
+                }
             }
         } else if (this.touch && phase === 'move') {
             const t = this.touch;
@@ -767,63 +949,158 @@ class Drawn extends EventEmitter {
             this.touch = null;
             if (t.drag) {
                 this._settle(t);
+            } else if (!t.region && this.top().name === 'repositories') {
+                this.pop();
             } else if (t.item >= 0 && hit(this.items, x, y) === t.item) {
-                this.host.act(this.items[t.item].act);
+                this._press(this.items[t.item].act);
             }
         }
     }
 
-    /* The package pictures the frame shows (components[].icon, files the
+    /* The package pictures visible on the frame (components[].icon, files the
      * updater leaves readable): decoded once, the ICONS_KEPT most recently
-     * shown kept, drawn from the next frame on. A file that is missing, too
-     * big or no PNG draws the letter tile. */
+     * shown kept. Where the renderer decodes them, each file is read as the
+     * first frame that draws it is built (_packedPicture); else it is decoded
+     * here and drawn from the next frame on. A file that is missing, too big
+     * or no PNG draws the letter tile. */
     _pictures(files) {
         const now = Date.now();
+        this.visibleIcons = files;
         files.forEach((f) => {
             const p = this.pics.get(f);
             if (p) {
                 p.used = now;
             }
         });
+        if (this.packed) {
+            this._evict();
+            return;
+        }
         files.filter((f) => !this.pics.has(f) && !this.decoding.has(f)).forEach((f) => {
             this.decoding.add(f);
-            let ok = false;
-            try {
-                const s = fs.statSync(f);
-                ok = s.isFile() && s.size <= ICON_BYTES;
-            } catch (e) {
-                ok = false;
-            }
-            (ok ? fs.readFile.bind(fs, f) : (cb) => setImmediate(cb, new Error('not a picture file')))((err, buf) => {
-                if (err || buf.length > ICON_BYTES) {
-                    this.decoding.delete(f);
-                    this.pics.set(f, { img: null, used: Date.now() });
-                    if (this.held) {
-                        this.render(true);          // a page held for its pictures: none of this one to wait for
-                    }
+            fs.stat(f, (se, s) => {
+                if (se || !s.isFile() || s.size > ICON_BYTES) {
+                    this._pictureDone(f, null, false);
                     return;
                 }
-                png.decodeAsync(buf, (e, img) => {
-                    this.decoding.delete(f);
-                    let pic = null;
-                    if (!e) {
-                        const small = png.fit(img, 256);
-                        pic = kit.makeImage(small.w, small.h, small.data);
-                        setPicture(f, pic);
+                fs.readFile(f, (err, buf) => {
+                    if (err || buf.length > ICON_BYTES) {
+                        this._pictureDone(f, null, false);
+                        return;
                     }
-                    this.pics.set(f, { img: pic, used: Date.now() });
-                    Array.from(this.pics.entries()).filter(([k]) => files.indexOf(k) < 0).sort((a, b) => a[1].used - b[1].used)
-                        .slice(0, Math.max(0, this.pics.size - ICONS_KEPT)).forEach(([k, v]) => {
-                            this.pics.delete(k);
-                            setPicture(k, null);
-                            if (v.img) {
-                                this.gpu.dropImage(v.img);
-                                kit.dropImage(v.img);
-                            }
-                        });
-                    this.refresh(true);
+                    png.decodeAsync(buf, (e, img) => {
+                        let pic = null;
+                        if (!e) {
+                            const small = png.fit(img, this.layout ? 128 : 256);
+                            pic = kit.makeImage(small.w, small.h, small.data);
+                            setPicture(f, pic);
+                        }
+                        this._pictureDone(f, pic, true);
+                    });
                 });
             });
+        });
+    }
+
+    /* A picture a frame being built draws, with a renderer that decodes it: the file read now and handed to the
+     * renderer as it is, so this frame draws it. null: the letter tile (or the picture read some other way). */
+    _packedPicture(f) {
+        if (!this.packed || this.pics.has(f) || this.decoding.has(f)) {
+            return null;
+        }
+        let pic = null;
+        try {
+            const st = fs.statSync(f);
+            const buf = st.isFile() && st.size <= ICON_BYTES ? fs.readFileSync(f) : null;
+            const max = this.layout ? 128 : 256;
+            const size = buf && buf.length <= ICON_BYTES ? png.size(buf, max) : null;
+            pic = size ? kit.makePng(f, buf, size.w, size.h, max) : null;
+        } catch (e) {
+            pic = null;
+        }
+        this.pics.set(f, { img: pic, used: Date.now() });
+        if (pic) {
+            setPicture(f, pic);
+        }
+        return pic;
+    }
+
+    /* Past ICONS_KEPT: the least recently shown pictures not on the frame dropped. */
+    _evict() {
+        const keep = this.visibleIcons;
+        Array.from(this.pics.entries()).filter(([k]) => keep.indexOf(k) < 0).sort((a, b) => a[1].used - b[1].used)
+            .slice(0, Math.max(0, this.pics.size - ICONS_KEPT)).forEach(([k, v]) => {
+                this.pics.delete(k);
+                setPicture(k, null);
+                if (v.img) {
+                    this.gpu.dropImage(v.img);
+                    kit.dropImage(v.img);
+                }
+            });
+    }
+
+    _pictureDone(f, pic, decoded) {
+        this.decoding.delete(f);
+        this.pics.set(f, { img: pic, used: Date.now() });
+        if (decoded) {
+            this._evict();
+        }
+        // while a new page waits for its visible pictures, wait until the last one finishes (or PICTURES_MS fires)
+        if (this.held && this.visibleIcons.some((k) => this.decoding.has(k))) {
+            if (decoded) {
+                this.picDecoded = true;
+            }
+            return;
+        }
+        if (decoded) {
+            this.picDecoded = true;
+        }
+        if (!decoded && !this.held) {
+            return;
+        }
+        if (!this.picRefresh) {
+            this.picRefresh = setImmediate(() => {
+                const needRefresh = this.picDecoded;
+                this.picRefresh = null;
+                this.picDecoded = false;
+                if (needRefresh) {
+                    this.refresh(true);
+                } else if (this.held) {
+                    this.render(true);
+                }
+            });
+        }
+    }
+
+    /* A picture the renderer could not make from its file: the letter tile. */
+    _pictureFailed(id) {
+        this.pics.forEach((v, k) => {
+            if (v.img && v.img.imageId === id) {
+                this.log.warn(`picture ${k}: not drawn by the renderer`);
+                setPicture(k, null);
+                this.gpu.dropImage(v.img);
+                kit.dropImage(v.img);
+                v.img = null;
+                this.picDecoded = true;
+                if (!this.picRefresh) {
+                    this.picRefresh = setImmediate(() => {
+                        this.picRefresh = null;
+                        this.picDecoded = false;
+                        this.refresh(true);
+                    });
+                }
+            }
+        });
+    }
+
+    /* A renderer that does not decode pictures: those it was to decode are read and decoded here again. */
+    _forgetPacked() {
+        this.pics.forEach((v, k) => {
+            if (v.img && !v.img.data) {
+                this.pics.delete(k);
+                setPicture(k, null);
+                kit.dropImage(v.img);
+            }
         });
     }
 
@@ -833,28 +1110,56 @@ class Drawn extends EventEmitter {
      * buttons itself (some HMIs route them neither focus nor
      * presses). An invalid counter keeps the last valid
      * one; a push value other than pushed or released keeps the last state;
-     * a new sequence number while pushed is a new push. */
+     * a new sequence number while pushed is a new push; a tilt east or south
+     * counts when it starts, the first sample's too, and a value other than
+     * a tilt or centred keeps the last tilt state. */
     frontCcu(s) {
         const last = this.fccu;
         const op = s && s.frontRotaryEncoderOperation;
         const push = s && s.frontRotaryEncoderPushButton;
         const seq = s && s.frontSequenceNumberOperatingElement;
+        const tilt = tiltOf(s && s.frontRotaryEncoderDeflection, last ? last.tilt : null);
         this.fccu = {
             knob: typeof op === 'number' && op !== 0xffff ? op : (last ? last.knob : 0xffff),
             press: PUSHED.indexOf(push) >= 0 ? true : RELEASED.indexOf(push) >= 0 ? false : !!(last && last.press),
-            seq: PUSHED.indexOf(push) >= 0 ? seq : last && last.seq
+            seq: PUSHED.indexOf(push) >= 0 ? seq : last && last.seq,
+            tilt
         };
-        if (last && this.mode === 'embed' && !this.controller && !this.embedProxies && !this.focusLost) {
-            this._dial(last.knob, this.fccu.knob, PUSHED.indexOf(push) >= 0 &&
-                (!last.press || (seq !== undefined && seq !== last.seq)));
+        if (this.mode === 'embed' && !this.controller && !this.embedProxies && !this.focusLost) {
+            if (last) {
+                this._dial(last.knob, this.fccu.knob, PUSHED.indexOf(push) >= 0 &&
+                    (!last.press || (seq !== undefined && seq !== last.seq)));
+            }
+            if (FRONT_TILTS.indexOf(tilt) >= 0 && tilt !== (last && last.tilt)) {
+                this._tilt(tilt);
+            }
         }
     }
 
     _ccu(e) {
         const last = this.ccu;
-        this.ccu = e;
+        const tilt = tiltOf(e.tilt, last ? last.dir : null);
+        this.ccu = Object.assign({}, e, { dir: tilt });
         if (last) {
             this._dial(last.knob, e.knob, e.press && e.press !== last.press && e.seq !== last.seq);
+        }
+        if (tilt && tilt !== (last && last.dir)) {
+            this._tilt(tilt);
+        }
+    }
+
+    /* A tilt moves the focus to the nearest item that way (with no focus yet,
+     * to the first); left with nothing there closes the page, as BACK does. */
+    _tilt(dir) {
+        if (!this.on_) {
+            return;
+        }
+        const to = this.focus < 0 ? (this.items.length ? 0 : null) : toward(this.items, this.focus, dir);
+        if (to !== null) {
+            this.focus = to;
+            this.render();
+        } else if (dir === 'W') {
+            this.pop();
         }
     }
 
@@ -870,7 +1175,7 @@ class Drawn extends EventEmitter {
             this.render();
         }
         if (pushed && this.items[this.focus]) {
-            this.host.act(this.items[this.focus].act);
+            this._press(this.items[this.focus].act);
         }
     }
 }

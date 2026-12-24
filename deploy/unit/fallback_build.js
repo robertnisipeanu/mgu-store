@@ -29,19 +29,31 @@
  * Both fallback anchors must occur exactly once in the stock file. Any
  * other count refuses the build: exit 3, nothing written, so the boot unit
  * logs the refusal and leaves the stock file in effect. The hook's anchor
- * is optional: when it does not occur exactly once, the copy is built
- * without the hook, and says so on stdout. Exit 2 is a usage error, exit
+ * (INPLACE_ANCHOR, or INPLACE_ANCHOR_6_4_8) is optional: unless exactly one
+ * of them occurs exactly once, the copy is built without the hook, and
+ * says so on stdout. Exit 2 is a usage error, exit
  * 1 any other failure. Runs under Node 8.
  *
  * iDrive 8's MainApp-21 (its provisioning anchor ID8.hookAnchor) takes
- * its own variant: the fallback only gives a listed app whose own section
- * is missing or empty its flags (MainApp-21 asks provisioning for the
- * section of every app it has registered), and lists nothing in
- * installable_apps, so MainApp-21 never installs an app because of it; the
- * hook calls install(app, {requestSource: "PREINSTALLED"}) and
- * update(app, {updateType: "PLATFORM", requestSource: "PREINSTALLED"}),
- * so neither asks the backend. Every edit runs inside try/catch, and all
- * three anchors must occur exactly once (exit 3 otherwise).
+ * its own variant, which gives our apps what their das lines give them
+ * (mgu-deploy's dasAppLine and dasEnableLine) whatever provisioning
+ * Telematics serves:
+ *  - a listed app whose own section is missing or empty takes its flags
+ *    as that section (MainApp-21 asks provisioning for the section of
+ *    every app it has registered);
+ *  - a listed app with its package in MainApp-21's preinstalled_apps
+ *    (<id>@<version>.tgz) and no entry in main_app's installable_apps
+ *    takes one ({"#text": appId, "-supportedECUs": "HU",
+ *    "-initialPreferPreinstalled": "true"}), so MainApp-21 installs it from
+ *    that package, never from the backend, whenever it is not registered:
+ *    after oapcontroller's wipe, a registry entry lost, or an update
+ *    applied at the start.
+ * Neither waits on the guard: the das files give the same to MainApp-21
+ * with no guard at all. The hook calls install(app, {requestSource:
+ * "PREINSTALLED"}) and update(app, {updateType: "PLATFORM", requestSource:
+ * "PREINSTALLED"}), so neither asks the backend. Every edit runs inside
+ * try/catch, and all three anchors must occur exactly once (exit 3
+ * otherwise).
  *
  * On iDrive 7 the copy also puts our apps first in MainApp's install queue
  * (firstSources): an install or update of an app custom_apps.json lists
@@ -56,16 +68,22 @@
  *
  * On iDrive 7 every edit of the copy also waits on its guard (guardSource7):
  * when a manager mgu-deploy restarted died within the watch after its
- * start, the copy runs as the stock file for the rest of the boot.
+ * start, the copy runs as the stock file for the rest of the boot. On
+ * iDrive 8 the hook alone waits on its guard (guardSource), which is off
+ * for the rest of the boot once a MainApp-21 died during an in-place
+ * change of the hook or within the watch after it.
  */
 var fs = require('fs');
 var path = require('path');
+var vm = require('vm');
 
 var MARK = '/* mgu-deploy provisioning fallback */';
 var CLASS_ANCHOR = 'class ProvisioningNotifier ';
 var HOOK_ANCHOR = 'isMainapp&&section===mainAppSection&&(newProvisioning.';
 var INPLACE_MARK = '/* mgu-deploy in-place install */';
 var INPLACE_ANCHOR = 'mainApp.init()}).then(()=>{';
+/* MainApp 6.4.8 initializes its bookmark controller beside MainApp */
+var INPLACE_ANCHOR_6_4_8 = 'Promise.all([mainApp.init(),bookmarkController.init()])}).then(()=>{';
 var FIRST_MARK = '/* mgu-deploy apps first */';
 /* the end of MainApp's own makeMethodQueued module (utils/makeMethodQueued, the one the
  * controller requires; oap-sdk's copy of it is another module), where its queues are in scope */
@@ -103,10 +121,15 @@ function guardSource7(guardPath) {
 }
 function helperSource(listPath) {
     return MARK + guardSource7(path.join(path.dirname(listPath), 'mgu-deploy-guard.json')) +
+        'let __mguListKey=null,__mguListVal={};' +
         'const __mguDeployFallbackList=()=>{try{' +
-        'const c=JSON.parse(require("fs").readFileSync(' + JSON.stringify(listPath) + ',"utf8"));' +
-        'return c&&typeof c==="object"?Object.keys(c).reduce((o,id)=>(o[id]=Object.assign({},' +
-        JSON.stringify(DEFAULT_FLAGS) + ',c[id]),o),{}):{}}catch(e){return{}}};' +
+        'const fs=require("fs"),F=' + JSON.stringify(listPath) + ',st=fs.statSync(F),' +
+        'k=st.size+":"+(typeof st.mtimeMs==="number"?st.mtimeMs:st.mtime.getTime())+":"+(st.ino||0);' +
+        'if(k===__mguListKey)return __mguListVal;' +
+        'const c=JSON.parse(fs.readFileSync(F,"utf8"));' +
+        '__mguListVal=c&&typeof c==="object"?Object.keys(c).reduce((o,id)=>(o[id]=Object.assign({},' +
+        JSON.stringify(DEFAULT_FLAGS) + ',c[id]),o),{}):{};' +
+        '__mguListKey=k;return __mguListVal}catch(e){__mguListKey=null;__mguListVal={};return{}}};' +
         'const __mguDeployFallbackApps=()=>{const c=__mguDeployFallbackList();' +
         'return Object.keys(c).map(id=>Object.assign({"#text":id,"-supportedECUs":"HU,RSE_LEFT,RSE_RIGHT"},c[id]))};';
 }
@@ -121,15 +144,22 @@ var HOOK = 'if(!__mguDeployGuard.on);else if(isMainapp&&section===mainAppSection
     MARK + ';';
 
 /* Runs in the app manager once MainApp has initialized, with main.js's own
- * appManager (AppManagementController; on MainApp 6.5.5, which has none,
+ * appManager (AppManagementController; on MainApp 6.5.5 and 6.4.8, which have none,
  * the AppManagerStub itself), appRegistry and logger. It writes
- * the status file {pid, start, at, state: "ready"} and polls the request
- * file each second. A request, {id, app, action: "install"|"update"|"uninstall",
- * notAfter}, counts only in a folder and file owned by root (or the
- * manager) that no group or other user can write. One runs at a time:
+ * the status file {pid, start, at, state: "ready"} and reads the request
+ * file as its folder changes (a watch on the folder, or on the folder above
+ * it until the folder is there), and, once a watch could not be made or
+ * failed (no inotify instance left for the user, say), every 5 s until it
+ * watches the folder, trying again to watch each time. A request,
+ * {id, app, action: "install"|"update"|"uninstall", notAfter}, counts only
+ * in a folder and file owned by root (or the manager) that no group or
+ * other user can write. One runs at a time:
  * the status file answers it with its id, "running" and then "done" or
  * "failed"; "refused" when it is past notAfter, malformed, or the app's
- * registration does not match the action. It runs the manager's own
+ * registration does not match the action. A failure's error is the
+ * manager's reason code (UPDATE_FAILED, APP_ALREADY_UPDATED, ...), else its
+ * message; with a reason code, cause carries the message, which names what
+ * failed inside the installer. It runs the manager's own
  * install(app), update(app, "PLATFORM"), which takes a newer package from
  * preinstalled_apps, or uninstall(app), which stops the app, unregisters
  * it (its tile goes) and removes its folders; each touches only that app.
@@ -144,7 +174,7 @@ var HOOK = 'if(!__mguDeployGuard.on);else if(isMainapp&&section===mainAppSection
  * carries that trace each second, with the manager's network-retry count
  * and whether a retry delay or an NSM resume is pending. */
 /* iDrive 7: the AppManagerStub is the controller's appManager, or on
- * MainApp 6.5.5, which has no controller (ID7_NO_CONTROLLER), the hook's
+ * MainApp 6.5.5 and 6.4.8, which have no controller (ID7_NO_CONTROLLER), the hook's
  * appManager itself. */
 var ID7 = { start: 'const g=global.__mguDeployGuard;if(g&&!g.on)return void put({state:"off",why:g.why});', stub: '_', installer: 'mgr&&mgr.appManager', run: '"update"===r.action?mgr.update(r.app,"PLATFORM"):' +
     '"uninstall"===r.action?mgr.uninstall(r.app):mgr.install(r.app)', args: '(appManager,appRegistry,logger)' };
@@ -154,44 +184,72 @@ var ID7_NO_CONTROLLER = Object.assign({}, ID7, { installer: 'mgr&&(mgr.appManage
  * names without the underscore, the controller's calls with their options,
  * and its appManager and appRegistry from MainApp itself. The hook comes up
  * only while the guard (guardSource) lets it, else it writes the status
- * file {state: "off", why} and takes no request. */
+ * file {state: "off", why} and takes no request. Its status file also
+ * carries the boot id and the system's uptime at each write (boot, up), so
+ * the guard of a later load judges by them, whatever the clock does. */
 var ID8 = { hookAnchor: 'this.isMainapp&&section===this.mainappSection&&(newProvisioning.',
     inplaceAnchor: 'Promise.all([mainApp.init()])', stub: '', installer: 'mgr&&mgr.appManager',
-    start: 'const g=global.__mguDeployGuard;if(!g||!g.on)return void put({state:"off",why:g?g.why:"no guard"});setTimeout(g.ready,6e4);',
+    start: 'const g=global.__mguDeployGuard;if(!g||!g.on)return void put({state:"off",why:g?g.why:"no guard"});',
+    stamp: ',boot:global.__mguDeployGuard&&global.__mguDeployGuard.boot,up:require("os").uptime()',
     run: '"update"===r.action?mgr.update(r.app,{updateType:"PLATFORM",requestSource:"PREINSTALLED"}):' +
         '"uninstall"===r.action?mgr.uninstall(r.app):mgr.install(r.app,{requestSource:"PREINSTALLED"})',
     args: '(mainApp.appManager,mainApp.appRegistry,logger)' };
-var HOOK_21 = 'try{if(__mguDeployGuard.on&&this.isMainapp&&section!==this.mainappSection&&' +
-    '(!newProvisioning||typeof newProvisioning!=="object"||!Object.keys(newProvisioning).length)){' +
+/* In the copy's text once MainApp-21's variant lists our apps in
+ * installable_apps: mgu-deploy reads from it whether the copy bound lists
+ * them. */
+var INSTALLABLE_MARK = '/* mgu-deploy installable */';
+var HOOK_21 = 'try{if(this.isMainapp&&section===this.mainappSection){' +
+    'if(newProvisioning&&typeof newProvisioning==="object"){' +
+    'const __have=[].concat((newProvisioning.installable_apps||{}).app||[]),' +
+    '__missing=__mguDeployInstallable().filter(a=>!__have.some(h=>h&&h["#text"]===a["#text"]));' +
+    '__missing.length&&(newProvisioning.installable_apps=Object.assign({},newProvisioning.installable_apps,' +
+    '{app:__have.concat(__missing)}))}}' +
+    'else if(this.isMainapp&&(!newProvisioning||typeof newProvisioning!=="object"||!Object.keys(newProvisioning).length)){' +
     'const __own=__mguDeployFallbackList()[section];' +
-    '__own&&typeof __own==="object"&&(newProvisioning=Object.assign({},__own),__mguDeployFilled(section))}}catch(__e){}' + MARK + ';';
+    '__own&&typeof __own==="object"&&(newProvisioning=Object.assign({},__own),__mguDeployFilled(section))}}catch(__e){}' +
+    INSTALLABLE_MARK + MARK + ';';
+/* How long after an in-place change ended a MainApp-21 death still counts
+ * as one the change may have caused (iDrive 7's guardWatchS). */
+var GUARD_WATCH_MS = 60000;
 /* MainApp-21's crash handling (oapcontroller) wipes every app's ACLs and
- * data on the third crash in a row (a MainApp-21 up 30 s ends the row), so
- * a MainApp-21 that restarted on the copy in a way the copy may have caused
- * runs it as the stock file for the rest of the boot: the guard, evaluated
- * once as the copy loads, is off when an earlier load in this boot ended
- * less than a minute after its hook came up (or before), or while an
- * in-place change it had taken was running (the status file says
- * "running", written in this boot by another pid). Off, the fallback
- * and the hook do nothing; the guard file (beside the status file,
- * {boot, loads, ready, off}) keeps it off until the next boot. A guard
- * file missing or unreadable starts the boot over; a guard that cannot
- * write it, or read the boot id, is off. */
+ * data on the third crash in a row (a MainApp-21 up 30 s ends the row).
+ * The in-place hook is the only thing of the copy that acts on MainApp-21
+ * by itself, so, as iDrive 7's guard does after its bounce, a MainApp-21
+ * that died during one of its changes, or within GUARD_WATCH_MS after one
+ * ended, runs the hook no more for the rest of the boot: the guard,
+ * evaluated once as the copy loads, is off when the status file holds a
+ * change of another pid written in this boot (its boot id; from a copy
+ * that writes none, written since the boot by the clock), still
+ * "running", or "done" or "failed" less than GUARD_WATCH_MS before this
+ * process started (by the uptime it carries, else the clock). The
+ * guard file (beside the status file, {boot, off}) keeps it off until the
+ * next boot. A MainApp-21 that restarts for any other reason (head unit
+ * sleep, a crash of its own, its init timeout) leaves it on. A guard that
+ * cannot read the boot id, or its files, is on, as iDrive 7's is. */
 function guardSource(guardPath, statusPath) {
     return 'const __mguDeployGuard=(()=>{try{const fs=require("fs"),G=' + JSON.stringify(guardPath) +
         ',boot=fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim(),' +
-        'booted=Date.now()-1e3*require("os").uptime();let g=null,st=null;' +
+        'start=Date.now()-Math.round(1e3*process.uptime()),booted=Date.now()-1e3*require("os").uptime();let g=null,st=null;' +
         'try{g=JSON.parse(fs.readFileSync(G,"utf8"))}catch(e){}' +
-        'g&&g.boot===boot||(g={boot:boot,loads:0,ready:0});' +
+        'g&&g.boot===boot||(g={boot:boot});' +
         'try{st=JSON.parse(fs.readFileSync(' + JSON.stringify(statusPath) + ',"utf8"))}catch(e){}' +
-        'const why=g.off||(g.loads>g.ready?"MainApp-21 restarted within a minute of its start":' +
-        'st&&"running"===st.state&&st.pid!==process.pid&&st.at>booted?' +
-        '`MainApp-21 restarted during the in-place ${st.action} of ${st.app}`:null),' +
-        'save=()=>{fs.writeFileSync(G+".tmp",JSON.stringify(g)+"\\n"),fs.renameSync(G+".tmp",G)};' +
-        'why?g.off=why:g.loads++,save();' +
-        'return{on:!why,why:why,ready:()=>{try{g.ready=g.loads,save()}catch(e){}}}}' +
-        'catch(e){return{on:!1,why:"its guard failed ("+e+")",ready:()=>{}}}})();' +
+        'const up=require("os").uptime()-process.uptime(),' +
+        'theirs=!!st&&st.pid!==process.pid&&("string"==typeof st.boot?st.boot===boot:st.at>booted),' +
+        'after=theirs?"number"==typeof st.up?up-st.up:(start-st.at)/1e3:1/0,' +
+        'why=g.off||(theirs&&"running"===st.state?`MainApp-21 restarted during the in-place ${st.action} of ${st.app}`:' +
+        'theirs&&("done"===st.state||"failed"===st.state)&&after<' + GUARD_WATCH_MS / 1000 + '?' +
+        '`MainApp-21 restarted ${Math.max(0,Math.round(after))}s after the in-place ${st.action} of ${st.app}`:null);' +
+        'if(why&&!g.off)try{g.off=why,fs.writeFileSync(G+".tmp",JSON.stringify(g)+"\\n"),fs.renameSync(G+".tmp",G)}catch(e){}' +
+        'return{on:!why,why:why,boot:boot}}catch(e){return{on:!0,why:null}}})();' +
         'global.__mguDeployGuard=__mguDeployGuard;';
+}
+/* Our apps for main_app's installable_apps, as their das lines list them:
+ * each custom_apps.json lists whose package is in preinstalled_apps. */
+function installableSource(preDir) {
+    return 'const __mguDeployInstallable=()=>{try{const c=__mguDeployFallbackList(),' +
+        'names=require("fs").readdirSync(' + JSON.stringify(preDir) + ');' +
+        'return Object.keys(c).filter(id=>names.some(n=>n.indexOf(id+"@")===0&&/^\\d+\\.\\d+\\.\\d+\\.tgz$/.test(n.slice(id.length+1))))' +
+        '.map(id=>({"#text":id,"-supportedECUs":"HU","-initialPreferPreinstalled":"true"}))}catch(e){return[]}};';
 }
 /* The sections the fallback filled in this MainApp-21, each once, in
  * mgu-deploy-listed.json beside custom_apps.json ({pid, apps}): status
@@ -202,12 +260,18 @@ function filledSource(recordPath) {
         '__mguDeployFilledApps.push(s);const fs=require("fs"),F=' + JSON.stringify(recordPath) + ';' +
         'fs.writeFileSync(F+".tmp",JSON.stringify({pid:process.pid,apps:__mguDeployFilledApps})+"\\n"),fs.renameSync(F+".tmp",F)}catch(e){}};';
 }
-function helperSource21(listPath, guardPath, statusPath) {
+function helperSource21(listPath, guardPath, statusPath, preDir) {
     return MARK + guardSource(guardPath, statusPath) + filledSource(path.join(path.dirname(listPath), 'mgu-deploy-listed.json')) +
+        installableSource(preDir) +
+        'let __mguListKey=null,__mguListVal={};' +
         'const __mguDeployFallbackList=()=>{try{' +
-        'const c=JSON.parse(require("fs").readFileSync(' + JSON.stringify(listPath) + ',"utf8"));' +
-        'return c&&typeof c==="object"?Object.keys(c).reduce((o,id)=>(c[id]&&typeof c[id]==="object"&&' +
-        '(o[id]=Object.assign({},' + JSON.stringify(DEFAULT_FLAGS) + ',c[id])),o),{}):{}}catch(e){return{}}};';
+        'const fs=require("fs"),F=' + JSON.stringify(listPath) + ',st=fs.statSync(F),' +
+        'k=st.size+":"+(typeof st.mtimeMs==="number"?st.mtimeMs:st.mtime.getTime())+":"+(st.ino||0);' +
+        'if(k===__mguListKey)return __mguListVal;' +
+        'const c=JSON.parse(fs.readFileSync(F,"utf8"));' +
+        '__mguListVal=c&&typeof c==="object"?Object.keys(c).reduce((o,id)=>(c[id]&&typeof c[id]==="object"&&' +
+        '(o[id]=Object.assign({},' + JSON.stringify(DEFAULT_FLAGS) + ',c[id])),o),{}):{};' +
+        '__mguListKey=k;return __mguListVal}catch(e){__mguListKey=null;__mguListVal={};return{}}};';
 }
 
 /* The tracing of the manager's installer (AppManagerStub's members with
@@ -227,11 +291,12 @@ function tracerSource(s) {
 }
 
 function inplaceSource(requestPath, statusPath, v) {
-    var s = v.stub;
+    var s = v.stub, dir = path.dirname(requestPath), pdir = path.dirname(dir), base = path.basename(dir);
     return INPLACE_MARK + 'try{(function(mgr,registry,log){' +
         'const fs=require("fs"),REQ=' + JSON.stringify(requestPath) +
-        ',DIR=' + JSON.stringify(path.dirname(requestPath)) + ',OUT=' + JSON.stringify(statusPath) +
-        ',start=Date.now()-Math.round(1e3*process.uptime());let last=null,busy=!1,cur=null;' +
+        ',DIR=' + JSON.stringify(dir) + ',PDIR=' + JSON.stringify(pdir) + ',BASE=' + JSON.stringify(base) +
+        ',OUT=' + JSON.stringify(statusPath) +
+        ',start=Date.now()-Math.round(1e3*process.uptime());let last=null,busy=!1,cur=null,lastPut=null,w=null,pw=null,fb=null,bt=null;' +
         'const stub=' + v.installer + ',ops=[],reqOps=[],tr={fork:null},' +
         'cap=a=>{if(a.length>12){const i=a.findIndex(x=>x.end);a.splice(i<0?0:i,1)}},' +
         'add=o=>{const a=busy&&cur&&o.app===cur.app?reqOps:ops;return a.push(o),cap(a),o},' +
@@ -240,14 +305,16 @@ function inplaceSource(requestPath, statusPath, v) {
         'trace=()=>({ops:reqOps.concat(ops).sort((a,b)=>a.t-b.t),fork:tr.fork,child:!!(stub&&stub.' + s + 'childProcess),retries:mgr&&mgr.retries,' +
         'backoff:!!(mgr&&mgr.clearBackOff),resuming:!!(stub&&stub.' + s + 'resumePromise)});' +
         (v.start ? '' : tracerSource(s)) +
-        'const put=o=>{try{fs.writeFileSync(OUT+".tmp",JSON.stringify(Object.assign(' +
-        '{pid:process.pid,start:start,at:Date.now()},o))+"\\n");fs.renameSync(OUT+".tmp",OUT)}catch(e){}},' +
+        'const put=o=>{try{const k=JSON.stringify(o);if(k===lastPut)return;' +
+        'fs.writeFileSync(OUT+".tmp",JSON.stringify(Object.assign(' +
+        '{pid:process.pid,start:start,at:Date.now()' + (v.stamp || '') + '},o))+"\\n");fs.renameSync(OUT+".tmp",OUT);lastPut=k}catch(e){}},' +
         'own=(p,dir)=>{const s=fs.lstatSync(p);return(dir?s.isDirectory():s.isFile())&&' +
         '(0===s.uid||s.uid===process.getuid())&&!(18&s.mode)},' +
-        'tell=(r,state,why)=>{cur={request:r.id,app:r.app,action:r.action,state:state,error:why||null,' +
+        'tell=(r,state,why,cause)=>{cur={request:r.id,app:r.app,action:r.action,state:state,error:why||null,cause:cause||null,' +
         'taken:"running"===state?Date.now():cur&&cur.request===r.id?cur.taken:null};' +
         'put(Object.assign({trace:trace()},cur));' +
         'try{log.info(`mgu-deploy in-place ${r.action} ${r.app}: ${state}${why?" ("+why+")":""}`)}catch(e){}},' +
+        'done=(r,state,why,cause)=>{clearInterval(bt),bt=null,busy=!1,tell(r,state,why,cause);try{poll()}catch(e){}},' +
         'poll=()=>{if(busy)return;let r;try{if(!own(DIR,!0)||!own(REQ,!1))return;' +
         'r=JSON.parse(fs.readFileSync(REQ,"utf8"))}catch(e){return}' +
         'if(!r||"string"!=typeof r.id||r.id===last)return;last=r.id;' +
@@ -257,9 +324,19 @@ function inplaceSource(requestPath, statusPath, v) {
         'if(!registry.getById(r.app)!==("install"===r.action))' +
         'return tell(r,"refused","install"===r.action?"already registered":"not registered");' +
         'busy=!0,reqOps.length=0,tell(r,"running");' +
+        'bt=setInterval(()=>{try{busy&&cur&&put(Object.assign({trace:trace()},cur))}catch(e){}},1e3);' +
+        'bt&&bt.unref&&bt.unref();' +
         'Promise.resolve().then(()=>' + v.run + ')' +
-        '.then(()=>{busy=!1,tell(r,"done")},e=>{busy=!1,tell(r,"failed",String(e&&(e.reason||e.message)||e))})};' +
-        (v.start ? v.start + tracerSource(s) : '') + 'put({state:"ready"}),setInterval(()=>{try{poll(),busy&&cur&&put(Object.assign({trace:trace()},cur))}catch(e){}},1e3)' +
+        '.then(()=>{done(r,"done")},e=>{done(r,"failed",String(e&&(e.reason||e.message)||e),' +
+        'e&&e.reason&&e.message?String(e.message).slice(0,4e3):null)})},' +
+        'unwatch=()=>{if(w){try{w.close()}catch(e){}w=null}if(pw){try{pw.close()}catch(e){}pw=null}},' +
+        'arm=()=>{if(!w&&!fb){fb=setInterval(()=>{try{watch(),poll()}catch(e){}},5e3);fb&&fb.unref&&fb.unref()}},' +
+        'watch=()=>{if(w)return;try{w=fs.watch(DIR,{persistent:!1},ev=>{try{poll();if("rename"===ev&&!fs.existsSync(DIR))unwatch(),watch()}catch(e){}});' +
+        'w.on("error",()=>{unwatch(),arm()});if(pw){try{pw.close()}catch(e){}pw=null}if(fb){clearInterval(fb);fb=null}poll();return}catch(e){w=null}' +
+        'if(!pw){try{pw=fs.watch(PDIR,{persistent:!1},(ev,fn)=>{if(!fn||fn===BASE)try{watch()}catch(e){}});' +
+        'pw.on("error",()=>{if(pw){try{pw.close()}catch(e){}pw=null}arm()});' +
+        'try{fs.lstatSync(DIR),watch()}catch(e){}}catch(e){pw=null}}if(!w&&!pw)arm()};' +
+        (v.start ? v.start + tracerSource(s) : '') + 'put({state:"ready"}),watch()' +
         '})' + v.args + '}catch(e){}' + INPLACE_MARK + ';';
 }
 
@@ -280,17 +357,19 @@ function inplaceSource(requestPath, statusPath, v) {
  * delay, so it cannot keep the others waiting. Nothing in it throws into the manager: on any error the
  * call stays where MainApp put it. */
 function firstSources(listPath) {
-    return { queue: 'try{global.__mguDeployFirst=(ctl,queued)=>function(resolve,reject,options){' +
+    return { queue: 'try{global.__mguDeployFirst=(()=>{let lk=null,lv=null;return(ctl,queued)=>function(resolve,reject,options){' +
         'const p=queued.apply(this,arguments);' +
         'try{const app=options&&options.appId,g=global.__mguDeployGuard;if("string"!=typeof app||options.__mguDeployFirst||g&&!g.on)return p;' +
-        'let ours;try{ours=JSON.parse(require("fs").readFileSync(' + JSON.stringify(listPath) + ',"utf8"))}catch(e){return p}' +
+        'let ours;try{const fs=require("fs"),F=' + JSON.stringify(listPath) + ',st=fs.statSync(F),' +
+        'k=st.size+":"+(typeof st.mtimeMs==="number"?st.mtimeMs:st.mtime.getTime())+":"+(st.ino||0);' +
+        'ours=k===lk?lv:(lv=JSON.parse(fs.readFileSync(F,"utf8")),lk=k,lv)}catch(e){lk=null;lv=null;return p}' +
         'if(!ours||"object"!=typeof ours||!Object.prototype.hasOwnProperty.call(ours,app))return p;' +
         'const q=getQueueDataForContext(ctl).queue,i=q.findIndex(x=>x.promise===p);if(i<0)return p;' +
         'const it=q[i],fn=it.fn;let at=1;for(;at<i&&q[at].__mguDeployFirst;)at++;' +
         'options.__mguDeployFirst=!0,it.__mguDeployFirst=!0,it.fn=()=>(ctl.retries=0,fn()),i||(ctl.retries=0),' +
         'at<i&&(q.splice(i,1),q.splice(at,0,it),' +
         'logger.info(`mgu-deploy: ${options.method} ${app} queued ahead of ${i-at} other install(s)`))' +
-        '}catch(e){}return p}}catch(e){}' + FIRST_MARK + ';',
+        '}catch(e){}return p}})()}catch(e){}' + FIRST_MARK + ';',
         controller: ',global.__mguDeployFirst&&(this.queuedRecursiveRetry=' +
             'global.__mguDeployFirst(this,this.queuedRecursiveRetry))' + FIRST_MARK };
 }
@@ -332,7 +411,7 @@ function main() {
         src = src.slice(0, h8) + HOOK_21 + src.slice(h8);
         var c8 = src.indexOf(CLASS_ANCHOR);
         src = src.slice(0, c8) + helperSource21(listPath, path.join(path.dirname(listPath), 'mgu-deploy-guard.json'),
-            statusPath) + src.slice(c8);
+            statusPath, path.join(path.dirname(path.dirname(path.resolve(inFile))), 'preinstalled_apps')) + src.slice(c8);
         var p8 = src.indexOf(ID8.inplaceAnchor) + ID8.inplaceAnchor.length;
         src = src.slice(0, p8) + '.then(__mguInit=>{' + inplaceSource(requestPath, statusPath, ID8) +
             'return __mguInit})' + src.slice(p8);
@@ -341,10 +420,14 @@ function main() {
         src = src.slice(0, h) + HOOK + src.slice(h);
         var c = once(src, CLASS_ANCHOR, 'the ProvisioningNotifier class');
         src = src.slice(0, c) + helperSource(listPath) + src.slice(c);
-        var p = src.indexOf(INPLACE_ANCHOR);
-        hook = p >= 0 && src.indexOf(INPLACE_ANCHOR, p + 1) < 0;
+        var anchor = [INPLACE_ANCHOR, INPLACE_ANCHOR_6_4_8].filter(function (a) {
+            var i = src.indexOf(a);
+            return i >= 0 && src.indexOf(a, i + 1) < 0;
+        });
+        hook = anchor.length === 1;
+        var p = hook ? src.indexOf(anchor[0]) : -1;
         if (hook) {
-            p += INPLACE_ANCHOR.length;
+            p += anchor[0].length;
             src = src.slice(0, p) + inplaceSource(requestPath, statusPath,
                 src.indexOf('class AppManagementController{') >= 0 ? ID7 : ID7_NO_CONTROLLER) + src.slice(p);
         }
@@ -358,8 +441,30 @@ function main() {
             edits.forEach(function (e) { src = src.slice(0, e.at) + e.text + src.slice(e.at); });
         }
     }
+    var body = src;
+    if (body.charAt(0) === '#' && body.charAt(1) === '!') {
+        var nl = body.slice(2).search(/[\r\n]/);
+        body = nl < 0 ? '' : body.slice(nl + 2);
+    }
+    if (body.charCodeAt(0) === 0xFEFF) body = body.slice(1);
+    try {
+        new vm.Script(require('module').wrap(body), { filename: outFile, displayErrors: true });
+    } catch (e) {
+        process.stderr.write('fallback_build: the fallback copy of ' + inFile + ' does not parse (' +
+            e.name + ': ' + e.message + '); not binding it\n');
+        return 3;
+    }
     var tmp = outFile + '.tmp-' + process.pid;
-    fs.writeFileSync(tmp, src);
+    var fd = fs.openSync(tmp, 'w');
+    try {
+        fs.writeFileSync(fd, src);
+        fs.fsyncSync(fd);
+    } catch (e) {
+        try { fs.closeSync(fd); } catch (e2) { /* cleanup */ }
+        try { fs.unlinkSync(tmp); } catch (e2) { /* cleanup */ }
+        throw e;
+    }
+    fs.closeSync(fd);
     fs.renameSync(tmp, outFile);
     process.stdout.write('fallback copy built: ' + outFile + '\n');
     if (!hook) {

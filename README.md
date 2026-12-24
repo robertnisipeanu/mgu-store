@@ -14,8 +14,26 @@ It installs:
 - **Python**, for apps the head unit builds from source;
 - the **internet uplink**, for internet through a USB adapter, an LTE stick, a tethered phone or Wi-Fi.
 
-iDrive 8 is not yet tested on a real car. On iDrive 8,
-installs and removals take effect at the next head-unit restart.
+On iDrive 8, installs and removals take effect at the next head-unit
+restart.
+
+## Apps
+
+The Store comes with these sources, so their apps are in it from the start:
+
+- [idrive7-apps](https://github.com/cauliflowermossgrape/idrive7-apps) by
+  cauliflowermossgrape: iDrive 7 apps (shift lights, virtual dyno, brake and
+  drag timers, G-meter, fault scanner) drawn by their own GPU renderer, and
+  a kit to build your own.
+- [idrive-apps](https://github.com/robertnisipeanu/idrive-apps): Maps on
+  cluster, your phone's CarPlay or Android Auto map on the instrument
+  cluster (and, experimental, on the head-up display), with the renderer
+  that draws there.
+- [car-apps](https://github.com/IterioDev/car-apps) by IterioDev: apps and
+  tools, most of them for iDrive 8 only.
+- [idrive7-system-monitor](https://github.com/hexlay/idrive7-system-monitor)
+  by hexlay: System Monitor, what uses the head unit's memory and
+  processor (iDrive 7 only).
 
 ## Screenshots
 
@@ -31,9 +49,9 @@ Installed: the apps and tools on the head unit.
 
 ![The Installed page, listing the installed apps and head-unit tools with their versions](docs/screenshots/installed.png)
 
-Settings: sources, Wi-Fi, accounts and phone access.
+Settings puts Wi-Fi, accounts and phone access within reach.
 
-![Settings, with the default sources, Wi-Fi, Accounts and Check now](docs/screenshots/settings.png)
+![Settings with Wi-Fi, Accounts and Check now](docs/screenshots/settings.png)
 
 Adding a GitHub repository: pick its releases, tags or a branch.
 
@@ -53,19 +71,23 @@ Adding a GitHub repository: pick its releases, tags or a branch.
 ## Install
 
 Connect the computer to the head unit (the car's Wi-Fi hotspot or an ENET
-cable), then run the installer with root's SSH key:
+cable), then run the installer:
 
 ```sh
 # macOS, Linux
-curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- first-install --identity ~/.ssh/mgu_root_key
+curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- first-install
 ```
 
 ```powershell
 # Windows PowerShell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) first-install --identity $HOME\.ssh\mgu_root_key
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) first-install
 ```
 
 It finds the head unit by itself and says which connection it used.
+When the head unit needs root's SSH key, the installer asks for the SSH
+root tool you enabled SSH with, or the key itself: on Windows in a file
+window (select the tool's `MGU-SSH.exe`), on macOS and Linux by dragging
+the tool's folder onto the terminal and pressing Enter.
 The other commands below (`token`, `usb-repo`, `first-install --from`) run
 the same way, in place of `first-install …` in the one-liner.
 When the installer asks `Restart the head unit now? [y/N]`, answer `y`
@@ -74,7 +96,7 @@ car's apps, and every later update comes through the Store.
 
 | Option | What it does |
 |---|---|
-| `--identity <file>` | root's private SSH key |
+| `--identity <file>` | root's private SSH key, instead of being asked for it |
 | `--host <address>`, `--port <n>` | reach the head unit at this SSH address instead (port 22 unless given); for an SSH config alias, give its port with `--port` |
 | `--user <name>` | SSH user (default `root`) |
 | `--ssh-opt <option>` | an extra `ssh -o` option, e.g. `ConnectTimeout=30`; repeatable. Through a jump host, give `--host` too: `--host <head unit> --ssh-opt ProxyJump=<jump host>` |
@@ -87,11 +109,11 @@ With [Node.js](https://nodejs.org) 18 or newer, the installer also runs as
 a script:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/mgu-install.js | node - first-install --identity ~/.ssh/mgu_root_key
+curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/mgu-install.js | node - first-install
 ```
 
 ```powershell
-irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/mgu-install.js -OutFile mgu-install.js; if ($?) { node mgu-install.js first-install --identity $HOME\.ssh\mgu_root_key }
+irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/mgu-install.js -OutFile mgu-install.js; if ($?) { node mgu-install.js first-install }
 ```
 
 ## Uninstall
@@ -101,12 +123,12 @@ in place of `first-install`:
 
 ```sh
 # macOS, Linux
-curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- uninstall --identity ~/.ssh/mgu_root_key
+curl -fsSL https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.sh | sh -s -- uninstall
 ```
 
 ```powershell
 # Windows PowerShell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) uninstall --identity $HOME\.ssh\mgu_root_key
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/robertnisipeanu/mgu-store/main/deploy/install.ps1))) uninstall
 ```
 
 It lists the apps and tools installed through the Store, including other
@@ -126,8 +148,8 @@ The side menu has four pages:
 - **Store**: apps and tools from your sources, with their state (installed,
   update available, restart pending, …).
 - **Installed**: what is installed, with **Update** and **Update all**.
-- **USB**: what a plugged-in USB stick offers.
-- **Settings**: sources, Wi-Fi, accounts, proxy, phone access, **Check now** and
+- **Sources** lists your repositories, web catalogs and connected USB sticks.
+- **Settings** includes Wi-Fi, accounts, network options, phone access, **Check now** and
   **Restart head unit**.
 
 Open an app or tool to install, update or remove it. Updates never install
@@ -136,18 +158,13 @@ restart (Settings → **Restart head unit**).
 
 ### Sources
 
-The Store comes with these sources: this repository,
-[idrive7-apps](https://github.com/cauliflowermossgrape/idrive7-apps),
-[idrive-apps](https://github.com/robertnisipeanu/idrive-apps) (with the
-renderer that draws on the instrument cluster and the HUD, and the CarPlay
-map on the instrument cluster) and
-[car-apps](https://github.com/IterioDev/car-apps) (IterioDev's apps and
-tools, most of them for iDrive 8 only, at its newest x.y.z tag).
+The Store comes with this repository and the sources listed under
+[Apps](#apps). It follows car-apps at its newest x.y.z tag.
 
-To add one: Settings → **Add source**, then type `owner/repo`, a GitHub
-link, or the `https://` address of a `catalog.json`. For a GitHub
-repository, pick what to follow from what it has: **Releases**, **Tags** or
-one of its branches.
+To add one, open **Sources → Add source**, then type `owner/repo`, a GitHub
+link, or the address of a `catalog.json` (`https://` may be left out). For a GitHub
+repository, choose **Releases**, **Tags** or **Branch** when available.
+**Branch** opens a list of branches. **Find branch** filters it by name.
 
 On iDrive 8, Add source and Add token open the Store's on-screen keyboard
 while mgu-render draws the Store. On the Store's widget screens (no
@@ -187,6 +204,26 @@ Settings → **Phone access** → **On** shows a QR code. Scan it with a phone o
 car's hotspot to see sources, installs, errors and logs, and to add sources
 and accounts with the phone's keyboard. Turn it off when done.
 
+### Low storage
+
+Open **Settings → Storage** to check both partitions. The running apps,
+their data and most tool files live on **Data** (`/var/opt`). **System**
+(`/`) holds the firmware and a compressed package for each app the Store
+installs. An update needs room for the incoming package while the existing
+one is still in place, plus 5 MiB free on System.
+
+If System is low, open **Settings → Logs → system** on the phone page.
+The `disks` and `system partition usage (/)` sections show the free space,
+app packages by size, large directories and large or recently changed files.
+If the second section is missing, update **mgu-updater** on **Installed**
+and open the log again. You can do this even with an older Store.
+
+For help, share just these two sections after checking the paths for
+private names. Include the firmware version from **Settings → System
+information**. Large files can be part of the firmware. Compare with a
+unit on the same firmware before attributing one to a tool. Removing
+an app also removes its local data.
+
 ### Internet
 
 The internet uplink gives the updater and apps that need it internet
@@ -207,11 +244,67 @@ The Store shows `Online` once connected.
 
 Where GitHub is slow or blocked, the updater can download through a proxy
 on the same network, such as Clash on a computer or a router: Settings →
-**Proxy**, turn it on and type its address, `http://192.168.8.1:7890` or
+**Network options → Proxy**, turn it on and type its address, `http://192.168.8.1:7890` or
 `socks5://192.168.8.1:7891`. A proxy that wants a password takes it as
 `socks5://user:password@192.168.8.1:7891`. Everything the updater
 downloads goes through it, and builds on the unit too. Turn it off to
 download directly again. The phone page has the same setting.
+
+### Usage statistics
+
+Once a day, the Store's updater sends a small anonymous report, to show
+how many cars use the Store, which apps and sources are used and which
+installs fail. It is on by default; turn it off in Settings → **Share
+usage statistics**. Off, nothing is sent and what was waiting to be sent
+is deleted.
+
+**What a report contains**
+
+- iDrive 7 or 8, the hardware variant and the firmware version (its build
+  train, such as `P18_23w44.2`)
+- the versions of the Store, the updater, the deploy tool, the renderer
+  and the uplink, when they came from a public source or the installer
+- the apps and tools installed from public GitHub sources (id and
+  version), and the names of those sources
+- since the last report: first installs from public sources, failures of
+  components from public sources (installs, updates, updater or Store
+  versions not kept, installs and checks at the head unit's start), each
+  with its error, and public sources added or removed. The error leaves
+  out the names of other sources and the proxy, e-mail addresses, tokens,
+  MAC and IP addresses, anything shaped like a VIN and a stick's name
+- whether it is the car's first report ever and its first this month,
+  and whether the Store was installed within the last day
+- for a tool from a public source that patches a head-unit program (such
+  as Maps on cluster with CarPlay and Android Auto): the program, its
+  version, a fingerprint of its build (the same on every car with that
+  build), whether the patch applies to it, and for each of the patch's
+  edits whether it applies, with the reason when it doesn't. The reason
+  comes from the tool and is cleaned like an error
+
+**What it never contains**
+
+- anything about private sources (ones that need a sign-in) or anything
+  installed from them; https catalogs, folders and USB sticks other than
+  a copy of a public source are left out too
+- an id of the car, the head unit or the install, the VIN, location,
+  account names, tokens, Wi-Fi details or logs
+
+**What is kept**
+
+- The server keeps only daily and monthly totals (for example "cars on
+  iDrive 8 today" or "cars with this app version"); single reports are
+  never stored.
+- The IP address is neither stored nor logged. The country is taken from
+  it for the totals; a salted hash of it is used only for the server's
+  short-term rate limit.
+- Data is held on Cloudflare in the EU.
+
+The report is one HTTPS request with a 10-second limit. If it can't be
+sent, nothing else is affected; it is tried again at the next check that
+day. The updater's [README](native/mgu-updater/README.md#usage-statistics)
+shows a sample report.
+
+Questions: open an issue in this repository.
 
 ## Offline: USB stick
 
@@ -223,7 +316,9 @@ node mgu-install.js usb-repo <stick> [github:owner/repo | <catalog URL> | <folde
 ```
 
 Without inputs it copies this repository's newest release. Plug the stick
-into the car and use the **USB** page.
+into the car. **Sources** shows the stick automatically when it detects a
+supported catalog or package. Install its apps and tools from **Store**.
+If a repository filter is active, select **All sources** to include the stick.
 
 A car without the Store yet installs it from the same folder, with no
 internet at the car:

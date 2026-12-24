@@ -1,17 +1,18 @@
 'use strict';
 /**
- * Certificate dates (js/certs.js and fetch.js): a valid chain is accepted at
+ * Certificate dates (go/certs.go and go/fetch.go): a valid chain is accepted at
  * any clock, and nothing but the dates is let go. A local PKI made with
  * openssl, one HTTPS server per chain on localhost; each chain is fetched
- * through fetch.js and checked with verifyChain directly, so a refusal never
- * rests on which error OpenSSL happened to report first.
+ * through the fetch child and checked with verifyChain directly
+ * (mgu-updaterd verify-chain), so a refusal never rests on which error the
+ * TLS library happened to report first.
  *
  *   node test/test_certs.js [dir]   (test/run.sh runs it on the unit's Node)
  *   dir: the PKI's folder, kept; its certificates are made only where
  *   missing, so a folder made elsewhere serves a unit without openssl's
  *   key generation
  *
- * Downloads cut mid-transfer (cut()): fetch.js tries again and asks for the
+ * Downloads cut mid-transfer (cut()): the fetch child tries again and asks for the
  * rest where the server takes ranges, through a redirect to a host whose
  * dates are let go too; the file comes out whole. Connections that go
  * quiet (testStalls()): no answer to the handshake or to the request, and a
@@ -32,9 +33,10 @@ const net = require('net');
 const https = require('https');
 const dgram = require('dgram');
 const crypto = require('crypto');
-const certs = require('../js/certs');
 
 const ROOT = path.join(__dirname, '..');
+// the native part (go/), built by test/run.sh
+const NATIVE = path.join(ROOT, 'build', 'target', 'mgu-updaterd');
 const T = process.argv[2] ? path.resolve(process.argv[2]) : fs.mkdtempSync(path.join(os.tmpdir(), 'certs-'));
 const DAY = 86400000;
 let failed = 0;
@@ -95,6 +97,14 @@ keyUsage = critical,digitalSignature,keyEncipherment
 extendedKeyUsage = serverAuth
 nsCertType = client
 subjectAltName = DNS:localhost
+[nc_ext]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+nameConstraints = critical,permitted;DNS:example.test
+[nosan_ext]
+basicConstraints = CA:FALSE
+keyUsage = critical,digitalSignature,keyEncipherment
+extendedKeyUsage = serverAuth
 [self_ext]
 basicConstraints = critical,CA:TRUE
 keyUsage = critical,keyCertSign,digitalSignature,keyEncipherment
@@ -107,8 +117,8 @@ if (!fs.existsSync(path.join(T, 'serial'))) {
 
 /* Makes <name>.key and <name>.pem: CN cn (name), signed by issuer (null: by
  * itself), valid from `from` to `to` days from now; with key, <key>.key's
- * key rather than a new one. */
-function issue(name, issuer, ext, from, to, cn, key) {
+ * key rather than a new one; md: the signature's digest (sha256). */
+function issue(name, issuer, ext, from, to, cn, key, md) {
     if (fs.existsSync(path.join(T, `${name}.pem`))) {
         return;
     }
@@ -117,12 +127,21 @@ function issue(name, issuer, ext, from, to, cn, key) {
     }
     sh(`openssl req -new ${key ? `-key ${name}.key` : '-newkey rsa:2048 -nodes -keyout ' + name + '.key'} -subj /CN=${cn || name} -out ${name}.csr 2>&1`);
     const by = issuer ? `-cert ${issuer}.pem -keyfile ${issuer}.key` : `-selfsign -keyfile ${name}.key`;
-    sh(`openssl ca -batch -config ca.cnf -notext ${by} -extensions ${ext} -startdate ${at(from)} -enddate ${at(to)} ` +
+    sh(`openssl ca -batch -config ca.cnf -notext ${by} -extensions ${ext} -md ${md || 'sha256'} -startdate ${at(from)} -enddate ${at(to)} ` +
         `-in ${name}.csr -out ${name}.pem 2>&1`);
 }
 
 const pem = (name) => fs.readFileSync(path.join(T, `${name}.pem`), 'utf8');
-const der = (name) => certs.pemCerts(pem(name))[0];
+const pemCerts = (text) => (String(text).match(/-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----/g) || [])
+    .map((p) => Buffer.from(p.replace(/-----[A-Z ]+-----|\s/g, ''), 'base64'));
+const der = (name) => pemCerts(pem(name))[0];
+
+/* verifyChain(chain, anchors) of go/certs.go: { why: null | '<why not>', anchors: how many count }. */
+function verify(chain, anchors) {
+    const out = cp.execFileSync(NATIVE, ['verify-chain'], { input: JSON.stringify(Object.assign({ chain: chain.map((d) => d.toString('base64')) },
+        anchors ? { anchors: anchors.map((d) => d.toString('base64')) } : {})), encoding: 'utf8' });
+    return JSON.parse(out);
+}
 
 /* name's certificate with the last byte of its signature changed. */
 function tampered(name) {
@@ -162,6 +181,14 @@ issue('wrong-now', 'inter', 'wrong_ext', -1, 90);
 issue('from-not-ca', 'not-ca', 'leaf_ext', 2, 90);
 issue('client-future', 'inter', 'client_ext', 2, 90);
 issue('ns-client-future', 'inter', 'ns_client_ext', 2, 90);
+// signed with SHA-1, expired: its dates let go, its signature is not taken
+issue('sha1-expired', 'inter', 'leaf_ext', -90, -1, null, null, 'sha1');
+// no subject alternative name: the common name, unless a CA above constrains names
+issue('cn-only', 'inter', 'nosan_ext', -1, 90, 'localhost');
+issue('nc-inter', 'root', 'nc_ext', -30, 365);
+issue('nc-cn-only', 'nc-inter', 'nosan_ext', -1, 90, 'localhost');
+// the server's certificate in date, the CA above it expired
+issue('under-expired-ca', 'inter-expired', 'leaf_ext', -1, 90);
 // 12 untrusted CAs that each sign the others (one key, one name), under a server certificate
 const LOOP = [];
 for (let i = 0; i < 12; i++) {
@@ -171,7 +198,7 @@ for (let i = 0; i < 12; i++) {
 issue('loop-future', 'loop-0', 'leaf_ext', 2, 90);
 
 /* Each case: the server certificate, the chain it presents above it,
- * whether fetch.js takes it, and the error a refusal reports. */
+ * whether the fetch child takes it, and the error a refusal reports. */
 const CASES = [
     { name: 'a valid chain at the right clock', leaf: 'now', chain: ['inter'], accept: true },
     { name: 'a valid chain not yet valid (clock behind)', leaf: 'future', chain: ['inter-future'], accept: true, dates: 'CERT_NOT_YET_VALID' },
@@ -190,7 +217,12 @@ const CASES = [
     { name: 'an issuer that is not a CA, not yet valid', leaf: 'from-not-ca', chain: ['not-ca'] },
     { name: 'a certificate not for TLS servers, not yet valid', leaf: 'client-future', chain: ['inter'] },
     { name: 'a Netscape cert type without SSL server, not yet valid', leaf: 'ns-client-future', chain: ['inter'] },
-    { name: 'a chain of 12 CAs that sign one another, not yet valid', leaf: 'loop-future', chain: LOOP, quick: true }
+    { name: 'a chain of 12 CAs that sign one another, not yet valid', leaf: 'loop-future', chain: LOOP, quick: true },
+    { name: 'a server certificate signed with SHA-1, expired', leaf: 'sha1-expired', chain: ['inter'], native: true },
+    { name: 'no alternative name, the common name the host', leaf: 'cn-only', chain: ['inter'], accept: true, native: true },
+    { name: 'no alternative name under a CA that constrains names', leaf: 'nc-cn-only', chain: ['nc-inter'], native: true },
+    { name: 'a server certificate in date under an expired CA', leaf: 'under-expired-ca', chain: ['inter-expired'], accept: true,
+        dates: 'CERT_HAS_EXPIRED', native: true }
 ];
 
 function serve(c) {
@@ -207,7 +239,7 @@ function serve(c) {
 
 function runFetch(job) {
     return new Promise((resolve) => {
-        const child = cp.spawn(process.execPath, [path.join(ROOT, 'js', 'fetch.js')], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
+        const child = cp.spawn(NATIVE, ['fetch'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
         let out = '';
         child.stdout.on('data', (d) => { out += d; });
         child.on('close', (code) => resolve({ code, events: out.split('\n').filter(Boolean).map((l) => JSON.parse(l)) }));
@@ -229,28 +261,22 @@ function testDirect() {
     CASES.forEach((c) => {
         const chain = [c.leaf].concat(c.chain).map(der);
         const t0 = Date.now();
-        const why = certs.verifyChain(chain, anchors);
+        const why = verify(chain, anchors).why;
         if (c.quick) {
             ok(`verifyChain: ${c.name}: settled within 2 s`, Date.now() - t0 < 2000, `${Date.now() - t0} ms`);
         }
-        // the host name is fetch.js's to check
+        // the host name is the fetch child's to check
         const expect = c.accept || /^wrong/.test(c.leaf);
         ok(`verifyChain: ${c.name}: ${expect ? 'accepted' : 'refused'}`, expect ? why === null : why !== null, why);
     });
     ok('verifyChain: an untrusted root named like the trusted one is not an anchor',
-        certs.verifyChain([der('now'), der('inter')], [der('other-root')]) !== null);
+        verify([der('now'), der('inter')], [der('other-root')]).why !== null);
     ok('verifyChain: a valid chain is refused without its root among the anchors',
-        certs.verifyChain([der('now'), der('inter'), der('root')], []) !== null);
-    ok('verifyChain: an intermediate given as an anchor is not one', certs.verifyChain([der('now')], [der('inter')]) !== null);
-    ok('verifyChain: garbage is refused', certs.verifyChain([Buffer.from('3003020100', 'hex')], anchors) !== null);
-    const roots = certs.nodeRoots();
-    ok('nodeRoots: the roots built into Node', roots.length > 100 && roots.every((r) => {
-        try {
-            return certs._parse(r).subject.length > 0;
-        } catch (e) {
-            return false;
-        }
-    }), roots.length);
+        verify([der('now'), der('inter'), der('root')], []).why !== null);
+    ok('verifyChain: an intermediate given as an anchor is not one', verify([der('now')], [der('inter')]).why !== null);
+    ok('verifyChain: garbage is refused', verify([Buffer.from('3003020100', 'hex')], anchors).why !== null);
+    const builtIn = verify([der('now'), der('inter')]);
+    ok('roots: the roots built in, the test root not among them', builtIn.anchors > 100 && builtIn.why !== null, JSON.stringify(builtIn));
 }
 
 function testFetch() {
@@ -268,9 +294,9 @@ function testFetch() {
                 JSON.stringify(r.events));
         }
     }), Promise.resolve())
-        // Node's own roots: the test root is not one of them
+        // the built-in roots: the test root is not one of them
         .then(() => fetchCase(CASES[1], 'node', undefined))
-        .then((r) => ok('fetch: with Node\'s roots, a chain to an unknown root is refused, dates or not',
+        .then((r) => ok('fetch: with the built-in roots, a chain to an unknown root is refused, dates or not',
             r.code !== 0 && r.requests === 0, JSON.stringify(r.events)));
 }
 
@@ -299,7 +325,8 @@ function testPython(python) {
         cp.execFile(python, ['-c', PY_FETCH, url, path.join(T, 'root.pem')].concat(assign ? ['assign'] : []), { env, encoding: 'utf8' },
             (err, out) => resolve(String(out).trim() || (err && err.message)));
     });
-    return CASES.reduce((p, c) => p.then(() => serve(c)).then((s) => {
+    // native: a case of the native checks (Python's are its own)
+    return CASES.filter((c) => !c.native).reduce((p, c) => p.then(() => serve(c)).then((s) => {
         const url = `https://localhost:${s.address().port}/x`;
         return run(url, true).then((withHook) => run(url, true, true).then((assigned) => run(url, false).then((without) => {
             s.close();
@@ -314,23 +341,6 @@ function testPython(python) {
     }), Promise.resolve());
 }
 
-function testLogOnce() {
-    const { Fetcher } = require('../js/updater');
-    const f = new Fetcher({ state_dir: path.join(T, 'state') });
-    const lines = [];
-    const log = console.log;
-    console.log = (l) => lines.push(l);
-    try {
-        f.datesIgnored('api.github.com', 'CERT_NOT_YET_VALID');
-        f.datesIgnored('api.github.com', 'CERT_NOT_YET_VALID');
-        f.datesIgnored('codeload.github.com', 'CERT_HAS_EXPIRED');
-    } finally {
-        console.log = log;
-    }
-    ok('log: once per host', lines.length === 2 && /api\.github\.com: CERT_NOT_YET_VALID ignored/.test(lines[0]) &&
-        /codeload\.github\.com: CERT_HAS_EXPIRED ignored/.test(lines[1]), JSON.stringify(lines));
-}
-
 /* A server of leaf's chain whose paths cut their answers (below); each
  * request's path, Range and If-Range in s.seen. */
 function cutServer(leaf, chain, payload) {
@@ -341,9 +351,13 @@ function cutServer(leaf, chain, payload) {
             const n = s.seen.filter((x) => x.path === p).length;
             s.seen.push({ path: p, range: req.headers.range || null, ifRange: req.headers['if-range'] || null, method: req.method });
             const ranges = p !== '/cut-norange' && p !== '/cut-always';
-            const etag = p === '/changed' && n > 0 ? '"v2"' : '"v1"';
+            // /cut-weak: a weak ETag and no Last-Modified, as a gzipped answer of raw.githubusercontent.com
+            const weak = p === '/cut-weak';
+            const etag = weak ? 'W/"v1"' : p === '/changed' && n > 0 ? '"v2"' : '"v1"';
             const body = p === '/changed' && n > 0 ? Buffer.from(payload).reverse() : payload;
             const head = Object.assign({ ETag: etag }, ranges ? { 'Accept-Ranges': 'bytes' } : {});
+            // /cut-many: every answer, a resume's too, stops after 30000 bytes
+            const cut = (res2, data) => res2.write(data.slice(0, 30000), () => res2.socket.destroy());
             if (p === '/redirect') {
                 res.writeHead(302, { Location: `https://localhost:${s.next}/cut` });
                 res.end();
@@ -369,14 +383,22 @@ function cutServer(leaf, chain, payload) {
                 return;
             }
             const m = /^bytes=(\d+)-$/.exec(req.headers.range || '');
-            if (m && ranges && req.headers['if-range'] === etag) {
+            if (m && ranges && (req.headers['if-range'] === etag || (weak && !req.headers['if-range']))) {
                 const from = Number(m[1]);
                 res.writeHead(206, Object.assign(head, { 'Content-Length': body.length - from,
                     'Content-Range': `bytes ${from}-${body.length - 1}/${body.length}` }));
+                if (p === '/cut-many' && body.length - from > 30000) {
+                    cut(res, body.slice(from));
+                    return;
+                }
                 res.end(body.slice(from));
                 return;
             }
             res.writeHead(200, Object.assign(head, { 'Content-Length': body.length }));
+            if (p === '/cut-many') {
+                cut(res, body);
+                return;
+            }
             // the first answer of each path (every one of /cut-always) stops part way
             if ((n === 0 && p !== '/busy') || p === '/cut-always') {
                 res.write(body.slice(0, 80000), () => {
@@ -448,6 +470,20 @@ function testCuts() {
         JSON.stringify(r.events.filter((e) => e.progress === undefined)));
         ok('cut: the rest is asked for through the redirect, from its target', there === 2 && onB.length === 2 &&
             onB[0].range === null && /^bytes=\d+-$/.test(onB[1].range || '') && onB[1].ifRange === '"v1"', JSON.stringify(onB));
+        return fetchCut(a, '/cut-many');
+    }).then((r) => {
+        ok('cut: a link that cuts every answer goes on while each try gets further, and comes out whole', r.code === 0 && r.last.done &&
+            r.last.resumed === true && r.file && sum(r.file) === sum(payload) && r.seen.length > 5 && r.seen.slice(1).every((x) => x.range),
+        JSON.stringify(r.seen));
+        return fetchCut(a, '/cut-weak', { immutable: true });
+    }).then((r) => {
+        ok('cut: an immutable file without a strong validator goes on from the cut, without If-Range', r.last.done && r.file &&
+            sum(r.file) === sum(payload) && r.seen.length === 2 && /^bytes=\d+-$/.test(r.seen[1].range || '') && r.seen[1].ifRange === null,
+        JSON.stringify(r.seen));
+        return fetchCut(a, '/cut-weak');
+    }).then((r) => {
+        ok('cut: any other file without one starts over', r.last.done && r.file && sum(r.file) === sum(payload) &&
+            r.seen.length === 2 && r.seen[1].range === null && !r.last.resumed, JSON.stringify(r.seen));
         return fetchCut(a, '/cut-always');
     }).then((r) => {
         ok('cut: a link that always cuts gives up with its reason, after 5 tries', r.code !== 0 &&
@@ -480,7 +516,7 @@ function testStalls() {
     const run = (job, onEvent) => new Promise((resolve) => {
         const dest = path.join(T, `stall-${i++}`);
         const t0 = Date.now();
-        const child = cp.spawn(process.execPath, [path.join(ROOT, 'js', 'fetch.js')], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
+        const child = cp.spawn(NATIVE, ['fetch'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
         const events = [];
         let buf = '';
         child.stdout.on('data', (d) => {
@@ -566,7 +602,6 @@ function testStalls() {
 }
 
 testDirect();
-testLogOnce();
 testFetch()
     .then(testCuts)
     .then(testStalls)

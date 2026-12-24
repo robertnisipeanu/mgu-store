@@ -47,12 +47,7 @@ func fakeUSBSysfs(t *testing.T) {
 		"1-4": {"18d1", "4ee3", rndisGadgetDesc([3]byte{0x02, 0x02, 0xff}, true)},
 		"1-5": {"12d1", "14dc", hilinkDesc()},
 	} {
-		dir := filepath.Join(sysBusUSB, sys)
-		for name, v := range map[string]string{"idVendor": d.vid, "idProduct": d.pid, "busnum": "1",
-			"devnum": "5", "bConfigurationValue": "1"} {
-			writeFile(t, filepath.Join(dir, name), v+"\n")
-		}
-		writeFile(t, filepath.Join(dir, "descriptors"), string(d.desc))
+		usbDev(t, sys, d.vid, d.pid, 5, d.desc)
 	}
 }
 
@@ -239,5 +234,177 @@ func TestUSBPhoneRequest(t *testing.T) {
 	setStatusUSBPhone(nil)
 	if b, _ := os.ReadFile(c.statusFile()); strings.Contains(string(b), "usbPhone") {
 		t.Fatalf("status.json names it without the scan: %s", b)
+	}
+}
+
+func TestScanPruneGoneDevices(t *testing.T) {
+	defer func(s string) { sysBusUSB = s }(sysBusUSB)
+	sysBusUSB = t.TempDir()
+	fakeUSBSysfs(t)
+	u := newScanUplink(defaults())
+	usbDev(t, "1-6", "12d1", "1f01", 7, nil) // a stick in CD-ROM mode
+	now := backoff{at: time.Now(), wait: time.Minute}
+	u.failed["rndis:1-4#5"] = now
+	u.failed["rndis:1-9#2"] = now
+	u.failed["iphone:1-3.1"] = now
+	u.failed["iphone:1-8"] = now
+	u.logged["rndis:1-4#5"] = "busy"
+	u.logged["rndis:1-9#2"] = "gone"
+	u.switched["1-5"] = now
+	u.switched["1-6"] = now
+	u.switched["1-9"] = now
+
+	u.candidates()
+	if _, ok := u.failed["rndis:1-4#5"]; !ok {
+		t.Error("pruned present RNDIS device from failed")
+	}
+	if _, ok := u.failed["iphone:1-3.1"]; !ok {
+		t.Error("pruned present iPhone from failed")
+	}
+	if _, ok := u.failed["rndis:1-9#2"]; ok {
+		t.Error("kept gone RNDIS device in failed")
+	}
+	if _, ok := u.failed["iphone:1-8"]; ok {
+		t.Error("kept gone iPhone in failed")
+	}
+	if _, ok := u.logged["rndis:1-4#5"]; !ok {
+		t.Error("pruned present device from logged")
+	}
+	if _, ok := u.logged["rndis:1-9#2"]; ok {
+		t.Error("kept gone device in logged")
+	}
+	if _, ok := u.switched["1-6"]; !ok {
+		t.Error("pruned a stick in CD-ROM mode from switched")
+	}
+	if _, ok := u.switched["1-5"]; ok {
+		t.Error("kept a stick no longer in CD-ROM mode in switched")
+	}
+	if _, ok := u.switched["1-9"]; ok {
+		t.Error("kept gone device in switched")
+	}
+
+	// Removing all USB devices clears all three maps.
+	sysBusUSB = t.TempDir()
+	u.candidates()
+	if len(u.failed) != 0 || len(u.logged) != 0 || len(u.switched) != 0 {
+		t.Fatalf("stale entries remain: failed=%v logged=%v switched=%v", u.failed, u.logged, u.switched)
+	}
+}
+
+func TestScanUeventAndFallback(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"add@/devices/usb1/1-2\x00ACTION=add\x00SUBSYSTEM=usb\x00DEVTYPE=usb_device\x00": true,
+		"add@/devices/net/eth1\x00ACTION=add\x00SUBSYSTEM=net":                           true,
+		"change@/devices/block/sda\x00SUBSYSTEM=block\x00":                               false,
+		"add@/devices/x\x00SUBSYSTEM=usb_device\x00":                                     false,
+		"": false,
+	} {
+		if got := isRelevantUevent([]byte(msg)); got != want {
+			t.Errorf("isRelevantUevent(%q) = %v, want %v", msg, got, want)
+		}
+	}
+
+	// Real Linux NETLINK_KOBJECT_UEVENT socket opens and closes cleanly without blocking.
+	if m, err := openUevent(); err == nil {
+		done := make(chan struct{})
+		go func() {
+			m.Close()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("openUevent().Close() blocked")
+		}
+	}
+
+	// Uevent wakes watchPreferred well before preferFallback.
+	defer func(s string, l func() (*ueventMonitor, error), fb, pe time.Duration) {
+		sysBusUSB, listenUevent, preferFallback, preferEvery = s, l, fb, pe
+	}(sysBusUSB, listenUevent, preferFallback, preferEvery)
+	sysBusUSB = t.TempDir()
+	preferFallback = 30 * time.Second
+	preferEvery = 40 * time.Millisecond
+	uevCh := make(chan struct{}, 1)
+	listenUevent = func() (*ueventMonitor, error) { return &ueventMonitor{C: uevCh}, nil }
+
+	u := newScanUplink(defaults())
+	l := u.watchPreferred(newFakeLink(), candidate{kind: kindIPhone})
+	defer l.Close()
+	fakeUSBSysfs(t) // adds kindECM which outranks kindIPhone
+	uevCh <- struct{}{}
+	select {
+	case <-l.Done():
+		var pe *preferredError
+		if !errors.As(l.Err(), &pe) || pe.c.kind != kindECM {
+			t.Fatalf("ended with %v, want preferred usbecm", l.Err())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("uevent did not wake watchPreferred")
+	}
+
+	// When uevent creation fails, watchPreferred falls back to preferEvery.
+	sysBusUSB = t.TempDir()
+	listenUevent = func() (*ueventMonitor, error) { return nil, errors.New("denied") }
+	l2 := u.watchPreferred(newFakeLink(), candidate{kind: kindIPhone})
+	defer l2.Close()
+	fakeUSBSysfs(t)
+	select {
+	case <-l2.Done():
+		var pe *preferredError
+		if !errors.As(l2.Err(), &pe) || pe.c.kind != kindECM {
+			t.Fatalf("fallback ended with %v", l2.Err())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("fallback poll did not wake watchPreferred")
+	}
+}
+
+func TestIPhoneHaltAfterPortReuse(t *testing.T) {
+	defer func(s string) { sysBusUSB = s }(sysBusUSB)
+	sysBusUSB = t.TempDir()
+	fakeIPhoneSysfs(t, 9)
+	info, _ := readUSBDevice("1-3.1")
+	path := authorizedPath(info)
+	writeFile(t, path, "0\n")
+	auth, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameAttachment(auth) {
+		t.Fatal("original attachment missing")
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, "0\n")
+	if sameAttachment(auth) {
+		t.Fatal("mistook a replacement with the same device number for the original")
+	}
+	fr := iphethFramer{auth: auth}
+	fr.halt()
+	for file, want := range map[string]string{path: "0\n", path + ".old": "1\n"} {
+		if got, err := os.ReadFile(file); err != nil || string(got) != want {
+			t.Fatalf("%s: %q, %v", file, got, err)
+		}
+	}
+}
+
+func TestIPhoneStaleCandidate(t *testing.T) {
+	defer func(s string) { sysBusUSB = s }(sysBusUSB)
+	sysBusUSB = t.TempDir()
+	fakeIPhoneSysfs(t, 9)
+	c, ok := iphoneCandidate(newScanUplink(defaults()))
+	if !ok {
+		t.Fatal("no iPhone candidate")
+	}
+	fakeIPhoneSysfs(t, 10)
+	path := authorizedPath(c.info)
+	writeFile(t, path, "untouched\n")
+	if _, err := openIPhoneLink(context.Background(), c.info, c.fn, "", func() error { return nil }); err == nil || !strings.Contains(err.Error(), "disconnected before authorization") {
+		t.Fatalf("open stale candidate: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "untouched\n" {
+		t.Fatalf("replacement: %q, %v", got, err)
 	}
 }

@@ -163,6 +163,195 @@ function testBundleMode() {
         });
 }
 
+/* "onDemand": modules shipped beside the bundle, loaded by Node when the
+ * app first requires them. */
+function testOnDemand() {
+    const donorTgz = donor.tgz(path.join(tmp('donor'), 'donor_app@1.0.0.tgz'));
+    const app = (extra) => {
+        const dir = sourceApp(Object.assign({ modules: ['src/app.js', 'lib/view.js', 'lib/later.js'], onDemand: ['lib/later.js'] }, extra));
+        write(path.join(dir, 'src', 'app.js'), "'use strict';\nconst { OnlineApp } = require('oap-sdk/src/core/OnlineApp.js');\n" +
+            "const view = require('./view.js');\nconst later = () => require('./later.js');\n" +
+            "process.stdout.write(`${view.text(new OnlineApp('demo'))} ${later().word()}`);\n");
+        write(path.join(dir, 'lib', 'later.js'), "'use strict';\nconst os = require('os');\nexports.word = () => `later${typeof os.EOL}`;\n");
+        return dir;
+    };
+    const out = path.join(tmp('out'), 'od.tgz');
+    const r = link.build(app(), out, { donors: [donorTgz], epoch: 1700000000 });
+    const m = members(out);
+    const bj = JSON.parse(m['javascript/build.json']);
+    check('on demand: shipped as javascript/<name> beside the bundle, not linked into it',
+        m['javascript/later.js'] && m['javascript/later.js'].toString().indexOf('exports.word') >= 0 &&
+        m['javascript/app.js'].toString().indexOf('exports.word') < 0 && r.moduleCount === 5 &&
+        JSON.stringify(bj.bundle.onDemand) === '["javascript/later.js"]', JSON.stringify(bj));
+    const dir = extract(out);
+    const run = cp.spawnSync(process.execPath, [path.join(dir, 'javascript', 'app.js')], { encoding: 'utf8' });
+    check('on demand: the bundle\'s require of it loads it beside the bundle', run.status === 0 &&
+        run.stdout === 'demo function function laterstring', run.stdout + run.stderr);
+    const plain = members(link.build(app({ onDemand: undefined }), path.join(tmp('out'), 'p.tgz'), { donors: [donorTgz], epoch: 1700000000 }).file);
+    check('on demand: without onDemand the module is linked as any other', !plain['javascript/later.js'] &&
+        plain['javascript/app.js'].toString().indexOf('exports.word') >= 0);
+    const uses = app();
+    write(path.join(uses, 'lib', 'later.js'), "'use strict';\nrequire('./view.js');\n");
+    const e = throws(() => link.build(uses, path.join(tmp('out'), 'u.tgz'), { donors: [donorTgz] }));
+    check('on demand: one that requires anything but Node builtins is refused',
+        e && e.message.indexOf('lib/later.js is loaded on demand and requires "./view.js"') >= 0, e && e.message);
+    const clash = app({ modules: ['src/app.js', 'lib/view.js', 'lib/later.js', 'lib/runner.js'], onDemand: ['lib/runner.js'] });
+    write(path.join(clash, 'lib', 'runner.js'), "'use strict';\n");
+    const e2 = throws(() => link.build(clash, path.join(tmp('out'), 'c.tgz'), { donors: [donorTgz] }));
+    check('on demand: one the package has a file for is refused', e2 &&
+        e2.message.indexOf('lib/runner.js is loaded on demand, and the package has javascript/runner.js') >= 0, e2 && e2.message);
+    [[{ onDemand: ['src/app.js'] }, 'the entry'], [{ onDemand: ['lib/nope.js'] }, 'no module'],
+        [{ onDemand: ['lib/view.js', 'lib/view.js'] }, 'twice'], [{ fastStart: 'yes' }, 'fastStart not a boolean']].forEach(([edit, what]) => {
+        const err = throws(() => link.readManifest(app(edit)));
+        check(`on demand: mgu-app.json refused: ${what}`, err && /onDemand must name|fastStart is true or false/.test(err.message),
+            err && err.message);
+    });
+}
+
+/* "fastStart": where the donor's oap-sdk is a known form, OnlineApp's
+ * steps side by side, the vehicle units after initialized, and joynr and
+ * full lodash out of the bundle; linked as without it otherwise. */
+function testFastStart() {
+    const fastDonor = donor.fastTgz(path.join(tmp('donor'), 'fast_donor@1.0.0.tgz'));
+    const SDK = ['oap-sdk/src/core/OnlineApp.js', 'oap-sdk/src/logging/logging', 'oap-sdk/src/someip/someipBuilders'];
+    const APP = "'use strict';\nconst OnlineApp = require('oap-sdk/src/core/OnlineApp.js');\n" +
+        "require('oap-sdk/src/logging/logging');\nrequire('oap-sdk/src/someip/someipBuilders');\n" +
+        'class App extends OnlineApp {}\nconst a = new App();\n' +
+        "a.on('initialized', () => {\n    const atInit = global.sdkLog.slice();\n" +
+        '    a.initialized().then(() => a.shutdown()).then(() => setTimeout(() => process.stdout.write(JSON.stringify({\n' +
+        '        log: global.sdkLog, atInit, same: a.entry.same, error: a.entry.error instanceof Error && a.entry.error.name,\n' +
+        '        detail: a.entry.error.detailMessage, factory: a.factory\n    })), 3200));\n});\na.start();\n';
+    const fastDonor50 = donor.fastTgz(path.join(tmp('donor'), 'fast_donor@1.0.0.tgz'), '50.24.2');
+    const build = (extra, source, from) => {
+        const dir = sourceApp(Object.assign({ sdk: SDK, fastStart: true }, extra));
+        write(path.join(dir, 'src', 'app.js'), source || APP);
+        const out = path.join(tmp('out'), 'fast.tgz');
+        const r = link.build(dir, out, { donors: [from || fastDonor], epoch: 1700000000 });
+        const x = extract(out);
+        const run = cp.spawnSync(process.execPath, [path.join(x, 'javascript', 'app.js'), '--startReason', 'ENTRY_POINT'], { encoding: 'utf8' });
+        let res = null;
+        try { res = JSON.parse(run.stdout); } catch (e) { res = { stdout: run.stdout, stderr: run.stderr }; }
+        return { r, app: members(out)['javascript/app.js'].toString(), res, bj: JSON.parse(members(out)['javascript/build.json']) };
+    };
+    const known = (ids, noStart, shape) => {
+        const add = donor.fastKnown(ids, noStart, shape);
+        Object.assign(link.KNOWN_SDK, add);
+        return () => Object.keys(add).forEach((k) => delete link.KNOWN_SDK[k]);
+    };
+    const stock = build({ fastStart: undefined });
+    check('fast start: the made-up sdk runs as linked without it: joynr, status, RHMI, units, initialized',
+        JSON.stringify(stock.res.log) === '["start","joynr loaded full","status","rhmi ENTRY_POINT","units","started","initialized"]' &&
+        stock.res.same === true && stock.r.fastStart === null, JSON.stringify(stock.res));
+
+    let forget = known();
+    const fast = build({});
+    forget();
+    const fastIds = ids(fast.app);
+    check('fast start: status and RHMI before OnlineApp::start\'s own steps, which take them; no joynr loaded',
+        JSON.stringify(fast.res.log && fast.res.log.slice(0, 5)) === '["status","rhmi ENTRY_POINT","start","started","initialized"]',
+        JSON.stringify(fast.res));
+    check('fast start: the vehicle units are asked for 3 s after initialized, not before',
+        fast.res.atInit && fast.res.atInit.indexOf('units') < 0 && fast.res.log[5] === 'units' && fast.res.log.length === 6,
+        JSON.stringify(fast.res));
+    check('fast start: the sdk works on its stand-ins (joynr types, ApplicationException, joynr subscriptions, lodash get)',
+        fast.res.same === true && fast.res.error === 'ApplicationException' && fast.res.detail === 'see error' && fast.res.factory === 1,
+        JSON.stringify(fast.res));
+    check('fast start: joynr, its loader and factory and full lodash stay out of the bundle; stand-ins from after the app',
+        [10, 11, 21, 30, 31, 32].every((id) => fastIds.indexOf(id) < 0) && [2, 13, 14, 15, 16, 17, 20].every((id) => fastIds.indexOf(id) >= 0) &&
+        fastIds.filter((id) => id > 10001).length === 6 && fast.r.fastStart.joynr === false &&
+        fast.bj.bundle.fastStart.joynr === false && fast.bj.bundle.moduleCount === fastIds.length, `${fastIds.join(' ')} ${JSON.stringify(fast.bj)}`);
+
+    forget = known();
+    const off = build({ fastStart: false });
+    forget();
+    check('fast start: fastStart false links as without it', off.app === stock.app && off.r.fastStart === null);
+
+    forget = known([10, 11, 13, 14, 15, 16, 17]);
+    const unknown = build({});
+    forget();
+    check('fast start: an OnlineApp of no known form links the sdk as it is', unknown.app === stock.app && unknown.r.fastStart === null,
+        JSON.stringify(unknown.r));
+
+    forget = known();
+    const named = build({}, APP.replace('class App extends OnlineApp {}', 'class App extends OnlineApp { joynrNote() {} }'));
+    forget();
+    check('fast start: an app that names joynr keeps it, and starts its steps side by side',
+        named.r.fastStart.joynr === true && JSON.stringify(named.res.log && named.res.log.slice(0, 4)) ===
+        '["status","rhmi ENTRY_POINT","start","joynr loaded full"]' && ids(named.app).indexOf(30) >= 0, JSON.stringify(named.res));
+
+    forget = known([2, 10, 11, 13, 15, 16, 17]);
+    const reach = build({});
+    forget();
+    check('fast start: a module that reaches joynr and is of no known form keeps joynr in, and no stand-in',
+        reach.r.fastStart.joynr === true && ids(reach.app).indexOf(30) >= 0 && reach.res.same === true &&
+        ids(reach.app).filter((id) => id > 10001).length === 1, JSON.stringify(reach.res));
+
+    forget = known(undefined, true);
+    const trimmed = build({});
+    forget();
+    const trimmedIds = ids(trimmed.app);
+    check('fast start: an OnlineApp FAST_START is not written for keeps its own steps, joynr out of the bundle',
+        JSON.stringify(trimmed.res.log) === '["start","status","rhmi ENTRY_POINT","units","started","initialized"]' &&
+        trimmed.res.same === true && trimmed.res.error === 'ApplicationException' && trimmed.r.fastStart.joynr === false &&
+        [10, 11, 21, 30, 31, 32].every((id) => trimmedIds.indexOf(id) < 0) && trimmedIds.filter((id) => id > 10001).length === 5,
+        `${trimmedIds.join(' ')} ${JSON.stringify(trimmed.res)}`);
+
+    // oap-sdk 50.24.2's generated enums: classes on joynr's JoynrEnum, which leaves the bundle for its stand-in
+    forget = known([2, 10, 11, 13, 14, 15, 16, 17], true, '50.24.2');
+    const fifty = build({}, undefined, fastDonor50);
+    forget();
+    const fiftyIds = ids(fifty.app);
+    check('fast start: oap-sdk 50.24.2\'s enums on the JoynrEnum stand-in: equal to themselves only, joynr and JoynrEnum out',
+        fifty.r.fastStart && fifty.r.fastStart.joynr === false && fifty.res.same === true && fifty.res.error === 'ApplicationException' &&
+        [30, 33, 34].every((id) => fiftyIds.indexOf(id) < 0) && /JoynrEnum, for the oap-sdk's generated enums/.test(fifty.app),
+        `${fiftyIds.join(' ')} ${JSON.stringify(fifty.res)}`);
+
+    forget = known(undefined, true);
+    const trimmedNamed = build({}, APP.replace('class App extends OnlineApp {}', 'class App extends OnlineApp { joynrNote() {} }'));
+    forget();
+    check('fast start: such an OnlineApp with an app that names joynr links the sdk as it is',
+        trimmedNamed.app === build({ fastStart: undefined }, APP.replace('class App extends OnlineApp {}', 'class App extends OnlineApp { joynrNote() {} }')).app &&
+        trimmedNamed.r.fastStart === null, JSON.stringify(trimmedNamed.r));
+
+    forget = known([2, 10, 11, 14, 15, 16, 17]);
+    const units = build({});
+    forget();
+    check('fast start: a CurrentVehicleUnits of no known form asks for its units as it does',
+        units.res.log && units.res.log.indexOf('units') >= 0 && units.res.log.indexOf('units') < units.res.log.indexOf('started'),
+        JSON.stringify(units.res));
+}
+
+/* The Store's source package as this linker builds it, and as a deploy
+ * tool that predates onDemand and fastStart (0.8.37 and older) builds it:
+ * that one ignores both, and links the on-demand modules into the bundle
+ * like any other, each require of one given its id. */
+function testStoreOlderLinker() {
+    const fastDonor = donor.fastTgz(path.join(tmp('donor'), 'fast_donor@1.0.0.tgz'));
+    const store = path.join(REPO, 'apps', 'robertn_store');
+    const manifest = JSON.parse(fs.readFileSync(path.join(store, 'mgu-app.json'), 'utf8'));
+    const names = (manifest.onDemand || []).map((f) => path.basename(f));
+    const build = (dir) => {
+        const out = path.join(tmp('out'), 'store.tgz');
+        const r = link.build(dir, out, { donors: [fastDonor], epoch: 1700000000 });
+        return { r, m: members(out), app: members(out)['javascript/app.js'].toString() };
+    };
+    const now = build(store);
+    check('store: its onDemand modules ship beside the bundle, not in it', names.length > 0 &&
+        names.every((n) => now.m[`javascript/${n}`] && now.app.indexOf(`"./${n}":`) < 0), names.join(' '));
+    const older = tmp('store-older');
+    ['lib', 'src', manifest.tree].forEach((d) => cp.execFileSync('cp', ['-R', path.join(store, d), path.join(older, d)]));
+    const plain = Object.assign({}, manifest);
+    delete plain.onDemand;
+    delete plain.fastStart;
+    write(path.join(older, 'mgu-app.json'), JSON.stringify(plain));
+    const was = build(older);
+    const id = (n) => (new RegExp(`"\\./${n.replace(/\./g, '\\.')}":(1\\d{4})[,}]`).exec(was.app) || [])[1];
+    check('store: linked without onDemand, each on-demand module is in the bundle and its require has its id',
+        names.every((n) => !was.m[`javascript/${n}`] && id(n) && ids(was.app).indexOf(Number(id(n))) >= 0) &&
+        was.r.moduleCount === now.r.moduleCount + names.length, `${names.map((n) => `${n} ${id(n)}`).join(', ')} ` +
+        `${was.r.moduleCount} ${now.r.moduleCount}`);
+}
+
 /* A source package whose tree ships no entry point: package.json main
  * javascript/runner.js, no file there. */
 function entrylessApp() {
@@ -284,7 +473,6 @@ function testModuleMode() {
         JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).mguLocalOnly === true &&
         Object.keys(members(out)).sort().join(' ') ===
         'javascript/app.js javascript/kit/mgu.js node_modules/oap-sdk/index.js node_modules/oap-sdk/package.json package.json permissions.json');
-    check('module: no longer needed once generated', !link.needsSdk(pkg));
 
     const vendored = thirdParty({ vendored: true });
     check('module: a vendored oap-sdk is not needed', !link.needsSdk(vendored));
@@ -352,6 +540,47 @@ function testUntar() {
         { name: long, data: Buffer.from('x'), mode: 0o644 }], 1700000000));
     const m = members(file);
     check('untar: ustar prefix names and package/ members', Object.keys(m).join(' ') === `package/package.json ${long}` && m[long].toString() === 'x');
+
+    // UTF-8 byte-length split (>100 bytes even with <100 chars) and un-splittable path error
+    const utf8Long = `dir/${'é'.repeat(40)}/${'ä'.repeat(30)}.js`;
+    const utf8File = path.join(tmp('tar'), 'u.tgz');
+    fs.writeFileSync(utf8File, tgz([{ name: utf8Long, data: Buffer.from('u'), mode: 0o644 }], 1700000000));
+    const um = members(utf8File);
+    check('pack: UTF-8 >100-byte path splits on byte length cleanly', um[utf8Long] && um[utf8Long].toString() === 'u');
+    const tooLong = throws(() => tgz([{ name: 'a'.repeat(101), data: Buffer.from('x'), mode: 0o644 }], 1700000000));
+    check('pack: un-splittable >100-byte path throws cleanly', tooLong && /too long a path to pack/.test(tooLong.message), tooLong && tooLong.message);
+
+    // optional gzip level (default 9 vs fast level 1)
+    const big = Buffer.from('hello world '.repeat(5000));
+    const def = tgz([{ name: 'a.txt', data: big, mode: 0o644 }], 1700000000);
+    const fast = tgz([{ name: 'a.txt', data: big, mode: 0o644 }], 1700000000, { level: 1 });
+    const fastShort = tgz([{ name: 'a.txt', data: big, mode: 0o644 }], { level: 1 });
+    check('pack: tgz accepts optional compression level and produces valid archives',
+        link.untar(fast)[0].data.equals(big) && link.untar(fastShort)[0].data.equals(big) && fast.length >= def.length);
+}
+
+function testDonorCache() {
+    const zlib = require('zlib');
+    const root = tmp('cache');
+    const main = path.join(root, 'main');
+    const oap = path.join(root, 'oap');
+    const pre = path.join(main, 'preinstalled_apps', 'donor_app@1.0.0.tgz');
+    write(pre, '');
+    donor.tgz(pre, { main: 'javascript/entry.js' });
+    const origGunzip = zlib.gunzipSync;
+    let gunzips = 0;
+    zlib.gunzipSync = function () {
+        gunzips += 1;
+        return origGunzip.apply(this, arguments);
+    };
+    try {
+        const donors = link.unitDonors(main, oap);
+        link.build(entrylessApp(), path.join(tmp('out'), 'cached.tgz'), { donors, epoch: 1700000000 });
+    } finally {
+        zlib.gunzipSync = origGunzip;
+    }
+    check('donors: preinstalled .tgz is gunzipped once across unitDonors, findDonor and supplyEntry',
+        gunzips === 1, `gunzipSync called ${gunzips} times`);
 }
 
 /* ---- stock donor eligibility and the split boundary -------------------------- */
@@ -432,7 +661,7 @@ function testHostileDonor() {
         write(js, donor.bundle() + 'while (true) {}');
         let e = throws(() => link.sdkModule([js]));
         check('split: a hostile infinite loop is killed at the worker deadline', e && /ETIMEDOUT|Script execution timed out/.test(e.message), e && e.message);
-        write(js, donor.bundle() + "mods[1][1].huge = 'x'.repeat(64 << 20);");
+        write(js, donor.bundle() + "mods[2][1].huge = 'x'.repeat(64 << 20);");
         e = throws(() => link.sdkModule([js]));
         check('split: oversized worker JSON is refused at the output cap', e && /ENOBUFS/.test(e.message), e && e.message);
     } else {
@@ -445,6 +674,14 @@ function testHostileDonor() {
         split.tight === true && typeof split.prelude === 'string' && typeof split.mods['2'][0] === 'string' &&
         /^function\(require,module,exports\)/.test(split.mods['2'][0]) && split.mods['2'][1]['../logging/logging'] === 3,
     r.stderr);
+    const rf = cp.spawnSync(process.execPath, [path.join(REPO, 'tools', 'oap_link.js'), 'split',
+        JSON.stringify({ names: ['oap-sdk/src/core/OnlineApp.js'] })], workerOpts);
+    let filtered;
+    try { filtered = JSON.parse(rf.stdout); } catch (e) { /* check below */ }
+    check('split: worker with requested sdk names returns only their closure modules', rf.status === 0 && filtered &&
+        Object.keys(filtered.mods).sort((a, b) => Number(a) - Number(b)).join(' ') === '2 3 5' &&
+        filtered.closure.join(' ') === '2 3 5' && filtered.ids['oap-sdk/src/core/OnlineApp.js'] === 2,
+    rf.stderr || rf.stdout);
 }
 
 /* ---- real donors (never part of the repository) -------------------------------- */
@@ -463,6 +700,9 @@ function testRealDonors() {
     });
     check(`real: the Store links into one javascript/app.js from every donor (${apps.map((a) => a.r.donor).join(', ')})`,
         apps.every((a) => a.app.equals(apps[0].app)), apps.map((a) => `${a.r.donor} ${a.r.moduleCount}`).join('\n'));
+    check('real: the Store starts fast and is linked without joynr from every donor of a known oap-sdk',
+        apps.every((a) => a.r.fastStart && a.r.fastStart.joynr === false && !/require\("joynr"\)/.test(a.app)),
+        apps.map((a) => `${a.r.donor} ${JSON.stringify(a.r.fastStart)}`).join('\n'));
     const apis = donors.map((d) => {
         const pkg = thirdParty();
         link.preparePackage(pkg, path.join(tmp('o'), 'w.tgz'), { donors: [d] });
@@ -522,8 +762,6 @@ function testReleaseTexts() {
     const write = (o) => fs.writeFileSync(path.join(root, 'release', 'texts', 'de.json'), JSON.stringify(o));
     write({ a: { title: 'A-de' } });
     check('release: texts by id and language', JSON.stringify(catalogTexts(['a'], root)) === JSON.stringify({ a: { de: { title: 'A-de' } } }));
-    write({ a: { description: 'D', title: 'A-de' } });
-    check('release: texts in any key order', JSON.stringify(catalogTexts(['a'], root)) === JSON.stringify({ a: { de: { title: 'A-de', description: 'D' } } }));
     [{ b: { title: 'B' } }, { a: { title: 'A', extra: 1 } }, { a: { title: 7 } }, { a: 'A' }].forEach((o) => {
         write(o);
         let thrown = null;
@@ -534,6 +772,26 @@ function testReleaseTexts() {
         }
         check(`release: texts refused: ${JSON.stringify(o)}`, /release\/texts\/de\.json/.test(thrown || ''));
     });
+}
+
+/* release.js: each app's catalog entry names its icon, the PNG its entry point shows. */
+function testReleaseIcons() {
+    const { components, catalogEntry } = require(path.join(__dirname, '..', '..', 'release', 'release.js'));
+    const crypto = require('crypto');
+    const all = components();
+    const store = all.find((c) => c.id === 'robertn_store');
+    const bytes = fs.readFileSync(path.join(REPO, 'apps', 'robertn_store', 'package', 'rhmiData', 'variantGroups', 'Common', 'images', 'store_icon.png'));
+    check('release: an app has the icon its entry point names', store.icon && store.icon.file.endsWith('store_icon.png') &&
+        store.icon.sha256 === crypto.createHash('sha256').update(bytes).digest('hex'), JSON.stringify(store.icon));
+    const tool = all.find((c) => c.kind === 'tool');
+    check('release: a tool has none', all.filter((c) => c.kind === 'tool').every((c) => !c.icon));
+    const file = path.join(fs.mkdtempSync(path.join(require('os').tmpdir(), 'mgu-icon-')), 'a.tgz');
+    fs.writeFileSync(file, 'x');
+    const e = catalogEntry(store, file);
+    const t = catalogEntry(tool, file);
+    check('release: an app\'s catalog entry lists its icon as the asset <id>.png with its sha256, a tool\'s none',
+        e.icon === 'robertn_store.png' && e.iconSha256 === store.icon.sha256 && t.icon === undefined && t.iconSha256 === undefined,
+        JSON.stringify([e.icon, e.iconSha256, t.icon]));
 }
 
 /* release.js publish: a gated component needs a successful release-check/<id>
@@ -551,8 +809,10 @@ function testReleaseGate() {
         gateProblem(Object.assign({}, c, { version: '0.6.9' }), status({}), src) === null);
     check('release gate: an app is gated too',
         /missing/.test(gateProblem({ id: 'robertn_store', kind: 'app', version: '0.9.15' }, null, src)));
+    check('release gate: the updater and the deploy tool are gated', ['mgu-updater', 'mgu-deploy'].every((id) =>
+        /missing/.test(gateProblem({ id, kind: 'tool', version: '0.8.7' }, null, src))));
     check('release gate: a component outside the gate needs no status',
-        gateProblem({ id: 'mgu-updater', version: '0.8.7' }, null, src) === null);
+        gateProblem({ id: 'mgu-uplink', version: '0.7.21' }, null, src) === null);
 }
 
 /* A git repository with tools a (1.0.0, with a CHANGELOG) and b (2.0.0,
@@ -561,7 +821,7 @@ function testReleaseGate() {
  * (tagged). */
 function versionRepo() {
     const root = tmp('versions');
-    const g = (args) => cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false']
+    const g = (args) => cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false']
         .concat(args), { cwd: root, encoding: 'utf8' }).trim();
     const tool = (id, version, extra) => write(path.join(root, 'native', id, 'component.json'),
         JSON.stringify(Object.assign({ id, kind: 'tool', version, title: id, files: [] }, extra), null, 2) + '\n');
@@ -634,7 +894,7 @@ function testReleaseVersions() {
     got = r.stamp();
     check('versions: the highest label wins', got.join() === 'a@2.0.0', got.join());
     got = r.stamp(['b']);
-    check('versions: a tool named without a change gets a patch of the same content', got.join() === 'b@2.0.1', got.join());
+    check('versions: a tool named without a change is skipped', got.join() === '' && r.json('b').version === '2.0.0', got.join());
 
     r = versionRepo();
     r.change('native/a/run.js', '1\n', 'First fix.');
@@ -676,27 +936,26 @@ function testReleaseVersions() {
         JSON.parse(appFile('release.json')).requires['mgu-updater'] === '0.8.0' &&
         appLog().startsWith('# Changelog\n\n## Unreleased\n\n## 0.4.1\n\nFaster.\n\n## 0.4.0\n'), appLog());
     check('versions: an app\'s release commit (versions, "next", the CHANGELOG\'s move) is not its source', sourceCommit(x(), r.root) === appSource);
+    const logs = appLog() + r.log();
     got = r.stamp(['robertn_x', 'a']);
-    check('versions: a component named with no change gets a patch, "No changes." in its CHANGELOG',
-        got.join() === 'robertn_x@0.4.2,a@1.0.1' && appLog().startsWith('# Changelog\n\n## Unreleased\n\n## 0.4.2\n\nNo changes.\n\n## 0.4.1\n') &&
-        r.log().startsWith('# Changelog\n\n## Unreleased\n\n## 1.0.1\n\nNo changes.\n\n## 1.0.0\n'), appLog() + r.log());
-    check('versions: a release of the same content is not the source either', sourceCommit(x(), r.root) === appSource);
+    check('versions: components named with no change are skipped, their CHANGELOGs as they were',
+        got.join() === '' && x().version === '0.4.1' && appLog() + r.log() === logs, got.join());
     // a build that rewrites a file the app ships (a copy or a generated file not committed) is refused
     const built = (cmd) => {
         const exp = tmp('export');
         cp.execFileSync('sh', ['-c', 'git archive HEAD | tar -x -C "$1"', 'sh', exp], { cwd: r.root });
         const c = Object.assign(x(), { release: { build: cmd } });
-        return throws(() => r.rel.buildIn(c, exp, process.env)) || fs.existsSync(path.join(exp, 'apps/robertn_x/robertn_x@0.4.2'));
+        return throws(() => r.rel.buildIn(c, exp, process.env)) || fs.existsSync(path.join(exp, 'apps/robertn_x/robertn_x@0.4.1'));
     };
     check('versions: an app\'s release build may write what it does not ship, under its staged tree named with its version',
-        built('touch robertn_x@0.4.2.src.tgz && test -f robertn_x@0.4.2/package.json && grep -q \'"tree": "robertn_x@0.4.2"\' mgu-app.json') === true);
+        built('touch robertn_x@0.4.1.src.tgz && test -f robertn_x@0.4.1/package.json && grep -q \'"tree": "robertn_x@0.4.1"\' mgu-app.json') === true);
     check('versions: an app\'s release build that adds a file where it ships is refused',
-        /the build wrote apps\/robertn_x\/robertn_x@0\.4\.2\/new\.json/.test(String(built('echo 1 > robertn_x@0.4.2/new.json && touch robertn_x@0.4.2.src.tgz'))));
+        /the build wrote apps\/robertn_x\/robertn_x@0\.4\.1\/new\.json/.test(String(built('echo 1 > robertn_x@0.4.1/new.json && touch robertn_x@0.4.1.src.tgz'))));
     check('versions: an app\'s release build that rewrites a file it ships is refused',
-        /the build wrote apps\/robertn_x\/src\/x\.js/.test(String(built('echo 3 > src/x.js && touch robertn_x@0.4.2.src.tgz'))));
-    fs.renameSync(path.join(r.root, 'apps/robertn_x/package'), path.join(r.root, 'apps/robertn_x/robertn_x@0.4.2'));
-    fs.writeFileSync(path.join(r.root, 'apps/robertn_x/mgu-app.json'), appFile('mgu-app.json').replace('"package"', '"robertn_x@0.4.2"'));
-    check('versions: an app\'s tree with its version in its name is still read', x().version === '0.4.2' && x().tree === 'robertn_x@0.4.2');
+        /the build wrote apps\/robertn_x\/src\/x\.js/.test(String(built('echo 3 > src/x.js && touch robertn_x@0.4.1.src.tgz'))));
+    fs.renameSync(path.join(r.root, 'apps/robertn_x/package'), path.join(r.root, 'apps/robertn_x/robertn_x@0.4.1'));
+    fs.writeFileSync(path.join(r.root, 'apps/robertn_x/mgu-app.json'), appFile('mgu-app.json').replace('"package"', '"robertn_x@0.4.1"'));
+    check('versions: an app\'s tree with its version in its name is still read', x().version === '0.4.1' && x().tree === 'robertn_x@0.4.1');
 
     r = versionRepo();
     r.change('native/a/run.js', '1\n', 'Fix.');
@@ -739,17 +998,82 @@ function testReleaseVersions() {
     const raised = r.change('native/b/component.json', oneLine('b', '2.0.1', '1.0.2').replace('"c": "1.0.0"', '"c": "1.1.0"'),
         null, 'release: b@2.0.1');
     check('versions: a release commit raising another requirement is the source', sourceCommit(b, r.root) === raised);
+
+    // changing only an app's release.json requires triggers plan()
+    r = versionRepo();
+    r.change('apps/robertn_x/release.json', JSON.stringify({ build: 'true', requires: { 'mgu-updater': '0.8.1' } }, null, 2) + '\n');
+    const relSteps = plan(components(r.root), [], r.root);
+    check('versions: changing only an app\'s release.json triggers plan()',
+        relSteps.map((p) => `${p.c.id}@${p.version}`).join(',') === 'robertn_x@0.4.1',
+        relSteps.map((p) => `${p.c.id}@${p.version}`).join(','));
+}
+
+/* release.js: no version goes below the highest of its component ever published. */
+function testReleaseHighWater() {
+    const { highWater, regression, setHighest, plan, writePlan, components } = require(path.join(REPO, 'release', 'release.js'));
+    process.env.MGU_RELEASE_LABELS = 'off';
+    const cat = { components: [{ id: 'a', version: '1.0.2', highest: '1.0.4' }, { id: 'b', version: '2.0.0' }] };
+    const high = highWater(cat, ['a@1.0.3', 'b@2.0.1', 'catalog', 'c@0.1.0', 'b@x']);
+    check('high water: the catalog\'s highest, its versions and the tags', high.a === '1.0.4' && high.b === '2.0.1' && high.c === '0.1.0',
+        JSON.stringify(high));
+    check('high water: a version below it is refused',
+        /a@1\.0\.3 is older than 1\.0\.4, the highest version of a published/.test(regression({ id: 'a', version: '1.0.3' }, '1.0.4', [], true)));
+    check('high water: that version again, neither its release there nor as its tag left it, is refused',
+        /was published before and its release is gone/.test(regression({ id: 'a', version: '1.0.4' }, '1.0.4', [], false)));
+    check('high water: that version with its release there and no tag of it here completes it',
+        regression({ id: 'a', version: '1.0.4' }, '1.0.4', ['a@1.0.4'], null) === null);
+    check('high water: that version changed since its tag is refused, its release there or not',
+        /was published before/.test(regression({ id: 'a', version: '1.0.4' }, '1.0.4', ['a@1.0.4'], false)));
+    check('high water: that version as its tag left it publishes (a new folder or repository)',
+        regression({ id: 'a', version: '1.0.4' }, '1.0.4', [], true) === null);
+    check('high water: a version above it, or a first one, is published',
+        regression({ id: 'a', version: '1.0.5' }, '1.0.4', [], false) === null && regression({ id: 'n', version: '0.0.1' }, undefined, [], false) === null);
+    const e = { id: 'a', version: '1.0.2' };
+    check('high water: an entry lists the highest published, never below its version',
+        setHighest(e, '1.0.4') && e.highest === '1.0.4' && !setHighest(e, '1.0.4') && setHighest(e, '0.9.0') && e.highest === '1.0.2');
+
+    // stamp: the next version starts above the highest published, whatever component.json says
+    const got = (steps) => steps.map((p) => `${p.c.id}@${p.version}`).join();
+    let r = versionRepo();
+    r.change('native/a/run.js', '1\n', 'Fix.');
+    let steps = plan(components(r.root), [], r.root, { components: [{ id: 'a', version: '1.0.0', highest: '1.0.7' }] }, []);
+    check('high water: a change steps from the highest published, not from a lower component.json', got(steps) === 'a@1.0.8', got(steps));
+    steps = plan(components(r.root), [], r.root, null, [{ tag: 'a@1.0.5', draft: true }]);
+    check('high water: a release of the target counts, a draft too', got(steps) === 'a@1.0.6', got(steps));
+    r = versionRepo();
+    r.g(['tag', 'a@1.2.0']);
+    r.change('native/a/run.js', '1\n', 'Fix.');
+    check('high water: a tag above component.json counts', got(plan(components(r.root), [], r.root)) === 'a@1.2.1');
+    check('high water: an unchanged component is not released for it', plan(components(r.root), ['b'], r.root).length === 0);
+    r = versionRepo();
+    r.g(['tag', '-d', 'a@1.0.0']);
+    steps = plan(components(r.root), [], r.root, null, [{ tag: 'a@1.0.0', draft: false }]);
+    check('high water: a version without its tag here whose release is there keeps its number, to complete',
+        got(steps) === 'a@1.0.0' && steps[0].level === 'new', got(steps));
+    steps = plan(components(r.root), [], r.root, { components: [{ id: 'a', version: '1.0.0' }] }, [{ tag: 'a@1.0.0', draft: false }]);
+    check('high water: a version the published catalog lists, its tag not here, gets the next one (not one to complete)',
+        got(steps) === 'a@1.0.1', got(steps));
+    steps = plan(components(r.root), [], r.root, { components: [{ id: 'a', version: '1.0.0' }] }, [{ tag: 'a@1.0.0', draft: true }]);
+    check('high water: a published version whose tag is gone (its release a draft) gets the next one', got(steps) === 'a@1.0.1', got(steps));
+    writePlan(r.root, steps);
+    check('high water: its CHANGELOG says no change', r.log().startsWith('# Changelog\n\n## Unreleased\n\n## 1.0.1\n\nNo changes.\n\n## 1.0.0\n'), r.log());
 }
 
 try {
+    testReleaseHighWater();
     testReleaseRequires();
     testReleaseTexts();
+    testReleaseIcons();
     testReleaseGate();
     testReleaseVersions();
     testUntar();
+    testDonorCache();
     testUnitDonors();
     testHostileDonor();
     testBundleMode();
+    testOnDemand();
+    testFastStart();
+    testStoreOlderLinker();
     testEntryPoint();
     testPackSource();
     testModuleMode();

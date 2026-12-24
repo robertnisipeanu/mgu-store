@@ -4,6 +4,8 @@
 # confirmed healthy counts one failure only when a restart record names the HMI; two such boots in a row stop
 # the mount until the template changes; a confirmed boot clears the count; switch-offs, restarts asked for,
 # orderly reboots, power cuts, other programs' restarts and slow HMIs count nothing; an unreadable count mounts.
+# The wide layouts' templates are counted with the page layout's: when the HMI fails with them, the page layout's
+# is mounted alone, counted from 0; with wide-noback-tall's, the others are mounted without it first.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPT=$HERE/../systemd/mgu-render-hmi.sh
@@ -25,6 +27,14 @@ cat > "$T/bin/node" <<EOF
 #!/bin/sh
 while [ \$# -gt 1 ]; do [ "\$1" = --out ] && out=\$2; shift; done
 echo template > "\$out/LT_State_A4A_WelcomeApp.pbw"
+if [ -e "$T/wide" ]; then
+	echo wide > "\$out/LT_State_A4A_StockExchange.pbw"
+	printf 'page 0x500 104 88 1796 632 LT_State_A4A_WelcomeApp.pbw\nwide 0x501 0 88 1920 632 LT_State_A4A_StockExchange.pbw\n' > "\$out/layouts"
+fi
+if [ -e "$T/tall" ]; then
+	echo tall > "\$out/LT_State_A4A_WeatherOverviewPlayer.pbw"
+	printf 'wide-noback-tall 0x502 0 76 1920 644 LT_State_A4A_WeatherOverviewPlayer.pbw\n' >> "\$out/layouts"
+fi
 EOF
 cat > "$T/bin/mount" <<EOF
 #!/bin/sh
@@ -285,6 +295,93 @@ touch -d "@$written" "$T/sin/recmgr/restartInfo.xml"
 nsm_down
 boot
 ok 'a restart record rewritten with the same modification time: counted' 'mounted && [ "$(get fails)" = 1 ]'
+
+# the wide layouts' templates with the page layout's: two HMI restarts drop them, the page layout's mounted alone
+rm -f "$ROOT/hmi-boot"
+touch "$T/wide"
+echo 'generator 3' > "$CUR/hmi_template.js"
+build
+newboot
+boot
+wide_key="$(cat "$ROOT/hmi/stamp") $(cat "$ROOT/hmi/LT_State_A4A_WelcomeApp.pbw" "$ROOT/hmi/LT_State_A4A_StockExchange.pbw" | md5sum | cut -d" " -f1)"
+page_key="$(cat "$ROOT/hmi/stamp") $(md5sum < "$ROOT/hmi/LT_State_A4A_WelcomeApp.pbw" | cut -d" " -f1)"
+ok 'wide: mounted with the page layout'"'"'s, counted as one' \
+	'mounted && [ -e "$T/run/hmi-widget/LT_State_A4A_StockExchange.pbw" ] && [ "$(get template)" = "$wide_key" ] &&
+	 [ "$(wc -l < "$T/run/hmi-template")" = 2 ]'
+hmi_crash
+boot
+hmi_crash
+boot
+ok 'wide: two HMI restarts: the page layout'"'"'s mounted alone, counted from 0, the marker names it alone' \
+	'mounted && [ "$(get template)" = "$page_key" ] && [ "$(get fails)" = 0 ] && [ "$(get state)" = mounted ] &&
+	 [ "$(get dropped)" = "$wide_key" ] && [ ! -e "$T/run/hmi-widget/LT_State_A4A_StockExchange.pbw" ] &&
+	 [ "$(cat "$T/run/hmi-template")" = "page 0x500 104 88 1796 632 LT_State_A4A_WelcomeApp.pbw" ] &&
+	 [ "$(field hmi)" = "" ] && grep -q "page layout'"'"'s is mounted alone" "$T/log"'
+healthy
+newboot
+boot
+ok 'wide: later boots keep the page layout'"'"'s alone' \
+	'mounted && [ "$(get template)" = "$page_key" ] && [ "$(get state)" = mounted ] && [ "$(get fails)" = 0 ] &&
+	 [ ! -e "$T/run/hmi-widget/LT_State_A4A_StockExchange.pbw" ]'
+hmi_crash
+boot
+hmi_crash
+boot
+ok 'wide: the page layout'"'"'s alone failing too: not mounted, marked failed' \
+	'! mounted && [ "$(get template)" = "$page_key" ] && [ "$(get state)" = failed ] && [ "$(field hmi)" = failed ]'
+echo 'generator 4' > "$CUR/hmi_template.js"
+build
+newboot
+boot
+ok 'wide: another generator: all mounted again, counted from 0' \
+	'mounted && [ -e "$T/run/hmi-widget/LT_State_A4A_StockExchange.pbw" ] && [ "$(get fails)" = 0 ] && [ "$(get state)" = mounted ]'
+rm "$T/wide"
+
+# wide-noback-tall's template with the others: two HMI restarts drop it alone, then the others in turn; the sets
+# dropped for an earlier stamp are forgotten
+touch "$T/wide" "$T/tall"
+echo 'generator 5' > "$CUR/hmi_template.js"
+build
+newboot
+boot
+H=$ROOT/hmi
+all_key="$(cat "$H/stamp") $(cat "$H/LT_State_A4A_WelcomeApp.pbw" "$H/LT_State_A4A_StockExchange.pbw" "$H/LT_State_A4A_WeatherOverviewPlayer.pbw" | md5sum | cut -d" " -f1)"
+wide_key="$(cat "$H/stamp") $(cat "$H/LT_State_A4A_WelcomeApp.pbw" "$H/LT_State_A4A_StockExchange.pbw" | md5sum | cut -d" " -f1)"
+page_key="$(cat "$H/stamp") $(md5sum < "$H/LT_State_A4A_WelcomeApp.pbw" | cut -d" " -f1)"
+PAGE_LINE='page 0x500 104 88 1796 632 LT_State_A4A_WelcomeApp.pbw'
+WIDE_LINE='wide 0x501 0 88 1920 632 LT_State_A4A_StockExchange.pbw'
+ok 'tall: mounted with the others, counted as one' \
+	'mounted && [ -e "$T/run/hmi-widget/LT_State_A4A_WeatherOverviewPlayer.pbw" ] && [ "$(get template)" = "$all_key" ] &&
+	 [ "$(wc -l < "$T/run/hmi-template")" = 3 ]'
+hmi_crash
+boot
+hmi_crash
+boot
+ok 'tall: two HMI restarts: the others mounted without it, counted from 0, the marker without its line' \
+	'mounted && [ "$(get template)" = "$wide_key" ] && [ "$(get fails)" = 0 ] && [ "$(get state)" = mounted ] &&
+	 [ "$(get dropped)" = "$all_key" ] && [ ! -e "$T/run/hmi-widget/LT_State_A4A_WeatherOverviewPlayer.pbw" ] &&
+	 [ -e "$T/run/hmi-widget/LT_State_A4A_StockExchange.pbw" ] &&
+	 [ "$(cat "$T/run/hmi-template")" = "$(printf "$PAGE_LINE\n$WIDE_LINE")" ] && [ "$(field hmi)" = "" ] &&
+	 grep -q "wide-noback-tall layout'"'"'s template; the others are mounted without it" "$T/log"'
+healthy
+newboot
+boot
+ok 'tall: later boots keep the others without it' \
+	'mounted && [ "$(get template)" = "$wide_key" ] && [ ! -e "$T/run/hmi-widget/LT_State_A4A_WeatherOverviewPlayer.pbw" ]'
+hmi_crash
+boot
+hmi_crash
+boot
+ok 'tall: the others failing too: the page layout'"'"'s alone, both sets dropped' \
+	'mounted && [ "$(get template)" = "$page_key" ] && [ "$(get fails)" = 0 ] && [ "$(get dropped)" = "$all_key|$wide_key" ] &&
+	 [ ! -e "$T/run/hmi-widget/LT_State_A4A_StockExchange.pbw" ] && [ "$(cat "$T/run/hmi-template")" = "$PAGE_LINE" ] &&
+	 grep -q "page layout'"'"'s is mounted alone" "$T/log"'
+healthy
+newboot
+boot
+ok 'tall: later boots keep the page layout'"'"'s alone' \
+	'mounted && [ "$(get template)" = "$page_key" ] && [ ! -e "$T/run/hmi-widget/LT_State_A4A_WeatherOverviewPlayer.pbw" ]'
+rm "$T/wide" "$T/tall"
 
 # iDrive 8: no HmiMain3D, no count
 rm -f "$ROOT/hmi-boot"

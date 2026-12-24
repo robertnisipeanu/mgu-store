@@ -8,7 +8,10 @@
 #include <stddef.h>
 
 /* per-client render state the GPU side needs (atlases and layers are per client) */
-typedef struct gfx_layer { uint32_t id; unsigned tex, fbo; int w, h; struct gfx_layer *next; } gfx_layer;
+typedef struct gfx_layer { uint32_t id; unsigned tex, fbo; int w, h; size_t bytes; struct gfx_layer *next; } gfx_layer;
+/* cached layers: what all apps keep together (an app on screen alone may hold more, gfx.c) */
+#define GFX_LAYER_SIDE 4096
+#define GFX_LAYER_ALL (128u << 20)
 
 /* images share one id space per client:
    IMG_PICTURE  iterio / native MI_IMAGE: premultiplied, linear (+ mipmaps), corner radius
@@ -34,9 +37,10 @@ typedef struct gfx_image {
 #define GFX_IMG_ALL (96u << 20)
 #define GFX_PIXELS_RECTS 64
 
-/* a video (proto.h MI_VIDEO): its frame file, the newest frame on the GPU as Y, U, V luminance textures */
+/* a video (proto.h MI_VIDEO): its frame file, the newest frame on the GPU as Y, U, V luminance textures (NV12: Y, and
+   U V as one luminance-alpha texture) */
 typedef struct gfx_video {
-    uint32_t id; int fd; unsigned tex[3]; int w, h, matrix, full; uint32_t seq;
+    uint32_t id; int fd; unsigned tex[3]; int w, h, matrix, full, nv12; uint32_t seq;
     uint8_t *buf; size_t cap;            /* the frame being uploaded */
     size_t bytes;                        /* counted towards the video limits */
     uint32_t bad_seq;                    /* a frame that could not be read or had no room: not pending (= seq once a
@@ -55,8 +59,8 @@ typedef struct gfx_video {
 typedef struct gfx_xf { float s, ox, oy; } gfx_xf;      /* device = logical * s + (ox, oy) */
 
 typedef struct gfx_client {
-    /* glyph atlases are packed into one shared texture; this maps atlas id -> position there */
-    struct { uint32_t id; int x, y, w, h; } atlas[64];
+    /* Content-keyed textures are shared while clients reference them. */
+    struct { uint32_t id; int slot; } atlas[64];
     int natlas;
     struct { uint32_t id; int row; } ramp[64];
     int nramp;
@@ -69,10 +73,29 @@ typedef struct gfx_client {
     int nvideo;
     size_t video_bytes;                   /* GFX_VIDEO_BYTES */
     const char *name;                     /* the app, for the log */
+    /* the pools all apps share (gfx.c): set by the caller (gfx_rank_hook). rank: GFX_PROTECTED and above, the app is
+       protected (on screen), and the higher, the later it came on screen; below, how long ago it was. keep: its
+       pixels exist nowhere else (a display-bridge app on screen): never freed, and above every rank */
+    uint64_t rank;
+    int keep;
+    /* everything it held was freed for a protected app, or found no room: its uploads are ignored and only a new
+       connection sends them again. dropped_protected: that happened while it was protected; dropped_for: the rank of
+       the app that took the room then (the one that freed it, or the highest that held what it found no room in) */
+    int dropped, dropped_protected;
+    uint64_t dropped_for;
+    struct gfx_client *gnext;             /* gfx.c's list of the clients that hold something */
+    int listed;
 } gfx_client;
+#define GFX_PROTECTED (1ull << 62)
 
 int gfx_init(void);                       /* needs a current GL context */
+/* refresh sets every client's rank (and keep): called before the pools pick an app to free */
+void gfx_rank_hook(void (*refresh)(void));
 void gfx_client_free(gfx_client *c);
+/* everything c holds freed (its app sends it again at a new size); a dropped client stays dropped */
+void gfx_client_resize(gfx_client *c);
+/* c's rank as the pools use it (keep: above every rank) */
+static inline uint64_t gfx_rank(const gfx_client *c) { return c->keep ? UINT64_MAX : c->rank; }
 int gfx_atlas(gfx_client *c, uint32_t id, int w, int h, const uint8_t *alpha);
 int gfx_ramp(gfx_client *c, uint32_t id, int n, const uint32_t *cols);
 int gfx_layer_def(gfx_client *c, uint32_t id, float w, float h, float scale, const uint32_t *cmd, size_t nwords);

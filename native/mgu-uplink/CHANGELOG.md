@@ -2,7 +2,117 @@
 
 ## Unreleased
 
-No changes.
+## 0.7.34
+
+- The uplink leaves a radio it shares with the car alone until all of the car's own Wi-Fi for wireless CarPlay and Android Auto is up, at start-up, after sleep and when the car's Wi-Fi is switched on. Joining or scanning before that could keep the car's Wi-Fi from turning on.
+
+## 0.7.33
+
+- On NXP units where both Wi-Fi radios start blocked, the uplink gives the car up to 15 seconds to power its Wi-Fi Direct radio first. This protects wireless Android Auto and CarPlay startup while keeping hotspot access available when the car's Wi-Fi stays off.
+
+## 0.7.32
+
+- On iDrive 7 with Broadcom Wi-Fi, the uplink waits for the car's Wi-Fi Direct to power up after sleep even when `wlan0` stays up. This keeps hotspot searches from interfering with wireless Android Auto and CarPlay startup. A hotspot that stays connected keeps working.
+
+## 0.7.31
+
+- On NXP head units, Wi-Fi starts right away at start-up, after sleep and after an update: the access point and P2P interfaces the driver makes on the uplink's radio count as the car's only while they are switched on.
+
+## 0.7.30
+
+- A radio the car also uses is taken only once connman has powered the car's P2P (for 2 minutes at most). Joining or scanning while the car starts its Wi-Fi, at start-up or after sleep, could leave P2P off, and the car would then save its Wi-Fi switched off, so wireless CarPlay stopped after a drive.
+
+## 0.7.29
+
+- The Store and phone page can select a DNS server for apps without restarting. The default uses the servers supplied by the network.
+
+## 0.7.28
+
+- When wired diagnostics share the uplink's subnet, DNS queries from allowed apps use the uplink on kernels with port-specific routing. On other kernels the lease tells clients which source address to bind for DNS. Other ports at the same address keep the diagnostic route.
+
+## 0.7.27
+
+- When an iPhone disconnects, ending USB tethering leaves the next device plugged into that port alone.
+
+## 0.7.26
+
+- On NXP units the uplink releases its Wi-Fi station before sleep so the car can unload the driver. It waits for the sleep scripts to finish before taking the station again. Wi-Fi wake detection works even when the head unit's date is wrong.
+
+## 0.7.25
+
+- A USB stick or phone that is slow to start, as after the head unit wakes from sleep, comes back sooner: a stick that couldn't be switched out of CD-ROM mode, or a device that couldn't be set up, is tried again sooner and then less often each time; a stick back in CD-ROM mode is switched at once; and DHCP asks for an address more often.
+
+## 0.7.24
+
+- With Allow 5 GHz off, a network kept to 2.4 GHz stays there after our wpa_supplicant starts again or reloads its networks (the head unit started, Wi-Fi switched on, a join that failed): `wpa.conf` keeps the network's 2.4 GHz-only `freq_list` with its `scan_freq`, so it is not set and saved again each time. A network an earlier version saved with only its `scan_freq` is put right once: kept to 2.4 GHz with both lines, or, with Allow 5 GHz on, on every band.
+
+## 0.7.23
+
+- A Wi-Fi network that can't be joined says why: a wrong password, the association or authentication rejected with the status code the head unit's Wi-Fi reported, the association timed out, the network not found, or not joined in time.
+
+## 0.7.22
+
+- The uplink's default route has an MTU of 1280 bytes (the link's when smaller), and TCP sizes the segments it sends from it. On a phone, stick or hotspot that reaches the internet over a smaller MTU than its link and drops what does not fit, connections get through: a TLS handshake with a post-quantum key share (about 1.5 KB) among them, so the updater reaches GitHub there with post-quantum key exchange.
+
+## 0.7.21
+
+- While the car's Wi-Fi is in use on the same radio (wireless CarPlay or Android Auto, a phone joining it, a device on its hotspot, or within 30 s of that) and Wi-Fi is not joined, the uplink keeps the radio's scanning to a minimum: the supplicant makes no scans of its own (on `wlan0` our networks are off in the car's supplicant), and the search for the saved networks scans, away from the car's band, only the channels they were last joined on and, with the car on 5 GHz, 2.4 GHz channels 1, 6 and 11, never a whole band. With no such channel it makes no scans (`wifi.paused` during wireless CarPlay or Android Auto). A scan request and a join the owner asks for still cover every channel.
+
+## 0.7.20
+
+- While the head unit starts, Wi-Fi on a radio the car also uses waits until the car has set its own Wi-Fi up there (its hotspot, wireless CarPlay or Android Auto group, or the end of start-up), so joining does not get in the way of the car's Wi-Fi coming up.
+- On units without `wlan1`, the car's `wlan0` stays up or down as the car has it: the uplink only turns its IPv6 off and back on.
+- When the car's wpa_supplicant starts again, our saved networks are added to the new one, so Wi-Fi rejoins without a restart.
+- Wireless CarPlay or Android Auto on another radio than the Wi-Fi interface leaves the search for saved networks running.
+- After the unit wakes from sleep, earlier failures stop holding Wi-Fi back and a searching `wlan1` scans at once; `wlan1` lost under our wpa_supplicant never leaves Wi-Fi failed for good, and a wpa_supplicant that stops answering is started again.
+
+## 0.7.19
+
+- Builds `mgu-wpa` with the standard head-unit compiler/linker flags and reads fresh D-Bus BSS properties on each tick for the car's `wlan0` backend.
+
+## 0.7.18
+
+- The phone itself (the uplink's router, on a phone's hotspot or USB tethering) can open the Store's phone page on the uplink address; nothing else can connect in. `status.json` reports the page's port as `pagePort`.
+- Waits for an iPhone's Personal Hotspot carrier before starting USB frames, reads fresh scan ages when auto-joining saved Wi-Fi networks, retries P2P group frequency lookups on each tick during wireless CarPlay/Android Auto, and updates unit firewall accept rules resiliently.
+
+## 0.7.17
+
+- Uses less idle CPU on Wi-Fi and USB links, connects faster when plugging in an iPhone or switching to a preferred uplink, writes saved Wi-Fi networks and settings durably across sudden power loss, and installs smaller binaries.
+
+## 0.7.16
+
+- Uses less CPU while idle by reacting to USB, network and Wi-Fi changes instead of polling as often. Keeps an existing Wi-Fi interface record intact if bring-up fails and cleans up state for removed devices.
+
+## 0.7.15
+
+- The uplink runs in the head unit's slice for standard services, so it does not take CPU time ahead of the HMI.
+
+## 0.7.14
+
+- iDrive 7 with the car's `wlan0`: while Wi-Fi is not joined, the uplink has the car's supplicant scan for the saved networks and joins one it finds, also when the car's supplicant makes no scans of its own. The scans space out over time and start over when Wi-Fi is switched on, joined or left, when wireless CarPlay or Android Auto starts or ends, and after the unit wakes from sleep; each first covers the channels the saved networks were last joined on. During wireless CarPlay or Android Auto they cover only the band the phone is not on.
+- A `wifi-scan` request (opening the Store's Wi-Fi page) also joins a saved network it finds.
+- `wifi.paused` is set only while no scans for the saved networks can be made.
+
+## 0.7.13
+
+- An app's lease file is rewritten only when the lease changes, not at each renewal of the same lease.
+
+## 0.7.12
+
+- iDrive 7 with the car's `wlan0`: once the car's Wi-Fi is back on after being switched off, Wi-Fi is used again within about 10 s, with no give-back wait. While it is off, the reason shown is "the car's Wi-Fi is off".
+- A `wifi-scan` request while Wi-Fi is `unavailable` (outside a give-back's wait) checks again at once.
+
+## 0.7.11
+
+- Switching Wi-Fi on (`wifi-enable`) scans at once, the same scan as a `wifi-scan` request, also during wireless CarPlay or Android Auto.
+
+## 0.7.10
+
+- Switching Wi-Fi on (`wifi-enable`) also scans once, as soon as the supplicant takes requests, so the network list fills without a `wifi-scan` request. During wireless CarPlay or Android Auto that scan waits for the session to end.
+
+## 0.7.9
+
+- No Remove in the Store: the uplink stays while the Store is installed.
 
 ## 0.7.8
 

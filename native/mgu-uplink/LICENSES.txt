@@ -450,10 +450,10 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-==== wpa_supplicant 2.10, with wpa/wpa-mgu-sme-connect.patch ====
+==== wpa_supplicant 2.10, with wpa/wpa-mgu-sme-connect.patch and wpa/wpa-mgu-save-freq-list.patch ====
 
 The wpa_supplicant program shipped beside mgu-uplink as mgu-wpa, built from upstream's
-release with mgu-store's patch, which is under the same licence.
+release with mgu-store's patches, which are under the same licence.
 
 wpa_supplicant and hostapd
 --------------------------

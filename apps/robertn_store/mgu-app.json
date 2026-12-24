@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "robertn_store",
-  "version": "0.9.33",
+  "version": "0.9.64",
   "tree": "package",
   "modules": [
     "src/store.js",
@@ -28,13 +28,17 @@
     "src/kit_vicons.js",
     "src/kit_png.js",
     "src/kit_themes.js",
-    "src/font_regular.js",
-    "src/font_semibold.js",
     "lib/mgu_render_client.js"
+  ],
+  "onDemand": [
+    "src/qrcodegen.js",
+    "src/speller.js",
+    "src/am_screens.js"
   ],
   "sdk": [
     "oap-sdk/src/core/OnlineApp.js",
     "oap-sdk/src/logging/logging",
     "oap-sdk/src/someip/someipBuilders"
-  ]
+  ],
+  "fastStart": true
 }

@@ -5,9 +5,10 @@ package main
 // and the Wi-Fi interface while the Wi-Fi provider has it):
 //
 //  1. table inet mgu_uplink, this tool's own: only the allowed uids may send out
-//     of the interface; nothing may connect in from it; nothing is
-//     forwarded through it. A drop in any base chain is final, so this holds
-//     whatever the unit's own tables say.
+//     of the interface; nothing may connect in from it but the lease's
+//     router, to the phone page's port (pagePort) on the lease address;
+//     nothing is forwarded through it. A drop in any base chain is final, so
+//     this holds whatever the unit's own tables say.
 //  2. One rule per interface at the top of the unit's ip filter output chain
 //     accepting it. That chain otherwise sends uids it does not know to
 //     logblocked, and an accept is needed in every base chain on the hook; the
@@ -17,6 +18,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"os/exec"
 	"sort"
 	"strings"
@@ -25,9 +27,19 @@ import (
 const (
 	nftTable   = "mgu_uplink"
 	nftComment = "mgu-uplink"
+	// pagePort is the port of mgu-updater's phone page (its web_port
+	// default). The lease's router, the phone itself on a phone's hotspot or
+	// USB tethering, may open it on the lease address; status.json says so.
+	pagePort = 8470
 )
 
-func nftRuleset(ifnames []string, uids []int) string {
+// pageAccess is the interface, the router address that may reach pagePort
+// and the lease address it may reach it on; the zero value lets nothing in.
+type pageAccess struct {
+	ifname, from, to string
+}
+
+func nftRuleset(ifnames []string, uids []int, page pageAccess) string {
 	var b strings.Builder
 	// add+delete makes the replacement one atomic transaction whether or not
 	// the table exists.
@@ -51,6 +63,10 @@ func nftRuleset(ifnames []string, uids []int) string {
 		q := fmt.Sprintf("%q", ifname)
 		fmt.Fprintf(&b, "\t\tiifname %s meta nfproto ipv4 ct state established,related accept\n", q)
 		fmt.Fprintf(&b, "\t\tiifname %s udp sport 67 udp dport 68 accept\n", q)
+		from, to := net.ParseIP(page.from).To4(), net.ParseIP(page.to).To4()
+		if from != nil && to != nil && ifname == page.ifname {
+			fmt.Fprintf(&b, "\t\tiifname %s ip saddr %s ip daddr %s tcp dport %d accept\n", q, from, to, pagePort)
+		}
 		fmt.Fprintf(&b, "\t\tiifname %s counter drop\n", q)
 	}
 	b.WriteString("\t}\n\tchain forward {\n\t\ttype filter hook forward priority 0; policy accept;\n")
@@ -62,7 +78,10 @@ func nftRuleset(ifnames []string, uids []int) string {
 	return b.String()
 }
 
-func (c config) nft(stdin string, args ...string) (string, error) {
+// Replaced by tests.
+var runNFT = execNFT
+
+func execNFT(stdin string, args ...string) (string, error) {
 	cmd := exec.Command("nft", args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
@@ -77,9 +96,13 @@ func (c config) nft(stdin string, args ...string) (string, error) {
 	return out.String(), nil
 }
 
+func (c config) nft(stdin string, args ...string) (string, error) {
+	return runNFT(stdin, args...)
+}
+
 // applyFirewall installs both parts for the given interfaces and uids.
-func applyFirewall(c config, ifnames []string, uids []int) error {
-	if _, err := c.nft(nftRuleset(ifnames, uids), "-f", "-"); err != nil {
+func applyFirewall(c config, ifnames []string, uids []int, page pageAccess) error {
+	if _, err := c.nft(nftRuleset(ifnames, uids, page), "-f", "-"); err != nil {
 		return err
 	}
 	return ensureUnitAccept(c, ifnames)
@@ -90,16 +113,12 @@ func firewallPresent(c config) bool {
 	return err == nil
 }
 
-func unitChainPresent(c config) bool {
-	_, err := c.nft("", "list", "chain", "ip", "filter", "output")
-	return err == nil
-}
-
 // unitAcceptHandles returns the handles of this tool's rules in the unit's
 // ip filter output chain.
 func unitAcceptHandles(c config) []string {
+	have, _ := unitAccepts(c)
 	var hs []string
-	for h := range unitAccepts(c) {
+	for h := range have {
 		hs = append(hs, h)
 	}
 	sort.Strings(hs)
@@ -107,13 +126,14 @@ func unitAcceptHandles(c config) []string {
 }
 
 // unitAccepts maps the handles of this tool's rules in the unit's ip
-// filter output chain to the interface each accepts.
-func unitAccepts(c config) map[string]string {
+// filter output chain to the interface each accepts. ok is false when the
+// chain is absent.
+func unitAccepts(c config) (map[string]string, bool) {
 	out, err := c.nft("", "-a", "list", "chain", "ip", "filter", "output")
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	return parseUnitAccepts(out)
+	return parseUnitAccepts(out), true
 }
 
 func parseUnitAccepts(listing string) map[string]string {
@@ -135,10 +155,10 @@ func parseUnitAccepts(listing string) map[string]string {
 // ensureUnitAccept makes this tool's rules in the unit's chain accept
 // exactly ifnames.
 func ensureUnitAccept(c config, ifnames []string) error {
-	if !unitChainPresent(c) {
+	have, ok := unitAccepts(c)
+	if !ok {
 		return nil
 	}
-	have := unitAccepts(c)
 	var got []string
 	for _, n := range have {
 		got = append(got, n)
@@ -149,7 +169,12 @@ func ensureUnitAccept(c config, ifnames []string) error {
 	if strings.Join(got, " ") == strings.Join(want, " ") {
 		return nil
 	}
+	handles := make([]string, 0, len(have))
 	for h := range have {
+		handles = append(handles, h)
+	}
+	sort.Strings(handles)
+	for _, h := range handles {
 		c.nft("", "delete", "rule", "ip", "filter", "output", "handle", h)
 	}
 	for _, n := range ifnames {

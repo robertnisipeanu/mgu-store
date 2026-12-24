@@ -57,10 +57,28 @@ read as a repo tree. So a repository that has both releases and
   change takes effect at the next head-unit start says so on its last stdout
   line (`{"reboot": "<why>"}`) and the Store shows the tool as
   restart-pending.
+- **Safe mode.** After repeated failed starts of the head unit, the deploy
+  tool keeps every tool's units off (deploy/README.md, "Safe mode"). A unit
+  that recovers the head unit (one that puts BMW's files back) says
+  `"runsInSafeMode": true` in its `units` entry and keeps running. A tool
+  that asks for a head-unit restart writes the start's boot id
+  (`/proc/sys/kernel/random/boot_id`) to
+  `/var/opt/mgu-deploy/restart-requested` first, so the restart never
+  counts as a failed start.
 - **Renderers** say so: `"mguProvides": "renderer"` in the tool's
   `component.json` and catalog entry. An app that requires a renderer is
   satisfied by any installed one, and renderers install side by side
   (native/mgu-render/README.md, "Beside other renderers").
+- **Another Store** says `"mguStore": true` in its `package.json` and uses
+  the updater that is there: the updater writes its secret to the app's
+  `data/updater-secret` at each start, and answers it on the same socket
+  as the MGU Store (native/mgu-updater/README.md, "The socket"). One that
+  needs an updater of its own ships it under an id, folder and socket of
+  its own. While the MGU Store is installed, a changed `mgu-updater` or
+  `mgu-deploy` of another Store is refused, or replaced at the next start
+  (native/mgu-store-guard/README.md). A branch or fork that keeps
+  `updater.conf`'s `store_app` and `builtin_repo` counts as the MGU
+  Store's, so changes to the tools can be tested on a head unit.
 - **Internet.** An app that needs the internet says `"mguInternet": true`
   in its `package.json` (a source package: `"internet": true` in
   `mgu-app.json`). The app gets internet while mgu-uplink is installed
@@ -101,7 +119,8 @@ Build as you do, and upload the packages to a GitHub Release.
 
   ```json
   { "apps": { "acme_gauges": { "title": "Gauges", "description": "…", "author": "…",
-                               "icon": "acme_gauges.png", "iconSha256": "<hex>" } } }
+                               "icon": "acme_gauges.png", "iconSha256": "<hex>",
+                               "texts": { "de": { "title": "Anzeigen", "description": "…" } } } } }
   ```
 
   `icon` names a PNG asset of any release (at most 128 KiB; `iconSha256`
@@ -139,9 +158,12 @@ stick holding `catalog.json` at its root, in `mgu-repo/` or
 | `build` | `"unit"`: the artifact is a source package, built on the head unit (an app only) |
 | `requires` | `{"<id>": "<min version>"}`: installed first |
 | `optional` | listed, never offered as an update until installed |
-| `uninstallable` | the Store offers a tool's Remove (every app but the Store has one) |
+| `uninstallable` | the Store offers a tool's Remove (every app but the Store has one; never the Store's own tools) |
 | `mguHmi` | the head units it is for |
 | `mguProvides` | a tool's capability (`renderer`); the tool kit's `component.json` names it too |
+| `mguNeeds` | capabilities an installed tool must provide first (`["renderer"]`) |
+| `texts` | `{"<language code>": {"title", "description"}}`, by the Store's language codes (`de`, `pt-BR`, `zh-TW`): shown in the head unit's language |
+| `highest` | the highest version of the component this source ever published (`x.y.z`, at least `version`). A unit with a version above it, and above every version the unit has seen this source's repository publish, is offered `version` as an update, unless another source installed it (native/mgu-updater/README.md, "Versions") |
 
 - An app's artifact is an OAP package (as in the releases layout), or with
   `"build": "unit"` a source package: the app's folder with `mgu-app.json`
@@ -153,6 +175,62 @@ stick holding `catalog.json` at its root, in `mgu-repo/` or
 
 `node release/release.js` builds and publishes this layout for this
 repository; `MGU_PUBLISH=dir:<folder>` writes it to a folder.
+
+### Offers and codes
+
+A catalog can also list apps a car does not own yet (**offers**), and an
+HTTPS catalog can unlock downloads with **codes** the owner types in the
+Store. How an app is sold or licensed is up to you: the Store lists the
+offer, sends the codes, and installs what your catalog then lists.
+
+```json
+{ "schema": 2,
+  "components": [ { "id": "acme_gauges", "kind": "app", "version": "1.2.0", "artifact": { … } } ],
+  "offers": [
+    { "id": "acme_radar", "kind": "app", "title": "Radar", "description": "…", "author": "Acme",
+      "icon": "acme_radar.png", "iconSha256": "…", "mguHmi": ["ID7"],
+      "buyUrl": "https://example.com/buy/acme_radar",
+      "texts": { "de": { "title": "Radar", "description": "…" } } },
+    { "id": "acme_laps", "kind": "app", "title": "Lap timer", "status": "Preparing build",
+      "texts": { "de": { "status": "Build wird vorbereitet" } } } ],
+  "codes": [ { "code": "K7QF-3MXR-9TDA", "ok": true, "status": "Gauges" },
+             { "code": "WXYZ-0000", "ok": false, "status": "Unknown code" } ] }
+```
+
+| Field | |
+|---|---|
+| `offers` | apps or tools listed without a download; the Store shows them as *Not owned* |
+| `offers[].id`, `kind`, `title` | required (as in `components`) |
+| `description`, `author`, `icon`, `iconSha256`, `mguHmi`, `texts` | optional, as in `components`; `texts` may also translate `status` |
+| `buyUrl` | optional `https` address, shown as a QR code: a shop, a contact page, whatever you choose |
+| `status` | optional short text (up to three lines show; the rest is cut), shown on the offer's page where an install's progress shows (`Preparing build`). An offer with a `status` shows only that status: its `buyUrl` and code entry show once the status is gone. It is for an offer the owner already has a code for, until you list it in `components`. The Store's list tags it *Pending*; its page shows the `status` |
+| `codes` | optional: your answer for each code the request carried: `ok` (true or false) and a one-line `status` shown beside the code |
+
+- An offer that is malformed is left out on its own; the rest of the
+  catalog still reads. An id in both `components` and `offers` is a
+  component, and an offer shows for no app that is installed or that a
+  source lists as a component for this head unit. When several sources offer one id, the
+  Store shows one: for this head unit, then with a `status`, then from a
+  source that reads, then from an HTTPS source, then the first.
+- The head unit sends an HTTPS source's saved codes with every request
+  for its catalog, in one header: `MGU-Codes: K7QF-3MXR-9TDA, WXYZ-0000`.
+  - Only to the catalog URL's own host, only over `https`, never on a
+    redirect, and never to another host (downloads and icons elsewhere
+    get none). Serve the catalog itself without a redirect.
+  - Codes are 4 to 64 characters `A–Z a–z 0–9 -`, at most 16 per source.
+- Answer with the components those codes unlock in `components` (with
+  artifacts as usual), and the rest as `offers`.
+- Codes match whatever their case: `k7qf-3mxr-9tda` is the code
+  `K7QF-3MXR-9TDA`, saved once, and your answer for either is its answer.
+- When the owner adds a code, the head unit asks for the catalog with it
+  first. `"ok": false` for that code, or a `codes` list without it: the
+  code is not saved and the Store shows your `status` (else *Not
+  accepted*). Without a `codes` list, every code is taken. A saved code
+  you later refuse, or leave out of a `codes` list, stays saved, shown as
+  *Not accepted*, until the owner removes it.
+- Adding or removing a code reads the catalog again at once.
+- Codes are for HTTPS sources only; GitHub, folder and USB sources send
+  none. An updater that does not know `offers` or `codes` ignores them.
 
 ## 3. Repo tree
 
@@ -167,8 +245,8 @@ The repository publishes source only, and the head unit builds every app.
   { "id": "acme-renderd", "kind": "tool", "path": "native/renderd" } ] }
 ```
 
-An entry may also carry `title`, `description`, `requires`, `optional`,
-`uninstallable` and `mguHmi`; otherwise they come from the component's own
+An entry may also carry `title`, `description`, `texts`, `requires`,
+`optional`, `uninstallable` and `mguHmi`; otherwise they come from the component's own
 manifest. A component that cannot be used is left out, the source's error
 says why, and the rest are listed.
 
@@ -178,7 +256,7 @@ says why, and the rest are listed.
 140 × 140). For a source package (`"build": "unit"`), it shows the icon
 its staged tree's `rhmiData/application.json` gives its first entry
 point. Once the app is installed, the Store shows the installed package's
-own icon.
+own icon, and the source's again once it is removed.
 
 ### Channels
 
@@ -215,12 +293,16 @@ script. Version and title come from it and the staged tree:
 - `modules`: the app's own javascript, the entry first. A module
   requires another as `'./<file name>'`, the oap-sdk by the exact names
   in `sdk`, and Node builtins by name; nothing else.
+- `"onDemand"` (optional): modules of `modules` (not the entry) that the
+  build ships beside the bundle as `javascript/<file name>`, which Node
+  loads when the app first requires them: for code the app seldom uses,
+  required where it is used. They require only Node builtins.
 - `"internet": true` (optional): the app gets internet through mgu-uplink.
 
 The head unit links the modules against the oap-sdk modules of its donor
 into `javascript/app.js` (`tools/oap_link.js`, with the donor's module ids)
 and installs the package. The same build runs on a desktop with
-`apps/<id>/tools/build.js --sdk <donor>`, for a test unit.
+`apps/<id>/tools/build.js --sdk <donor>`.
 [`apps/robertn_store`](../apps/robertn_store) is a complete example.
 
 ### Build scripts
@@ -242,6 +324,12 @@ and installs the package. The same build runs on a desktop with
 - The output: the script leaves **exactly one** `<id>@<version>.tgz` OAP
   package in `MGU_OUT` (an empty folder), or the entry's `"output": "<path
   in the repo>"` names the package the build leaves there.
+- `"shared": ["<path>", ...]` (optional): the repository paths, besides
+  the app's folder and the script, the build reads. With it, an install
+  from a public repository downloads only those files, and on a branch a
+  new commit is an update for the app only when it changes them; without
+  it, the whole repository but the other apps' folders is downloaded and
+  counts.
 - `"network": true`, or the ids of the apps that need it: the build may
   download, through an HTTP proxy the head unit gives it (`http_proxy`,
   `https_proxy`; https by CONNECT to port 443, http to port 80, public
@@ -322,7 +410,7 @@ Packages made for IterioDev's App Manager install as they are:
   - Version 1, `{"packages": [{"url", "sha256"}]}`, has each package
     downloaded and read for what it is.
 
-  A package read for what it is (from a version 1 index or a stick) shows
+  An index lists at most 50 packages, each at most 32 MiB. A package read for what it is (from a version 1 index or a stick) shows
   its `icon.png` beside `package.json` (a PNG of at most 128 KiB), `author`
   (or `author.name`) and `store.description` (else `description`).
 - **Service packages** (`package.json` `{name, version, mguService}` and

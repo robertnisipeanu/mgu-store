@@ -386,32 +386,39 @@ func (u usbDeviceInfo) ifaceDriver(n int) string {
 	return filepath.Base(link)
 }
 
+// readUSBDevice reads one USB device under sysBusUSB by its sysName.
+func readUSBDevice(sysName string) (usbDeviceInfo, bool) {
+	dir := filepath.Join(sysBusUSB, sysName)
+	vid, err1 := readSysctl(filepath.Join(dir, "idVendor"))
+	pid, err2 := readSysctl(filepath.Join(dir, "idProduct"))
+	if err1 != nil || err2 != nil {
+		return usbDeviceInfo{}, false // an interface entry ("1-2:1.0"), or half-enumerated
+	}
+	bus, err1 := strconv.Atoi(sysValue(readSysctl(filepath.Join(dir, "busnum"))))
+	dev, err2 := strconv.Atoi(sysValue(readSysctl(filepath.Join(dir, "devnum"))))
+	if err1 != nil || err2 != nil {
+		return usbDeviceInfo{}, false
+	}
+	info := usbDeviceInfo{sysName: sysName, bus: bus, dev: dev,
+		vidpid: strings.ToLower(vid + ":" + pid)}
+	info.product = strings.TrimSpace(sysValue(readSysctl(filepath.Join(dir, "manufacturer"))) + " " +
+		sysValue(readSysctl(filepath.Join(dir, "product"))))
+	info.config, _ = strconv.Atoi(sysValue(readSysctl(filepath.Join(dir, "bConfigurationValue"))))
+	if desc, err := os.ReadFile(filepath.Join(dir, "descriptors")); err == nil {
+		info.configs = parseDescriptors(desc)
+	}
+	return info, true
+}
+
 // scanUSBDevices lists the USB devices under sysBusUSB with their ids,
 // names and descriptors.
 func scanUSBDevices() []usbDeviceInfo {
 	entries, _ := os.ReadDir(sysBusUSB)
 	var out []usbDeviceInfo
 	for _, e := range entries {
-		dir := filepath.Join(sysBusUSB, e.Name())
-		vid, err1 := readSysctl(filepath.Join(dir, "idVendor"))
-		pid, err2 := readSysctl(filepath.Join(dir, "idProduct"))
-		if err1 != nil || err2 != nil {
-			continue // an interface entry ("1-2:1.0"), or half-enumerated
+		if info, ok := readUSBDevice(e.Name()); ok {
+			out = append(out, info)
 		}
-		bus, err1 := strconv.Atoi(sysValue(readSysctl(filepath.Join(dir, "busnum"))))
-		dev, err2 := strconv.Atoi(sysValue(readSysctl(filepath.Join(dir, "devnum"))))
-		if err1 != nil || err2 != nil {
-			continue
-		}
-		info := usbDeviceInfo{sysName: e.Name(), bus: bus, dev: dev,
-			vidpid: strings.ToLower(vid + ":" + pid)}
-		info.product = strings.TrimSpace(sysValue(readSysctl(filepath.Join(dir, "manufacturer"))) + " " +
-			sysValue(readSysctl(filepath.Join(dir, "product"))))
-		info.config, _ = strconv.Atoi(sysValue(readSysctl(filepath.Join(dir, "bConfigurationValue"))))
-		if desc, err := os.ReadFile(filepath.Join(dir, "descriptors")); err == nil {
-			info.configs = parseDescriptors(desc)
-		}
-		out = append(out, info)
 	}
 	return out
 }

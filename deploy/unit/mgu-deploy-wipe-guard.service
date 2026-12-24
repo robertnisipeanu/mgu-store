@@ -1,0 +1,16 @@
+[Unit]
+Description=mgu-deploy crash wipe guard: checks before oapcontroller starts that the guard fits this head unit (iDrive 8)
+# Pulled in and ordered by oapcontroller's drop-in zz-mgu-deploy-wipe-guard.conf. Off in safe mode,
+# after the safe mode guard's start step, which turns safe mode on before it.
+RequiresMountsFor=/var/opt
+After=mgu-deploy-safe-mode.service
+Before=oapcontroller.service
+ConditionPathExists=!/var/opt/mgu-deploy/safe-mode
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Writes /run/mgu-deploy/wipe-guard.env, which oapcontroller's drop-in reads, only when every check passes.
+ExecStart=-/usr/bin/node /var/opt/mgu-deploy/current/wipe_guard.js boot
+TimeoutStartSec=30
+StandardOutput=journal

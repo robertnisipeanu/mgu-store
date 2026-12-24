@@ -1,0 +1,16 @@
+{"name":"RemoteHmiApplication","serviceId":64680,"version":{"major":1,"minor":0},
+ "instances":{"RemoteHmiApplicationInst1":128,"RemoteHmiApplicationInst10":137},
+ "fields":{"uuid":{"schema":{"t":"Utf8D"},"getter":{"id":1}},
+  "applicationStack":{"schema":{"t":"Map","k":{"t":"Utf8D"},"v":{"t":"ArrayD","e":{"t":"UInt32"}}},
+   "getter":{"id":3},"event":{"id":32769,"groups":[1]}}},
+ "events":{"notify":{"id":32771,"groups":[3],"schema":{"t":"Struct","e":[
+  {"n":"eventType","t":"Enum","e":{"ACTION":0,"FOCUS":1,"DATA_REQUEST":2,"VISIBLE":3}},
+  {"n":"sourceId","t":"UInt32"},
+  {"n":"parameterMap","t":"Map","k":{"t":"UInt32"},"v":{"t":"Union","e":[
+   {"n":"signedInteger32Value","t":"Struct","e":[{"n":"value","t":"Int32"}]},
+   {"n":"unsignedInteger32Value","t":"Struct","e":[{"n":"value","t":"UInt32"}]},
+   {"n":"signedInteger64Value","t":"Struct","e":[{"n":"value","t":"Int64"}]},
+   {"n":"unsignedInteger64Value","t":"Struct","e":[{"n":"value","t":"UInt64"}]},
+   {"n":"booleanValue","t":"Bool"},
+   {"n":"float32Value","t":"Struct","e":[{"n":"value","t":"Float"}]},
+   {"n":"stringUtf8Value","t":"Utf8D"}]}}]}}}}

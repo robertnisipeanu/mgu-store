@@ -17,8 +17,8 @@
 
 static pid_t pid;
 static int out = -1, in = -1, reported, unavailable;
-static uint32_t front[MAX_FRONT];
-static int nfront;
+static uint32_t front[MAX_FRONT], covered[MAX_FRONT];
+static int nfront, ncovered;
 static char line[256];
 static size_t len;
 
@@ -32,6 +32,8 @@ int gate_start(const char *command)
     pid = fork();
     if (pid < 0) {
         log_error("foreground gate: fork: %s", strerror(errno));
+        pid = 0;                /* no child: gate_stop must not signal pid -1 (every process) */
+        close(o[0]); close(o[1]); close(i[0]); close(i[1]);
         return -1;
     }
     if (pid == 0) {
@@ -47,7 +49,10 @@ int gate_start(const char *command)
         if (geteuid() == 0 && getegid() != 0 && setgid(0))
             fprintf(stderr, "foreground gate: setgid 0: %s\n", strerror(errno));
         setenv("MGU_RENDER_REPORT_FD", "3", 1);
-        execl("/bin/sh", "sh", "-c", command, (char *)NULL);
+        /* A simple command replaces the shell: the gate is the only process left. */
+        char cmd[512];
+        snprintf(cmd, sizeof cmd, "%s%s", strpbrk(command, ";&|<>()$`\\\"'*?[]{}~#\n") ? "" : "exec ", command);
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
         _exit(127);
     }
     close(o[1]);
@@ -65,16 +70,38 @@ int gate_unavailable(void) { return unavailable; }
 
 int gate_any_front(void) { return nfront > 0; }
 
-int gate_front(uint32_t uid)
+static int listed(const uint32_t *set, int n, uint32_t uid)
 {
-    for (int i = 0; i < nfront; i++)
-        if (front[i] == uid)
+    for (int i = 0; i < n; i++)
+        if (set[i] == uid)
             return 1;
     return 0;
 }
 
+int gate_front(uint32_t uid) { return listed(front, nfront, uid); }
+int gate_covered(uint32_t uid) { return listed(covered, ncovered, uid); }
+
+/* the uids after a line's word, into set */
+static int uids(const char *p, uint32_t *set)
+{
+    int n = 0;
+    char *end;
+    for (; n < MAX_FRONT; p = end) {
+        unsigned long uid = strtoul(p, &end, 10);
+        if (end == p)
+            break;
+        set[n++] = (uint32_t)uid;
+    }
+    return n;
+}
+
 static void report(const char *l)
 {
+    if (!strncmp(l, "covered", 7)) {
+        ncovered = uids(l + 7, covered);
+        log_info("covered by the HMI: %s", ncovered ? l + 8 : "no app");
+        return;
+    }
     nfront = 0;
     if (!strcmp(l, "unavailable")) {
         unavailable = 1;
@@ -86,13 +113,7 @@ static void report(const char *l)
         log_warn("foreground gate: unexpected line '%s': no app in front", l);
         return;
     }
-    char *end;
-    for (const char *p = l + 10; nfront < MAX_FRONT; p = end) {
-        unsigned long uid = strtoul(p, &end, 10);
-        if (end == p)
-            break;
-        front[nfront++] = (uint32_t)uid;
-    }
+    nfront = uids(l + 10, front);
     log_info("in front: %s", nfront ? l + 11 : "no app");
 }
 
@@ -106,7 +127,7 @@ int gate_read(void)
         if (n <= 0) {
             log_error("foreground gate ended: %s", n ? strerror(errno) : "end of output");
             gate_stop();
-            nfront = 0;
+            nfront = ncovered = 0;
             reported = 0;
             len = 0;
             return -1;
@@ -139,6 +160,11 @@ void gate_stop(void)
         close(out);
     in = out = -1;
     kill(pid, SIGTERM);
-    waitpid(pid, NULL, 0);
+    int status = 0;
+    if (waitpid(pid, &status, 0) == pid && !reported && WIFEXITED(status) && WEXITSTATUS(status) == 127) {
+        /* it cannot run on this unit (it, or a library it needs, is missing): as "unavailable" */
+        unavailable = 1;
+        log_warn("foreground gate: it cannot run on this unit (127); it is not started again");
+    }
     pid = 0;
 }
