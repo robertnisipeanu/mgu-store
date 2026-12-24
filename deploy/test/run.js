@@ -5574,7 +5574,7 @@ function groupRoot(env, opts) {
         return g;
     };
     stopHooked(root);
-    root.mgr = startInplace(root, '', Object.assign({ FAKE_INPLACE_STEP_MS: '150', FAKE_INPLACE_TICK_MS: '100' }, env));
+    root.mgr = startInplace(root, '', Object.assign({ FAKE_INPLACE_STEP_MS: '150', FAKE_INPLACE_TICK_MS: '100', FAKE_LOAD: 'none' }, env));
     root.killsBefore = root.kills().length;
     root.bounces = () => root.kills().length - root.killsBefore;
     return root;
@@ -5632,7 +5632,7 @@ function testGroupUpdates() {
     });
     check('group: the report names one under way at a time', said && r.lines[0].at === files[0], JSON.stringify(r.lines));
     check('group: the log says what it took', /updates in one request: 5 in \d+s, up to 2 at once; g_a \d+\.\ds, /.test(r.out) &&
-        /took at most \d+ % of all cores, 25 % or more for at most \d+s, and at most \d+ MB; at least \d+ % of the CPU was idle/.test(r.out), r.out);
+        /took at most \d+ % of all cores, 25 % or more for at most \d+s, and at most \d+ of 100 MB; at least (4[89]|5[012]) % of the CPU was idle/.test(r.out), r.out);
     check('group: a snapshot for each, one window of / for the packages', (r.out.match(/^backup: /gm) || []).length === 5, r.out);
 
     // a fresh install and one that shares trigger_service's permissions go by themselves, in their place
@@ -5726,7 +5726,7 @@ function groupPowerCuts(ids) {
         root.reboot(Math.floor(Date.now() / 1000) + 5);
         const o = root.run(['recover-update']);
         const wrong = groupWrong(root, ['1.0.0', '1.1.0']);
-        startInplace(root, '', { FAKE_INPLACE_STEP_MS: '10', FAKE_INPLACE_TICK_MS: '100' });
+        startInplace(root, '', { FAKE_INPLACE_STEP_MS: '10', FAKE_INPLACE_TICK_MS: '100', FAKE_LOAD: 'none' });
         const again = root.group();
         const after = groupWrong(root, ['1.1.0']);
         if (!cut || o.status !== 0 || wrong || again.status !== 0 || after || (step === 'half' && !half)) {

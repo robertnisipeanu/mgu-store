@@ -51,8 +51,9 @@
  * "power" (the deploy tool that asked and the manager), "manager" (it dies
  * and oapcontroller, fake_manager.js, starts another), "child" (the
  * AppManagement child: the updates under way are rejected), "tool" (the
- * deploy tool alone). $FAKE_LOAD: "cpu", "manager" or "memory", what /proc
- * says is busy, with the hook's seconds passing 20 times as fast.
+ * deploy tool alone). $FAKE_LOAD: what /proc
+ * says is busy, whatever the host does: "none", or "cpu", "manager" or
+ * "memory", with the hook's seconds passing 20 times as fast.
  * $FAKE_INPLACE_TICK_MS: what the hook's every second takes. The log
  * says when an update begins and ends, each ping, each check of
  * trigger_service, writes of uids.txt that overlap, and what goes to the
@@ -320,8 +321,9 @@ if (env.FAKE_INPLACE_TICK_MS) {
     global.setInterval = (f, ms) => every(f, ms === 1e3 ? Number(env.FAKE_INPLACE_TICK_MS) : ms);
 }
 if (env.FAKE_LOAD) {
-    const read = fs.readFileSync, up = process.uptime, from = up.call(process), KB = { cpu: 1000, manager: 1000, memory: 90000 };
-    process.uptime = () => from + (up.call(process) - from) * 20;
+    const read = fs.readFileSync, up = process.uptime, from = up.call(process), KB = { none: 1000, cpu: 1000, manager: 1000, memory: 90000 };
+    const fast = env.FAKE_LOAD === 'none' ? 1 : 20;
+    process.uptime = () => from + (up.call(process) - from) * fast;
     process.execArgv = ['--max_old_space_size=100'];
     // 400 ticks a second over four cores
     const ticks = () => Math.round((process.uptime() - from) * 400);
