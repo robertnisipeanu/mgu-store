@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Store has a sort button beside the filters: A-Z or Z-A, By name or By date (newest or oldest first), all repositories mixed or one group per repository. By date uses the version's publish date from its source (the release's published date or a catalog's publish date); apps without one come last, by name.
+- The filter beside the tabs filters by install state: All, Only installed, Only not installed or Updates only; offers are hidden while an install filter is on.
+- The filter (sources) and sort panels close with a tap outside them; choosing an option applies it at once and keeps the panel open. A tap in the panel's padding or between its rows neither closes it nor presses anything under it. Closing a panel keeps the chosen filter, sort and repositories.
+
 ## 0.9.64
 
 - Other Stores can no longer take over the updater and leave this Store failing with `forbidden`: the Store guard puts it back at the next start of the head unit.

@@ -57,7 +57,8 @@ Object.keys(UNITS).forEach((unit) => fixture.screens().forEach(([name, over, stO
     ok(!f.rec.errors, `${unit} ${name}: every element draws (${f.rec.errors})`);
     ok(f.items.length && f.items.every((it) => it.label && (it.act || it.keepPlace)), `${unit} ${name}: every item has a label, and a press or a greyed-out button's place`);
     const out = f.items.filter((it) => {
-        const ring = p.layout && !f.values.sourceList && it.act !== (f.values.sourceFilter || {}).act ? RING : 0;
+        const headIcon = it.act === (f.values.sourceFilter || {}).act || it.act === (f.values.sort || {}).act;
+        const ring = p.layout && !f.values.sourceList && !headIcon ? RING : 0;
         return !it.reveal && !(it.x - ring >= vp.x - 1 && it.x + it.w + ring <= vp.x + vp.w + 1 &&
             (!p.layout || (it.y - ring >= vp.y && it.y + it.h + ring <= vp.y + vp.h)));
     });
@@ -68,9 +69,10 @@ Object.keys(UNITS).forEach((unit) => fixture.screens().forEach(([name, over, stO
 let f = screen('store');
 eq(f.labels.slice(0, 8), ['Store', 'Installed', 'Sources', 'Settings', 'Restart now', 'All', 'Apps', 'Tools']);
 eq(f.labels[8], 'Sources');
-eq(f.labels.length, 9 + fixture.state().components.length - 1, 'a tile per component but the one for another head unit only');
+eq(f.labels[9], 'Sort');
+eq(f.labels.length, 10 + fixture.state().components.length - 1, 'a tile per component but the one for another head unit only');
 ok(f.labels.indexOf('Car Data') < 0, 'Car Data (iDrive 8 only, not installed) is not listed');
-eq(f.items[9].act, { do: 'open', page: { name: 'app', id: 'robertn_store', source: 'mgu-store', listed: 'robertn_store' } });
+eq(f.items[10].act, { do: 'open', page: { name: 'app', id: 'display-bridge', source: 'mgu-store', listed: 'display-bridge' } });
 const subs = f.values.grid.items.map((t) => t.sub);
 ['Downloading 42 %', 'Update a1b2c3d', 'Waiting', 'Restart pending', 'Failed', 'Installed', '2.1.0 · 402 KB']
     .forEach((s) => ok(subs.indexOf(s) >= 0, `a tile says ${s}`));
@@ -81,7 +83,7 @@ ok(screen('store-apps').values.grid.items.every((t) => t.kind === 'app'), 'Apps 
 
 const choices = screen('repositories', { sourceFilter: [] }, { sources: [{ id: null }, { id: 2 }, { id: '' }, { id: 'one', label: 'Same' },
     { id: 'one', label: 'Duplicate' }, { id: 'two', label: 'Same' }, { id: 'stick', usb: true }, { id: 'stick2', type: 'usb' }] });
-eq(choices.labels, ['All sources', 'Same (one)', 'Same (two)']);
+eq(choices.labels, ['All sources', 'Same (one)', 'Same (two)', 'All', 'Only installed', 'Only not installed', 'Updates only']);
 eq(choices.values.sourceList.map((i) => i.checked), [true, false, false]);
 const subset = screen('repositories');
 eq(subset.values.sourceList.map((i) => i.checked), [false, false, true, false]);
@@ -112,7 +114,7 @@ const many = fixture.state();
 for (let i = 0; i < 30; i++) {
     many.components.push(Object.assign({}, many.components[3], { id: `x${i}`, title: `Extra ${i}` }));
 }
-const T = 9;                    // the first tile: after the side menu, Restart now, filters and repository
+const T = 10;                   // the first tile: after the side menu, Restart now, filters, repository and sort
 const scroll = {};
 f = frame(fixture.model({}, many), { textScale: 1, focus: T + 40, scroll, layout: ID7.layout });
 ok(scroll['store.grid'] > 0 && !f.items[T + 40].reveal, 'the focused tile scrolled into view');
@@ -266,7 +268,7 @@ eq([f.values.primary.text, f.values.primary.disabled, f.items.map((i) => i.label
 later.busy = null;
 f = laterOf({});
 eq([f.values.grid.items.map((t) => [t.id, t.sub, t.badge]), f.values.nav.items[1].badge],
-    [[['car_vitals', 'Restart pending', ''], ['doom', 'Restart pending', 'installed']], ''], 'tiles; not counted as an update');
+    [[['doom', 'Restart pending', 'installed'], ['car_vitals', 'Restart pending', '']], ''], 'tiles; not counted as an update');
 f = laterOf({ tab: 'installed' });
 eq([f.values.apps.items.map((i) => [i.id, i.right, i.chipAct]), f.values.updateAll.hidden], [[['doom', 'chip:Restart pending', null]], true]);
 // installed, and the deploy tool says it does not work until it is set up again: Not working, why on its page
@@ -415,7 +417,7 @@ Object.keys(UNITS).forEach((unit) => {
     const th = def.opts.tileH;
     // the first row's texts but the letter tiles' letters
     const row0 = texts.filter((t) => t.y < def.y + th && t.str.length > 1);
-    eq(row0.slice(0, 3).map((t) => t.str), ['Store', 'robertnisipeanu', 'Installed'], `${unit}: title, source, state`);
+    eq(row0.slice(0, 3).map((t) => t.str), ['Display bridge', 'robertnisipeanu', 'Restart pending'], `${unit}: title, source, state`);
     // the tile's bottom 8 px hold the focus rings (store_frame.js): every line, descenders included, ends above them
     ok(row0.every((t) => t.y + 0.25 * t.size <= def.y + th - 8),
         `${unit}: the lines clear of the focus rings (${row0.map((t) => Math.round(t.y + 0.25 * t.size))} of ${def.y + th - 8})`);
@@ -906,6 +908,90 @@ Object.keys(UNITS).forEach((u) => {
     const g = screen('offer', {}, listedElsewhere);
     eq([g.screen, text(g, 'name'), g.labels.indexOf('Install') >= 0], ['app', 'Radar', true],
         'an offer page whose app another source lists turns into that app\'s page');
+}
+
+/* ---- sorting and the install filter (Store tab) ---- */
+{
+    const base = fixture.state().components[1];
+    const sc = (o) => Object.assign({}, base, { status: 'available', installed: null, updatedAt: null, pendingReboot: false, queued: false }, o);
+    const sortSt = Object.assign(fixture.state(), { busy: null, components: [
+        sc({ id: 'z', title: 'Zeta', source: 'mgu-store', status: 'update', version: '2.0.0', installed: '1.0.0', updatedAt: 300 }),
+        sc({ id: 'a', title: 'alpha', source: 'idrive7-apps', status: 'installed', installed: '1.0.0', updatedAt: 100 }),
+        sc({ id: 'm', title: 'Mid', source: 'mgu-store' }),
+        sc({ id: 'b', title: 'beta', source: 'idrive7-apps', updatedAt: 200 })
+    ] });
+    const offerSt = Object.assign({}, sortSt, { offers: [{ id: 'radar', title: 'Radar', kind: 'app', source: 'idrive7-apps' }] });
+    const ids = (over) => frame(fixture.model(over, sortSt), { textScale: 1, focus: 0, scroll: {}, layout: ID7.layout })
+        .values.grid.items.map((t) => t.id);
+    eq(ids({}), ['a', 'b', 'm', 'z'], 'sort: By name A-Z is the default');
+    eq(ids({ sortDir: 'za' }), ['z', 'm', 'b', 'a'], 'sort: By name Z-A');
+    eq(ids({ sortBy: 'date' }), ['z', 'b', 'a', 'm'], 'sort: By date newest first, no date last');
+    eq(ids({ sortBy: 'date', sortDir: 'za' }), ['a', 'b', 'z', 'm'], 'sort: By date oldest first, no date last');
+    const tieSt = Object.assign({}, sortSt, { components: [sc({ id: 'x', title: 'Alpha', source: 'mgu-store', updatedAt: 100 }),
+        sc({ id: 'y', title: 'Zeta', source: 'mgu-store', updatedAt: 100 })] });
+    eq(frame(fixture.model({ sortBy: 'date' }, tieSt), { textScale: 1, layout: ID7.layout }).values.grid.items.map((t) => t.id),
+        ['x', 'y'], 'sort: By date ties by name A-Z');
+    eq(frame(fixture.model({ sortBy: 'date', sortDir: 'za' }, tieSt), { textScale: 1, layout: ID7.layout }).values.grid.items.map((t) => t.id),
+        ['y', 'x'], 'sort: By date Z-A ties by name Z-A');
+    eq(ids({ sortScope: 'repo' }), ['m', 'z', 'a', 'b'], 'sort: One repo groups by source order, By name within');
+    eq(ids({ sortScope: 'repo', sortDir: 'za' }), ['z', 'm', 'b', 'a'], 'sort: One repo keeps the source order, Z-A within');
+    eq(ids({ installFilter: 'installed' }), ['a', 'z'], 'filter: Only installed');
+    eq(ids({ installFilter: 'not-installed' }), ['b', 'm'], 'filter: Only not installed');
+    eq(ids({ installFilter: 'updates' }), ['z'], 'filter: Updates only (installed with a newer version)');
+    eq(frame(fixture.model({ installFilter: 'installed' }, offerSt), { textScale: 1, layout: ID7.layout })
+        .values.grid.items.some((t) => String(t.id).indexOf('offer:') === 0), false, 'filter: offers hidden in the install filters');
+    eq(frame(fixture.model({}, offerSt), { textScale: 1, layout: ID7.layout })
+        .values.grid.items.some((t) => String(t.id).indexOf('offer:') === 0), true, 'sort: offers stay after the components in All');
+    eq(ids({ sortScope: 'repo', sortDir: 'za', sourceFilter: ['idrive7-apps'] }), ['b', 'a'], 'sort + filter: one repo, Z-A, one source');
+    eq(ids({ sortScope: 'repo', sourceFilter: ['idrive7-apps'], installFilter: 'installed' }), ['a'],
+        'sort + filter: one repo, installed only');
+    eq(ids({ installFilter: 'updates', sourceFilter: ['mgu-store'] }), ['z'], 'filter + repo: updates only in one source');
+    eq(ids({ installFilter: 'updates', sourceFilter: ['idrive7-apps'] }), [], 'filter + repo: updates only, none in the source');
+    eq(ids({ installFilter: 'not-installed', sourceFilter: ['mgu-store'] }), ['m'], 'filter + repo: not installed in one source');
+    const installedOnly = Object.assign({}, sortSt, { components: [
+        sc({ id: 'i1', title: 'InstalledOnly', source: 'mgu-store', status: 'installed', installed: '1.0.0', installedAt: 999999 }),
+        sc({ id: 'd1', title: 'Dated', source: 'mgu-store', updatedAt: 100 })
+    ] });
+    eq(frame(fixture.model({ sortBy: 'date' }, installedOnly), { textScale: 1, layout: ID7.layout }).values.grid.items.map((t) => t.id),
+        ['d1', 'i1'], 'sort: By date ignores installedAt (publish date only), undated last');
+    const emptySrc = Object.assign({}, sortSt, { components: sortSt.components.filter((c) => c.id === 'a') });
+    const emptyFrame = frame(fixture.model({ installFilter: 'installed', sourceFilter: ['mgu-store'] }, emptySrc),
+        { textScale: 1, layout: ID7.layout });
+    eq([emptyFrame.values.grid.items, emptyFrame.values.grid.empty], [[], 'Nothing here'], 'filter: an empty result says so');
+    const odd = Object.assign({}, sortSt, { components: [
+        sc({ id: 'n1', title: '', source: 'mgu-store', updatedAt: 'not-a-date' }),
+        sc({ id: 'n2', source: 'mgu-store', updatedAt: '2026-01-01T00:00:00Z' })
+    ] });
+    eq(frame(fixture.model({ sortBy: 'date' }, odd), { textScale: 1, layout: ID7.layout }).values.grid.items.map((t) => t.id),
+        ['n2', 'n1'], 'sort: invalid dates sort as no date, missing title draws');
+    eq(ids({ sortScope: 'repo', sortDir: 'za' }), ids({ sortScope: 'repo', sortDir: 'za' }), 'sort: repeated selection is stable');
+    const refreshed = Object.assign({}, sortSt, { components: sortSt.components.concat([sc({ id: 'c', title: 'Bravo', source: 'mgu-store' })]) });
+    eq(frame(fixture.model({}, refreshed), { textScale: 1, layout: ID7.layout }).values.grid.items.map((t) => t.id),
+        ['a', 'b', 'c', 'm', 'z'], 'sort: a catalog refresh rebuilds the sorted list');
+}
+
+/* ---- the filter and sort panels: the panel bounds are the drawn sheet ---- */
+{
+    const { layoutOf } = require(path.join(__dirname, '..', 'src', 'store_frame.js'));
+    const st = fixture.state();
+    const main = [{ name: 'main' }];
+    const units = [['iDrive 7', { textScale: 1, layout: ID7.layout }], ['iDrive 8', { textScale: 1, layout: null }]];
+    units.forEach(([unit, opts]) => {
+        eq(frame(fixture.model({ stack: main }, st), opts).panel, null, `${unit}: no panel bounds on the Store page`);
+        [['repositories', 'shade', 'filter'], ['sort', 'sortShade', 'sort']].forEach(([page, sheet, name]) => {
+            const m = fixture.model({ stack: main.concat([{ name: page }]) }, st);
+            const l = layoutOf(m, opts);
+            const c = l.st.components.find((x) => x.name === sheet);
+            ok(!!c && !!l.panel && l.panel.x === c.x && l.panel.y === c.y && l.panel.w === c.w && l.panel.h === c.h,
+                `${unit} ${name} panel: the bounds are its drawn sheet`);
+            eq(frame(m, opts).panel, l.panel, `${unit} ${name} panel: frame() carries the panel bounds`);
+            // the sort panel's page also has the header's sort button (which closes it), outside the sheet
+            const inside = l.items.filter((it) => !(page === 'sort' && it.label === 'Sort'));
+            ok(inside.length > 0 && inside.every((it) => it.x >= l.panel.x && it.y >= l.panel.y &&
+                it.x + it.w <= l.panel.x + l.panel.w && it.y + it.h <= l.panel.y + l.panel.h),
+                `${unit} ${name} panel: its items lie inside the bounds`);
+        });
+    });
 }
 
 console.log(`screens: ${fixture.screens().length} screens in ${Object.keys(UNITS).length} boxes, ${checks} checks pass`);

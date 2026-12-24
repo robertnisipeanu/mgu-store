@@ -78,6 +78,12 @@ function placement(w, h) {
 function ordered(st, page) {
     const cs = st.components;
     if (page && st.name === 'store') {
+        if (cs.some((c) => c.name === 'sortRows')) {
+            return cs.filter((c) => c.name === 'sort' || c.name === 'sortState' || c.name === 'sortRows' || c.name === 'sortRepo');
+        }
+        if (cs.some((c) => c.name === 'sourceList')) {
+            return cs.filter((c) => c.name === 'stateFilter' || c.name === 'sourceList');
+        }
         return cs.filter((c) => c.name === 'sourceList');
     }
     if (st.name === 'confirm') {
@@ -207,15 +213,40 @@ function screenOf(v, scroll, layout) {
     }
     if (v.values.sourceList) {
         const items = v.values.sourceList;
-        const rowH = layout ? 82 : 108;
+        const rowH = layout ? 82 : 96;
         const pad = layout ? 10 : 14;
-        const w = layout ? Math.round(layout.design.w * 0.35) : 940;
-        const x = layout ? layout.design.w - 154 - w : 1560;
+        const headH = layout ? 60 : 76;
+        const gap = layout ? 8 : 10;
+        const w = layout ? Math.round(layout.design.w * 0.46) : 1100;
+        const x = layout ? layout.design.w - 154 - w : 2840 - w;
         const y = layout ? 94 : 259;
-        const h = Math.min(items.length, layout ? 6 : 5) * rowH;
-        components.push({ name: 'shade', gpu: 'sheet', x, y, w, h: h + 2 * pad, opts: { dim: 0.32, radius: pad * 2 } },
-            { name: 'sourceList', gpu: 'appList', x: x + pad, y: y + pad, w: w - 2 * pad, h,
-                opts: { items, rowH, checkboxes: true, top: scroll['store.sourceList'] || 0 } });
+        const h = Math.min(items.length, 5) * rowH;
+        const sf = v.values.stateFilter || {};
+        components.push({ name: 'shade', gpu: 'sheet', x, y, w, h: pad + headH + gap + h + pad, opts: { dim: 0.32, radius: pad * 2 } },
+            { name: 'sourceList', gpu: 'appList', x: x + pad, y: y + pad + headH + gap, w: w - 2 * pad, h,
+                opts: { items, rowH, checkboxes: true, top: scroll['store.sourceList'] || 0 } },
+            { name: 'stateFilter', gpu: 'tabs', x: x + pad, y: y + pad, w: w - 2 * pad, h: headH,
+                opts: { items: sf.items || '', sel: sf.sel || 0, acts: sf.acts || [], style: 'joined', size: layout ? 18 : 24 } });
+    }
+    if (v.values.sortRows) {
+        const rows = v.values.sortRows;
+        const pad = layout ? 10 : 14;
+        const w = layout ? 460 : 620;
+        const x = layout ? layout.design.w - 14 - w : 2840 - w;
+        const y = layout ? 94 : 259;
+        const segH = layout ? 60 : 76;
+        const gap = layout ? 8 : 10;
+        const rowH = layout ? 64 : 88;
+        const listH = rows.length * rowH;
+        const total = pad + segH + gap + listH + gap + segH + pad;
+        const dir = v.values.sortState || {}, scope = v.values.sortRepo || {};
+        components.push({ name: 'sortShade', gpu: 'sheet', x, y, w, h: total, opts: { dim: 0.32, radius: pad * 2 } },
+            { name: 'sortState', gpu: 'tabs', x: x + pad, y: y + pad, w: w - 2 * pad, h: segH,
+                opts: { items: dir.items || '', sel: dir.sel || 0, acts: dir.acts || [], style: 'joined', size: layout ? 22 : 28 } },
+            { name: 'sortRows', gpu: 'appList', x: x + pad, y: y + pad + segH + gap, w: w - 2 * pad, h: listH,
+                opts: { items: rows, rowH, checkboxes: true } },
+            { name: 'sortRepo', gpu: 'tabs', x: x + pad, y: y + pad + segH + gap + listH + gap, w: w - 2 * pad, h: segH,
+                opts: { items: scope.items || '', sel: scope.sel || 0, acts: scope.acts || [], style: 'joined', size: layout ? 22 : 28 } });
     }
     const shift = Object.assign({}, ...components.filter((c) => c.opts.shift && !c.opts.hidden).map((c) => c.opts.shift));
     const placed = components.map((c) => (!shift[c.name] ? c
@@ -284,8 +315,15 @@ function dragFrame(d, baseLayer, rowsLayer, from, top, textScale) {
     return r;
 }
 
+/* The bounds of an open panel (the filter's source list or the sort panel):
+ * its sheet, the drawn area whose outside closes it. null when none is open. */
+function panelOf(st) {
+    const c = st.components.find((x) => x.name === 'shade' || x.name === 'sortShade');
+    return c ? { x: c.x, y: c.y, w: c.w, h: c.h } : null;
+}
+
 /* frame() without the drawing: what can be pressed and where, the scrolling
- * regions and the pictures. */
+ * regions, the open panel and the pictures. */
 function layoutOf(m, opts) {
     const o = opts || {};
     const scroll = o.scroll || {};
@@ -300,7 +338,8 @@ function layoutOf(m, opts) {
         st = screenOf(v, scroll, layout);
         laid = itemsOf(st, page);
     }
-    return { st, screen: v.screen, items: laid.items, regions: laid.regions, icons: icons(v, st), values: v.values };
+    return { st, screen: v.screen, items: laid.items, regions: laid.regions, icons: icons(v, st), values: v.values,
+        panel: panelOf(st) };
 }
 
 function frame(m, opts) {
@@ -314,7 +353,7 @@ function frame(m, opts) {
         const pad = l.values.sourceList || (l.values.sourceFilter && f.act === l.values.sourceFilter.act) ? -5 : 8;
         rec.strokeRoundRect(f.x - pad, f.y - pad, f.w + 2 * pad, f.h + 2 * pad, f.r + pad, 5, FOCUS);
     }
-    return { screen: l.screen, rec, items: l.items, regions: l.regions, icons: l.icons, values: l.values };
+    return { screen: l.screen, rec, items: l.items, regions: l.regions, icons: l.icons, values: l.values, panel: l.panel };
 }
 
 const inside = (r, x, y) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;

@@ -277,13 +277,54 @@ function storeView(m, page) {
     const st = m.st && Object.assign({}, m.st, { components: m.st.components.map((c) => (listed(c) ? Object.assign({}, c, { title: nameOf(c) }) : c)) });
     const choices = repositories(srcs);
     const selected = choices.length > 1 ? m.sourceFilter || [] : [];
-    const matches = (c) => (!selected.length || selected.includes(c.source)) &&
+    const install = m.installFilter || 'all';
+    const matchesSource = (c) => (!selected.length || selected.includes(c.source)) &&
         (m.filter === 'all' || (m.filter === 'app' ? !isTool(c) : isTool(c)));
-    const list = allComps.filter(matches);
+    const isUpdate = (c) => c.status === 'update' && !notForUnit(c) && !c.blocked && !startPending(c);
+    const inInstall = (c) => install === 'all' || (install === 'installed' ? !!c.installed :
+        install === 'not-installed' ? !c.installed : install === 'updates' ? isUpdate(c) : true);
+    const beforeSort = allComps.filter((c) => matchesSource(c) && inInstall(c));
+    // Sorting: By name or By date, A-Z or Z-A (for By date A-Z is newest first), all
+    // repositories mixed or one group per repository in the sources' order.
+    const sortDir = m.sortDir === 'za' ? 'za' : 'az';
+    const sortBy = m.sortBy === 'date' ? 'date' : 'name';
+    const sortScope = m.sortScope === 'repo' ? 'repo' : 'all';
+    const dir = sortDir === 'za' ? -1 : 1;
+    const titleCmp = (a, b) => {
+        const t = String(a.title || '').localeCompare(String(b.title || ''), undefined, { sensitivity: 'base', numeric: true });
+        if (t !== 0) return t;
+        const ia = String(a.id || a.source || ''), ib = String(b.id || b.source || '');
+        return ia < ib ? -1 : ia > ib ? 1 : 0;
+    };
+    // By date is the version's publish date (components[].updatedAt); never the install time.
+    const timeOf = (c) => {
+        const v = c && c.updatedAt;
+        if (typeof v === 'number' && isFinite(v) && v > 0) return v;
+        if (typeof v === 'string' && v && isFinite(Date.parse(v))) return Date.parse(v);
+        return null;
+    };
+    const sortCmp = (a, b) => {
+        if (sortBy === 'date') {
+            const ta = timeOf(a), tb = timeOf(b);
+            if (ta !== null && tb !== null && ta !== tb) return sortDir === 'az' ? tb - ta : ta - tb;
+            if (ta !== null && tb === null) return -1;
+            if (ta === null && tb !== null) return 1;
+            return titleCmp(a, b) * dir;
+        }
+        return titleCmp(a, b) * dir;
+    };
+    const srcOrder = Object.create(null);
+    (srcs || []).forEach((s, i) => { srcOrder[s.id] = i; });
+    const groupOf = (c) => (c.source !== undefined && srcOrder[c.source] !== undefined ? srcOrder[c.source] : (srcs || []).length);
+    const list = beforeSort.slice().sort(sortCmp);
+    if (sortScope === 'repo') {
+        list.sort((a, b) => groupOf(a) - groupOf(b) || sortCmp(a, b));
+    }
     const name = sourceNames(list, srcs);
     const checking = !!(m.connected && m.st && m.st.catalog && m.st.catalog.checking);
     const online = m.connected && m.st && m.st.online;
     const status = busyRow ? '' : statusLine(st, m.connected, m.secret, m.restartNote);
+    const shownOffers = install === 'all' ? offers(m).filter(matchesSource) : [];
     return {
         title: { text: tr("Store") },
         subtitle: busyRow ? { text: `${busy.phase === 'download' ? tr("Downloading {0} %", percent(busy)) : tr(PHASE[busy.phase] || 'Installing')} · ${nameOf(busyRow)}`, color: BLUE }
@@ -293,11 +334,24 @@ function storeView(m, page) {
             : online ? [{ text: tr("Online"), color: GREEN, dot: true }] : [{ text: tr("Offline"), color: AMBER, dot: true }] },
         safeModeOff: safeModeOff(m),
         restartNow: safeModeOff(m).hidden ? restartNow(m) : hidden,
+        sort: button(tr("Sort"), page.name === 'sort' ? { do: 'back' } : { do: 'open', page: { name: 'sort' } }, { vicon: '', style: 'sort' }),
         sourceFilter: choices.length > 1 ? button(tr("Sources"), { do: 'open', page: { name: 'repositories' } },
             { count: selected.length }) : hidden,
+        // The filter's install state above the repository list (opened by the funnel).
+        stateFilter: page.name === 'repositories' ? { items: [tr("All"), tr("Only installed"), tr("Only not installed"), tr("Updates only")].join(','),
+            sel: install === 'installed' ? 1 : install === 'not-installed' ? 2 : install === 'updates' ? 3 : 0,
+            acts: [{ do: 'install-filter', value: 'all' }, { do: 'install-filter', value: 'installed' },
+                { do: 'install-filter', value: 'not-installed' }, { do: 'install-filter', value: 'updates' }] } : null,
+        // The sort panel opened by the sort icon.
+        sortState: page.name === 'sort' ? { items: [tr("A-Z"), tr("Z-A")].join(','), sel: sortDir === 'za' ? 1 : 0,
+            acts: [{ do: 'sort-dir', value: 'az' }, { do: 'sort-dir', value: 'za' }] } : null,
+        sortRows: page.name === 'sort' ? [{ title: tr("By name"), checked: sortBy === 'name', act: { do: 'sort-by', value: 'name' } },
+            { title: tr("By date"), checked: sortBy === 'date', act: { do: 'sort-by', value: 'date' } }] : null,
+        sortRepo: page.name === 'sort' ? { items: [tr("All repo"), tr("One repo")].join(','), sel: sortScope === 'repo' ? 1 : 0,
+            acts: [{ do: 'sort-scope', value: 'all' }, { do: 'sort-scope', value: 'repo' }] } : null,
         sourceList: page.name === 'repositories' ? repositoryRows(choices, selected, page.start || 0) : null,
-        grid: { items: list.map((c) => tile(m, c, busy, name)).concat(offers(m).filter(matches)
-            .map((o) => offerTile(m, o))), empty: m.connected ? tr("Nothing here") : '' }
+        grid: { items: list.map((c) => tile(m, c, busy, name)).concat(shownOffers.map((o) => offerTile(m, o))),
+            empty: m.connected ? tr("Nothing here") : '' }
     };
 }
 

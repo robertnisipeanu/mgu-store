@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "ไม่สามารถเชื่อมต่อกับ GitHub ได้",
     "Save logs": "บันทึกล็อก",
     "Saving": "กำลังบันทึก",
-    "Logs saved": "บันทึกล็อกแล้ว"
+    "Logs saved": "บันทึกล็อกแล้ว",
+    "Only installed": "ติดตั้งแล้วเท่านั้น",
+    "Only not installed": "ยังไม่ได้ติดตั้งเท่านั้น",
+    "All": "ทั้งหมด",
+    "Sort": "เรียงลำดับ",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "ตามชื่อ",
+    "By date": "ตามวันที่",
+    "All repo": "ทุกคลังเก็บ",
+    "One repo": "หนึ่งคลังเก็บ",
+    "Updates only": "เฉพาะการอัปเดต"
   }
 }

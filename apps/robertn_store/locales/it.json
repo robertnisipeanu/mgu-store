@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Impossibile connettersi a GitHub",
     "Save logs": "Salva log",
     "Saving": "Salvataggio",
-    "Logs saved": "Log salvati"
+    "Logs saved": "Log salvati",
+    "Only installed": "Solo installate",
+    "Only not installed": "Solo non installate",
+    "All": "Tutti",
+    "Sort": "Ordina",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Per nome",
+    "By date": "Per data",
+    "All repo": "Tutti i repo",
+    "One repo": "Un repo",
+    "Updates only": "Solo aggiornamenti"
   }
 }

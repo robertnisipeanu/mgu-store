@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Kan ikke koble til GitHub",
     "Save logs": "Lagre logger",
     "Saving": "Lagrer",
-    "Logs saved": "Logger lagret"
+    "Logs saved": "Logger lagret",
+    "Only installed": "Kun installert",
+    "Only not installed": "Kun ikke installert",
+    "All": "Alle",
+    "Sort": "Sorter",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Etter navn",
+    "By date": "Etter dato",
+    "All repo": "Alle repoer",
+    "One repo": "Ett repo",
+    "Updates only": "Kun oppdateringer"
   }
 }

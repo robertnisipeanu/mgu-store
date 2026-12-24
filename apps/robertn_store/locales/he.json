@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "לא ניתן להתחבר אל GitHub",
     "Save logs": "שמירת יומנים",
     "Saving": "שומר",
-    "Logs saved": "היומנים נשמרו"
+    "Logs saved": "היומנים נשמרו",
+    "Only installed": "מותקנות בלבד",
+    "Only not installed": "לא מותקנות בלבד",
+    "All": "הכל",
+    "Sort": "מיון",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "לפי שם",
+    "By date": "לפי תאריך",
+    "All repo": "כל המאגרים",
+    "One repo": "מאגר אחד",
+    "Updates only": "עדכונים בלבד"
   }
 }

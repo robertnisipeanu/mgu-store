@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Keine Verbindung zu GitHub",
     "Save logs": "Protokolle speichern",
     "Saving": "Wird gespeichert",
-    "Logs saved": "Protokolle gespeichert"
+    "Logs saved": "Protokolle gespeichert",
+    "Only installed": "Nur installiert",
+    "Only not installed": "Nur nicht installiert",
+    "All": "Alle",
+    "Sort": "Sortieren",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Nach Name",
+    "By date": "Nach Datum",
+    "All repo": "Alle Repos",
+    "One repo": "Ein Repo",
+    "Updates only": "Nur Updates"
   }
 }

@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Không thể kết nối với GitHub",
     "Save logs": "Lưu nhật ký",
     "Saving": "Đang lưu",
-    "Logs saved": "Đã lưu nhật ký"
+    "Logs saved": "Đã lưu nhật ký",
+    "Only installed": "Chỉ đã cài đặt",
+    "Only not installed": "Chỉ chưa cài đặt",
+    "All": "Tất cả",
+    "Sort": "Sắp xếp",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Theo tên",
+    "By date": "Theo ngày",
+    "All repo": "Tất cả kho",
+    "One repo": "Một kho",
+    "Updates only": "Chỉ cập nhật"
   }
 }

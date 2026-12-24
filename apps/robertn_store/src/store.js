@@ -1051,6 +1051,10 @@ class Store extends OnlineApp {
         switch (act.do) {
         case 'tab': this._drawn.setTab(act.tab); break;
         case 'filter': this._drawn.setFilter(act.filter); break;
+        case 'install-filter': this._drawn.setInstallFilter(act.value); break;
+        case 'sort-dir': this._drawn.setSort('dir', act.value); break;
+        case 'sort-by': this._drawn.setSort('by', act.value); break;
+        case 'sort-scope': this._drawn.setSort('scope', act.value); break;
         case 'back': this._back(); break;
         case 'check': this._checkNow(); break;
         case 'open':

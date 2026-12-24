@@ -349,7 +349,35 @@ func (r *githubReader) fromCatalog(release O) (*listing, error) {
 	for _, c := range append(append([]O{}, l.Components...), l.Offers...) {
 		assetIcon(c, assets)
 	}
+	// The catalog release's own published_at/created_at is already in the
+	// response this read came from; use it when a component carries no date.
+	if ms := releasePublishedMs(release); ms > 0 {
+		for _, c := range l.Components {
+			if c != nil && publishMs(c["updatedAt"]) == nil && publishMs(c["publishedAt"]) == nil {
+				c["updatedAt"] = ms
+			}
+		}
+	}
 	return l, nil
+}
+
+// timeMs: publishMs as a float64 (0 when no time).
+func timeMs(v any) float64 {
+	if x, ok := publishMs(v).(float64); ok {
+		return x
+	}
+	return 0
+}
+
+// releasePublishedMs: a release's published_at (created_at when absent), in ms.
+func releasePublishedMs(rel O) float64 {
+	if rel == nil {
+		return 0
+	}
+	if ms := timeMs(rel["published_at"]); ms > 0 {
+		return ms
+	}
+	return timeMs(rel["created_at"])
 }
 
 func orEmptyText(v any) string {
@@ -388,6 +416,7 @@ func (r *githubReader) fromReleases(releases []any) (*listing, error) {
 	type pick struct {
 		id, version, ext string
 		asset            O
+		published        float64
 	}
 	newest := map[string]*pick{}
 	var meta O
@@ -397,6 +426,10 @@ func (r *githubReader) fromReleases(releases []any) (*listing, error) {
 		rel := obj(x)
 		if rel == nil || truthy(rel["draft"]) || truthy(rel["prerelease"]) {
 			continue
+		}
+		published := timeMs(rel["published_at"])
+		if published == 0 {
+			published = timeMs(rel["created_at"])
 		}
 		for _, y := range arr(rel["assets"]) {
 			listed := obj(y)
@@ -419,7 +452,7 @@ func (r *githubReader) fromReleases(releases []any) (*listing, error) {
 				cmp = compareVersions(m[2], have.version)
 			}
 			if cmp > 0 || (cmp == 0 && m[3] == "tgz" && have.ext != "tgz") {
-				newest[m[1]] = &pick{m[1], m[2], m[3], a}
+				newest[m[1]] = &pick{m[1], m[2], m[3], a, published}
 			}
 		}
 	}
@@ -477,6 +510,11 @@ func (r *githubReader) fromReleases(releases []any) (*listing, error) {
 			if v, ok := t[k]; ok {
 				e[k] = v
 			}
+		}
+		if n.published > 0 {
+			e["updatedAt"] = n.published
+		} else if ms := timeMs(n.asset["updated_at"]); ms > 0 {
+			e["updatedAt"] = ms
 		}
 		e, err := checkExtras(e)
 		if err != nil {

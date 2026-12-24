@@ -141,6 +141,44 @@ func merged(srcs ...O) O {
 	return assign(O{}, srcs...)
 }
 
+// publishMs: a version's publish time as Unix milliseconds (a catalog's
+// publishedAt, a release's published_at and the like). Accepts RFC3339
+// text, numeric text or a number (seconds before 2001-09, milliseconds
+// after); nil when it names no time.
+func publishMs(v any) any {
+	switch x := v.(type) {
+	case string:
+		if x == "" {
+			return nil
+		}
+		if t, err := time.Parse(time.RFC3339, x); err == nil {
+			return float64(t.UnixMilli())
+		}
+		if f, err := strconv.ParseFloat(x, 64); err == nil && f > 0 && !math.IsInf(f, 0) && !math.IsNaN(f) {
+			if f < 1e11 {
+				return f * 1000
+			}
+			return f
+		}
+	case float64:
+		if x > 0 && !math.IsInf(x, 0) && !math.IsNaN(x) {
+			if x < 1e11 {
+				return x * 1000
+			}
+			return x
+		}
+	case int:
+		if x > 0 {
+			return publishMs(float64(x))
+		}
+	case int64:
+		if x > 0 {
+			return publishMs(float64(x))
+		}
+	}
+	return nil
+}
+
 // toJSON: JSON.stringify of v (no HTML escaping, as JavaScript writes it).
 func toJSON(v any) string { return encodeJSON(v, "") }
 

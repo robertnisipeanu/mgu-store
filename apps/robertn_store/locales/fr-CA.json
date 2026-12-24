@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Connexion à GitHub impossible",
     "Save logs": "Enregistrer les journaux",
     "Saving": "Enregistrement",
-    "Logs saved": "Journaux enregistrés"
+    "Logs saved": "Journaux enregistrés",
+    "Only installed": "Installées uniquement",
+    "Only not installed": "Non installées uniquement",
+    "All": "Tout",
+    "Sort": "Trier",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Par nom",
+    "By date": "Par date",
+    "All repo": "Tous les dépôts",
+    "One repo": "Un dépôt",
+    "Updates only": "Mises à jour uniquement"
   }
 }

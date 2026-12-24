@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Не вдалося підключитися до GitHub",
     "Save logs": "Зберегти журнали",
     "Saving": "Збереження",
-    "Logs saved": "Журнали збережено"
+    "Logs saved": "Журнали збережено",
+    "Only installed": "Лише встановлені",
+    "Only not installed": "Лише невстановлені",
+    "All": "Усі",
+    "Sort": "Сортувати",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "За назвою",
+    "By date": "За датою",
+    "All repo": "Усі репозиторії",
+    "One repo": "Один репозиторій",
+    "Updates only": "Лише оновлення"
   }
 }

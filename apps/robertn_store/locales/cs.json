@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Nelze se připojit ke GitHubu",
     "Save logs": "Uložit protokoly",
     "Saving": "Ukládání",
-    "Logs saved": "Protokoly uloženy"
+    "Logs saved": "Protokoly uloženy",
+    "Only installed": "Pouze nainstalované",
+    "Only not installed": "Pouze nenainstalované",
+    "All": "Vše",
+    "Sort": "Seřadit",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Podle názvu",
+    "By date": "Podle data",
+    "All repo": "Všechny repozitáře",
+    "One repo": "Jeden repozitář",
+    "Updates only": "Pouze aktualizace"
   }
 }

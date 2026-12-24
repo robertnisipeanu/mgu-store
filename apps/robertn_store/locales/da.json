@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Kan ikke oprette forbindelse til GitHub",
     "Save logs": "Gem logfiler",
     "Saving": "Gemmer",
-    "Logs saved": "Logfiler gemt"
+    "Logs saved": "Logfiler gemt",
+    "Only installed": "Kun installeret",
+    "Only not installed": "Kun ikke installeret",
+    "All": "Alle",
+    "Sort": "Sortér",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Efter navn",
+    "By date": "Efter dato",
+    "All repo": "Alle repos",
+    "One repo": "Ét repo",
+    "Updates only": "Kun opdateringer"
   }
 }

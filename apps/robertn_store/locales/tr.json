@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "GitHub bağlantısı kurulamadı",
     "Save logs": "Günlükleri kaydet",
     "Saving": "Kaydediliyor",
-    "Logs saved": "Günlükler kaydedildi"
+    "Logs saved": "Günlükler kaydedildi",
+    "Only installed": "Yalnızca yüklü",
+    "Only not installed": "Yalnızca yüklü değil",
+    "All": "Tümü",
+    "Sort": "Sırala",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "İsme göre",
+    "By date": "Tarihe göre",
+    "All repo": "Tüm depolar",
+    "One repo": "Bir depo",
+    "Updates only": "Yalnızca güncellemeler"
   }
 }

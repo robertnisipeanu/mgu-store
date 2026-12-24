@@ -136,12 +136,26 @@ module.exports = {
      "onTap": "event:sourceFilter"
     },
     {
+     "name": "sort",
+     "rtype": "gpu",
+     "gpu": "vbutton",
+     "x": 2452,
+     "y": 130,
+     "w": 126,
+     "h": 111,
+     "opts": {
+      "text": "",
+      "style": "sort",
+      "size": 56
+     }
+    },
+    {
      "name": "online",
      "rtype": "gpu",
      "gpu": "chips",
-     "x": 2430,
+     "x": 2589,
      "y": 146,
-     "w": 410,
+     "w": 251,
      "h": 84,
      "opts": {
       "items": "",

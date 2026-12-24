@@ -312,3 +312,52 @@ func TestForeignListing(t *testing.T) {
 		}
 	}
 }
+
+// Publish timestamps: RFC3339 text, milliseconds or seconds become milliseconds; a release uses
+// published_at, else created_at; text that names no time is no date.
+func TestPublishTime(t *testing.T) {
+	cases := []struct {
+		in   any
+		want float64
+	}{
+		{"2026-01-02T03:04:05Z", 1767323045000},
+		{"2026-01-02T03:04:05.500Z", 1767323045500},
+		{1767323045000.0, 1767323045000},
+		{"1767323045000", 1767323045000},
+		{1767323045.0, 1767323045000},
+		{"", 0},
+		{"not a date", 0},
+		{nil, 0},
+	}
+	for _, c := range cases {
+		if got := timeMs(c.in); got != c.want {
+			t.Errorf("timeMs(%v) = %v, want %v", c.in, got, c.want)
+		}
+	}
+	if releasePublishedMs(O{"published_at": "2026-01-02T03:04:05Z", "created_at": "2020-01-01T00:00:00Z"}) != 1767323045000 {
+		t.Error("release published_at wins over created_at")
+	}
+	if releasePublishedMs(O{"created_at": "2026-01-02T03:04:05Z"}) != 1767323045000 {
+		t.Error("release created_at when published_at is absent")
+	}
+}
+
+// The source's update date, when it gives one, stays on the component's row (the Store's By date):
+// updatedAt (GitHub published_at and the like, RFC3339 or ms) or a catalog's publishedAt.
+func TestPlanUpdatedAt(t *testing.T) {
+	rows := plan([]resolvedRow{
+		{entry: O{"id": "dated", "kind": "app", "title": "Dated", "version": "1.0.0", "updatedAt": 1766000000000.0}, source: "s"},
+		{entry: O{"id": "undated", "kind": "app", "title": "Undated", "version": "1.0.0"}, source: "s"},
+		{entry: O{"id": "catalog", "kind": "app", "title": "Catalog", "version": "1.0.0", "publishedAt": 1767323045000.0}, source: "s"},
+		{entry: O{"id": "rfc", "kind": "app", "title": "Rfc", "version": "1.0.0", "publishedAt": "2026-01-02T03:04:05Z"}, source: "s"},
+		{entry: O{"id": "secs", "kind": "app", "title": "Secs", "version": "1.0.0", "publishedAt": 1767323045.0}, source: "s"},
+		{entry: O{"id": "both", "kind": "app", "title": "Both", "version": "1.0.0", "updatedAt": 1766000000000.0, "publishedAt": 1767323045000.0}, source: "s"},
+		{entry: O{"id": "bad", "kind": "app", "title": "Bad", "version": "1.0.0", "updatedAt": "not a date"}, source: "s"},
+	}, nil)
+	want := []any{1766000000000.0, nil, 1767323045000.0, 1767323045000.0, 1767323045000.0, 1766000000000.0, nil}
+	for i, w := range want {
+		if rows[i]["updatedAt"] != w {
+			t.Errorf("%s updatedAt = %v, want %v", str(rows[i], "id"), rows[i]["updatedAt"], w)
+		}
+	}
+}

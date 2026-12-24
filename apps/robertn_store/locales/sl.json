@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Povezava z GitHubom ni mogoča",
     "Save logs": "Shrani dnevnike",
     "Saving": "Shranjevanje",
-    "Logs saved": "Dnevniki shranjeni"
+    "Logs saved": "Dnevniki shranjeni",
+    "Only installed": "Samo nameščeno",
+    "Only not installed": "Samo neinštalirano",
+    "All": "Vse",
+    "Sort": "Razvrsti",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Po imenu",
+    "By date": "Po datumu",
+    "All repo": "Vsa skladišča",
+    "One repo": "Eno skladišče",
+    "Updates only": "Samo posodobitve"
   }
 }

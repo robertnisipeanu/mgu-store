@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Não é possível ligar ao GitHub",
     "Save logs": "Guardar registos",
     "Saving": "A guardar",
-    "Logs saved": "Registos guardados"
+    "Logs saved": "Registos guardados",
+    "Only installed": "Somente instalados",
+    "Only not installed": "Somente não instalados",
+    "All": "Todos",
+    "Sort": "Ordenar",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Por nome",
+    "By date": "Por data",
+    "All repo": "Todos os repos",
+    "One repo": "Um repositório",
+    "Updates only": "Somente atualizações"
   }
 }

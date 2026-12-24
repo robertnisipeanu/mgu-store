@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Store's components carry `updatedAt` — when the version was published by its source, when the source already gives the date in its answer: a GitHub release's `published_at`/`created_at` (releases layout), a catalog release's `published_at`/`created_at` or a catalog entry's `publishedAt` (catalog sources), and `installedAt`, when the app was installed or last updated on the head unit. No extra GitHub API requests are made; a source without a date leaves `updatedAt` empty.
+
 ## 0.8.96
 
 - Updates of the Store and its tools always come from the MGU Store's own repository, also after another Store pointed them elsewhere.

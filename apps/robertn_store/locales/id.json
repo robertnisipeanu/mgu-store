@@ -231,6 +231,17 @@
     "Cannot connect to GitHub": "Tidak dapat terhubung ke GitHub",
     "Save logs": "Simpan log",
     "Saving": "Menyimpan",
-    "Logs saved": "Log tersimpan"
+    "Logs saved": "Log tersimpan",
+    "Only installed": "Hanya terpasang",
+    "Only not installed": "Hanya belum terpasang",
+    "All": "Semua",
+    "Sort": "Urutkan",
+    "A-Z": "A-Z",
+    "Z-A": "Z-A",
+    "By name": "Menurut nama",
+    "By date": "Menurut tanggal",
+    "All repo": "Semua repo",
+    "One repo": "Satu repo",
+    "Updates only": "Hanya pembaruan"
   }
 }
