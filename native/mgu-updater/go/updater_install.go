@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -945,6 +946,7 @@ func (u *updater) next() {
 	if len(u.queue) == 0 {
 		u.prepareAhead()
 		u.ctx.batch.clear()
+		go debug.FreeOSMemory() // what the queue kept, and its garbage
 		u.busy = nil
 		u.changed()
 		return
