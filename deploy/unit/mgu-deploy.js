@@ -11708,6 +11708,10 @@ function sayLoad(st, ids, secs) {
     limit = l.limitKb ? ' of ' + Math.round(l.limitKb / 1024) : '';
     say('the app manager with its installer took at most ' + Math.round(l.cpu) + ' % of all cores, 25 % or more for at most ' + Math.round(l.hotS) +
         's, and at most ' + Math.round(l.memKb / 1024) + limit + ' MB of private memory; at least ' + Math.round(l.idle) + ' % of the CPU was idle');
+    if (st.acl) {
+        say('permissions: ' + st.acl.calls + ' calls by the helper, up to ' + (st.acl.slowestMs / 1000).toFixed(1) + 's each; ' +
+            st.acl.bmw + ' by the app manager\'s own script');
+    }
 }
 /* What an app install may leave behind: app homes the manager created,
  * the fallback app list and the fallback itself; for an update, the app's
