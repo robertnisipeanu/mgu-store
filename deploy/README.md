@@ -384,7 +384,9 @@ command lists `install-batch` under `can` in `status --json`.
   goes back and is installed again on its own.
 - **Each one's own:** its snapshot, hooks, `check`, records and rollback. A
   rollback puts back the tool's own files and takes out only its own names
-  from the lists the tools share. Apps go to the app manager one at a time.
+  from the lists the tools share.
+- **Apps** go to the app manager one at a time, but for updates on iDrive 7,
+  which run two at once (below).
 - `--needs a=b`: `a` is begun only once `b` of the same run is installed.
 - `--cancellable`: each artifact has an empty file `<artifact>.queued`
   beside it, which the run takes away as it begins that artifact. The caller
@@ -399,7 +401,7 @@ artifact by its path:
 | `{"done": <file>}` | it is installed, on disk with its records |
 | `{"failed": <file>, "why": <reason>, "refused": <bool>}` | it is as before (a first install whose service is not healthy stays, as in `install`); `refused`: nothing of it was changed |
 | `{"cancelled": <file>}` | not begun: its `.queued` file was gone |
-| `{"later": <file>}` | not begun: what it needs failed, it found no room in RAM beside the others, or it is an app and the app manager did not finish one before it in time; for another run |
+| `{"later": <file>}` | not begun: what it needs failed, it found no room in RAM beside the others, or it is an app and the app manager did not finish one before it in time or stopped meanwhile; for another run |
 
 It exits 1 when one failed. An artifact without an outcome when the run
 ends was not finished: the run was stopped, or failed before it began any.
@@ -897,6 +899,36 @@ it to units that recover the head unit or leave safe mode:
 The next install that goes through as a whole (of any app or tool) leaves
 safe mode, as does `safe-mode off --yes` (the Store's **Leave safe mode**).
 Our tools start again at the next start of the head unit.
+
+#### Two app updates at once (iDrive 7)
+
+The in-place hook (`deploy/unit/fallback_build.js`, `batchHook`) takes up to
+eight updates in one request and makes two at once. For all of them it holds
+one place in the app manager's own install queue: what BMW or the owner
+starts meanwhile waits, then runs. The status file's `batch` says how many
+the running hook makes at once; without it (an earlier copy still running
+until the next start, or an app manager that lacks something the batch
+needs) each app is its own request, as in `install`. By themselves always:
+fresh installs, and apps whose SOME/IP manifest names `wodInstances`.
+
+- **Load:** an app begins only while the CPU was at least 15 % idle over the
+  last 2 s, the app manager and its installer were not at 25 % of all cores
+  for 10 s (at 30 s the head unit restarts them and every app), and their
+  memory is within 75 % of the app manager's limit; after a start, once
+  provisioning has reached the app. After 30 s of waiting the rest goes one at
+  a time.
+- **One app fails:** it is put back when all have ended, with one restart of
+  the app manager for those it had unregistered.
+- **The installer or the app manager stops:** no other app begins; the rest
+  is `later`. After the app manager stopped, this run does not restart it
+  again, and the hook takes one app at a time until the next start of the
+  head unit.
+- **A power cut:** `state.json` `inflight` has a record for each app. The next
+  start puts back each that was unregistered, and takes out the packages of
+  those not begun, before the app manager runs.
+- The report names one app at work at a time. The run's output, which the
+  updater's log keeps, says for each request how many ran at once, the seconds
+  of each app, and the highest load.
 
 A tool that restarts the head unit itself writes the start's boot id
 (`/proc/sys/kernel/random/boot_id`) to

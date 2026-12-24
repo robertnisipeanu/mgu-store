@@ -6338,14 +6338,19 @@ function putBackUpdates(state, list, failed) {
     if (!list.length || !mgrDataReady()) return out;
     list.forEach(function (fl) {
         var saved = savedFolders(fl), hs = lstatOrNull(appHome(fl.uid)), ss = lstatOrNull(path.join(saved, 'source'));
-        var man = readJsonOrNull(path.join(fl.backup, 'manifest.json')), entries = man && Array.isArray(man.entries) ? man.entries : [];
+        var man = readJsonOrNull(path.join(fl.backup, 'manifest.json')), entries = man && Array.isArray(man.entries) ? man.entries : null;
+        var l = (entries || []).filter(function (e) { return e.path === customAppsFile(); })[0];
+        var before = l && l.kind === 'file' ? readJsonOrNull(path.join(fl.backup, l.stored)) : {};
         /* An entry that names a uid: MainApp's update ended (under this uid or
          * another, whose data homes_moving takes there) or did not begin. One
          * that does not read or names no uid (written when the head unit went
          * off) is none: the snapshot's replaces it. */
         var cur = readJsonOrNull(appEntryFile(fl.id)), has = sourceVersion(fl.uid);
-        var x = { fl: fl, entries: entries, saved: saved, entry: entries.filter(function (e) { return e.path === appEntryFile(fl.id) && e.kind === 'file'; })[0] };
-        if (cur && cur.userId && (Number(cur.userId) !== fl.uid || (has === fl.version && !failed))) { end(fl); return; }
+        /* a snapshot that does not read says nothing of how it was */
+        var known = entries !== null && before !== null;
+        if (cur && cur.userId && (Number(cur.userId) !== fl.uid || (has === fl.version && !failed) || !known)) { end(fl); return; }
+        if (!known) { warn(fl.id + ' is not put back: its snapshot ' + fl.backup + ' does not read'); return; }
+        var x = { fl: fl, entries: entries, before: before, saved: saved, entry: entries.filter(function (e) { return e.path === appEntryFile(fl.id) && e.kind === 'file'; })[0] };
         if (cur && cur.userId && has !== null && has !== fl.version) { light.push(x); return; }
         if (hs && hs.isDirectory() && ss && ss.isDirectory() && x.entry && !uidTakenBy(fl.uid, fl.id)) whole.push(x);
     });
@@ -6375,10 +6380,8 @@ function putBackUpdates(state, list, failed) {
                 { type: 'copy', src: path.join(x.fl.backup, e.stored), path: e.path, mode: e.mode, uid: e.uid, gid: e.gid });
         });
         // Maintenance and removals can change other listings before this boot.
-        var l = x.entries.filter(function (e) { return e.path === customAppsFile(); })[0];
-        var before = l && l.kind === 'file' ? readJson(path.join(x.fl.backup, l.stored)) : {};
-        if (!custom) custom = before;
-        else if (Object.prototype.hasOwnProperty.call(before, x.fl.id)) custom[x.fl.id] = before[x.fl.id];
+        if (!custom) custom = x.before;
+        else if (Object.prototype.hasOwnProperty.call(x.before, x.fl.id)) custom[x.fl.id] = x.before[x.fl.id];
         else delete custom[x.fl.id];
     });
     rootfsWindow(ops);
@@ -11539,8 +11542,8 @@ function installRun(args, afresh) {
                 rmrf(INPLACE_REQUEST);
                 say('one at a time: ' + why);
                 batch.oneByOne = true;
-                back(ts);
-                return 0;
+                try { back(ts); return 0; } catch (e) { ts.forEach(function (t) { batchFailed(t.a, e); }); } // the next start puts them back
+                return n;
             }
             /* t is updated, as uid */
             var updated = function (t, uid) {
@@ -11554,9 +11557,12 @@ function installRun(args, afresh) {
                 } catch (e) { t.failed = e; }
             };
             var open = function (t) { return !t.over; };
+            var first = FAKE ? null : procStatInfo(q.pid);
             var gone = function () {
-                var cur = !FAKE && procStatInfo(q.pid) ? q.pid : managerPid();
-                return !!cur && cur !== q.pid;
+                var now = first && procStatInfo(q.pid);
+                if (now && now.ticks === first.ticks) return false; // without a ps each time
+                var cur = managerPid();
+                return !!cur && (cur !== q.pid || !!now);
             };
             st = q.st;
             movedAt = from = monoMs();

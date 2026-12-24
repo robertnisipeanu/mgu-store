@@ -44,7 +44,9 @@
  * uids.txt written, "half", the new version in place and registered,
  * uids.txt written, "after". $FAKE_INPLACE_BAD: ids whose update is rejected
  * before the app is unregistered; $FAKE_INPLACE_REJECT: after it;
- * $FAKE_INPLACE_HANG: ids that hang there. $FAKE_INPLACE_CUT,
+ * $FAKE_INPLACE_HANG: ids that hang there. $FAKE_INPLACE_UNKNOWN_MS: how long
+ * after the first request provisioning has not reached the apps, whose updates
+ * are refused as disabled until then. $FAKE_INPLACE_CUT,
  * "<what>:<id>:<step>": what stops at that step of that app's update, once:
  * "power" (the deploy tool that asked and the manager), "manager" (it dies
  * and oapcontroller, fake_manager.js, starts another), "child" (the
@@ -90,6 +92,11 @@ const listedAtStart = (() => {
 })();
 const batch = env.FAKE_MGR_DIR !== 'oap-mainapp21' && !env.FAKE_INPLACE_NO_BATCH;
 let writing = 0;
+let asked = 0;
+const unknown = () => {
+    asked = asked || Date.now();
+    return Date.now() - asked < Number(env.FAKE_INPLACE_UNKNOWN_MS || 0);
+};
 const appRegistry = {
     // as MainApp's: the lines are those registered as the write begins, the file is written later
     writeUidAppNameMappingFile: () => {
@@ -110,7 +117,7 @@ const appRegistry = {
                 fake.log(`finished ${id} on its own`);
             }, 1500);
         }
-        return modeFor('install') === 'refuse' || fs.existsSync(entry(id)) ? { id } : null;
+        return modeFor('install') === 'refuse' || fs.existsSync(entry(id)) ? { id, isEnabled: () => (unknown() ? null : true) } : null;
     }
 };
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -191,6 +198,7 @@ function stepped(id) {
         const app = stub._ipc && stub._ipc._instances.app;
         (app ? app.isEnabled('trigger_service') : Promise.resolve(true)).then((on) => on && fake.log(`trigger_service checked by ${id}`))
             .then(() => delay(ms)).then(live).then(() => cutAt(id, 'before')).then(live).then(() => {
+                if (unknown()) throw rejected(`${id} has been disabled (enabled = null / allowed = false)`);
                 if (ids('FAKE_INPLACE_BAD').indexOf(id) >= 0) throw rejected(`${id} has no main file`);
                 const was = fake.unregister(id);
                 return appRegistry.writeUidAppNameMappingFile().then(() => delay(ms)).then(live).then(() => cutAt(id, 'half')).then(live).then(() => {

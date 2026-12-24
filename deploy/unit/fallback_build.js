@@ -335,7 +335,9 @@ var BATCH_AT_ONCE = 2;
  * restarts every app: load() measures as it does (utime and stime;
  * RssAnon, RssFile, RssShmem and VmSwap in kB against the limit MainApp got
  * as --max_old_space_size, that is the limit / 1024). An app begins only
- * when there is room, else after WAIT_S one at a time.
+ * when there is room, and once MainApp's provisioning has reached it since
+ * its start (isEnabled is null until then, and its update refused as that of
+ * a disabled app), else after WAIT_S one at a time.
  *
  * Once the child is gone, no other app begins: those it was updating failed.
  * wanted(): whether the deploy tool still waits for the rest. */
@@ -453,13 +455,16 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
                 .then(() => writeUids()).catch(() => {})
                 .then(() => { undo.reverse().forEach(f => { try { f(); } catch (e) { /* as it is */ } }); resolve(state); });
         };
+        const unknown = id => {
+            try { const app = registry.getById(id); return fn(app, "isEnabled") && null === app.isEnabled(); } catch (e) { return false; }
+        };
         /* one app begins at a time: what it takes shows in the next second's sample */
         const step = () => {
             if (over || !ready) return;
             if (left.length && !state.stopped && !wanted()) state.stopped = "the deploy tool does not wait for the rest";
             if (!left.length || state.stopped) { running || end(); return; }
             if (running >= most) return;
-            const why = most > 1 ? at.why() : null, now = process.uptime();
+            const why = most > 1 ? unknown(left[0]) ? "no provisioning yet" : at.why() : null, now = process.uptime();
             if (why) {
                 since = since === null ? now : since;
                 if (now - since < WAIT_S) return;

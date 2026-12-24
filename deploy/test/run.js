@@ -5783,6 +5783,22 @@ function testGroupRecoverCut() {
     check(`group cut: a cut while the next start puts them back is taken up at the one after (${cuts} places)`, cuts >= 2 && !bad.length, bad.join('\n'));
 }
 
+/* One of several whose snapshot does not read: the others are put back. */
+function testGroupRecoverTorn() {
+    const root = groupRoot({ FAKE_INPLACE_CUT: 'power:g_a:half' });
+    root.group();
+    const half = GROUP.filter((id) => !uidOf(root, id));
+    const records = root.state().inflight;
+    // of one unregistered and one not begun
+    [half[0], 'g_e'].forEach((id) => fs.writeFileSync(path.join(records.find((r) => r.id === id).backup, 'manifest.json'), '{"entries":'));
+    root.reboot(Math.floor(Date.now() / 1000) + 5);
+    const r = root.run(['recover-update']), listed = readJson(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`));
+    check('group cut: a snapshot that does not read keeps only its own app from being put back', r.status === 0 && half.length === 2 && !uidOf(root, half[0]) &&
+        uidOf(root, half[1]) === root.uids[GROUP.indexOf(half[1])] && versionOf(root, half[1]) === '1.0.0' && r.out.includes(`${half[0]} is not put back`) &&
+        root.state().inflight.length === 1 && root.state().inflight[0].id === half[0] && GROUP.every((id) => id in listed), `${half}\n${JSON.stringify(root.state().inflight)}\n${r.out}`);
+    stopHooked(root);
+}
+
 /* The deploy tool is killed, the head unit goes on: the manager begins no
  * other app, and the next run puts back what was not begun. */
 function testGroupToolKilled() {
@@ -5833,6 +5849,15 @@ function testGroupLoad() {
             new RegExp(`waited \\d+s for the head unit; then one at a time: ${why}`).test(r.out), `${r.out}\n${r.log.join('\n')}`);
         stopHooked(root);
     });
+}
+
+/* MainApp's provisioning has not reached the apps yet: they wait for it. */
+function testGroupUnknown() {
+    const root = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '1500' });
+    const r = root.group();
+    check('group: an app begins once provisioning has reached it', r.status === 0 && !groupWrong(root, ['1.1.0']) && mostAtOnce(r.log) === 2 &&
+        /waited \d+s for the head unit/.test(r.out) && !/one at a time/.test(r.out), r.out);
+    stopHooked(root);
 }
 
 /* What the hook takes as a batch. */
@@ -15612,10 +15637,12 @@ const SUITES = [
     testGroupPowerCut2,
     testGroupPowerCutSync,
     testGroupRecoverCut,
+    testGroupRecoverTorn,
     testGroupToolKilled,
     testGroupHang,
     testGroupEarlierHook,
     testGroupLoad,
+    testGroupUnknown,
     testGroupHook,
     testBatchId8,
     testPairInstallCutSync,
