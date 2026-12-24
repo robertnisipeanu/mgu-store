@@ -187,8 +187,8 @@ var HOOK = 'if(!__mguDeployGuard.on);else if(isMainapp&&section===mainAppSection
  * A request that says when it was written (boot, up: the boot id and the
  * uptime) is refused by a manager that started after it: the one it was for
  * is gone. On iDrive 7 an update waits until MainApp's provisioning has
- * reached the app since its start (batchHook's enabled): MainApp refuses it
- * before as that of a disabled app.
+ * reached the app (batchHook's enabled), which MainApp refuses before as that
+ * of a disabled app, and fails as NOT_PROVISIONED after ENABLE_WAIT_S.
  *
  * On iDrive 7 the status file's batch says how many updates the hook makes
  * at once (0: it takes none together), for a request {id, action: "batch",
@@ -349,15 +349,16 @@ var BATCH_AT_ONCE = 2;
  * Once the child is gone, no other app begins: those it was updating failed.
  * wanted(): whether the deploy tool still waits for the rest. */
 function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
-    const fs = require("fs"), path = require("path"), TRS = "trigger_service", WAIT_S = 30, SETTLED_S = 180;
+    const fs = require("fs"), path = require("path"), TRS = "trigger_service", WAIT_S = 30, ENABLE_WAIT_S = 300;
     const fn = (o, m) => !!o && "function" === typeof o[m];
     const text = f => fs.readFileSync(f, "latin1");
-    /* true, false, or null while provisioning has not reached app id since MainApp's start: one
-     * still so after SETTLED_S has none, as an app MainApp did not find listed at its start */
+    /* true, false, or null while provisioning has not reached app id: since MainApp's start, or since
+     * the app's last update, which registers it anew. MainApp takes it in through the queue of its app
+     * starts and entry points, which can take minutes. */
     const enabled = id => {
         try {
             const app = registry.getById(id), on = fn(app, "isEnabled") ? app.isEnabled() : true;
-            return null === on && process.uptime() < SETTLED_S ? null : !!on && (!fn(app, "isAllowed") || !!app.isAllowed());
+            return null === on ? null : !!on && (!fn(app, "isAllowed") || !!app.isAllowed());
         } catch (e) { return true; }
     };
     const size = fn(stub, "update") && fn(stub, "_fork") && "function" === typeof callMethod && stub._appRegistry === registry &&
@@ -516,8 +517,13 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
             job = () => { clearInterval(early); return run(r, wanted, said, at); };
             return stub.update(mark);
         },
-        reached: id => new Promise(resolve => {
-            const look = () => { null === enabled(id) ? setTimeout(look, 1e3) : resolve(); };
+        reached: id => new Promise((resolve, reject) => {
+            const until = process.uptime() + ENABLE_WAIT_S;
+            const look = () => {
+                if (null !== enabled(id)) return resolve();
+                if (process.uptime() < until) return void setTimeout(look, 1e3);
+                reject(Object.assign(new Error(`provisioning has not reached ${id}`), { reason: "NOT_PROVISIONED" }));
+            };
             look();
         }) };
 }

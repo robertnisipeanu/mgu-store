@@ -140,6 +140,7 @@ function install(id, how, source) {
         return null;
     }
     unpack(pkg.file, path.join(h, 'source'));
+    givePermissions(id);
     write(path.join(h, 'someipInterfaces', 'acl.json'), '{}\n');
     // $FAKE_MGR_MAKES_DATA: the app writes its data folder as it starts
     if (env.FAKE_MGR_MAKES_DATA) write(path.join(h, 'data', 'made.json'), '{}\n');
@@ -171,6 +172,7 @@ function update(id, how) {
     const have = readJson(path.join(source, 'package.json'));
     if (!have || !newer(pkg.version, have.version)) return false;
     unpack(pkg.file, source);
+    givePermissions(id);
     if (!env.FAKE_MGR_NO_SOURCE) fs.writeFileSync(e.file, JSON.stringify(Object.assign(e.entry, { installationSource: 'PREINSTALLED' })));
     log(`update ${id} ${pkg.version} uid ${e.entry.userId}${how || ''}`);
     return true;
@@ -189,6 +191,12 @@ function rejectedUpdate(id) {
     fs.mkdirSync(path.join(h, 'someipInterfaces'));
     log(`rejected update ${id} uid ${e.entry.userId}`);
 }
+
+/* The permissions the head unit's services hold for an app, which aclManager.js
+ * (the stand-in fakeRoot writes) gives: a file for each app that has them. */
+const permissionFile = (id) => path.join(`${env.FAKE_MGR_PIDFILE}.permissions`, id);
+const givePermissions = (id) => write(permissionFile(id), '');
+const takePermissions = (id) => fs.rmSync(permissionFile(id), { force: true });
 
 /* An update in steps: the app unregistered as by rejectedUpdate, then back
  * from its newer package under its uid. */
@@ -213,6 +221,7 @@ function uninstall(id, how) {
     const e = entries().find((x) => x.id === id);
     if (!e || !e.entry || !e.entry.userId) return false;
     fs.rmSync(home(e.entry.userId), { recursive: true, force: true });
+    takePermissions(id);
     fs.unlinkSync(e.file);
     const uids = path.join(mgr, 'security', 'uids.txt');
     fs.writeFileSync(uids, fs.readFileSync(uids, 'utf8').split('\n').filter((l) => l !== `${e.entry.userId}=${id}`).join('\n'));
@@ -327,7 +336,7 @@ function bounce() {
     }
 }
 
-module.exports = { install, update, uninstall, rejectedUpdate, unregister, registerAgain, uidLines, startupPass, log };
+module.exports = { install, update, uninstall, rejectedUpdate, unregister, registerAgain, givePermissions, takePermissions, uidLines, startupPass, log };
 /* The child pid dies $FAKE_MGR_CRASH_MS after it started; the next pid is respawned. */
 function crash(pid) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(env.FAKE_MGR_CRASH_MS));

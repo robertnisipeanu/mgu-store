@@ -299,6 +299,14 @@ function fakeRoot(opts) {
     // the unit's /run (RAM): the deploy tool's scratch
     fs.mkdirSync(p('run/mgu-deploy'), { recursive: true });
     write(p('usr/lib/oap-mainapp/src/main.js'), opts.main || stockMain());
+    // BMW's script that gives an app its permissions; it fails while $FAKE_ACL_FAIL exists
+    write(p('usr/lib/oap-mainapp/src/scripts/aclManager.js'), `#!${process.execPath}
+const fs = require('fs'), path = require('path'), env = process.env, a = process.argv.slice(2);
+fs.appendFileSync(env.FAKE_MGR_LOG, 'aclManager ' + a.join(' ') + '\\n');
+if (env.FAKE_ACL_FAIL && fs.existsSync(env.FAKE_ACL_FAIL)) { console.error('no answer from the service'); process.exit(1); }
+fs.mkdirSync(env.FAKE_MGR_PIDFILE + '.permissions', { recursive: true });
+fs.writeFileSync(path.join(env.FAKE_MGR_PIDFILE + '.permissions', a[1]), '');
+`, 0o755);
     write(p('usr/lib/oap-mainapp/config/base.json'), JSON.stringify({
         usableUidsAndGids: { min: 13000, max: 13010 },
         certificateManagerGids: [902, 903],
@@ -5604,8 +5612,9 @@ function groupWrong(root, versions) {
         if (!fs.existsSync(path.join(h, 'someipInterfaces/acl.json')) || !fs.existsSync(path.join(h, 'source/javascript/app.js'))) return `${id}: folders missing`;
         if (fs.readFileSync(path.join(h, 'data/note.txt'), 'utf8') !== id) return `${id}: data`;
         if (!(id in listed)) return `${id}: not listed`;
+        if (!fs.existsSync(`${root.R}.mgr.pid.permissions/${id}`)) return `${id}: no permissions`;
         return lines.includes(`${uid}=${id}`) ? '' : `${id}: no line in uids.txt`;
-    }).concat(lines.some((l) => !/^\d+=[\w.-]+$/.test(l)) ? 'a torn line in uids.txt' : '').concat(['inflight', 'homes_moving', 'homes_kept', 'placed'].filter((k) => k in st).map((k) => `state ${k}: ${JSON.stringify(st[k])}`),
+    }).concat(lines.some((l) => !/^\d+=[\w.-]+$/.test(l)) ? 'a torn line in uids.txt' : '').concat(['inflight', 'homes_moving', 'homes_kept', 'placed', 'permissions'].filter((k) => k in st).map((k) => `state ${k}: ${JSON.stringify(st[k])}`),
         fs.readdirSync(root.p('var/opt/mgu-deploy')).filter((n) => n.startsWith('app-home-')),
         fs.existsSync(root.p('var/opt/mgu-deploy/inplace/request.json')) ? 'the request is left' : '').filter(Boolean).join('; ');
 }
@@ -5715,20 +5724,30 @@ function testGroupManagerDies() {
     stopHooked(root);
 }
 
+/* The start after a cut: the updates put back before MainApp, their
+ * permissions once it is up. */
+function nextStart(root, env) {
+    stopHooked(root);
+    root.boots = (root.boots || 0) + 1;
+    root.reboot(Math.floor(Date.now() / 1000) + 5 * root.boots);
+    const r = root.run(['recover-update']);
+    startInplace(root, '', { FAKE_INPLACE_STEP_MS: '10' });
+    const v = root.run(['verify'], Object.assign({ MGU_DEPLOY_VERIFY_AFTER_S: '0' }, env));
+    return { status: r.status || v.status, out: `${r.out}${v.out}` };
+}
+
 /* A power cut at each step of any two of them, then the next start: every app
  * is done or as it was before, and the same run goes through again. */
 function groupPowerCuts(ids) {
     const bad = [];
     let most = 0;
-    ids.forEach((id) => ['before', 'half', 'after'].forEach((step) => {
+    ids.forEach((id) => ['before', 'gone', 'half', 'after'].forEach((step) => {
         const root = groupRoot({ FAKE_INPLACE_CUT: `power:${id}:${step}` });
         const r = root.group();
         const cut = r.signal === 'SIGKILL', half = GROUP.filter((x) => !uidOf(root, x)).length;
         most = Math.max(most, half);
-        root.reboot(Math.floor(Date.now() / 1000) + 5);
-        const o = root.run(['recover-update']);
+        const o = nextStart(root);
         const wrong = groupWrong(root, ['1.0.0', '1.1.0']);
-        startInplace(root, '', { FAKE_INPLACE_STEP_MS: '10' });
         const again = root.group();
         const after = groupWrong(root, ['1.1.0']);
         if (!cut || o.status !== 0 || wrong || again.status !== 0 || after || (step === 'half' && !half)) {
@@ -5752,8 +5771,8 @@ function testGroupPowerCutSync() {
         stopHooked(root);
         if (r.signal !== 'SIGKILL') break;
         cuts += 1;
-        root.reboot(Math.floor(Date.now() / 1000) + 5);
-        const o = root.run(['recover-update']), wrong = groupWrong(root, ['1.0.0', '1.1.0']);
+        const o = nextStart(root), wrong = groupWrong(root, ['1.0.0', '1.1.0']);
+        stopHooked(root);
         const lost = GROUP.filter((id) => r.ends[`${id}@1.1.0.tgz`] === 'done' && versionOf(root, id) !== '1.1.0');
         if (o.status !== 0 || wrong || lost.length) bad.push(`sync ${at}: ${wrong} ${lost}\n${r.out}\n${o.out}`);
     }
@@ -5774,15 +5793,67 @@ function testGroupRecoverCut() {
         const r = root.run(['recover-update'], { FAKE_SYNC_KILL_AT: String(at) });
         if (r.signal === 'SIGKILL') {
             cuts += 1;
-            root.reboot(Math.floor(Date.now() / 1000) + 15);
-            root.run(['recover-update']);
         }
+        nextStart(root);
         const wrong = groupWrong(root, ['1.0.0', '1.1.0']);
         if (wrong) bad.push(`sync ${at}: ${wrong}\n${r.out}`);
         stopHooked(root);
         if (r.signal !== 'SIGKILL') break;
     }
     check(`group cut: a cut while the next start puts them back is taken up at the one after (${cuts} places)`, cuts >= 2 && !bad.length, bad.join('\n'));
+}
+
+/* An app put back has its permissions again, whatever cut its update, and once only. */
+function testGroupPermissions() {
+    const given = (log) => log.filter((l) => /^aclManager /.test(l)).map((l) => l.replace('aclManager install ', '')).sort().join();
+    // the child stops: in the same run, before the restart that loads them
+    let root = groupRoot({ FAKE_INPLACE_CUT: 'child:g_a:half', FAKE_MGR_HOOK: '1' });
+    let r = root.group([], { FAKE_MGR_HOOK: '1' });
+    const began = r.log.filter((l) => /^begin /.test(l)).map((l) => l.slice(6));
+    check('permissions: the child stops: those put back get them, those not begun are left alone', given(r.log) === began.map((id) => `${id} ${root.uids[GROUP.indexOf(id)]}`).sort().join() &&
+        r.log.findIndex((l) => /^kill /.test(l)) > r.log.findIndex((l) => /^aclManager /.test(l)) && !groupWrong(root, ['1.0.0']), `${groupWrong(root, ['1.0.0'])}\n${r.out}\n${r.log.join('\n')}`);
+    stopHooked(root);
+    // a single update cut at each step, by the child or the power
+    ['child', 'power'].forEach((what) => ['gone', 'half'].forEach((step) => {
+        const one = groupRoot({ FAKE_INPLACE_CUT: `${what}:g_b:${step}`, FAKE_MGR_HOOK: '1' });
+        const o = one.run(['install', '--artifact', groupApp('g_b', '1.1.0'), '--yes'], { FAKE_MGR_HOOK: '1' });
+        const n = what === 'power' ? nextStart(one) : o, wrong = groupWrong(one, ['1.0.0', '1.1.0']);
+        check(`permissions: a single update cut by the ${what} at "${step}" leaves the app with them`, (what === 'power' ? o.signal === 'SIGKILL' : o.signal === null) && !wrong, `${wrong}\n${o.out}\n${n.out}`);
+        stopHooked(one);
+    }));
+    // the service does not answer: the app is back all the same, and each start tries once, five times in all
+    root = groupRoot({ FAKE_INPLACE_CUT: 'power:g_a:half' });
+    const fail = `${root.R}.acl-fail`;
+    fs.writeFileSync(fail, '');
+    root.group();
+    const tries = [1, 2, 3, 4, 5, 6, 7].map(() => {
+        const from = root.managerLog().length, n = nextStart(root, { FAKE_ACL_FAIL: fail });
+        return { asked: root.managerLog().slice(from).filter((l) => /^aclManager install g_a /.test(l)).length, out: n.out };
+    });
+    const st = root.status().permissions_due || {};
+    check('permissions: a service that does not answer is asked once at each of five starts, and the app stays put back', tries.map((t) => t.asked).join('') === '1111100' &&
+        versionOf(root, 'g_a') === '1.0.0' && uidOf(root, 'g_a') === root.uids[0] && /no answer from the service/.test(st.g_a.why) && /g_a may lack permissions/.test(tries[0].out) &&
+        !fs.existsSync(root.p('var/opt/mgu-deploy/verify.json')), `${JSON.stringify(st)}\n${tries.map((t) => `${t.asked}\n${t.out}`).join('\n')}`);
+    fs.unlinkSync(fail);
+    r = root.group();
+    check('permissions: its next update gives them, and nothing is left on record', r.status === 0 && !groupWrong(root, ['1.1.0']), `${groupWrong(root, ['1.1.0'])}\n${r.out}`);
+    stopHooked(root);
+    // in safe mode the apps run too
+    root = groupRoot({ FAKE_INPLACE_CUT: 'power:g_a:half' });
+    root.group();
+    write(root.p('var/opt/mgu-deploy/safe-mode'), '{"at":"x","reason":"y"}\n');
+    const safe = nextStart(root), after = groupWrong(root, ['1.0.0', '1.1.0']);
+    check('permissions: they are given in safe mode', !after && fs.existsSync(root.p('var/opt/mgu-deploy/safe-mode')), `${after}\n${safe.out}`);
+    stopHooked(root);
+    // a cut while they are given
+    root = groupRoot({ FAKE_INPLACE_CUT: 'power:g_a:half' });
+    fs.writeFileSync(fail, '');
+    root.group();
+    nextStart(root, { FAKE_ACL_FAIL: fail });
+    fs.unlinkSync(fail);
+    const o = nextStart(root), wrong = groupWrong(root, ['1.0.0', '1.1.0']);
+    check('permissions: not given at one start, they are at the next', !wrong, `${wrong}\n${o.out}`);
+    stopHooked(root);
 }
 
 /* One of several whose snapshot does not read: the others are put back. */
@@ -5896,6 +5967,16 @@ function testGroupDisabled() {
     root = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '3500', FAKE_INPLACE_FAST: '1' }, { minUp: 0 });
     r = root.group();
     check('group: none is reached in time: the same for all', r.status === 0 && !r.twice && !groupWrong(root, ['1.1.0']) && root.bounces() === 0, `${groupWrong(root, ['1.1.0'])}\n${r.out}`);
+    stopHooked(root);
+    // later than an update waits at all: left for the next run, never a restart
+    root = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '60000', FAKE_INPLACE_UNKNOWN: 'g_a', FAKE_INPLACE_FAST: '1' }, { minUp: 0 });
+    root.env.MGU_DEPLOY_WATCH_TIMEOUT_MS = '30000';
+    r = root.group();
+    check('group: one provisioning does not reach waits for the next run, with no failure and no restart', r.status === 0 && !r.twice && r.ends['g_a@1.1.0.tgz'] === 'later' &&
+        !r.lines.some((l) => l.at && /g_a@/.test(l.at)) && root.bounces() === 0 && versionOf(root, 'g_a') === '1.0.0' && !groupWrong(root, ['1.0.0', '1.1.0']), `${groupWrong(root, ['1.0.0', '1.1.0'])}\n${r.out}`);
+    const single = root.run(['install', '--artifact', groupApp('g_a', '1.1.0'), '--yes']);
+    check('group: a single update of it says to try again, with no restart', single.status === 1 && /not ready to update g_a yet; try again/.test(single.out) && root.bounces() === 0 &&
+        !groupWrong(root, ['1.0.0', '1.1.0']), `${groupWrong(root, ['1.0.0', '1.1.0'])}\n${single.out}`);
     stopHooked(root);
     // unlisted when MainApp started: as a single update, which restarts it once
     root = groupRoot({}, { minUp: 0 });
@@ -15689,6 +15770,7 @@ const SUITES = [
     testGroupPowerCut2,
     testGroupPowerCutSync,
     testGroupRecoverCut,
+    testGroupPermissions,
     testGroupRecoverTorn,
     testGroupToolKilled,
     testGroupHang,
