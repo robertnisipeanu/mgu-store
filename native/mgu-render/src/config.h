@@ -30,7 +30,7 @@ struct cfg {
     char local_conf[256];       /* this unit's own settings, outside the version folder: read last, kept across updates */
     char foreground_gate[256];  /* command reporting "foreground [uid ...]" on fd 3; empty: none */
     int gate_legacy;            /* upstream / iterio apps (layer) hidden while another app is in front */
-    uint32_t yield_surfaces[CFG_MAX_YIELD]; /* layer mode hides while one of these is visible */
+    uint32_t yield_surfaces[CFG_MAX_YIELD]; /* layer mode hides while one of these is visible with a buffer */
     int n_yield;
     int touch;                  /* touch routing */
     char touch_iface[32];       /* "auto": vlan73 when it exists, else lo */

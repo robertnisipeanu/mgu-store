@@ -247,8 +247,8 @@ in the original output coordinates.
   renderers use `0x4d47…`) on top of the
   centre screen, input region empty, placed by PLACE in screen pixels. Shown
   while: SHOW, at least one frame drawn, not silent for 3 s, in front (below),
-  and no camera or video surface (`yield_surfaces`) visible (on iDrive 8:
-  visible with a buffer). A layer app that has not asked to show (SHOW and in
+  and no camera or video surface (`yield_surfaces`) visible with a buffer.
+  A layer app that has not asked to show (SHOW and in
   front) for 10 s gives up its buffers, unless it is one of the 4 hidden apps
   on screen most recently; display-bridge apps keep theirs. Once it asks to
   show, its newest frame is drawn into new ones, and the 3 s of silence count
