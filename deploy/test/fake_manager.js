@@ -146,7 +146,8 @@ function install(id, how, source) {
     if (!env.FAKE_MGR_NO_KEYCHAIN) {
         write(path.join(h, 'security', 'joynrKeyChain.json'), '{"fake":true}\n');
     }
-    fs.appendFileSync(path.join(mgr, 'security', 'uids.txt'), `${uid}=${id}\n`);
+    const uids = path.join(mgr, 'security', 'uids.txt'), had = fs.readFileSync(uids, 'utf8');
+    fs.appendFileSync(uids, `${had && !had.endsWith('\n') ? '\n' : ''}${uid}=${id}\n`);
     if (env.FAKE_MGR_UID_ONLY) {
         log(`install ${id} ${pkg.version} stopped before its entry`);
         return null;
@@ -188,6 +189,23 @@ function rejectedUpdate(id) {
     fs.mkdirSync(path.join(h, 'someipInterfaces'));
     log(`rejected update ${id} uid ${e.entry.userId}`);
 }
+
+/* An update in steps: the app unregistered as by rejectedUpdate, then back
+ * from its newer package under its uid. */
+function unregister(id) {
+    const e = entries().find((x) => x.id === id);
+    rejectedUpdate(id);
+    return e.entry;
+}
+function registerAgain(id, entry) {
+    const pkg = packageOf(id), h = home(entry.userId);
+    unpack(pkg.file, path.join(h, 'source'));
+    write(path.join(h, 'someipInterfaces', 'acl.json'), '{}\n');
+    write(path.join(appsDir, `${id}.json`), JSON.stringify(Object.assign({}, entry, { installationSource: 'PREINSTALLED' })));
+    log(`update ${id} ${pkg.version} uid ${entry.userId} in place`);
+}
+/* uids.txt's lines, as MainApp writes them from its registry. */
+const uidLines = () => entries().filter((e) => e.entry && e.entry.userId).map((e) => `${e.entry.userId}=${e.id}`);
 
 /* The uninstall of a registered app: its entry, its home and its
  * uids.txt line go; whether it was registered. */
@@ -309,7 +327,7 @@ function bounce() {
     }
 }
 
-module.exports = { install, update, uninstall, rejectedUpdate, startupPass, log };
+module.exports = { install, update, uninstall, rejectedUpdate, unregister, registerAgain, uidLines, startupPass, log };
 /* The child pid dies $FAKE_MGR_CRASH_MS after it started; the next pid is respawned. */
 function crash(pid) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(env.FAKE_MGR_CRASH_MS));

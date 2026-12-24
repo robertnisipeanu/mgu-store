@@ -1165,7 +1165,7 @@ function testRecoverUpdate() {
     for (let i = 0; i < 10; i++) fs.mkdirSync(path.join(backups, '99999999-install-' + i));
     const maintenance = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
     check('recover: tool maintenance preserves both halves of a pending app rollback',
-        maintenance.status === 0 && fs.existsSync(saved) && fs.existsSync(backup) && root.state().inflight?.uid === uid, maintenance.out);
+        maintenance.status === 0 && fs.existsSync(saved) && fs.existsSync(backup) && [].concat(root.state().inflight)[0]?.uid === uid, maintenance.out);
     write(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`), JSON.stringify({ other_app: { keep: true } }));
     write(root.entry('another_app'), JSON.stringify({ userId: String(uid) }));
     const ambiguous = root.run(['recover-update']);
@@ -5544,6 +5544,335 @@ function testBatchApps() {
     const same = runBatch(root, [appArtifact('app_c', '1.2.0', true), appArtifact('app_a', '1.4.0', true), appArtifact('app_b', '1.0.0', true)]);
     check('batch apps: the same version is done, an older one refused alone', same.ends['app_c@1.2.0.tgz'] === 'done' && same.ends['app_a@1.4.0.tgz'] === 'done' &&
         same.ends['app_b@1.0.0.tgz'] === 'failed' && same.lines.find((l) => l.failed).refused === true, same.out);
+    stopHooked(root);
+}
+
+/* ---- several updates at once (iDrive 7, the hook's batch) ---- */
+const GROUP = ['g_a', 'g_b', 'g_c', 'g_d', 'g_e'];
+const groupCache = {};
+/* An app package with the SOME/IP manifest MainApp asks for. */
+function groupApp(id, version, manifest) {
+    const k = `${id}@${version}`;
+    if (!groupCache[k]) {
+        const m = Object.assign({ proxies: { 'com.bmw.certification': '*' } }, manifest);
+        groupCache[k] = rebuild(appArtifact(id, version, true), (entries) => tgz(entries.concat({ name: 'manifest.json', data: Buffer.from(JSON.stringify(m)), mode: 0o644 }), 1700000000));
+    }
+    return groupCache[k];
+}
+/* A unit with GROUP at 1.0.0, each with data, and a manager that updates in steps, on the pair recorded. */
+function groupRoot(env, opts) {
+    const root = pairRoot();
+    root.env.MGU_DEPLOY_BOUNCE_MIN_UP_S = String((Object.assign({ minUp: 1 }, opts)).minUp);
+    const r = root.run(GROUP.reduce((all, id) => all.concat('--artifact', groupApp(id, '1.0.0')), ['install']).concat('--yes'));
+    if (r.status !== 0) throw new Error(r.out);
+    GROUP.forEach((id) => write(path.join(root.home(uidOf(root, id)), 'data/note.txt'), id));
+    root.uids = GROUP.map((id) => uidOf(root, id));
+    root.group = (more, runEnv, v) => {
+        root.logFrom = root.managerLog().length;
+        const g = runBatch(root, GROUP.map((id) => groupApp(id, v || '1.1.0')), more, runEnv);
+        g.log = root.managerLog().slice(root.logFrom);
+        return g;
+    };
+    stopHooked(root);
+    root.mgr = startInplace(root, '', Object.assign({ FAKE_INPLACE_STEP_MS: '150', FAKE_INPLACE_TICK_MS: '100' }, env));
+    root.killsBefore = root.kills().length;
+    root.bounces = () => root.kills().length - root.killsBefore;
+    return root;
+}
+const uidOf = (root, id) => (readJsonOrNull(root.entry(id)) || {}).userId;
+const versionOf = (root, id) => (readJsonOrNull(path.join(root.home(uidOf(root, id)), 'source/package.json')) || {}).version;
+const uidLinesOf = (root) => fs.readFileSync(root.p(`var/opt/public/oap/oap_${MGR}/security/uids.txt`), 'utf8').split('\n').filter(Boolean).sort();
+/* The most updates under way at once, by the manager's log. */
+const mostAtOnce = (log) => log.reduce((o, l) => {
+    o.now += /^begin /.test(l) ? 1 : /^end /.test(l) ? -1 : 0;
+    o.most = Math.max(o.most, o.now);
+    return o;
+}, { now: 0, most: 0 }).most;
+/* Why an app of GROUP is not whole at one of versions under its uid with its data, its package, listing
+ * and uids.txt line, or a record of the updates is left; ''. */
+function groupWrong(root, versions) {
+    const listed = readJsonOrNull(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`)) || {}, st = root.state(), lines = uidLinesOf(root);
+    return GROUP.map((id, i) => {
+        const uid = root.uids[i], v = uidOf(root, id) ? versionOf(root, id) : null, h = root.home(uid);
+        // a copy cut short goes at the next install (cleanRootTemps)
+        const placed = fs.readdirSync(path.dirname(root.preinstalled(id, '1'))).filter((n) => n.startsWith(`${id}@`) && !/\.tmp-\d+$/.test(n)).join();
+        if (uidOf(root, id) !== uid) return `${id}: uid ${uidOf(root, id)}, was ${uid}`;
+        if (!versions.includes(v)) return `${id}: ${v}`;
+        if (placed !== `${id}@${v}.tgz`) return `${id} ${v}: package ${placed}`;
+        if (!fs.existsSync(path.join(h, 'someipInterfaces/acl.json')) || !fs.existsSync(path.join(h, 'source/javascript/app.js'))) return `${id}: folders missing`;
+        if (fs.readFileSync(path.join(h, 'data/note.txt'), 'utf8') !== id) return `${id}: data`;
+        if (!(id in listed)) return `${id}: not listed`;
+        return lines.includes(`${uid}=${id}`) ? '' : `${id}: no line in uids.txt`;
+    }).concat(['inflight', 'homes_moving', 'homes_kept', 'placed'].filter((k) => k in st).map((k) => `state ${k}: ${JSON.stringify(st[k])}`),
+        fs.readdirSync(root.p('var/opt/mgu-deploy')).filter((n) => n.startsWith('app-home-')),
+        fs.existsSync(root.p('var/opt/mgu-deploy/inplace/request.json')) ? 'the request is left' : '').filter(Boolean).join('; ');
+}
+
+function testGroupUpdates() {
+    const root = groupRoot();
+    const files = GROUP.map((id) => groupApp(id, '1.1.0'));
+    const r = root.group();
+    check('group: five updates in one request, two at once, each done once', r.status === 0 && !r.twice && files.every((f) => r.ends[path.basename(f)] === 'done') &&
+        mostAtOnce(r.log) === 2 && (r.out.match(/^asking the running app manager/gm) || []).length === 1, `${r.out}\n${r.log.join('\n')}`);
+    check('group: each whole at its new version, its uid and data kept, nothing left', !groupWrong(root, ['1.1.0']), groupWrong(root, ['1.1.0']));
+    check('group: no restart of the app manager', root.bounces() === 0 && root.managerPid() === root.mgr.pid, root.kills().join('\n'));
+    check('group: uids.txt is written one write at a time', !r.log.some((l) => /written twice/.test(l)), r.log.join('\n'));
+    check('group: trigger_service is checked once, before the first update', r.log.filter((l) => /^trigger_service checked/.test(l)).length === 1 &&
+        r.log.indexOf('trigger_service checked') < r.log.findIndex((l) => /^begin /.test(l)), r.log.join('\n'));
+    check('group: the child is pinged before the updates, not during them', r.log.filter((l) => l === 'ping').length === 1 &&
+        r.log.indexOf('ping') < r.log.findIndex((l) => /^begin /.test(l)), r.log.join('\n'));
+    check('group: the installation status file has one write for all', JSON.stringify(r.log.filter((l) => /^installation status/.test(l))) ===
+        JSON.stringify([`installation status ${GROUP.map((id) => `${id}=succeeded`).join(' ')}`]), r.log.join('\n'));
+    // one at a time in the report: the next is said once the one before has ended
+    let open = null;
+    const said = r.lines.every((l) => {
+        if (l.at) { if (open) return false; open = l.at; return true; }
+        if (l.done === open) open = null;
+        return true;
+    });
+    check('group: the report names one under way at a time', said && r.lines[0].at === files[0], JSON.stringify(r.lines));
+    check('group: the log says what it took', /updates in one request: 5 in \d+s, up to 2 at once; g_a \d+\.\ds, /.test(r.out) &&
+        /took at most \d+ % of all cores, 25 % or more for at most \d+s, and at most \d+ MB; at least \d+ % of the CPU was idle/.test(r.out), r.out);
+    check('group: a snapshot for each, one window of / for the packages', (r.out.match(/^backup: /gm) || []).length === 5, r.out);
+
+    // a fresh install and one that shares trigger_service's permissions go by themselves, in their place
+    root.logFrom = root.managerLog().length;
+    const wod = groupApp('g_c', '1.2.0', { services: { 'some.service': { instances: ['a'], wodInstances: ['a'] } } });
+    const m = runBatch(root, [groupApp('g_a', '1.2.0'), groupApp('g_b', '1.2.0'), wod, groupApp('g_new', '1.0.0'), groupApp('g_d', '1.2.0'), groupApp('g_e', '1.2.0')]);
+    const log = root.managerLog().slice(root.logFrom), at = (l) => log.indexOf(l);
+    check('group: a fresh install and an app with wodInstances run alone, the updates around them together', m.status === 0 && mostAtOnce(log) === 2 &&
+        at('end g_b') < at('begin g_c') && at('end g_a') < at('begin g_c') && at('end g_c') < log.findIndex((l) => /^install g_new /.test(l)) &&
+        log.findIndex((l) => /^install g_new /.test(l)) < at('begin g_d') && (m.out.match(/^updates in one request/gm) || []).length === 2, `${m.out}\n${log.join('\n')}`);
+    const next = runBatch(root, [groupApp('g_c', '1.3.0'), groupApp('g_d', '1.3.0')]);
+    check('group: also when only the version installed has wodInstances', next.status === 0 && !/updates in one request/.test(next.out), next.out);
+    stopHooked(root);
+
+    // one that needs another waits for a later request
+    const n = groupRoot(), needs = n.group(['--needs', 'g_b=g_a']);
+    check('group: an app that needs another begins once that one is done', needs.status === 0 && needs.log.indexOf('end g_a') < needs.log.indexOf('begin g_b'), needs.log.join('\n'));
+    stopHooked(n);
+
+    // the marks of --cancellable
+    const c = groupRoot();
+    const own = GROUP.map((id) => { const to = path.join(fs.mkdtempSync(path.join(T, 'own-')), `${id}@1.1.0.tgz`); fs.copyFileSync(groupApp(id, '1.1.0'), to); return to; });
+    own.forEach((f, i) => i === 1 || fs.writeFileSync(`${f}.queued`, ''));
+    const cancelled = runBatch(c, own, ['--cancellable']);
+    check('group: one cancelled is not begun, the others are updated', cancelled.status === 0 && cancelled.ends['g_b@1.1.0.tgz'] === 'cancelled' &&
+        versionOf(c, 'g_b') === '1.0.0' && ['g_a', 'g_c', 'g_d', 'g_e'].every((id) => versionOf(c, id) === '1.1.0') && !own.some((f) => fs.existsSync(`${f}.queued`)), cancelled.out);
+    stopHooked(c);
+}
+
+/* What MainApp rejects goes back alone, before or after it was unregistered. */
+function testGroupFailures() {
+    GROUP.forEach((bad, place) => {
+        const root = groupRoot({ FAKE_INPLACE_BAD: bad });
+        const r = root.group();
+        check(`group: a bad package in place ${place + 1} leaves the others updated, without a restart`, r.status === 1 && !r.twice && root.bounces() === 0 &&
+            GROUP.every((id) => r.ends[`${id}@1.1.0.tgz`] === (id === bad ? 'failed' : 'done') && versionOf(root, id) === (id === bad ? '1.0.0' : '1.1.0')) &&
+            r.lines.find((l) => l.failed).why.includes(`${bad} has no main file`) && !groupWrong(root, ['1.0.0', '1.1.0']), `${groupWrong(root, ['1.0.0', '1.1.0'])}\n${r.out}`);
+        stopHooked(root);
+    });
+    const root = groupRoot({ FAKE_INPLACE_REJECT: 'g_a,g_d', FAKE_MGR_HOOK: '1' });
+    const r = root.group([], { FAKE_MGR_HOOK: '1' });
+    const last = r.log.map((l, i) => (/^end /.test(l) ? i : -1)).reduce((a, b) => Math.max(a, b));
+    check('group: two rejected after they were unregistered are back under their uids, the others updated', r.status === 1 && !r.twice &&
+        GROUP.every((id) => versionOf(root, id) === (id === 'g_a' || id === 'g_d' ? '1.0.0' : '1.1.0')) && !groupWrong(root, ['1.0.0', '1.1.0']),
+    `${groupWrong(root, ['1.0.0', '1.1.0'])}\n${r.out}`);
+    check('group: one restart of the app manager for both, once the last update has ended', root.bounces() === 1 && r.log.findIndex((l) => /^kill /.test(l)) > last, r.log.join('\n'));
+    stopHooked(root);
+}
+
+/* The AppManagement child stops: no other app begins. */
+function testGroupChildStops() {
+    const root = groupRoot({ FAKE_INPLACE_CUT: 'child:g_a:half', FAKE_MGR_HOOK: '1' });
+    const r = root.group([], { FAKE_MGR_HOOK: '1' }), began = r.log.filter((l) => /^begin /.test(l)).map((l) => l.slice(6));
+    check('group: the child stops: those under way are put back, the rest is left for the next run', r.status === 1 && !r.twice && began.length <= 2 &&
+        GROUP.every((id) => r.ends[`${id}@1.1.0.tgz`] === (began.includes(id) ? 'failed' : 'later') && versionOf(root, id) === '1.0.0') && !groupWrong(root, ['1.0.0']),
+    `${groupWrong(root, ['1.0.0'])}\n${r.out}\n${r.log.join('\n')}`);
+    check('group: the child stops: what was not begun was never said to be under way', !r.lines.some((l) => l.at && !began.includes(path.basename(l.at).split('@')[0])), JSON.stringify(r.lines));
+    check('group: the child stops: one restart of the app manager, to load those put back', root.bounces() === 1, root.kills().join('\n'));
+    const again = root.group([], { FAKE_MGR_HOOK: '1', FAKE_INPLACE_CUT: '' });
+    check('group: the child stopped before: the next run updates them all', again.status === 0 && !groupWrong(root, ['1.1.0']), `${groupWrong(root, ['1.1.0'])}\n${again.out}`);
+    stopHooked(root);
+}
+
+/* MainApp dies during the updates: never a second death by this tool. */
+function testGroupManagerDies() {
+    const root = groupRoot({ FAKE_INPLACE_CUT: 'manager:g_b:half' }, { minUp: 2 });
+    const r = root.group([], { FAKE_MGR_HOOK: '1' });
+    check('group: the app manager dies: this run restarts it no more', root.bounces() === 1 && r.log.filter((l) => /^kill /.test(l)).length === 1 && !/bouncing the app manager/.test(r.out), r.out);
+    check('group: the app manager dies: each app is installed, done under the uid it got with its data, or on its version for the next run', !r.twice && GROUP.every((id) => {
+        const end = r.ends[`${id}@1.1.0.tgz`], v = versionOf(root, id);
+        return (end === 'done' && v === '1.1.0' && fs.readFileSync(path.join(root.home(uidOf(root, id)), 'data/note.txt'), 'utf8') === id) || (end === 'later' && v === '1.0.0');
+    }) && !('inflight' in root.state()), `${GROUP.map((id) => `${id} ${uidOf(root, id)} ${versionOf(root, id)}`).join('; ')}\n${r.out}\n${r.log.join('\n')}`);
+    const st = inplaceStatus(root);
+    check('group: the app manager died: the next one takes no batch until the next start', st.batch === 0 && st.batchOff === true, JSON.stringify(st));
+    const again = root.group([], { FAKE_MGR_HOOK: '1' });
+    check('group: the app manager died: the next run updates one at a time', again.status === 0 && !/updates in one request/.test(again.out) &&
+        GROUP.every((id) => versionOf(root, id) === '1.1.0') && root.bounces() === 1, again.out);
+    stopHooked(root);
+}
+
+/* A power cut at each step of any two of them, then the next start: every app
+ * is done or as it was before, and the same run goes through again. */
+function groupPowerCuts(ids) {
+    const bad = [];
+    let most = 0;
+    ids.forEach((id) => ['before', 'half', 'after'].forEach((step) => {
+        const root = groupRoot({ FAKE_INPLACE_CUT: `power:${id}:${step}` });
+        const r = root.group();
+        const cut = r.signal === 'SIGKILL', half = GROUP.filter((x) => !uidOf(root, x)).length;
+        most = Math.max(most, half);
+        root.reboot(Math.floor(Date.now() / 1000) + 5);
+        const o = root.run(['recover-update']);
+        const wrong = groupWrong(root, ['1.0.0', '1.1.0']);
+        startInplace(root, '', { FAKE_INPLACE_STEP_MS: '10', FAKE_INPLACE_TICK_MS: '100' });
+        const again = root.group();
+        const after = groupWrong(root, ['1.1.0']);
+        if (!cut || o.status !== 0 || wrong || again.status !== 0 || after || (step === 'half' && !half)) {
+            bad.push(`${id} ${step} (cut ${cut}, ${half} half updated): ${wrong} / ${after}\n${r.out}\n${o.out}\n${again.out}`);
+        }
+        stopHooked(root);
+    }));
+    check(`group cut: a power cut at any step of ${ids.join(', ')} leaves each app updated or as it was, uid and data kept (up to ${most} half updated)`, most === 2 && !bad.length, bad.join('\n'));
+}
+function testGroupPowerCut() { groupPowerCuts(['g_a', 'g_b']); }
+function testGroupPowerCut2() { groupPowerCuts(['g_c', 'g_e']); }
+
+/* A power cut at any sync of the deploy tool's run. */
+function testGroupPowerCutSync() {
+    const bad = [];
+    let cuts = 0;
+    for (let at = 1; at < 100; at += 1) {
+        const root = groupRoot();
+        fs.writeFileSync(root.env.FAKE_SYNC_LOG, '');
+        const r = root.group([], { FAKE_SYNC_KILL_AT: String(at) });
+        stopHooked(root);
+        if (r.signal !== 'SIGKILL') break;
+        cuts += 1;
+        root.reboot(Math.floor(Date.now() / 1000) + 5);
+        const o = root.run(['recover-update']), wrong = groupWrong(root, ['1.0.0', '1.1.0']);
+        const lost = GROUP.filter((id) => r.ends[`${id}@1.1.0.tgz`] === 'done' && versionOf(root, id) !== '1.1.0');
+        if (o.status !== 0 || wrong || lost.length) bad.push(`sync ${at}: ${wrong} ${lost}\n${r.out}\n${o.out}`);
+    }
+    check(`group cut: a power cut at any sync leaves the same (${cuts} places)`, cuts >= 5 && !bad.length, bad.join('\n'));
+}
+
+/* A second cut while the start puts several back: the next start goes on. */
+function testGroupRecoverCut() {
+    const bad = [];
+    let cuts = 0;
+    for (let at = 1; at < 40; at += 1) {
+        const root = groupRoot({ FAKE_INPLACE_CUT: 'power:g_b:half' });
+        root.group();
+        root.reboot(Math.floor(Date.now() / 1000) + 5);
+        // the write of uids.txt cut short
+        fs.writeFileSync(root.p(`var/opt/public/oap/oap_${MGR}/security/uids.txt`), '');
+        fs.writeFileSync(root.env.FAKE_SYNC_LOG, '');
+        const r = root.run(['recover-update'], { FAKE_SYNC_KILL_AT: String(at) });
+        if (r.signal === 'SIGKILL') {
+            cuts += 1;
+            root.reboot(Math.floor(Date.now() / 1000) + 15);
+            root.run(['recover-update']);
+        }
+        const wrong = groupWrong(root, ['1.0.0', '1.1.0']);
+        if (wrong) bad.push(`sync ${at}: ${wrong}\n${r.out}`);
+        stopHooked(root);
+        if (r.signal !== 'SIGKILL') break;
+    }
+    check(`group cut: a cut while the next start puts them back is taken up at the one after (${cuts} places)`, cuts >= 2 && !bad.length, bad.join('\n'));
+}
+
+/* The deploy tool is killed, the head unit goes on: the manager begins no
+ * other app, and the next run puts back what was not begun. */
+function testGroupToolKilled() {
+    const root = groupRoot({ FAKE_INPLACE_CUT: 'tool:g_a:before', FAKE_INPLACE_STEP_MS: '700' });
+    const r = root.group();
+    const t0 = Date.now();
+    while (Date.now() - t0 < 10000 && (inplaceStatus(root) || {}).state === 'running') sleep(50);
+    const st = inplaceStatus(root), began = root.managerLog().slice(root.logFrom).filter((l) => /^begin /.test(l)).length;
+    check('group: the deploy tool is killed: the updates under way end, no other begins', r.signal === 'SIGKILL' && st.state === 'done' && began <= 2 &&
+        /does not wait/.test(st.stopped) && GROUP.filter((id) => st.apps[id].state === 'left').length === 5 - began, JSON.stringify(st));
+    const fresh = root.run(['install', '--artifact', groupApp('g_new', '1.0.0'), '--yes']);
+    check('group: the deploy tool was killed: the next install puts the packages of those not begun back', fresh.status === 0 && !groupWrong(root, ['1.0.0', '1.1.0']) &&
+        GROUP.some((id) => versionOf(root, id) === '1.0.0'), `${groupWrong(root, ['1.0.0', '1.1.0'])}\n${fresh.out}`);
+    stopHooked(root);
+}
+
+/* An app that does not end: it fails after the time an install gets, and no other begins. */
+function testGroupHang() {
+    const root = groupRoot({ FAKE_INPLACE_HANG: 'g_a' });
+    const r = root.group();
+    check('group: one that does not end fails, the ones it kept from beginning wait for the next run', r.status === 1 && !r.twice && r.ends['g_a@1.1.0.tgz'] === 'failed' &&
+        /did not update g_a 1\.1\.0 in place within/.test(r.out) && GROUP.slice(1).every((id) => ['done', 'later'].includes(r.ends[`${id}@1.1.0.tgz`])) &&
+        !groupWrong(root, ['1.0.0', '1.1.0']), `${groupWrong(root, ['1.0.0', '1.1.0'])}\n${r.out}`);
+    stopHooked(root);
+}
+
+/* A hook that takes no batch (an earlier copy still running, or MainApp has not what it needs): as before. */
+function testGroupEarlierHook() {
+    const root = groupRoot({ FAKE_INPLACE_NO_BATCH: '1' });
+    const r = root.group();
+    check('group: a hook without batches gets one request for each app', r.status === 0 && mostAtOnce(r.log) === 1 &&
+        (r.out.match(/^asking the running app manager/gm) || []).length === 5 && !groupWrong(root, ['1.1.0']), r.out);
+    stopHooked(root);
+}
+
+/* An app begins only when there is room, else after a time one at a time. */
+function testGroupLoad() {
+    [['cpu', 'the CPU is busy'], ['manager', 'the app manager is busy'], ['memory', "the app manager's memory"]].forEach(([load, why]) => {
+        const root = groupRoot({ FAKE_LOAD: load, FAKE_INPLACE_TICK_MS: '50', FAKE_INPLACE_STEP_MS: load === 'manager' ? '400' : '150' }, { minUp: 0 });
+        const r = root.group(), after = r.log.slice(r.log.lastIndexOf('begin g_c'));
+        check(`group: ${why}: waits a while, then goes on one at a time`, r.status === 0 && !groupWrong(root, ['1.1.0']) && mostAtOnce(after) === 1 &&
+            new RegExp(`waited \\d+s for the head unit; then one at a time: ${why}`).test(r.out), `${r.out}\n${r.log.join('\n')}`);
+        stopHooked(root);
+    });
+}
+
+/* What the hook takes as a batch. */
+function testGroupHook() {
+    const root = groupRoot();
+    const request = root.p('var/opt/mgu-deploy/inplace/request.json'), boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    let n = 0;
+    const ask = (body, until) => {
+        n += 1;
+        fs.writeFileSync(`${request}.new`, JSON.stringify(Object.assign({ id: `t${n}`, action: 'batch', pid: process.pid, notAfter: Date.now() + 60000 }, body)), { mode: 0o644 });
+        fs.renameSync(`${request}.new`, request);
+        const t0 = Date.now();
+        while (Date.now() - t0 < 5000) {
+            const st = inplaceStatus(root);
+            if (st && st.request === `t${n}` && (until ? until(st) : st.state !== 'running')) return st;
+            sleep(20);
+        }
+        return {};
+    };
+    check('group hook: the status file says how many it makes at once', inplaceStatus(root).batch === 2, JSON.stringify(inplaceStatus(root)));
+    [[[], 'malformed'], ['g_a', 'malformed'], [['g_a', 'g_a'], 'malformed'], [['g_a', '../x'], 'malformed'], [['g_a', 'trigger_service'], 'malformed'], [['g_a', 'nope'], 'not registered']]
+        .forEach(([apps, why]) => {
+            const st = ask({ apps });
+            check(`group hook: ${JSON.stringify(apps)} is refused as ${why}`, st.state === 'refused' && st.error === why, JSON.stringify(st));
+        });
+    [{ boot, up: 0.01 }, { boot: 'another', up: 1e9 }].forEach((when) => {
+        const st = ask(Object.assign({ apps: ['g_a'] }, when)), one = ask(Object.assign({ action: 'update', app: 'g_a' }, when));
+        check('group hook: a request written before this manager started is refused, one app\'s too', [st, one].every((s) => s.state === 'refused' && /before the app manager started/.test(s.error)),
+            JSON.stringify([st, one]));
+    });
+    check('group hook: nothing of it began', !root.managerLog().some((l) => /^begin /.test(l)));
+    // the request taken away: those under way end, the rest is left
+    ask({ apps: GROUP }, (st) => st.state === 'running' && Object.keys(st.apps).some((id) => st.apps[id].state === 'running'));
+    fs.unlinkSync(request);
+    const t0 = Date.now();
+    while (Date.now() - t0 < 5000 && inplaceStatus(root).state === 'running') sleep(20);
+    const st = inplaceStatus(root);
+    check('group hook: with the request gone no other app begins', st.state === 'done' && GROUP.some((id) => st.apps[id].state === 'left'), JSON.stringify(st));
+    // an owner's uninstall waits for the updates, then runs
+    fs.mkdirSync(path.dirname(request), { recursive: true });
+    GROUP.forEach((id) => fs.copyFileSync(groupApp(id, '1.2.0'), root.preinstalled(id, '1.2.0')));
+    GROUP.forEach((id) => ['1.0.0', '1.1.0'].forEach((v) => fs.rmSync(root.preinstalled(id, v), { force: true })));
+    const from = root.managerLog().length, all = ask({ apps: GROUP }), log = root.managerLog().slice(from);
+    check('group hook: what else the manager does with its installer is as before once they are done', all.state === 'done' && GROUP.every((id) => all.apps[id].state === 'done') &&
+        ask({ action: 'uninstall', app: 'g_e' }).state === 'done' && root.managerLog().filter((l) => l === 'ping').length > log.filter((l) => l === 'ping').length &&
+        !uidLinesOf(root).some((l) => l.endsWith('=g_e')), JSON.stringify(all));
     stopHooked(root);
 }
 
@@ -15269,6 +15598,19 @@ const SUITES = [
     testBatchKilledUnits,
     testBatchKilledUnits2,
     testBatchApps,
+    testGroupUpdates,
+    testGroupFailures,
+    testGroupChildStops,
+    testGroupManagerDies,
+    testGroupPowerCut,
+    testGroupPowerCut2,
+    testGroupPowerCutSync,
+    testGroupRecoverCut,
+    testGroupToolKilled,
+    testGroupHang,
+    testGroupEarlierHook,
+    testGroupLoad,
+    testGroupHook,
     testBatchId8,
     testPairInstallCutSync,
     testPairInstallCutUnits,

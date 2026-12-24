@@ -37,6 +37,25 @@
  * custom_apps.json nor $FAKE_MGR_SECTIONS listed at this start is refused
  * as MainApp refuses a disabled app's.
  *
+ * Several updates in one request (the hook's batch; iDrive 7) need the stub's
+ * registry, IPC layer and child, which are here unless $FAKE_INPLACE_NO_BATCH
+ * is set. With $FAKE_INPLACE_STEP_MS an update goes in MainApp's steps, that
+ * long apart: "before", the app unregistered with its folders gone and
+ * uids.txt written, "half", the new version in place and registered,
+ * uids.txt written, "after". $FAKE_INPLACE_BAD: ids whose update is rejected
+ * before the app is unregistered; $FAKE_INPLACE_REJECT: after it;
+ * $FAKE_INPLACE_HANG: ids that hang there. $FAKE_INPLACE_CUT,
+ * "<what>:<id>:<step>": what stops at that step of that app's update, once:
+ * "power" (the deploy tool that asked and the manager), "manager" (it dies
+ * and oapcontroller, fake_manager.js, starts another), "child" (the
+ * AppManagement child: the updates under way are rejected), "tool" (the
+ * deploy tool alone). $FAKE_LOAD: "cpu", "manager" or "memory", what /proc
+ * says is busy, with the hook's seconds passing 20 times as fast.
+ * $FAKE_INPLACE_TICK_MS: what the hook's every second takes. The log
+ * says when an update begins and ends, each ping, each check of
+ * trigger_service, writes of uids.txt that overlap, and what goes to the
+ * installation status file.
+ *
  * On a fake iDrive 8 ($FAKE_MGR_DIR oap-mainapp21) it is MainApp-21: the
  * stub's members have no underscore, and the controller takes install(id,
  * {requestSource}) and update(id, {updateType, requestSource}), failing
@@ -69,8 +88,21 @@ const listedAtStart = (() => {
     const read = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) || {}; } catch (e) { return {}; } };
     return Object.assign({}, env.FAKE_MGR_SECTIONS ? read(env.FAKE_MGR_SECTIONS) : {}, read(path.join(data, 'custom_apps.json')));
 })();
+const batch = env.FAKE_MGR_DIR !== 'oap-mainapp21' && !env.FAKE_INPLACE_NO_BATCH;
+let writing = 0;
 const appRegistry = {
+    // as MainApp's: the lines are those registered as the write begins, the file is written later
+    writeUidAppNameMappingFile: () => {
+        const lines = fake.uidLines();
+        writing += 1;
+        if (writing > 1) fake.log('uids.txt written twice at once');
+        return delay(15).then(() => {
+            writing -= 1;
+            fs.writeFileSync(path.join(data, '..', 'security', 'uids.txt'), lines.join('\n'));
+        });
+    },
     getById: (id) => {
+        if (batch && id === 'trigger_service') return { id };
         if (modeFor('install') === 'self' && !fs.existsSync(entry(id)) && listed(id) && fake.install(id, ' on its own', null)) {
             setTimeout(() => {
                 const e = JSON.parse(fs.readFileSync(entry(id), 'utf8'));
@@ -120,12 +152,70 @@ const id8 = env.FAKE_MGR_DIR === 'oap-mainapp21';
 const u = id8 ? '' : '_';
 const preinstalled = (opts) => !id8 || (opts && opts.requestSource === 'PREINSTALLED');
 let stubQueue = Promise.resolve();
+const ids = (v) => (env[v] || '').split(',').filter(Boolean);
+const trs = () => {
+    fake.log('trigger_service checked');
+    return Promise.reject(Object.assign(new Error('no newer trigger_service'), { reason: 'APP_ALREADY_UPDATED' }));
+};
+let active = [];
+let cutDone = false;
+function cutAt(id, step) {
+    const [what, app, at] = (env.FAKE_INPLACE_CUT || '').split(':');
+    if (cutDone || app !== id || at !== step) return null;
+    cutDone = true;
+    fake.log(`cut ${what} at ${id} ${step}`);
+    if (what === 'power' || what === 'tool') {
+        process.kill(JSON.parse(fs.readFileSync(path.join(env.MGU_DEPLOY_VAR_OPT, 'mgu-deploy/inplace/request.json'), 'utf8')).pid, 'SIGKILL');
+        if (what === 'power') process.kill(process.pid, 'SIGKILL');
+    } else if (what === 'manager') {
+        require('child_process').spawn(process.execPath, [path.join(__dirname, 'fake_manager.js'), String(process.pid)],
+            { detached: true, stdio: 'ignore', env: Object.assign({}, env, { FAKE_MGR_HOOK: '1', FAKE_MGR_HOMES_HELD: '1', FAKE_INPLACE_CUT: '' }) }).unref();
+        return new Promise(() => {});
+    } else if (what === 'child') {
+        stub._childProcess = null;
+        stub._ipc = null;
+        active.splice(0).forEach((reject) => reject(new Error('AppManagerStub::_callMethod appManager.update() failed due to Error: DISCONNECTED')));
+    }
+    return null;
+}
+/* An update in MainApp's steps; rejected with the child. */
+function stepped(id) {
+    const ms = Number(env.FAKE_INPLACE_STEP_MS);
+    const rejected = (why) => Object.assign(new Error(why), { reason: 'UPDATE_FAILED' });
+    let alive = true;
+    const live = (v) => (alive ? v : new Promise(() => {}));
+    fake.log(`begin ${id}`);
+    return new Promise((resolve, reject) => {
+        const gone = (e) => { alive = false; reject(e); };
+        active.push(gone);
+        const app = stub._ipc && stub._ipc._instances.app;
+        (app ? app.isEnabled('trigger_service') : Promise.resolve(true)).then((on) => on && fake.log(`trigger_service checked by ${id}`))
+            .then(() => delay(ms)).then(live).then(() => cutAt(id, 'before')).then(live).then(() => {
+                if (ids('FAKE_INPLACE_BAD').indexOf(id) >= 0) throw rejected(`${id} has no main file`);
+                const was = fake.unregister(id);
+                return appRegistry.writeUidAppNameMappingFile().then(() => delay(ms)).then(live).then(() => cutAt(id, 'half')).then(live).then(() => {
+                    if (ids('FAKE_INPLACE_REJECT').indexOf(id) >= 0) throw rejected(`${id} asks for an unknown interface`);
+                    if (ids('FAKE_INPLACE_HANG').indexOf(id) >= 0) return new Promise(() => {});
+                    fake.registerAgain(id, was);
+                    return appRegistry.writeUidAppNameMappingFile();
+                });
+            }).then(live).then(() => cutAt(id, 'after')).then(() => {
+                active = active.filter((x) => x !== gone);
+                fake.log(`end ${id}`);
+                resolve();
+            }, (e) => {
+                active = active.filter((x) => x !== gone);
+                fake.log(`end ${id}`);
+                reject(e);
+            });
+    });
+}
 const work = {
     install: (id, opts) => settle(() => {
         if (mode === 'reject') return;
         if (!preinstalled(opts) || fake.install(id, ' in place') === null) throw new Error(`no package for ${id}`);
     }),
-    update: (id, mechanism) => settle(() => {
+    update: (id, mechanism) => (batch && id === 'trigger_service' ? trs() : env.FAKE_INPLACE_STEP_MS ? stepped(id) : settle(() => {
         if (env.FAKE_INPLACE_PROVISIONED && !(id in listedAtStart)) {
             throw new Error(`AppManagerStub::_callMethod appManager.update(${id}, PLATFORM,) failed due to Error: ` +
                 `AppManager::update (${id}, PLATFORM, null) ${id} has been disabled (enabled = false / allowed = false)..`);
@@ -136,7 +226,7 @@ const work = {
         }
         const platform = id8 ? preinstalled(mechanism) && mechanism.updateType === 'PLATFORM' : mechanism === 'PLATFORM';
         if (!platform || !fake.update(id, ' in place')) throw new Error(`no update for ${id}`);
-    }),
+    })),
     uninstall: (id) => settle(() => {
         if (!fake.uninstall(id, ' in place')) throw Object.assign(new Error(`${id} not installed`), { reason: 'APP_NOT_INSTALLED' });
     }),
@@ -150,13 +240,17 @@ stub[`${u}fork`] = function () {
     if (!this[`${u}forkPromise`]) {
         this[`${u}forkPromise`] = delay(Number(env.FAKE_INPLACE_FORK_MS || 0)).then(() => {
             this[`${u}childProcess`] = {};
+            if (batch) {
+                this._ipc = { ping() { fake.log('ping'); return Promise.resolve(); },
+                    _instances: { app: { isEnabled: () => Promise.resolve(true) } } };
+            }
             this[`${u}forkPromise`] = null;
         });
     }
     return this[`${u}forkPromise`];
 };
 stub[`${u}callMethod`] = function (m, id, ...args) {
-    return this[`${u}fork`]().then(() => {
+    return this[`${u}fork`]().then(() => batch && this._ipc.ping()).then(() => {
         mode = modeFor(m);
         return work[m](id, ...args);
     }).then((v) => {
@@ -176,6 +270,7 @@ stub[`${u}callMethod`] = function (m, id, ...args) {
         return p;
     };
 });
+if (batch) stub._appRegistry = appRegistry;
 /* The controller: $FAKE_INPLACE_AHEAD_MS puts another app's operation
  * ahead of the first request in the installer's queue. */
 let ahead = Number(env.FAKE_INPLACE_AHEAD_MS || 0) > 0;
@@ -189,7 +284,11 @@ const appManager = {
         }
         return stub.update(id, mechanism);
     },
-    uninstall: (id) => stub.uninstall(id)
+    uninstall: (id) => stub.uninstall(id),
+    persistInstallationStatus: (s) => {
+        fake.log(`installation status ${Object.keys(s).sort().map((id) => `${id}=${s[id].installationStatus}`).join(' ')}`);
+        return Promise.resolve();
+    }
 };
 const logger = { info: (m) => fake.log(`hook ${m}`) };
 setInterval(() => {}, 1 << 30);
@@ -205,6 +304,26 @@ if (env.FAKE_INPLACE_DEAF_FOR) {
             if (deaf.indexOf(action) >= 0) throw Object.assign(new Error(`ENOENT: ${f}`), { code: 'ENOENT' });
         }
         return out;
+    };
+}
+if (env.FAKE_INPLACE_TICK_MS) {
+    const every = global.setInterval;
+    global.setInterval = (f, ms) => every(f, ms === 1e3 ? Number(env.FAKE_INPLACE_TICK_MS) : ms);
+}
+if (env.FAKE_LOAD) {
+    const read = fs.readFileSync, up = process.uptime, from = up.call(process), KB = { cpu: 1000, manager: 1000, memory: 90000 };
+    process.uptime = () => from + (up.call(process) - from) * 20;
+    process.execArgv = ['--max_old_space_size=100'];
+    // 400 ticks a second over four cores
+    const ticks = () => Math.round((process.uptime() - from) * 400);
+    fs.readFileSync = function (f) {
+        if (f === '/proc/stat') {
+            const all = ticks(), idle = Math.round(all * (env.FAKE_LOAD === 'cpu' ? 0.05 : 0.5));
+            return `cpu  ${all - idle} 0 0 ${idle} 0 0 0 0 0 0\n`;
+        }
+        if (f === `/proc/${process.pid}/stat`) return `1 (node) S ${'0 '.repeat(10)}${Math.round(ticks() * (env.FAKE_LOAD === 'manager' ? 0.3 : 0.1))} 0 0 0\n`;
+        if (f === `/proc/${process.pid}/status`) return `RssAnon:\t${KB[env.FAKE_LOAD]} kB\nVmSwap:\t0 kB\n`;
+        return read.apply(fs, arguments);
     };
 }
 setTimeout(() => require(path.resolve(process.argv[2])).start(appManager, appRegistry, logger),
