@@ -11168,7 +11168,7 @@ function installRun(args, afresh) {
             }
             if (batch) {
                 saveState(state);
-                if (!quiet) batchFailed(a, e);
+                if (!quiet) batchEnd(a, 'failed', { why: e.message, refused: e.code === 2 });
                 return;
             }
             if (done.length) say('installed before this failure, and kept: ' + done.join(', '));
