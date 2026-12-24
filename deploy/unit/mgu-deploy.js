@@ -4695,6 +4695,16 @@ function recordTool(state, id, version) {
     state.tools[id] = { version: version };
     if (unitInfo().firmware) state.tools[id].firmware = unitInfo().firmware;
 }
+/* recordTool for files laid without the tool's install step: why it is owed.
+ * A mark stays. */
+function recordFiles(state, id, version, why, moved) {
+    var u = markOf(state, id);
+    recordTool(state, id, version);
+    state.tools[id].needsSetup = why;
+    /* its setup then leaves the versions kept as after a firmware update (installTool) */
+    if (moved) state.tools[id].afterFirmware = true;
+    if (u) state.tools[id].unfinished = u;
+}
 /* Whether tool t was installed under another firmware than the one running
  * (state.json tools[id].firmware, recordTool, against the unit's build
  * string). */
@@ -4750,11 +4760,7 @@ function relayFiles(t, state, why) {
     takeSnapshot('relay', toolTouched(c));
     var laid = layMissing(t, state), isLaid = function (u) { return laid.indexOf(u) >= 0; };
     applyRestarts(Object.assign({}, c, { restart: (c.restart || []).filter(isLaid) }), state, true);
-    var moved = toolMoved(state, t.id);
-    recordTool(state, t.id, t.version);
-    state.tools[t.id].needsSetup = why;
-    /* its setup then leaves the versions kept as after a firmware update (installTool) */
-    if (moved) state.tools[t.id].afterFirmware = true;
+    recordFiles(state, t.id, t.version, why, toolMoved(state, t.id));
     say(t.id + ' ' + t.version + ': ' + why + '; its files are laid again, its install step waits for its next install or Set up');
 }
 /* relay [<id>...] --yes: each stale tool named (none: all) laid again from
@@ -5092,9 +5098,7 @@ function rollbackTool(a, tx, backup, e, state) {
      * needs setup, as after relayFiles. */
     var back = tx.before && (tx.before !== c.version || !tx.activated) ? path.join(tx.root, 'versions', tx.before) : null;
     if (tx.moved && back && fs.existsSync(path.join(back, 'component.json')) && hasInstallStep(readJson(path.join(back, 'component.json')))) {
-        recordTool(state, c.id, tx.before);
-        state.tools[c.id].needsSetup = 'the install of ' + c.version + ' failed after a firmware update';
-        state.tools[c.id].afterFirmware = true;
+        recordFiles(state, c.id, tx.before, 'the install of ' + c.version + ' failed after a firmware update', true);
         say(c.id + ' ' + tx.before + ': its files are back, its install step waits for its next install or Set up');
     } else if (tx.activated || tx.deactivated) {
         reactivate(c.id, back, state);
@@ -10087,7 +10091,7 @@ function collectStatusNow(state, noJournal) {
         });
         var cut = unfinishedOf(state, t.id), isCut = !!cut && backLeft(cut);
         var stale = t.id === 'mgu-deploy' ? null : isCut ? 'its install was cut short' :
-            cut ? 'its install was cut short, and ' + (cut.previous || 'the state before') + ' could not be put back (' + cut.why + ')' : toolStale(t, state);
+            cut ? 'its install was cut short, and ' + (cut.previous || 'the state before') + ' could not be put back (' + (cut.why || 'each time it was cut short') + ')' : toolStale(t, state);
         components.push({ id: t.id, kind: 'tool', version: t.version, units: units, provides: t.component.mguProvides || null,
             previous: toolPrevious(t), stale: stale, kept: isCut || (cut ? !!cut.again : !!keptToolArtifact(t)), needs_setup: needsSetup(state, t.id) });
     });
@@ -10706,11 +10710,14 @@ function eachArtifact(list, fn) {
     });
     return out;
 }
-/* Whether a's turn in the batch comes: not when what it needs of this run
- * did not go through, and not once its caller took <file>.queued away
+/* Whether a's turn in the batch comes: not an app's once MainApp did not
+ * finish one within watchTimeoutMs (appsWait), as each could wait as long in
+ * a run its caller ends after a time; not when what it needs of this run did
+ * not go through, and not once its caller took <file>.queued away
  * (--cancellable), which this run takes itself to begin. */
 function batchTakes(a) {
     if (!batch || a.repair) return true;
+    if (a.kind === 'app' && batch.appsWait) { batchEnd(a, 'later'); return false; }
     if ((batch.needs[a.id] || []).some(function (id) { return !batch.done[id]; })) { batchEnd(a, 'later'); return false; }
     if (batch.cancellable) {
         try { fs.unlinkSync(cameAs(a) + '.queued'); }
@@ -10727,13 +10734,13 @@ function batchTakes(a) {
 /* The tools from work[i] on that go through their window of /, their
  * restarts and their health check together: not app-privacy (the app
  * manager's files), one that needs another of them, one laid again, current
- * already or taking over from another installer, nor one that shares a file
- * with another. */
-function togetherFrom(work, i) {
+ * already, marked (markable) or taking over from another installer, nor one
+ * that shares a file with another. */
+function togetherFrom(state, work, i) {
     var out = [], paths = {}, shared = alwaysSnapshotted();
     for (; i < work.length; i++) {
         var a = work[i], own;
-        if (a.kind !== 'tool' || a.id === 'app-privacy' || a.id === 'mgu-deploy' || a.repair || !markable(a) || i7Takeover(a).paths.length) break;
+        if (a.kind !== 'tool' || a.id === 'app-privacy' || a.id === 'mgu-deploy' || a.repair || !markable(state, a) || i7Takeover(a).paths.length) break;
         if ((batch.needs[a.id] || []).some(function (id) { return out.some(function (b) { return b.id === id; }); })) break;
         own = artifactTouched(a).filter(function (p) { return shared.indexOf(p) < 0; });
         if (own.some(function (p) { return paths[p]; })) break;
@@ -10750,7 +10757,7 @@ function togetherFrom(work, i) {
  *            what is installed over what (previous null: nothing), and whether
  *            the tool's folder and this version's were there
  *   deactivated, activated  a hook of the versions before, or its own, ran
- *            or was about to
+ *            or was about to; undone: its own deactivate ran on the way back
  *   back     { boot, units, stopped }: its way back has begun, with the
  *            services to restart and those to start again in that boot
  *   tries, why  the times it was begun, and why the last did not end
@@ -10770,17 +10777,18 @@ function markOf(state, id) {
     return u && typeof u === 'object' ? u : null;
 }
 /* Whether a mark says all of what installing a replaces: not for the version
- * that is current already, nor over an earlier installer's folder. */
-function markable(a) {
+ * that is current already, nor over an earlier installer's folder. A tool
+ * that carries one is not as it was before: it goes by itself, whole, and
+ * keeps its mark until that went through. */
+function markable(state, a) {
     var root = path.join(CFG.varOpt, a.id), cur = lstatOrNull(path.join(root, 'current'));
-    return currentTarget(root) !== a.version && (!cur || cur.isSymbolicLink());
+    return !markOf(state, a.id) && currentTarget(root) !== a.version && (!cur || cur.isSymbolicLink());
 }
 function noteUnfinished(state, a, backup) {
-    var root = path.join(CFG.varOpt, a.id), was = markOf(state, a.id);
+    var root = path.join(CFG.varOpt, a.id);
     if (!state.tools || typeof state.tools !== 'object') state.tools = {};
     state.tools[a.id] = Object.assign({}, state.tools[a.id], { unfinished: { version: a.version, previous: currentTarget(root),
         rootExisted: fs.existsSync(root), existed: fs.existsSync(path.join(root, 'versions', a.version)), backup: backup, pid: process.pid, boot: bootId() } });
-    if (was && was.again) markOf(state, a.id).again = true;
     batchDue(state);
 }
 /* The next start looks at the marks. */
@@ -10791,7 +10799,7 @@ function batchDue(state) {
     v[BATCH_KEY] = { version: null, previous: null, boot: bootId() };
     writeVerify(v);
 }
-/* Before a hook runs for marked tool id: its way back undoes the hook. */
+/* Marked tool id's hooks, on disk: before one runs, as its way back undoes it, and once that is done (undone). */
 function markHook(state, id, which) {
     var u = markOf(state, id);
     if (!u || u[which]) return;
@@ -10820,7 +10828,6 @@ function beginBack(state, id, units, stopped) {
     var u = markOf(state, id);
     u.back = { boot: bootId(), units: units, stopped: stopped };
     u.tries = (u.tries || 0) + 1;
-    delete u.why;
     saveState(state);
 }
 /* Marked tool id as it was before (its mark, u), from wherever an earlier
@@ -10835,7 +10842,7 @@ function putToolBack(state, id, a) {
     var step = function (fn) { try { fn(); } catch (e) { failed = failed || e; } };
     if (c && c.id === id && currentTarget(root) !== null) {
         /* the version going runs its deactivate first, as at its removal; a failed one keeps it current */
-        if (u.activated && c.deactivate && !noted(state, 'deactivated', id, u.version)) {
+        if (u.activated && c.deactivate && !u.undone) {
             var dr = runHook(id, dir, c, 'deactivate', state);
             if (!dr.ok) {
                 say(id + ' ' + u.version + ' stays current: deactivate ' + dr.why);
@@ -10844,6 +10851,7 @@ function putToolBack(state, id, a) {
                 return;
             }
             if (dr.reboot) addPending(state, prev ? id : 'mgu-deploy', (prev ? '' : id + ' removed: ') + dr.reboot);
+            markHook(state, id, 'undone');
         }
         say('rolling back ' + id + ' ' + u.version + (u.previous ? ' to ' + u.previous : '') + ' from ' + u.backup);
         /* the names of the version going back in first, so no unit is without its entry; the snapshot has this
@@ -10864,8 +10872,7 @@ function putToolBack(state, id, a) {
     /* its own ran, or one of the versions before: what is back runs its activate again. Set up under another
      * firmware (moved), its files only: it needs setup, as after relayFiles. */
     if (prev && moved && hasInstallStep(prev)) {
-        recordTool(state, id, u.previous);
-        Object.assign(state.tools[id], { needsSetup: 'the install of ' + u.version + ' failed after a firmware update', afterFirmware: true, unfinished: u });
+        recordFiles(state, id, u.previous, 'the install of ' + u.version + ' failed after a firmware update', true);
         say(was + ': its files are back, its install step waits for its next install or Set up');
     } else if (prev && (u.deactivated || (u.activated && c))) {
         step(function () { var why = reactivate(id, prevDir, state); if (why) throw fail(was + ': activate ' + why); });
@@ -10890,10 +10897,9 @@ function settleUnfinished() {
             warn(id + ' ' + u.version + ': its install was cut short, and it is not put back: ' + why);
         };
         if (!semverParts(String(u.version)) || (u.previous && !semverParts(String(u.previous))) ||
-            (!u.back && now !== u.version && now !== u.previous)) { clearUnfinished(state, id); return; }
+            (!u.back && now !== u.version && now !== u.previous)) { clearUnfinished(state, id); return; } // changed since
         if (now === u.version && ((!c && !u.back) || (c && !fs.existsSync(path.join(String(u.backup), 'manifest.json'))))) {
             giveUp('nothing kept here says how it was');
-            saveState(state);
             return;
         }
         if (now === u.version || u.back) say(id + ' ' + u.version + ': its install was cut short; ' + (u.previous ? u.previous + ' comes back' : 'taken out again'));
@@ -10914,8 +10920,8 @@ function settleUnfinished() {
             if (backLeft(u)) { u.why = oneLine(e.message); warn(id + ' ' + u.version + ' is not put back yet: ' + e.message); }
             else giveUp(oneLine(e.message));
         }
-        saveState(state);
     });
+    if (ids.length) saveState(state);
     if (ids.length || readVerify()[BATCH_KEY]) endBatchMark(state);
 }
 
@@ -10935,9 +10941,9 @@ function installAll(args) {
             if (!batchTakes(r.artifact)) return;
             say('installing ' + r.id + ' ' + app.version + ' afresh: ' + r.why);
             var err = reinstallApp(app, r.file, keptFile(r.id, app.version), app.version);
-            if (err) failed.push(r.id + ': ' + err.message);
-            else say(r.id + ' ' + app.version + ' installed afresh');
-        } catch (e) { failed.push(r.id + ': ' + e.message); } finally {
+            if (err) throw err;
+            say(r.id + ' ' + app.version + ' installed afresh');
+        } catch (e) { if (batch && e.appWait) batch.appsWait = true; failed.push(r.id + ': ' + e.message); } finally {
             rmrf(r.file);
             if (batch && failed.length > were) batchFailed(r.artifact, fail('installing afresh failed: ' + failed[were]));
             else if (batch) batchEnd(r.artifact, 'done');
@@ -11298,19 +11304,15 @@ function installRun(args, afresh) {
             if ((done.length || relaid.length) && e.code === 2) e.code = 1;
             throw e;
         };
-        /* MainApp did not finish an app within watchTimeoutMs: each app after it could wait as long, in one run
-         * its caller ends after a time. They are left for another. */
-        var appsWait = false;
         var alone = function (a) {
             var t;
-            if (batch && a.kind === 'app' && appsWait) { batchEnd(a, 'later'); return; }
             if (!batchTakes(a)) return;
             try { t = begin(a); } catch (e) {
                 if (!batch) throw e;
                 batchFailed(a, e);
                 return;
             }
-            try { change(t); stands(t); } catch (e) { appsWait = appsWait || !!e.appWait; undo(t, e); }
+            try { change(t); stands(t); } catch (e) { if (batch && e.appWait) batch.appsWait = true; undo(t, e); }
         };
         /* Tools of a batch in one window of /, one reload and one health check
          * (togetherFrom); each one's snapshot, hooks, check and records are its own. */
@@ -11365,7 +11367,7 @@ function installRun(args, afresh) {
             });
         };
         for (var i = 0, group; i < work.length; i += group.length || 1) {
-            group = batch ? togetherFrom(work, i) : [];
+            group = batch ? togetherFrom(state, work, i) : [];
             if (group.length) together(group.filter(batchTakes)); // each looked at once, as its group begins
             else alone(work[i]);
         }

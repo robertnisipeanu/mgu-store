@@ -5437,6 +5437,70 @@ function testBackFails() {
     check('way back: nor is an install from the source asked for twice', stale(root).stale.includes('could not be put back') && stale(root).kept === true, JSON.stringify(stale(root)));
 }
 
+/* The mark of a tool that is not back yet, through later runs. */
+function testBackKeeps() {
+    const cutOne = (more) => {
+        const x = backRoot(), r = runBatch(x, x.files, [], { FAKE_HOOK_KILL: 'h-up on 1.0.0' });
+        if (r.signal !== 'SIGKILL') throw new Error(r.out);
+        fs.writeFileSync(x.p('proc/mounts'), 'rootfs / ext4 ro,relatime 0 0\n');
+        const s = x.state();
+        Object.assign(s.tools['h-up'].unfinished, more);
+        write(x.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s));
+        return x;
+    };
+    const mark = (x) => (x.state().tools['h-up'] || {}).unfinished;
+    const same = (a, b) => !!b && ['version', 'previous', 'backup'].every((k) => a[k] === b[k]);
+
+    // it cannot be put back; an update of it in a batch, refused for its size, then one that fails
+    let root = cutOne(), was = mark(root);
+    write(path.join(root.checks, 'hookfail-h-up-1.0.0'), '');
+    const bin = fs.mkdtempSync(path.join(T, 'bin-'));
+    write(path.join(bin, 'stat'), '#!/bin/sh\necho "131584 4096 100000"\n', 0o755); // 514 MiB available
+    const big = rebuild(hookTool('h-up', '1.2.0'), (entries) => tgz(entries.map((e) => {
+        const pad = Buffer.concat([Buffer.from('#!/bin/sh\n'), Buffer.alloc(4 << 20, '#')]);
+        if (e.name === 'files/bin/fixture-tool') return Object.assign({}, e, { data: pad });
+        if (e.name !== 'component.json') return e;
+        const c = JSON.parse(e.data);
+        c.files.find((f) => f.path === 'bin/fixture-tool').sha256 = sha256(pad);
+        return Object.assign({}, e, { data: Buffer.from(JSON.stringify(c)) });
+    }), 1700000000));
+    let r = runBatch(root, [big, batchTool('b-one', '1.0.0')], [], { PATH: `${bin}:${process.env.PATH}` });
+    check('way back: an update refused for want of room in a batch keeps the mark, and the rest goes on', r.ends['h-up@1.2.0.tgz'] === 'failed' &&
+        r.out.includes('inodes available') && r.ends['b-one@1.0.0.tgz'] === 'done' && same(was, mark(root)), `${JSON.stringify([was, mark(root)])}\n${r.out}`);
+    r = runBatch(root, [root.files[0], batchTool('b-one', '1.1.0')]);
+    check('way back: so does one that fails, installed by itself', r.ends['h-up@1.1.0.tgz'] === 'failed' && r.ends['b-one@1.1.0.tgz'] === 'done' &&
+        same(was, mark(root)), `${JSON.stringify([was, mark(root)])}\n${r.out}`);
+    fs.unlinkSync(path.join(root.checks, 'hookfail-h-up-1.0.0'));
+    r = atNextStart(root);
+    check('way back: which still says how it was before the first', !mark(root) && curOf(root, 'h-up') === '1.0.0' && !notWhole(root, 'h-up', ['1.0.0']) &&
+        readOrNull(path.join(root.checks, 'hook-h-up')) === 'on 1.0.0\n' && !lstatOrNullT(root.p('etc/systemd/system/h-up-extra.service')), r);
+
+    // a version deactivated by an Undo, installed again, runs its deactivate again on the way back
+    root = backRoot();
+    fs.unlinkSync(path.join(root.checks, 'fail-h-up-1.1.0'));
+    runBatch(root, [root.files[0], batchTool('b-one', '1.0.0')]);
+    r = root.run(['rollback', 'h-up', '--yes']);
+    const noted = (root.state().deactivated || {})['h-up'];
+    write(path.join(root.checks, 'fail-h-up-1.1.0'), '');
+    r = runBatch(root, [root.files[0], batchTool('b-one', '1.1.0')]);
+    check('way back: a version an Undo had deactivated is deactivated again', JSON.stringify(noted) === '["1.1.0"]' && r.ends['h-up@1.1.0.tgz'] === 'failed' &&
+        r.out.includes('h-up deactivate: hook.sh off') && curOf(root, 'h-up') === '1.0.0' && !mark(root), `${JSON.stringify(noted)}\n${r.out}`);
+
+    // a mark of versions that are not there any more
+    root = cutOne({ version: '0.9.0', previous: '0.8.0', back: undefined });
+    r = atNextStart(root);
+    check('way back: a mark the tool has moved on from goes, on disk', !mark(root) && !fs.existsSync(root.p('var/opt/mgu-deploy/verify.json')), `${JSON.stringify(mark(root))}\n${r}`);
+
+    // the last try cut short: the reason of the one before, or that it was cut
+    [['fails with this', 'fails with this'], [undefined, 'each time it was cut short']].forEach(([why, says]) => {
+        root = cutOne({ tries: 4, why });
+        root.reboot(Math.floor(Date.now() / 1000) + 5);
+        r = root.run(['verify'], { FAKE_HOOK_KILL: 'h-up on 1.0.0' });
+        const st = root.status().components.find((c) => c.id === 'h-up').stale;
+        check(`way back: the last try cut short, status says "${says}"`, r.signal === 'SIGKILL' && mark(root).tries === 5 && st.includes(`(${says})`), `${st}\n${r.out}`);
+    });
+}
+
 /* An app MainApp does not finish ends the run's apps: each would wait as long. */
 function testBatchAppWait() {
     const { root } = inplaceRoot('hang', { minUp: 1 });
@@ -5446,6 +5510,19 @@ function testBatchAppWait() {
         r.ends['b-new@1.0.0.tgz'] === 'done' && r.ends['app_a@1.0.0.tgz'] === 'failed' && r.ends['app_b@1.0.0.tgz'] === 'later' && r.ends['app_c@1.0.0.tgz'] === 'later' &&
         !r.lines.some((l) => l.at === files[1] || l.at === files[2]) && !fs.existsSync(root.entry('app_b')), r.out);
     stopHooked(root);
+
+    // those installed afresh after a firmware update, the same
+    const fw = inplaceRoot().root, apps = ['app_a', 'app_b', 'app_c'].map((id) => appArtifact(id, '1.0.0', true));
+    const first = runBatch(fw, apps);
+    ['app_a', 'app_b', 'app_c'].forEach((id) => fs.writeFileSync(fw.entry(id), JSON.stringify(Object.assign(readJson(fw.entry(id)), { NO_FORCED_UPDATE_NEEDED: false }))));
+    stopHooked(fw);
+    startInplace(fw, 'hang', { FAKE_INPLACE_FOR: 'install' });
+    const a = runBatch(fw, apps);
+    check('batch apps: nor is an app installed afresh begun after one it does not finish', first.status === 0 && a.status === 1 && !a.twice &&
+        a.ends['app_a@1.0.0.tgz'] === 'failed' && a.ends['app_b@1.0.0.tgz'] === 'later' && a.ends['app_c@1.0.0.tgz'] === 'later' &&
+        !a.lines.some((l) => l.at === apps[1] || l.at === apps[2]) && fs.existsSync(fw.entry('app_b')) && fs.existsSync(fw.entry('app_c')) &&
+        !fs.readdirSync(fw.p('var/opt/mgu-deploy')).concat(fs.readdirSync(fw.p('run/mgu-deploy'))).some((n) => /\.afresh\./.test(n)), a.out);
+    stopHooked(fw);
 }
 
 /* Apps in a batch: one at a time, after the tools, in place. */
@@ -15212,6 +15289,7 @@ const SUITES = [
     testRepairKilledUnits,
     testRepairKilledUnits2,
     testBackFails,
+    testBackKeeps,
     testBatchAppWait
 ];
 if (process.getuid() !== 0) {

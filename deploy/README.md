@@ -379,7 +379,8 @@ command lists `install-batch` under `can` in `status --json`.
   consecutive tools the window in which `/` is writable, the
   `daemon-reload` and the 10 s in which every restarted service is watched.
   app-privacy, a tool that needs another of them, the version that is
-  installed already, and tools that share a file have a window of their own. When a shared window fails, each of its tools
+  installed already, a tool an earlier run left cut short, and tools that
+  share a file have a window of their own. When a shared window fails, each of its tools
   goes back and is installed again on its own.
 - **Each one's own:** its snapshot, hooks, `check`, records and rollback. A
   rollback puts back the tool's own files and takes out only its own names
