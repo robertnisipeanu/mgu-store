@@ -10802,8 +10802,9 @@ function batchDue(state) {
 /* Marked tool id's hooks, on disk: before one runs, as its way back undoes it, and once that is done (undone). */
 function markHook(state, id, which) {
     var u = markOf(state, id);
-    if (!u || u[which]) return;
+    if (!u || (u[which] && !(which === 'activated' && u.undone))) return;
     u[which] = true;
+    if (which === 'activated') delete u.undone; // there is something to undo again
     saveState(state);
 }
 function clearUnfinished(state, id) {

@@ -5486,6 +5486,17 @@ function testBackKeeps() {
     check('way back: a version an Undo had deactivated is deactivated again', JSON.stringify(noted) === '["1.1.0"]' && r.ends['h-up@1.1.0.tgz'] === 'failed' &&
         r.out.includes('h-up deactivate: hook.sh off') && curOf(root, 'h-up') === '1.0.0' && !mark(root), `${JSON.stringify(noted)}\n${r.out}`);
 
+    // deactivated on a way back that then failed, installed and activated again, cut there
+    root = cutOne();
+    was = mark(root);
+    write(path.join(root.checks, 'hookfail-h-up-1.0.0'), '');
+    r = runBatch(root, [root.files[0]], [], { FAKE_HOOK_KILL: 'h-up on 1.1.0' });
+    const cutAgain = mark(root);
+    fs.unlinkSync(path.join(root.checks, 'hookfail-h-up-1.0.0'));
+    const back = atNextStart(root);
+    check('way back: a version activated again after its deactivate is deactivated again', was.undone === true && r.signal === 'SIGKILL' && !cutAgain.undone &&
+        back.includes('h-up deactivate: hook.sh off') && !mark(root) && curOf(root, 'h-up') === '1.0.0', `${JSON.stringify([was, cutAgain])}\n${r.out}\n${back}`);
+
     // a mark of versions that are not there any more
     root = cutOne({ version: '0.9.0', previous: '0.8.0', back: undefined });
     r = atNextStart(root);
