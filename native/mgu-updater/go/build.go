@@ -23,8 +23,11 @@ package main
 // stopped for that, or failing with its file system full, fails with
 // overRoom, for the caller to run it again with more room).
 // Every process of the build uid is killed before a build starts and after
-// it ends. Root reads the result only as a regular file inside MGU_OUT,
-// bounded, and removes the folder (removeBuild).
+// it ends. Builds side by side each have a uid of their own (buildRoles), so
+// one that is stopped touches no other. They run at the lowest priority
+// (buildNice), after the HMI and the running install. Root reads the result
+// only as a regular file inside MGU_OUT, bounded, and removes the folder
+// (removeBuild).
 // At most buildLogLines lines and buildLogBytes of a build's output and its
 // proxy's requests go to the log.
 
@@ -48,6 +51,9 @@ import (
 const (
 	buildLogLines = 2000
 	buildLogBytes = 256 << 10
+	// also the lowest I/O priority of the kernel's default class, which follows it
+	buildNice = 19
+	prioPgrp  = 1
 )
 
 func asUid(cmd *exec.Cmd, uid, gid int) {
@@ -94,6 +100,15 @@ func killAll(uid, gid int) {
 		_ = c.Run() // anyRunning says if it ended them
 		if !anyRunning(uid) {
 			return
+		}
+	}
+}
+
+// killBuilds: what an updater that was cut short left building.
+func killBuilds(conf map[string]string) {
+	for _, r := range buildRoles {
+		if uid, err := strconv.Atoi(conf[r+"_uid"]); err == nil && uid >= 1000 {
+			killAll(uid, uid)
 		}
 	}
 }
@@ -238,8 +253,10 @@ type buildOpts struct {
 	log      func(string)
 	base     string
 	maxBytes int64
+	room     room // what base is in, given back or passed on before to
 	to       func(int64) (string, error)
 	pyDir    string
+	stop     <-chan struct{}
 }
 
 type buildErr struct {
@@ -300,6 +317,9 @@ func runBuild(o buildOpts) (*got, error) {
 			cut = true
 			log(fmt.Sprintf("build %s: the rest of its output is left out of the log", str(entry, "id")))
 		}
+	}
+	if (work{stop: o.stop}).stopped() {
+		return nil, errStopped
 	}
 	killAll(uid, gid)
 	defer retire()
@@ -443,6 +463,10 @@ func runBuild(o buildOpts) (*got, error) {
 			}
 			return nil, err
 		}
+		// the script is still loading: what it starts takes this over
+		if err := syscall.Setpriority(prioPgrp, cmd.Process.Pid, buildNice); err != nil {
+			log(fmt.Sprintf("build %s: priority not lowered: %s", str(entry, "id"), err.Error()))
+		}
 		var wg sync.WaitGroup
 		feed := func(r io.Reader) {
 			defer wg.Done()
@@ -483,6 +507,9 @@ func runBuild(o buildOpts) (*got, error) {
 				select {
 				case <-done:
 					return
+				case <-o.stop:
+					stop("was stopped")
+					return
 				case <-t.C:
 					if room == 0 {
 						if err := checkSpace(base, 0, 0); err != nil {
@@ -519,6 +546,9 @@ func runBuild(o buildOpts) (*got, error) {
 		// the size check has ended: over is this goroutine's now
 		if room != 0 && (why != "" || code != 0) && freeBytes(dir) < 1<<20 {
 			over = true
+		}
+		if (work{stop: o.stop}).stopped() {
+			return nil, errStopped
 		}
 		if why != "" {
 			return nil, &buildErr{msg: "the build " + why, overRoom: over}
@@ -567,7 +597,7 @@ func runBuild(o buildOpts) (*got, error) {
 		src := filepath.Join(out, name)
 		sizeErr := fmt.Sprintf("%s is not a file of at most %d bytes", name, maxBytes)
 		if o.to != nil {
-			r, err := copyFileHashed(src, o.to, maxBytes, true, sizeErr)
+			r, err := copyFileHashed(src, o.room.handoff(func() int64 { return duBytes(dir) }, o.to), maxBytes, true, sizeErr)
 			if err != nil {
 				return nil, err
 			}

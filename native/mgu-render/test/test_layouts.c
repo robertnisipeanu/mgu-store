@@ -2,7 +2,8 @@
  * process as the HMI: what X_READY offers (its first 22 words as mgu-render 0.7.0's), X_MODE's layouts granted,
  * switched and refused, X_STATE with the layout,
  * the surface and size asked of embed.c for the app shown, and the marker's templates published only once the HMI
- * started after it (an existing app's box kept while a marker the HMI did not load is there). */
+ * started after it (an existing app's box kept while a marker the HMI did not load is there). Also when a yield
+ * surface hides the layer apps. */
 #define main renderer_main
 #include "../src/main.c"
 #undef main
@@ -239,6 +240,32 @@ static void test_displays(void)
     o_mode((void *)1, NULL, WL_OUTPUT_MODE_CURRENT, 1920, 720, 60000);
 }
 
+static void test_yield(void)
+{
+    static const int displays[][2] = { { 1920, 720 }, { 2880, 960 } };
+    int w = screen_w, h = screen_h;
+    nyield = 2;
+    yield[0].id = 0x198; yield[1].id = 0x197;
+    for (int i = 0; i < 2; i++) {
+        screen_w = displays[i][0]; screen_h = displays[i][1];
+        y_visibility((void *)0, NULL, 1);
+        CHECK(!yielding, "a yield surface visible with no buffer: layer apps stay");
+        y_config((void *)0, NULL, 1280, 480);
+        CHECK(yielding, "its buffer comes while it is visible: they hide");
+        y_visibility((void *)1, NULL, 1);
+        CHECK(yielding, "another one visible with no buffer: still hidden");
+        y_config((void *)0, NULL, 0, 0);
+        CHECK(!yielding, "the buffer gone: they show");
+        y_visibility((void *)0, NULL, 0);
+        y_config((void *)0, NULL, 1280, 480);
+        CHECK(!yielding, "a buffer on a hidden surface: they stay");
+        y_config((void *)0, NULL, 0, 0);
+        y_visibility((void *)1, NULL, 0);
+    }
+    nyield = 0;
+    screen_w = w; screen_h = h;
+}
+
 int main(void)
 {
     static const int page[4] = { 104, 88, 1796, 632 }, wide[4] = { 0, 88, 1920, 632 }, tall[4] = { 0, 76, 1920, 644 },
@@ -439,6 +466,7 @@ int main(void)
     CHECK(st_id == 0x500 && st_w == 1796, "no app shown and the wide template gone: the page layout's");
 
     test_displays();
+    test_yield();
     unlink(marker);
     printf("test_layouts: %d checks pass\n", pass);
     return fails != 0;

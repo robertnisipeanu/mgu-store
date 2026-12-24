@@ -93,8 +93,18 @@ func freeBytes(dir string) int64 {
 // gives the scratch folder while bytes fit (at most scratch_max_bytes taken
 // at once, a quarter of the memory available, and free on its file system,
 // scratchReserve more when that is /run's), else state_dir.
+//
+// Work ahead of its install (aheadWork) only ever gets RAM, and leaves
+// aheadSpare of it: without room it fails (errNoRoom, errAtTurn); onFree says
+// when to try again. The packages it made wait here (keepSpare), and give way when the item being installed
+// (turnWork) needs the room, so that never goes to disk for their sake.
 type scratch struct {
 	mu                   sync.Mutex
+	freed                *sync.Cond // on mu: ahead work gave room back, or can
+	ahead                int64      // of used, what ahead work holds
+	spares               []*spareFile
+	frees                int    // counts the rooms in RAM given back
+	onFree               func() // called, without mu, after each
 	confV                atomic.Pointer[map[string]string]
 	used                 int64
 	diskBytes, diskFiles int64
@@ -113,17 +123,73 @@ type scratch struct {
 // setting is a new map, updater.setConf), so it is read without a lock.
 func (s *scratch) conf() map[string]string { return *s.confV.Load() }
 
+// workKind: what a download or build is for.
+type workKind int
+
+const (
+	otherWork    workKind = iota
+	turnWork              // the item being installed
+	aheadWork             // a queued item, before its turn
+	aheadPackage          // the finished package of one
+)
+
+// work: for whom something is fetched or built; it ends early, with
+// errStopped, once stop is closed (nil: never).
+type work struct {
+	kind workKind
+	stop <-chan struct{}
+}
+
+func (w work) stopped() bool {
+	select {
+	case <-w.stop:
+		return true
+	default:
+		return false
+	}
+}
+
+var (
+	errStopped = errors.New("stopped")
+	errNoRoom  = errors.New("no room in RAM")     // for ahead work, until some is given back
+	errAtTurn  = errors.New("needs too much RAM") // for ahead work
+)
+
+// aheadSpare: the RAM ahead work leaves to source reads, icons and the packages it makes.
+const aheadSpare = 16 << 20
+
+// spareFile: a package made ahead: its folder, and its room's release.
+type spareFile struct {
+	dir     string
+	release func()
+	gone    bool
+}
+
 type room struct {
 	dir     string
 	ram     bool
 	release func()
+	shrink  func(bytes int64) // ahead work's: at most bytes stay taken
 }
 
+// handoff: to, for what was written in r, which holds what is there now.
 // Once the writer has finished, statfs accounts for the source on disk.
-// RAM stays charged against the scratch limit until the source is removed.
-func (r room) handoff(to func(int64) (string, error)) func(int64) (string, error) {
-	if r.ram || to == nil {
+// RAM stays charged against the scratch limit until the source is removed;
+// ahead work gives the package the rest of its room. When that is too
+// little, what was done would only be done again: it is left for its turn.
+func (r room) handoff(holds func() int64, to func(int64) (string, error)) func(int64) (string, error) {
+	if to == nil || r.release == nil || r.ram && r.shrink == nil {
 		return to
+	}
+	if r.ram {
+		return func(size int64) (string, error) {
+			r.shrink(holds())
+			f, err := to(size)
+			if errors.Is(err, errNoRoom) {
+				err = errAtTurn
+			}
+			return f, err
+		}
 	}
 	return func(size int64) (string, error) {
 		r.release()
@@ -283,23 +349,64 @@ func (s *scratch) diskRoomLeaving(dir string, bytes, files int64, keep spare) er
 }
 
 // Parallel downloads share a disk budget. Builds can outgrow their RAM estimate on disk.
-func (s *scratch) take(ramBytes, diskBytes, files int64) (room, error) {
-	return s.takeLeaving(ramBytes, diskBytes, files, installSpare)
+// For turnWork it may wait for ahead work, which takes the daemon's lock: call it without.
+func (s *scratch) take(kind workKind, ramBytes, diskBytes, files int64) (room, error) {
+	return s.takeLeaving(kind, ramBytes, diskBytes, files, installSpare)
 }
 
-func (s *scratch) takeLeaving(ramBytes, diskBytes, files int64, keep spare) (room, error) {
+func (s *scratch) takeLeaving(kind workKind, ramBytes, diskBytes, files int64, keep spare) (room, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var once sync.Once
+	if kind == turnWork {
+		s.clearAhead(ramBytes)
+	}
+	early := kind == aheadWork || kind == aheadPackage
+	if early {
+		spare := int64(aheadSpare)
+		if kind == aheadPackage {
+			spare = 0
+		}
+		if ramBytes <= 0 || ramBytes+spare > s.max() {
+			return room{}, errAtTurn
+		}
+		if !s.fits(ramBytes + spare) {
+			return room{}, errNoRoom
+		}
+	}
 	if s.fits(ramBytes) {
-		s.used += ramBytes
-		return room{dir: s.dir(), ram: true, release: func() {
+		held := ramBytes
+		s.used += held
+		if early {
+			s.ahead += held
+		}
+		r := room{dir: s.dir(), ram: true, release: func() {
 			once.Do(func() {
 				s.mu.Lock()
-				s.used -= ramBytes
+				s.used -= held
+				if early {
+					s.ahead -= held
+					s.freed.Broadcast()
+				}
+				s.frees++
 				s.mu.Unlock()
+				if s.onFree != nil {
+					s.onFree()
+				}
 			})
-		}}, nil
+		}}
+		if early {
+			r.shrink = func(bytes int64) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if less := held - bytes; less > 0 {
+					held -= less
+					s.used -= less
+					s.ahead -= less
+				}
+			}
+		}
+		return r, nil
 	}
 	if diskBytes < 0 || files < 0 {
 		return room{}, errors.New("invalid storage request")
@@ -318,6 +425,73 @@ func (s *scratch) takeLeaving(ramBytes, diskBytes, files int64, keep spare) (roo
 			s.mu.Unlock()
 		})
 	}}, nil
+}
+
+// clearAhead: what ahead work holds given up for bytes, when they fit
+// without it: the packages made ahead, the last one first, then what is
+// under way once it has ended. With mu.
+func (s *scratch) clearAhead(bytes int64) {
+	for s.ahead > 0 && !s.fits(bytes) {
+		rest := s.used - s.ahead + bytes
+		if bytes <= 0 || rest > s.max() || rest > (memAvailable()+s.ahead)/4 {
+			return
+		}
+		if n := len(s.spares); n > 0 {
+			f := s.spares[n-1]
+			s.spares = s.spares[:n-1]
+			f.gone = true
+			os.RemoveAll(f.dir)
+			s.read = nil // measured again
+			s.mu.Unlock()
+			f.release()
+			s.mu.Lock()
+			continue
+		}
+		s.freed.Wait()
+		s.read = nil
+	}
+}
+
+// hasRoom: bytes fit in RAM as things are.
+func (s *scratch) hasRoom(bytes int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fits(bytes)
+}
+
+func (s *scratch) freeCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.frees
+}
+
+// gaveWay: package f is no longer there.
+func (s *scratch) gaveWay(f *spareFile) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return f != nil && f.gone
+}
+
+// keepSpare: a package made ahead waits for its install, or gives way.
+func (s *scratch) keepSpare(dir string, release func()) *spareFile {
+	f := &spareFile{dir: dir, release: release}
+	s.mu.Lock()
+	s.spares = append(s.spares, f)
+	s.freed.Broadcast()
+	s.mu.Unlock()
+	return f
+}
+
+// claim: f is its install's from here on; false when it gave way.
+func (s *scratch) claim(f *spareFile) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, x := range s.spares {
+		if x == f {
+			s.spares = append(s.spares[:i:i], s.spares[i+1:]...)
+		}
+	}
+	return f == nil || !f.gone
 }
 
 /* ---- the fetch child ---- */
@@ -470,6 +644,18 @@ func runOn(w *fetchWorker, next func() (*fetchWorker, error), msg O, onEvent fun
 	}
 }
 
+// stopJob: job id told to end; its end comes as any other.
+func (w *fetchWorker) stopJob(id int) {
+	w.wmu.Lock()
+	defer w.wmu.Unlock()
+	w.mu.Lock()
+	ended := w.ended
+	w.mu.Unlock()
+	if !ended {
+		_, _ = io.WriteString(w.stdin, toJSON(O{"id": id, "stop": true})+"\n") // a child that is gone has ended the job
+	}
+}
+
 // drop: stops waiting for job id (its events are no longer read).
 func (w *fetchWorker) drop(id int) {
 	w.mu.Lock()
@@ -613,6 +799,7 @@ type req struct {
 	quiet      bool
 	to         func(size int64) (string, error)
 	files      []setFile
+	work       work
 	parallel   int
 	onFile     func(i int, bytes int64, total any)
 }
@@ -653,6 +840,7 @@ func (f *fetcher) conf() map[string]string { return *f.confV.Load() }
 
 func newScratch(conf map[string]string, log func(string)) *scratch {
 	s := &scratch{log: log}
+	s.freed = sync.NewCond(&s.mu)
 	s.confV.Store(&conf)
 	return s
 }
@@ -910,7 +1098,14 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 		}
 	}
 	filesNeeded := int64(len(r.files)) + 2
-	rm, err := f.scratch.take(most, most+4096*filesNeeded, filesNeeded)
+	if r.work.stopped() {
+		return nil, errStopped
+	}
+	ram := most
+	if r.work.kind == aheadWork && r.to != nil {
+		ram += most // the package it becomes: no download that could not be kept
+	}
+	rm, err := f.scratch.take(r.work.kind, ram, most+4096*filesNeeded, filesNeeded)
 	if err != nil {
 		return nil, err
 	}
@@ -1042,7 +1237,14 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 		w.drop(id)
 		w.kill()
 	}
-	e := <-ended
+	var e end
+	select {
+	case e = <-ended:
+	case <-r.work.stop:
+		w.stopJob(id)
+		<-ended
+		return nil, errStopped
+	}
 	if e.ev != nil && proxy != "" && !r.quiet {
 		if er, ok := e.ev["error"].(string); ok && strings.HasPrefix(er, "proxy ") {
 			f.noteProxy(proxy, er)
@@ -1065,7 +1267,7 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 	case res != nil && truthy(res["done"]) && files != nil:
 		return &got{inMemory: true, files: gotFiles}, nil
 	case res != nil && truthy(res["done"]) && r.to != nil:
-		info, err := copyFileHashed(dest, rm.handoff(r.to), r.maxBytes, false, "")
+		info, err := copyFileHashed(dest, rm.handoff(func() int64 { return most }, r.to), r.maxBytes, false, "")
 		if err != nil {
 			return nil, err
 		}

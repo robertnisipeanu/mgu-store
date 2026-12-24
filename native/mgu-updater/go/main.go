@@ -35,9 +35,11 @@ func main() {
 	case "recover-home":
 		os.Exit(recoverHomeMain())
 	case "daemon":
-		// the daemon's heap stays small: memory is given back soon after a large download or build
+		// The daemon's heap stays small. The limit has room for the files a queue of installs keeps
+		// (batchBytes and the whole repos): with them over it the collector would hardly stop. next
+		// gives the memory back once the queue is empty.
 		debug.SetGCPercent(50)
-		debug.SetMemoryLimit(48 << 20)
+		debug.SetMemoryLimit(160 << 20)
 		os.Exit(daemonMain())
 	case "status", "check", "install":
 		os.Exit(cliMain(os.Args[1:]))

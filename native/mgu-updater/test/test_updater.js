@@ -593,6 +593,11 @@ function startHttps(certs, dir) {
                 codesCatalog(req, res);
                 return;
             }
+            if (req.url === '/never') {
+                res.writeHead(200, { 'Content-Length': 100 });
+                res.write('a part');
+                return;
+            }
             if (req.url === '/redirect') {
                 res.writeHead(302, { Location: `https://other.test:${HTTPS_PORT}/payload.bin` });
                 res.end();
@@ -1098,19 +1103,23 @@ function testFetch(certs, pubDir) {
             ok('fetch: a file that fails ends the set with its error and its index', r.code !== 0 && last.error && last.file === 1, JSON.stringify(last));
             return serveFetch([
                 { id: 1, job: Object.assign({}, base, { url: `https://updates.test:${HTTPS_PORT}/payload.bin`, headers: {}, dest: path.join(dl, 's1'), maxBytes: 300000 }) },
-                { id: 2, job: Object.assign({}, base, { url: `https://updates.test:${HTTPS_PORT}/missing.bin`, headers: {}, dest: path.join(dl, 's2') }) }
+                { id: 2, job: Object.assign({}, base, { url: `https://updates.test:${HTTPS_PORT}/missing.bin`, headers: {}, dest: path.join(dl, 's2') }) },
+                { id: 4, job: Object.assign({}, base, { url: `https://updates.test:${HTTPS_PORT}/never`, headers: {}, dest: path.join(dl, 's4') }) },
+                { id: 4, stop: true }
             ], { id: 3, remove: dl }, FETCH_UID);
         })
         .then((r) => {
             const end = (id) => r.events.filter((e) => e.id === id && (e.done || e.error || e.removed));
             ok('fetch serve: jobs side by side in one child, each ended once under its own id', end(1).length === 1 && end(1)[0].done &&
                 end(1)[0].bytes === 300000 && end(2).length === 1 && end(2)[0].status === 404, JSON.stringify(r.events.filter((e) => e.progress === undefined)));
+            ok('fetch serve: a job told to stop ends with an error, without another try', end(4).length === 1 && end(4)[0].error === 'stopped' &&
+                !r.events.some((e) => e.retry), JSON.stringify(r.events.filter((e) => e.id === 4)));
             ok('fetch serve: a remove empties the folder as the fetch uid; the child ends once stdin closes', end(3).length === 1 &&
                 fs.readdirSync(dl).length === 0 && r.code === 0);
         });
 }
 
-/* The fetch child's serve: jobs written at once, then remove once they have ended, then stdin closed. */
+/* The fetch child's serve: jobs (and stops) written at once, then remove once they have ended, then stdin closed. */
 function serveFetch(jobs, remove, uid) {
     return new Promise((resolve) => {
         const child = cp.spawn(NATIVE, ['fetch', 'serve'],
@@ -1120,7 +1129,7 @@ function serveFetch(jobs, remove, uid) {
         child.stdout.on('data', (d) => {
             out += d;
             const ended = events().filter((e) => e.done || e.error).length;
-            if (ended === jobs.length && remove) {
+            if (ended === jobs.filter((j) => j.job).length && remove) {
                 child.stdin.end(`${JSON.stringify(remove)}\n`);
                 remove = null;
             }
@@ -1200,13 +1209,13 @@ function testUidsDaemon() {
             return u.checkUids();
         })
         .then(() => {
-            ok('uids: picked again once nothing runs as them', conf.fetch_uid === '12705' && conf.web_uid === '12706' &&
-                u.uidsPending === false && fs.readFileSync(p('opt/mgu-uplink/uids.d/mgu-updater'), 'utf8') === '12705\n',
+            ok('uids: picked again once nothing runs as them', conf.fetch_uid === '12707' && conf.web_uid === '12708' &&
+                u.uidsPending === false && fs.readFileSync(p('opt/mgu-uplink/uids.d/mgu-updater'), 'utf8') === '12707\n',
                 JSON.stringify(conf));
             ok('uids: downloads wait for the uplink to read the new fetch uid', u.fetcher.notBefore - Date.now() > 5000);
-            ok('uids: the phone page restarts as the new web uid', calls.length === 1 && calls[0].on && calls[0].uid === '12706');
+            ok('uids: the phone page restarts as the new web uid', calls.length === 1 && calls[0].on && calls[0].uid === '12708');
             if (process.getuid() === 0) {
-                ok('uids: its secret is the new web uid\'s', fs.statSync(p('run/web-secret')).uid === 12706);
+                ok('uids: its secret is the new web uid\'s', fs.statSync(p('run/web-secret')).uid === 12708);
             }
             // the wait itself
             u.fetcher.notBefore = Date.now() + 400;
@@ -2827,8 +2836,8 @@ function testSources(certs) {
         .then(() => {
             const reg = JSON.parse(fs.readFileSync(path.join(oap, 'oap_12201', 'data', 'apps', 'b_big.json')));
             const pkg = JSON.parse(fs.readFileSync(path.join(oap, `oap_${reg.userId}`, 'source', 'package.json')));
-            ok('build: a build that outgrows its room in RAM runs again in state_dir and installs', comp('b_big').status === 'installed' &&
-                /\/state\/build-[0-9a-f]+\/repo$/.test(pkg.cwd), JSON.stringify([comp('b_big').error, pkg.cwd]));
+            ok('build: a build that writes many times its small repo stays in RAM', comp('b_big').status === 'installed' &&
+                /\/scratch\/build-[0-9a-f]+\/repo$/.test(pkg.cwd), JSON.stringify([comp('b_big').error, pkg.cwd]));
             return ask(sock, { op: 'install', id: 'b_fail' });
         })
         .then(() => until(st, () => !st().busy && comp('b_fail').error, 30000, 'b_fail'))

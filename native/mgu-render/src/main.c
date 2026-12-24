@@ -115,7 +115,7 @@ static EGLConfig ecfg;
 static EGLContext ectx;
 static EGLSurface init_es = EGL_NO_SURFACE;
 static int screen_w = 1920, screen_h = 720, refresh_mhz;
-/* the centre display of iDrive 8 (iDrive 7: 1920x720); overlays and the picture check on yield surfaces are for it only */
+/* the centre display of iDrive 8 (iDrive 7: 1920x720); overlays are for it only */
 static int idrive8(void) { return screen_w == 2880 && screen_h == 960; }
 
 /* yield surfaces (camera, video): layer mode hides while one shows a picture (visible, with a buffer) */
@@ -223,11 +223,12 @@ static void c_screen(void *d, struct ivi_controller *c, uint32_t id, struct ivi_
 static void c_layer(void *d, struct ivi_controller *c, uint32_t id) { (void)d, (void)c, (void)id; }
 
 static void update_all(void);
-/* iDrive 8: visible alone is not a picture: on a G82 (2026-11-01) the HMI keeps cameraplayer's SID_VIDEO_DIGITAL_HU
- * 0x198 visible from boot with no buffer (configuration 0x0), which hid every layer app for good. iDrive 7: visible. */
+/* Visible alone is not a picture: SID_VIDEO_DIGITAL_HU 0x198 can stay visible from boot with no buffer (configuration
+ * 0x0), as cameraplayer's does on a G82 (iDrive 8) and dasvideo's on a G05 (iDrive 7), and would hide every layer app
+ * for good. The compositor sends the configuration again whenever the surface's size changes. */
 static void y_update(int i) {
     int any = 0;
-    for (int k = 0; k < nyield; k++) any |= yield[k].visible && (!idrive8() || (yield[k].w > 0 && yield[k].h > 0));
+    for (int k = 0; k < nyield; k++) any |= yield[k].visible && yield[k].w > 0 && yield[k].h > 0;
     if (any != yielding) {
         yielding = any;
         log_info(any ? "surface %#x shows a picture: layer apps yield the screen" : "surface %#x shows no picture: layer apps may show", yield[i].id);

@@ -8,7 +8,8 @@ package main
 // the repo's files for a repo-tree entry, those under the folder `under`
 // when it is given; paths (partPaths), when given, lets a reader read only
 // the files under them (a GitHub reader says so with partial: a build that
-// fails with only those runs again with the whole repo).
+// fails with only those runs again with the whole repo). artifact and files
+// end early once their work is stopped.
 
 import (
 	"bytes"
@@ -47,6 +48,7 @@ type sourceCtx struct {
 
 type artOpts struct {
 	fresh bool
+	work  work
 	to    func(int64) (string, error)
 }
 
@@ -57,7 +59,7 @@ type reader interface {
 	catalog(codes []string) (*listing, error)
 	artifact(entry O, onProgress progressFn, opts artOpts) (*got, error)
 	icon(entry O) ([]byte, error)
-	files(commit string, onProgress progressFn, under string, paths []string) ([]tarFile, bool, error)
+	files(commit string, onProgress progressFn, under string, paths []string, w work) ([]tarFile, bool, error)
 }
 
 func ua(version string) map[string]string {
@@ -270,7 +272,7 @@ func (r *folderReader) artifact(entry O, onProgress progressFn, opts artOpts) (*
 	}
 	size, _ := num(a, "size")
 	if strings.HasPrefix(u, "https://") {
-		return r.ctx.net.get(req{url: u, headers: ua(r.ctx.version), name: str(a, "name"), maxBytes: int64(size), onProgress: onProgress, fresh: opts.fresh, to: opts.to})
+		return r.ctx.net.get(req{url: u, headers: ua(r.ctx.version), name: str(a, "name"), maxBytes: int64(size), onProgress: onProgress, fresh: opts.fresh, work: opts.work, to: opts.to})
 	}
 	rel := strings.TrimPrefix(u, "./")
 	if opts.to != nil {
@@ -291,7 +293,7 @@ func (r *folderReader) artifact(entry O, onProgress progressFn, opts artOpts) (*
 	return &got{data: b, inMemory: true, headers: O{}}, nil
 }
 
-func (r *folderReader) files(commit string, onProgress progressFn, under string, paths []string) ([]tarFile, bool, error) {
+func (r *folderReader) files(commit string, onProgress progressFn, under string, paths []string, _ work) ([]tarFile, bool, error) {
 	if paths == nil {
 		fs, err := walkInside(r.root, under, r.ctx.maxBuildBytes)
 		if err != nil {
@@ -808,7 +810,7 @@ func (r *httpsReader) artifact(entry O, onProgress progressFn, opts artOpts) (*g
 		return nil, fmt.Errorf("%s: not a usable address", str(a, "name"))
 	}
 	size, _ := num(a, "size")
-	rq := req{url: u, headers: r.headersFor(u, nil), name: str(a, "name"), maxBytes: int64(size), onProgress: onProgress}
+	rq := req{url: u, headers: r.headersFor(u, nil), name: str(a, "name"), maxBytes: int64(size), onProgress: onProgress, work: opts.work}
 	if index == 0 {
 		rq.fresh, rq.to = opts.fresh, opts.to
 		return r.ctx.net.get(rq)
@@ -848,7 +850,7 @@ func (r *httpsReader) icon(entry O) ([]byte, error) {
 	return g.data, nil
 }
 
-func (r *httpsReader) files(string, progressFn, string, []string) ([]tarFile, bool, error) {
+func (r *httpsReader) files(string, progressFn, string, []string, work) ([]tarFile, bool, error) {
 	return nil, false, errors.New("an https source has no repo tree")
 }
 
@@ -1106,8 +1108,8 @@ func (r *looseReader) artifact(entry O, p progressFn, o artOpts) (*got, error) {
 	return r.folder.artifact(entry, p, o)
 }
 
-func (r *looseReader) files(c string, p progressFn, u string, paths []string) ([]tarFile, bool, error) {
-	return r.folder.files(c, p, u, paths)
+func (r *looseReader) files(c string, p progressFn, u string, paths []string, w work) ([]tarFile, bool, error) {
+	return r.folder.files(c, p, u, paths, w)
 }
 
 func (r *looseReader) icon(entry O) ([]byte, error) {
@@ -1122,8 +1124,9 @@ func (r *looseReader) icon(entry O) ([]byte, error) {
 
 // batchCache: what the installs of one run of the updater's queue keep for
 // each other: commits' trees (by repo and commit), repo files by their git
-// id, at most batchBytes, and the last whole repo read, when it unpacked to
-// at most wholeBytes. With dir, the repo files also stay there by their git
+// id, at most batchBytes, and the whole repos read, at most wholeRoom
+// unpacked in all. A file or repo several installs want at the same time is
+// read once. With dir, the repo files also stay there by their git
 // id for the next runs, at most diskBlobBytes: before a file is written,
 // the least recently used ones the current install does not use go first.
 // drop() empties dir.
@@ -1134,7 +1137,8 @@ type batchCache struct {
 	trees     map[string]*treeFuture
 	blobs     map[string][]byte
 	bytes     int64
-	whole     *wholeRepo
+	reading   map[string]*blobFuture // the repo files being read, by git id
+	whole     map[string]*wholeRepo  // by repo and commit
 	disk      map[string]*diskBlob
 	diskBytes int64
 }
@@ -1145,9 +1149,18 @@ type treeFuture struct {
 	err  error
 }
 
+type blobFuture struct {
+	done chan struct{}
+	data []byte // nil: not read
+}
+
+// wholeRepo: a repo's files at a commit, read by whoever holds mu; files
+// stays nil when they are more than wholeRoom (tooBig).
 type wholeRepo struct {
-	key   string
-	files []tarFile
+	mu     sync.Mutex
+	files  []tarFile
+	bytes  int64
+	tooBig bool
 }
 
 type diskBlob struct {
@@ -1156,7 +1169,8 @@ type diskBlob struct {
 }
 
 func newBatchCache(dir string) *batchCache {
-	return &batchCache{dir: dir, cap: diskBlobBytes, trees: map[string]*treeFuture{}, blobs: map[string][]byte{}}
+	return &batchCache{dir: dir, cap: diskBlobBytes, trees: map[string]*treeFuture{}, blobs: map[string][]byte{},
+		reading: map[string]*blobFuture{}, whole: map[string]*wholeRepo{}}
 }
 
 func (b *batchCache) file(id string) string {
@@ -1264,16 +1278,79 @@ func (b *batchCache) blob(id string) []byte {
 	return data
 }
 
-func (b *batchCache) releaseMem() {
+// claim: the files of ids for the caller to read, and those someone else is
+// reading; settle ends the caller's.
+func (b *batchCache) claim(ids []string) (mine map[string]*blobFuture, others map[string]*blobFuture) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.blobs = map[string][]byte{}
-	b.bytes = 0
-	b.whole = nil
+	mine, others = map[string]*blobFuture{}, map[string]*blobFuture{}
+	for _, id := range ids {
+		if f := b.reading[id]; f != nil && mine[id] == nil {
+			others[id] = f
+		} else if f == nil {
+			f = &blobFuture{done: make(chan struct{})}
+			b.reading[id], mine[id] = f, f
+		}
+	}
+	return mine, others
+}
+
+func (b *batchCache) settle(mine map[string]*blobFuture) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for id, f := range mine {
+		delete(b.reading, id)
+		close(f.done)
+	}
+}
+
+// wholeOf: the whole repo of key, locked: the caller reads it, or finds it read.
+func (b *batchCache) wholeOf(key string) *wholeRepo {
+	b.mu.Lock()
+	w := b.whole[key]
+	if w == nil {
+		w = &wholeRepo{}
+		b.whole[key] = w
+	}
+	b.mu.Unlock()
+	w.mu.Lock()
+	return w
+}
+
+// wholeRoom: what the whole repos kept may take: wholeBytes, or an eighth of the memory available.
+func wholeRoom() int64 { return min(wholeBytes, memAvailable()/8) }
+
+// keepWhole: files kept in w while all the whole repos kept fit. With w.mu.
+func (b *batchCache) keepWhole(w *wholeRepo, files []tarFile, total int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var kept int64
+	for _, x := range b.whole {
+		kept += x.bytes
+	}
+	if kept+total <= wholeRoom() {
+		w.files, w.bytes = files, total
+	}
+}
+
+// releaseMem: what no install still to come reads given back: wanted holds
+// the repos and commits they are made from.
+func (b *batchCache) releaseMem(wanted map[string]bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(wanted) == 0 {
+		b.blobs = map[string][]byte{}
+		b.bytes = 0
+	}
+	for key := range b.whole {
+		if !wanted[key] {
+			delete(b.whole, key)
+		}
+	}
 }
 
 func (b *batchCache) clear() {
-	b.releaseMem()
+	b.releaseMem(nil)
 	b.mu.Lock()
 	b.trees = map[string]*treeFuture{}
 	b.disk = nil

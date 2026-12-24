@@ -133,7 +133,10 @@ const dropIn = (u) => read(u.p('opt/mgu-uplink/uids.d/mgu-updater'));
         c.build_uid === '12707' && c.fetch_uid === '12708' && c.web_uid === '12709', JSON.stringify(c));
     ok('pick: build and fetch gids are their uids, web\'s is socket_group\'s',
         c.build_gid === '12707' && c.fetch_gid === '12708' && c.web_gid === '12202', JSON.stringify(c));
-    ok('pick: kept in state_dir/uids.json', JSON.stringify(stateOf(u)) === '{"build":12707,"fetch":12708,"web":12709}');
+    ok('pick: a uid for each build that runs beside another', c.build2_uid === '12710' && c.build2_gid === '12710' &&
+        c.build3_uid === '12711' && c.build3_gid === '12711', JSON.stringify(c));
+    ok('pick: kept in state_dir/uids.json',
+        JSON.stringify(stateOf(u)) === '{"build":12707,"fetch":12708,"web":12709,"build2":12710,"build3":12711}');
     ok('pick: the first pick changes nothing that used another', changed.length === 0, JSON.stringify(changed));
     ok('pick: the fetch uid goes to internet-uids and the uplink\'s drop-in',
         read(path.join(c.state_dir, 'internet-uids')) === '12708\n' && dropIn(u) === '12708\n', dropIn(u));
@@ -194,7 +197,7 @@ const dropIn = (u) => read(u.p('opt/mgu-uplink/uids.d/mgu-updater'));
     fs.symlinkSync(v.p('opt/mgu-uplink/versions/0.5.3/mgu-uplink'), v.p('proc/41/exe'));
     const changed = uids.ensure();
     ok('old uplink: once a newer one runs, fetch is picked and 12990 retired',
-        roles(changed) === 'fetch' && changed[0].from === 12990 && v.conf.fetch_uid === '12708' && dropIn(v) === '12708\n',
+        roles(changed) === 'fetch' && changed[0].from === 12990 && v.conf.fetch_uid === '12710' && dropIn(v) === '12710\n',
         JSON.stringify([changed, v.conf]));
 }
 

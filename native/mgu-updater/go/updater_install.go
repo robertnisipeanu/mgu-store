@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -174,6 +175,8 @@ func (u *updater) request(id string, auto bool) any {
 	u.changed()
 	if u.busy == nil {
 		u.next()
+	} else {
+		u.prepareAhead()
 	}
 	return nil
 }
@@ -800,6 +803,7 @@ func (u *updater) requestCancel(id string, all bool) any {
 		u.queue = kept
 	}
 	if len(gone) > 0 {
+		u.prepareAhead()
 		u.changed()
 	}
 	return nil
@@ -807,16 +811,13 @@ func (u *updater) requestCancel(id string, all bool) any {
 
 /* ---- the queue ---- */
 
-// next: the next request: the deploy tool's own install first; then the
-// first that does not need a newer updater than this one; when only those
-// that need one are left, the updater's own update (the rest kept for the
-// new version, queue.json); the Store's own install after all of them.
-// Nothing starts while the updater hands over: what is queued then is kept
-// for the new version. Locked.
-func (u *updater) next() {
-	if u.handingOver {
-		return
-	}
+// pick: which request of queue (not empty) runs next: the deploy tool's own
+// install first; then the first that does not need a newer updater than this
+// one, the uplink's install, which restarts the internet, after those that do
+// not need it; when only those that need a newer updater are left, the
+// updater's own update (the rest kept for the new version, queue.json); the
+// Store's own install after all of them. Locked.
+func (u *updater) pick(queue []O) int {
 	var needsSelf func(q O, seen map[string]bool) bool
 	var entryNeedsSelf func(entry O, source string, seen map[string]bool) bool
 	entryNeedsSelf = func(entry O, source string, seen map[string]bool) bool {
@@ -837,7 +838,7 @@ func (u *updater) next() {
 			}
 			seen[dep] = true
 			var queued O
-			for _, x := range u.queue {
+			for _, x := range queue {
 				unit := str(x, "unit")
 				if unit == "" {
 					unit = str(x, "id")
@@ -887,51 +888,70 @@ func (u *updater) next() {
 		}
 		return entryNeedsSelf(own, str(q, "source"), seen)
 	}
-	isStore := func(q O) bool {
-		unit := str(q, "unit")
-		if unit == "" {
-			unit = str(q, "id")
-		}
-		return q["op"] == "install" && unit == u.conf["store_app"]
-	}
-	i := -1
-	for k, q := range u.queue {
+	isStore := func(q O) bool { return q["op"] == "install" && itemUnit(q) == u.conf["store_app"] }
+	for k, q := range queue {
 		if q["op"] == "install" && q["id"] == u.conf["deploy_tool"] && !needsSelf(q, nil) {
-			i = k
-			break
+			return k
 		}
 	}
-	if i < 0 {
-		for k, q := range u.queue {
-			if q["id"] != self && !needsSelf(q, nil) && !isStore(q) {
-				i = k
-				break
-			}
+	uplink := -1
+	for k, q := range queue {
+		if q["id"] == self || needsSelf(q, nil) || isStore(q) {
+			continue
+		}
+		if uplink < 0 && q["op"] == "install" && itemUnit(q) == u.conf["uplink_tool"] {
+			uplink = k
+		} else if uplink < 0 || !u.needsQueued(q, queue) {
+			return k
 		}
 	}
-	if i < 0 {
-		for k, q := range u.queue {
-			if q["id"] == self {
-				i = k
-				break
-			}
+	if uplink >= 0 {
+		return uplink
+	}
+	for k, q := range queue {
+		if q["id"] == self {
+			return k
 		}
 	}
-	if i < 0 {
-		i = 0
-		for k, q := range u.queue {
-			if !needsSelf(q, nil) {
-				i = k
-				break
-			}
+	for k, q := range queue {
+		if !needsSelf(q, nil) {
+			return k
 		}
+	}
+	return 0
+}
+
+// needsQueued: install q requires what an install of queue still brings. Locked.
+func (u *updater) needsQueued(q O, queue []O) bool {
+	_, own := u.listed(q)
+	if q["op"] != "install" || own == nil {
+		return false
+	}
+	req := obj(own["requires"])
+	for _, x := range queue {
+		if x["op"] == "install" && truthy(req[itemUnit(x)]) && !u.requirementMet(itemUnit(x), jsStr(req[itemUnit(x)])) {
+			return true
+		}
+	}
+	return false
+}
+
+// next: the next request (pick) started. Nothing starts while the updater
+// hands over: what is queued then is kept for the new version. Locked.
+func (u *updater) next() {
+	u.endTurn()
+	if u.handingOver {
+		return
 	}
 	if len(u.queue) == 0 {
+		u.prepareAhead()
 		u.ctx.batch.clear()
+		go debug.FreeOSMemory() // what the queue kept, and its garbage
 		u.busy = nil
 		u.changed()
 		return
 	}
+	i := u.pick(u.queue)
 	item := u.queue[i]
 	u.queue = append(u.queue[:i:i], u.queue[i+1:]...)
 	// the item runs on its own: the caller (a request, a timer) returns at once, the item busy meanwhile
@@ -944,6 +964,8 @@ func (u *updater) next() {
 		op = "install"
 	}
 	u.busy = O{"id": item["id"], "op": op, "phase": phase}
+	u.beginTurn(item)
+	u.prepareAhead()
 	go u.locked(func() {
 		defer u.recovered(op+" "+str(item, "id"), func(why string) {
 			u.errors[str(item, "id")] = why
@@ -964,6 +986,9 @@ func (u *updater) next() {
 			u.changed()
 			u.next()
 			return
+		}
+		if item["op"] != "install" {
+			u.clearFor(unit)
 		}
 		var handover bool
 		switch item["op"] {
@@ -1019,225 +1044,6 @@ func sdkDonor(conf map[string]string) (*donorInfo, error) {
 	return &donorInfo{path: str(d, "path"), module: str(d, "module")}, nil
 }
 
-// artifact: the bytes to hand the deploy tool for entry. Locked; unlocks for the work.
-func (u *updater) artifact(rt *runtime, entry, own O, opts artOpts) (*got, error) {
-	progress := func(bytes int64, total any) {
-		u.locked(func() {
-			if u.busy == nil {
-				return
-			}
-			u.busy["progress"] = bytes
-			if truthy(total) {
-				u.busy["total"] = total
-			}
-			u.progressed()
-		})
-	}
-	reader := rt.reader
-	if !truthy(entry["path"]) {
-		var g *got
-		var err error
-		u.unlocked(func() { g, err = reader.artifact(entry, progress, opts) })
-		return g, err
-	}
-	commit := str(entry, "commit")
-	scripted := entry["script"] != nil
-	underDir := ""
-	if !scripted {
-		underDir = str(entry, "path")
-	}
-	files := func(paths []string) ([]tarFile, bool, error) {
-		var f []tarFile
-		var partial bool
-		var err error
-		u.unlocked(func() { f, partial, err = reader.files(commit, progress, underDir, paths) })
-		return f, partial, err
-	}
-	type donorResult struct {
-		d   *donorInfo
-		err error
-	}
-	var donorCh chan donorResult
-	if scripted {
-		donorCh = make(chan donorResult, 1)
-		conf := u.conf
-		go func() {
-			r := donorResult{nil, errors.New(internalError)}
-			defer func() { donorCh <- r }()
-			defer logPanic("SDK donor")
-			d, err := sdkDonor(conf)
-			r = donorResult{d, err}
-		}()
-	}
-	var donor *donorResult
-	waitDonor := func() *donorResult {
-		if donor == nil && donorCh != nil {
-			var r donorResult
-			u.unlocked(func() { r = <-donorCh })
-			donor = &r
-		}
-		return donor
-	}
-	var firstPaths []string
-	if rt.public {
-		firstPaths = partPaths(entry)
-	}
-	first, partial, err := files(firstPaths)
-	narrowed := ""
-	if err != nil {
-		fe := asFetchErr(err)
-		if fe.tooBig && scripted && !reader.isNetwork() {
-			narrowed = fmt.Sprintf("%s; the build gets %s", err.Error(), strings.Join(buildPaths(own), ", "))
-			u.log(fmt.Sprintf("%s: %s", str(entry, "id"), narrowed))
-			first, partial, err = files(buildPaths(own))
-		}
-	}
-	if err != nil {
-		if donorCh != nil {
-			waitDonor()
-		}
-		return nil, err
-	}
-	prepare := func(got []tarFile) (*madeOver, error) {
-		job := &madeOver{entry: own, files: got}
-		if !scripted {
-			job.files = subtree(got, str(entry, "path"))
-		}
-		if own["id"] == entry["id"] {
-			return job, nil
-		}
-		return renameApp(own, job.files, str(entry, "id"))
-	}
-	if !scripted {
-		made, err := prepare(first)
-		if err != nil {
-			return nil, err
-		}
-		var b []byte
-		u.unlocked(func() { b, err = packComponent(made.entry, made.files) })
-		if err != nil {
-			return nil, err
-		}
-		return &got{data: b, inMemory: true}, nil
-	}
-	u.busy["phase"] = "build"
-	u.changed()
-	u.building = true
-	defer func() { u.building = false }()
-	build := func(got []tarFile) (*got, error) {
-		made, err := prepare(got)
-		if err != nil {
-			return nil, err
-		}
-		d := waitDonor()
-		if d.err != nil {
-			return nil, d.err
-		}
-		if wait := time.Until(u.fetcher.notBefore); wait > 0 {
-			u.unlocked(func() { time.Sleep(wait) })
-		}
-		return u.buildIn(made, d.d, opts.to)
-	}
-	res, err := build(first)
-	if err != nil {
-		if narrowed != "" {
-			err = fmt.Errorf("%s (%s)", err.Error(), narrowed)
-		}
-		if partial {
-			u.log(fmt.Sprintf("%s: the build failed with its own and its shared files (%s); again with the whole repo", str(entry, "id"), err.Error()))
-			assign(u.busy, O{"phase": "download", "progress": 0, "total": nil})
-			u.changed()
-			var whole []tarFile
-			whole, _, err = files(nil)
-			if err == nil {
-				u.busy["phase"] = "build"
-				u.changed()
-				res, err = build(whole)
-			}
-		}
-	}
-	u.building = false
-	if u.uidsPending {
-		u.checkUids()
-	}
-	if err != nil {
-		return nil, err
-	}
-	if own["id"] == entry["id"] {
-		return res, nil
-	}
-	data := res.data
-	if !res.inMemory {
-		data, err = os.ReadFile(res.file)
-		if err != nil {
-			return nil, err
-		}
-	}
-	maxB, _ := strconv.ParseInt(u.conf["build_max_bytes"], 10, 64)
-	if maxB <= 0 {
-		maxB = 200 << 20
-	}
-	out, err := packageID(data, maxB)
-	if err != nil {
-		return nil, err
-	}
-	if out != str(entry, "id") {
-		return nil, fmt.Errorf("the build of %s as %s made %s: it cannot install beside %s", str(own, "id"), str(entry, "id"), out, str(own, "id"))
-	}
-	return res, nil
-}
-
-// buildIn: a build in RAM with three times its repo's size as its room when that fits, run again in state_dir when it needs more. Locked.
-func (u *updater) buildIn(made *madeOver, donor *donorInfo, to func(int64) (string, error)) (*got, error) {
-	u.ctx.batch.releaseMem()
-	var repo int64
-	for _, f := range made.files {
-		repo += int64(len(f.data))
-	}
-	need := 3 * repo
-	limit := u.ctx.maxBuildBytes
-	if need > limit {
-		need = limit
-	}
-	files := int64(len(made.files)) + 8
-	rm, err := u.scratch.take(need, limit, files)
-	if err != nil {
-		return nil, err
-	}
-	defer rm.release()
-	conf := cloneConf(u.conf)
-	l := readLease(u.conf)
-	run := func(slot room) (*got, error) {
-		max := int64(0)
-		if slot.ram {
-			max = need
-		}
-		var g *got
-		var err error
-		u.unlocked(func() {
-			g, err = runBuild(buildOpts{conf: conf, entry: made.entry, files: made.files, donor: donor.path, sdk: donor.module, lease: l,
-				log: u.log, base: slot.dir, maxBytes: max, to: slot.handoff(to), pyDir: filepath.Join(jsDir(), "py")})
-		})
-		return g, err
-	}
-	g, err := run(rm)
-	rm.release()
-	if err != nil {
-		var be *buildErr
-		if errors.As(err, &be) && be.overRoom {
-			u.log(fmt.Sprintf("build %s: %s in RAM; again in %s", str(made.entry, "id"), err.Error(), u.conf["state_dir"]))
-			disk, err := u.scratch.take(0, limit, files)
-			if err != nil {
-				return nil, err
-			}
-			defer disk.release()
-			return run(disk)
-		}
-		return nil, err
-	}
-	return g, nil
-}
-
 func cloneConf(c map[string]string) map[string]string {
 	out := make(map[string]string, len(c))
 	for k, v := range c {
@@ -1257,76 +1063,17 @@ func (u *updater) install(item O) bool {
 	if id == "" {
 		id = key
 	}
-	rt := u.src[str(item, "source")]
-	want := str(item, "listed")
-	if want == "" {
-		want = key
-	}
-	var own O
-	if rt != nil {
-		for _, c := range rt.components {
-			if c["id"] == want {
-				own = c
-				break
-			}
-		}
-	}
+	rt, own := u.listed(item)
 	if own == nil {
 		u.errors[key] = "no longer in its source"
 		u.busy = nil
 		return false
 	}
-	entry := own
-	if str(own, "id") != id {
-		entry = under(own, id)
-	}
-	a := obj(entry["artifact"])
-	size, _ := num(a, "size")
-	matches := func(g *got) bool {
-		return !((size != 0 && float64(g.length()) != size) || (truthy(a["sha256"]) && g.sha256() != str(a, "sha256")))
-	}
+	entry := asInstalled(item, own)
 	had := u.installedVersion(id, str(entry, "kind")) != ""
 	repo := u.publicRepo(u.originOf(str(item, "source")))
 	wasOnline := readLeaseOnline(u.conf)
-	var total any
-	if size != 0 {
-		total = size
-	}
-	u.busy = O{"id": key, "op": "install", "phase": "download", "progress": 0, "total": total}
-	u.changed()
-	at, sz := "", ""
-	if truthy(entry["revision"]) {
-		at = " at " + jsStr(entry["revision"])
-	}
-	if size != 0 {
-		sz = fmt.Sprintf(" (%s bytes)", jsNum(size))
-	}
-	u.log(fmt.Sprintf("%s@%s: download from %s%s%s", id, str(entry, "version"), str(item, "source"), at, sz))
-	var rm *room
-	verified := ""
-	releaseVerified := func() {
-		if verified != "" {
-			os.Remove(verified)
-			verified = ""
-		}
-		if rm != nil {
-			rm.release()
-			rm = nil
-		}
-	}
-	var vmu sync.Mutex
-	allocVerified := func(sz int64) (string, error) {
-		vmu.Lock()
-		defer vmu.Unlock()
-		releaseVerified()
-		r, err := u.scratch.take(sz, sz, 2)
-		if err != nil {
-			return "", err
-		}
-		rm = &r
-		verified = filepath.Join(r.dir, "verified", str(a, "name"))
-		return verified, mkdirp(filepath.Dir(verified), 0o700)
-	}
+	var pkg *preparedPackage
 	trial := filepath.Join(u.conf["tool_root"], self, "trial")
 	isSelf := id == self
 	toolDir := filepath.Join(u.conf["tool_root"], id)
@@ -1355,51 +1102,24 @@ func (u *updater) install(item O) bool {
 				return errors.New(u.installedWhy(id, &lead))
 			}
 		}
-		if err := u.scratch.diskRoom(u.conf["state_dir"], int64(size), 1); err != nil {
+		var err error
+		if pkg, err = u.packageFor(item, rt, entry, own); err != nil {
 			return err
 		}
-		g, err := u.artifact(rt, entry, own, artOpts{to: allocVerified})
-		if err != nil {
-			return err
-		}
-		if g.resumed && !matches(g) {
-			u.log(fmt.Sprintf("%s@%s: the resumed download does not match the catalog; downloading it again whole", id, str(entry, "version")))
-			releaseVerified()
-			g, err = u.artifact(rt, entry, own, artOpts{fresh: true, to: allocVerified})
-			if err != nil {
-				return err
-			}
-		}
-		u.busy["phase"] = "verify"
-		u.changed()
-		u.log(fmt.Sprintf("%s@%s: verify", id, str(entry, "version")))
-		if !matches(g) {
-			return errors.New("download does not match the catalog (size or sha256)")
-		}
-		if g.inMemory {
-			f, err := allocVerified(int64(len(g.data)))
-			if err != nil {
-				return err
-			}
-			if err := os.WriteFile(f, g.data, 0o600); err != nil {
-				return err
-			}
-		} else {
-			verified = g.file
-		}
-		if err := u.scratch.diskRoom(u.conf["state_dir"], g.length(), 1); err != nil {
+		if err := u.scratch.diskRoom(u.conf["state_dir"], pkg.g.length(), 1); err != nil {
 			return err
 		}
 		if !exists(u.conf["deploy"]) {
 			return fmt.Errorf("deploy tool missing (%s)", u.conf["deploy"])
 		}
+		u.clearFor(id)
 		if entry["build"] == "unit" && entry["script"] == nil {
 			u.busy["phase"] = "build"
 		} else {
 			u.busy["phase"] = "install"
 		}
 		u.changed()
-		u.log(fmt.Sprintf("%s@%s: install (sha256 %s)", id, str(entry, "version"), g.sha256()[:12]))
+		u.log(fmt.Sprintf("%s@%s: install (sha256 %s)", id, str(entry, "version"), pkg.g.sha256()[:12]))
 		before, _ = os.Readlink(filepath.Join(toolDir, "current"))
 		if isSelf {
 			local := filepath.Join(u.conf["tool_root"], self, "trial-local")
@@ -1424,7 +1144,7 @@ func (u *updater) install(item O) bool {
 		have := u.installedVersion(id, "app")
 		older := entry["kind"] == "app" && have != "" && compareVersions(str(entry, "version"), have) < 0 && !truthy(item["auto"]) &&
 			u.goesBack(entry, str(item, "source"), have)
-		code := u.deploy(verified, moved, truthy(item["auto"]), false, older, item["recorderInstall"] == true)
+		code := u.deploy(pkg.g.file, moved, truthy(item["auto"]), false, older, item["recorderInstall"] == true)
 		stopped := code == guardStopped
 		if code != 0 && !stopped {
 			why := u.deployError
@@ -1486,11 +1206,8 @@ func (u *updater) install(item O) bool {
 			os.Remove(trial)
 		}
 	}
-	if verified != "" && exists(verified) {
-		os.Remove(verified)
-	}
-	if rm != nil {
-		rm.release()
+	if pkg != nil {
+		pkg.remove()
 	}
 	if u.relayOnFail[id] && u.errors[key] != "" {
 		u.queue = append(u.queue, O{"op": "relay", "id": id})
@@ -1698,7 +1415,7 @@ func (u *updater) restore(item O) bool {
 		pkg := str(item, "package")
 		u.unlocked(func() {
 			_, cerr = copyFileHashed(pkg, func(size int64) (string, error) {
-				r, err := u.scratch.takeLeaving(size, size, 2, repairSpare)
+				r, err := u.scratch.takeLeaving(turnWork, size, size, 2, repairSpare)
 				if err != nil {
 					return "", err
 				}
@@ -1812,10 +1529,19 @@ func (u *updater) checkUids() {
 		u.stub.checkUids()
 		return
 	}
-	if u.fetcher.isActive() || u.building {
-		u.uidsPending = true
+	if u.fetcher.isActive() || len(u.building) > 0 {
+		// nothing to pick again: what runs goes on, and more may start
+		held := u.uidsPending
+		u.uidsPending = !u.uids.settled()
+		if !u.uidsPending {
+			u.uids.internet()
+			if held {
+				u.prepareAhead() // what waited for it goes on
+			}
+		}
 		return
 	}
+	held := u.uidsPending
 	u.uidsPending = false
 	changed := u.uids.ensure()
 	u.setConf(u.uids.conf)
@@ -1834,6 +1560,9 @@ func (u *updater) checkUids() {
 		if u.webEnabled {
 			u.web.apply(u.webEnabled)
 		}
+	}
+	if held {
+		u.prepareAhead() // what waited for it goes on
 	}
 	u.retireUids()
 }

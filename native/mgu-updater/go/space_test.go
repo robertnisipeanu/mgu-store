@@ -16,7 +16,7 @@ func TestDiskFallback(t *testing.T) {
 	if free < 4*diskReserve+(64<<20) {
 		t.Skip("too little room for a successful disk reservation")
 	}
-	if _, err := s.take(0, free, 1); err == nil {
+	if _, err := s.take(otherWork, 0, free, 1); err == nil {
 		t.Fatal("reserved all available blocks")
 	}
 	var stat syscall.Statfs_t
@@ -24,19 +24,19 @@ func TestDiskFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	if stat.Files > 0 {
-		if _, err := s.take(0, 1, int64(stat.Ffree)); err == nil {
+		if _, err := s.take(otherWork, 0, 1, int64(stat.Ffree)); err == nil {
 			t.Fatal("reserved all free inodes")
 		}
 	}
-	first, err := s.take(0, free*3/4, 1)
+	first, err := s.take(otherWork, 0, free*3/4, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.take(0, free/2, 1); err == nil {
+	if _, err := s.take(otherWork, 0, free/2, 1); err == nil {
 		t.Fatal("concurrent reservations exceeded the available space")
 	}
-	copyTo := first.handoff(func(size int64) (string, error) {
-		dst, err := s.take(0, size, 1)
+	copyTo := first.handoff(nil, func(size int64) (string, error) {
+		dst, err := s.take(otherWork, 0, size, 1)
 		if err == nil {
 			dst.release()
 		}
@@ -46,7 +46,7 @@ func TestDiskFallback(t *testing.T) {
 		t.Fatal("completed writes still charged at handoff:", err)
 	}
 	first.release()
-	next, err := s.take(0, free/2, 1)
+	next, err := s.take(otherWork, 0, free/2, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestRepairSpace(t *testing.T) {
 	if s.diskRoomLeaving(dir, free, 1, repairSpare) == nil {
 		t.Fatal("a repair filled the disk")
 	}
-	r, err := s.takeLeaving(1<<62, size, 1, repairSpare)
+	r, err := s.takeLeaving(otherWork, 1<<62, size, 1, repairSpare)
 	if err != nil || r.ram {
 		t.Fatal("no room on disk for a repair:", err)
 	}
@@ -95,7 +95,7 @@ func TestStorageCleanup(t *testing.T) {
 	}
 	s := newScratch(map[string]string{"state_dir": dir}, nil)
 	s.cache = cache
-	if _, err := s.take(0, freeBytes(dir)+(1<<30), 1); err == nil {
+	if _, err := s.take(otherWork, 0, freeBytes(dir)+(1<<30), 1); err == nil {
 		t.Fatal("a request larger than the disk must fail even after trimming")
 	}
 	if left := listDir(dir); len(left) != 1 || left[0] != "other.tmp" {

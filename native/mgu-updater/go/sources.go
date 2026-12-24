@@ -55,8 +55,8 @@ const (
 	partFilesMax     = 400
 	partParallel     = 6
 	manifestParallel = 6
-	batchBytes       = 16 << 20
-	wholeBytes       = 32 << 20
+	batchBytes       = 32 << 20
+	wholeBytes       = 64 << 20
 	diskBlobBytes    = 160 << 20
 	walkFiles        = 20000
 )
