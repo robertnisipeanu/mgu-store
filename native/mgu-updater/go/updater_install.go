@@ -804,6 +804,9 @@ func (u *updater) requestCancel(id string, all bool) any {
 			}
 			gone[str(q, "id")], gone[unit], again = true, true, true
 			u.log(fmt.Sprintf("%s: the queued %s cancelled", unit, str(q, "op")))
+			if u.busy != nil && u.busy["id"] == q["id"] {
+				u.batch.showAnother(u.busy)
+			}
 		}
 		u.queue = kept
 	}
@@ -1083,7 +1086,7 @@ func (u *updater) install(item O) bool {
 	isSelf := id == self
 	toolDir := filepath.Join(u.conf["tool_root"], id)
 	bounceBefore := u.lastBounceAt
-	before := ""
+	before, inRun := "", false
 	// a fault is a failed install: its trial, download and room are put back below
 	err := safeCall("install "+id, func() error {
 		if err := u.requirementsMet(item, entry); err != nil {
@@ -1104,7 +1107,10 @@ func (u *updater) install(item O) bool {
 		}
 		u.clearFor(id)
 		if run := u.gather(&batchItem{item: item, entry: entry, rt: rt, pkg: pkg, had: had}); run != nil {
-			return u.runBatch(run)
+			inRun = true
+			u.runBatch(run) // its outcome and package too
+			pkg = nil
+			return nil
 		}
 		if entry["build"] == "unit" && entry["script"] == nil {
 			u.busy["phase"] = "build"
@@ -1147,9 +1153,8 @@ func (u *updater) install(item O) bool {
 		return u.bootstrapCheck(entry, toolDir, before, wasOnline)
 	})
 	handover := false
-	if errors.Is(err, errNotBegun) {
-		u.queue = append([]O{item}, u.queue...)
-	} else {
+	if !inRun || err != nil {
+		u.unqueue(item) // a fault in the run
 		u.installEnded(item, entry, repo, had, err)
 	}
 	if err == nil {

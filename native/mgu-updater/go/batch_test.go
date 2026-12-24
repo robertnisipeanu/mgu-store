@@ -368,6 +368,166 @@ func TestBatchCancel(t *testing.T) {
 	}
 }
 
+// What the run leaves for another has not failed: no error (installEnded, which counts failures too),
+// its package kept; and a run that begins nothing is followed by one that does.
+func TestBatchLater(t *testing.T) {
+	r := &stepReader{}
+	b := newBatchUnit(t, r, listedApp("a", "1.0.0"), listedApp("b", "1.0.0"), listedApp("c", "1.0.0"), listedApp("d", "1.0.0"))
+	b.play = func(f map[string]string) int {
+		if len(b.runs) > 4 {
+			t.Error("runs without an end")
+			b.play = nil
+		}
+		for _, id := range []string{"b", "c", "d"} {
+			if f[id] != "" {
+				b.say(`{"later":%q}`, f[id])
+			}
+		}
+		return 0
+	}
+	b.together(t, "a", "b", "c", "d")
+	// each time the first goes alone next; the last has no other beside it
+	want(t, "runs", b.order(t), "a b+c+d b c+d c d")
+	b.locked(func() {
+		if len(b.errors) != 0 {
+			t.Errorf("errors %v", b.errors)
+		}
+	})
+	for _, id := range []string{"b", "c", "d"} {
+		if n := r.seen(id); n != 1 {
+			t.Errorf("%s: read %d times", id, n)
+		}
+	}
+	if n := b.scratch.usedNow(); n != 0 {
+		t.Errorf("%d bytes of RAM not given back", n)
+	}
+
+	// all of it later or cancelled, the one that led too
+	b = newBatchUnit(t, &stepReader{}, listedApp("a", "1.0.0"), listedApp("b", "1.0.0"), listedApp("c", "1.0.0"))
+	b.play = func(f map[string]string) int {
+		b.requestCancel("b", false)
+		b.say(`{"cancelled":%q}`, f["b"])
+		b.say(`{"later":%q}`, f["c"])
+		return 0
+	}
+	b.together(t, "a", "b", "c")
+	want(t, "runs", b.order(t), "a b+c c")
+	b.locked(func() {
+		if len(b.errors) != 0 || b.installed["b"] != "" {
+			t.Errorf("errors %v, b %q", b.errors, b.installed["b"])
+		}
+	})
+}
+
+// The one at its turn whose package was made then, not ahead, is kept too.
+func TestBatchLeadKept(t *testing.T) {
+	r := &stepReader{hold: map[string]chan struct{}{}}
+	hold := make(chan struct{})
+	r.hold["b"] = hold
+	b := newBatchUnit(t, r, listedApp("a", "1.0.0"), listedApp("b", "1.0.0"), listedApp("c", "1.0.0"))
+	b.play = func(f map[string]string) int {
+		b.play = nil
+		b.begin(f["c"])
+		b.done(f["c"])
+		b.say(`{"later":%q}`, f["b"])
+		return 0
+	}
+	b.start("a")
+	b.until(t, "a is installed", func() bool { return b.busy == nil })
+	b.start("b")
+	b.start("c")
+	b.until(t, "c is ready", b.ready("c"))
+	close(hold)
+	want(t, "runs", b.order(t), "a b+c b")
+	if n := r.seen("b"); n != 1 {
+		t.Errorf("b: read %d times", n)
+	}
+	if n := b.scratch.usedNow(); n != 0 {
+		t.Errorf("%d bytes of RAM not given back", n)
+	}
+}
+
+// --needs only where what is installed does not do.
+func TestBatchNeedsUnmet(t *testing.T) {
+	app := listedApp("app", "1.0.0")
+	app["requires"] = O{"lib": "1.0.0"}
+	b := newBatchUnit(t, &stepReader{}, listedApp("a", "1.0.0"), tool("lib", "1.2.0", nil), app)
+	b.installed["lib"] = "1.1.0"
+	b.together(t, "a", "lib", "app")
+	want(t, "runs", b.order(t), "a lib+app")
+	if s := strings.Join(b.args, " "); strings.Contains(s, "--needs") {
+		t.Errorf("args: %s", s)
+	}
+}
+
+// The one at its turn waits behind the run's tools: Cancel and Cancel all work on it until it is begun.
+func TestBatchCancelLead(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		b := newBatchUnit(t, &stepReader{}, listedApp("a", "1.0.0"), listedApp("lead", "1.0.0"), tool("t", "1.0.0", nil), listedApp("d", "1.0.0"))
+		row := func(id string) O {
+			for _, x := range arr(b.state()["components"]) {
+				if obj(x)["id"] == id {
+					return obj(x)
+				}
+			}
+			return O{}
+		}
+		b.play = func(f map[string]string) int {
+			if r := row("lead"); r["cancellable"] != true {
+				t.Errorf("before anything is begun: %v", r["cancellable"])
+			}
+			b.begin(f["t"])
+			if r := row("lead"); r["queued"] != true || r["cancellable"] != true || b.busy["id"] != "t" {
+				t.Errorf("behind a tool: queued %v, cancellable %v, busy %v", r["queued"], r["cancellable"], b.busy)
+			}
+			if all {
+				b.requestCancel("", true)
+			} else {
+				b.requestCancel("lead", false)
+			}
+			if r := row("lead"); r["queued"] != false || r["cancellable"] != false {
+				t.Errorf("cancelled: queued %v, cancellable %v", r["queued"], r["cancellable"])
+			}
+			b.done(f["t"])
+			for _, id := range []string{"lead", "d"} {
+				if b.begin(f[id]) {
+					b.done(f[id])
+				}
+			}
+			return 0
+		}
+		b.together(t, "a", "lead", "t", "d")
+		want(t, "runs", b.order(t), "a lead+t+d")
+		exp := "1.0.0"
+		if all {
+			exp = ""
+		}
+		b.locked(func() {
+			want(t, "lead", b.installed["lead"]+b.errors["lead"], "")
+			want(t, "t", b.installed["t"], "1.0.0")
+			want(t, "d", b.installed["d"], exp)
+		})
+		if n := b.scratch.usedNow(); n != 0 {
+			t.Errorf("%d bytes of RAM not given back", n)
+		}
+	}
+
+	// before the run began any: busy shows another; once begun it goes on
+	b := newBatchUnit(t, &stepReader{}, listedApp("a", "1.0.0"), listedApp("lead", "1.0.0"), listedApp("d", "1.0.0"))
+	b.play = func(f map[string]string) int {
+		want(t, "busy", str(b.busy, "id"), "lead")
+		b.requestCancel("lead", false)
+		want(t, "busy after", str(b.busy, "id"), "d")
+		b.begin(f["d"])
+		b.requestCancel("d", false)
+		b.done(f["d"])
+		return 0
+	}
+	b.together(t, "a", "lead", "d")
+	want(t, "runs", b.order(t), "a lead+d")
+	b.locked(func() { want(t, "installed", b.installed["lead"]+b.installed["d"], "1.0.0") })
+}
+
 // The report read from a real run's output, as it comes.
 func TestBatchOutput(t *testing.T) {
 	b := newBatchUnit(t, &stepReader{}, listedApp("a", "1.0.0"), listedApp("b", "1.0.0"), listedApp("c", "1.0.0"))

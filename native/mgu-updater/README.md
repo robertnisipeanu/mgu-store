@@ -254,7 +254,10 @@ run.
   another source, and an app going back to an older version. The installs
   after a queued removal wait for it.
 - Each keeps its own row, progress and error. One that fails is put back
-  alone. Cancel takes off any that has not begun.
+  alone. Cancel takes off any that has not begun, the one whose turn it was
+  too: an app waits behind the tools of its run.
+- What the run leaves for another stays queued with its package, without an
+  error. After a run that began nothing, the first goes alone.
 - When a run is stopped halfway, what it had installed stays, what it was
   installing says why it failed, and the rest is installed by the next run.
 

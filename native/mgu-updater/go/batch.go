@@ -26,9 +26,6 @@ import (
 // batchMark: how a line of the run's report starts; a JSON object follows.
 const batchMark = "@batch "
 
-// errNotBegun: the run ended before this one's turn: it is installed again.
-var errNotBegun = errors.New("not begun")
-
 // batchItem: one install of a run.
 type batchItem struct {
 	item, entry O
@@ -40,7 +37,7 @@ type batchItem struct {
 	begun       bool
 	ended       bool
 	cancelled   bool
-	err         error
+	later       bool // the run left it for another
 }
 
 type batch struct{ items []*batchItem }
@@ -87,6 +84,15 @@ func (b *batch) cancel(q O) bool {
 	return true
 }
 
+// showAnother: busy names one the run has not ended, in place of one that
+// was cancelled before the run began any.
+func (b *batch) showAnother(busy O) {
+	for _, q := range b.requests() {
+		busy["id"] = q["id"]
+		return
+	}
+}
+
 // batchable: whether item can go with others in one run. Locked.
 func (u *updater) batchable(item, entry O) bool {
 	id := itemUnit(item)
@@ -97,7 +103,9 @@ func (u *updater) batchable(item, entry O) bool {
 // gather: the run lead goes with, the ready installs after it taken along;
 // nil when it goes alone. Locked.
 func (u *updater) gather(lead *batchItem) *batch {
-	if !u.canBatch || !u.batchable(lead.item, lead.entry) {
+	alone := u.alone == str(lead.item, "id")
+	u.alone = ""
+	if alone || !u.canBatch || !u.batchable(lead.item, lead.entry) {
 		return nil
 	}
 	b := &batch{items: []*batchItem{lead}}
@@ -148,13 +156,15 @@ func (u *updater) metWith(entry O, brings map[string]O) bool {
 	return true
 }
 
-// needsInRun: the --needs options: which of the run needs which other of it.
-func (b *batch) needsInRun() []string {
+// needsInRun: the --needs options: which of b needs which other of it, where
+// what is installed does not do. Locked.
+func (u *updater) needsInRun(b *batch) []string {
 	var out []string
 	for _, it := range b.items {
-		for _, dep := range sortedKeys(obj(it.entry["requires"])) {
+		req := obj(it.entry["requires"])
+		for _, dep := range sortedKeys(req) {
 			for _, o := range b.items {
-				if o != it && itemUnit(o.item) == dep {
+				if o != it && itemUnit(o.item) == dep && !u.requirementMet(dep, jsStr(req[dep])) {
 					out = append(out, "--needs", itemUnit(it.item)+"="+dep)
 				}
 			}
@@ -163,9 +173,10 @@ func (b *batch) needsInRun() []string {
 	return out
 }
 
-// runBatch: b through one run of the deploy tool; the error of its first,
-// which its own install shows. Locked; unlocks while it runs.
-func (u *updater) runBatch(b *batch) error {
+// runBatch: b through one run of the deploy tool. Its first is as the others
+// from here on: queued until it is begun, and again when the run ends before
+// that. Locked; unlocks while it runs.
+func (u *updater) runBatch(b *batch) {
 	lead := b.items[0]
 	args := []string{"install-batch"}
 	var ids []string
@@ -177,12 +188,13 @@ func (u *updater) runBatch(b *batch) error {
 		args = append(args, "--artifact", it.pkg.g.file)
 		ids = append(ids, itemUnit(it.item)+"@"+str(it.entry, "version"))
 	}
-	args = append(append(args, b.needsInRun()...), "--cancellable")
+	args = append(append(args, u.needsInRun(b)...), "--cancellable")
 	if truthy(lead.item["auto"]) {
 		args = append(args, "--keep-safe-mode")
 	}
 	u.log("one run for " + strings.Join(ids, ", "))
 	u.batch = b
+	u.queue = append([]O{lead.item}, u.queue...)
 	u.busy = O{"id": lead.item["id"], "op": "install", "phase": "install"}
 	u.changed()
 	defer func() { u.batch, u.batchSaid = nil, nil }()
@@ -191,14 +203,16 @@ func (u *updater) runBatch(b *batch) error {
 	why := u.deployError
 	u.checkUids()
 
-	begun, known := false, false
+	// got: the run got to some, so what it did not begin has not failed
+	begun, known, got := false, false, false
 	for _, it := range b.items {
 		begun = begun || it.begun
 		known = known || it.ended && !it.cancelled
+		got = got || it.begun || it.ended || it.later
 	}
-	if code == 2 && !begun && !known && strings.HasPrefix(why, "unknown command") {
+	if code == 2 && !got && strings.HasPrefix(why, "unknown command") {
 		// another deploy tool than the one that said it could took its place
-		u.canBatch, begun = false, true
+		u.canBatch, got = false, true
 	}
 	if known && code != 0 && why != "" {
 		u.log("the run ended with: " + why)
@@ -210,26 +224,30 @@ func (u *updater) runBatch(b *batch) error {
 		switch {
 		case it.begun && code == guardStopped:
 			u.batchEnded(it, nil, true)
-		case it.begun || !begun && !known && code != guardStopped:
+		case it.begun || !got && code != guardStopped:
 			if code == 0 {
 				why = "the deploy tool did not say what became of it"
 			}
 			u.batchEnded(it, u.installFailure(it.entry, it.before, why, code == 2 && !it.begun), false)
-		default:
-			it.err = errNotBegun
 		}
 	}
-	for _, it := range b.items[1:] {
-		if it.cancelled || it.ended {
+	if !begun && !known {
+		u.alone = str(lead.item, "id") // the next run would do no more: this one ends either way
+	}
+	for _, it := range b.items {
+		if it.ended {
 			it.pkg.remove() // twice does nothing
 			continue
 		}
 		// still queued: its package waits for the next run
 		os.Remove(it.mark())
+		if it.prep == nil {
+			it.prep, u.atTurn = u.atTurn, nil
+			it.prep.turn, it.prep.pkg = false, it.pkg
+		}
 		it.pkg.spare = u.scratch.keepSpare(it.pkg.dir, it.pkg.room.release)
 		u.ahead[str(it.item, "id")] = it.prep
 	}
-	return lead.err
 }
 
 // batchReport: a line of the run's report. Locked.
@@ -255,6 +273,8 @@ func (u *updater) batchReport(b *batch, line string) {
 			case "cancelled":
 				// not by a request (cancel ends it): its mark could not be made
 				u.batchEnded(it, errors.New("install failed: the deploy tool left it out"), false)
+			case "later":
+				it.later = true
 			}
 		}
 		return
@@ -276,26 +296,21 @@ func (u *updater) batchBegun(it *batchItem, phase string) {
 }
 
 // batchEnded: it is installed, or not (err); its row says so at once, and
-// its package gives its RAM back. The first one's error is for its own
-// install to show. Locked.
+// its package gives its RAM back. Locked.
 func (u *updater) batchEnded(it *batchItem, err error, stopped bool) {
-	it.ended, it.err = true, err
+	it.ended = true
 	if err == nil {
 		u.recordInstalled(it.item, it.entry, stopped)
 	}
-	if it.prep != nil {
-		u.unqueue(it.item)
-		it.pkg.remove()
-		u.installEnded(it.item, it.entry, u.publicRepo(u.originOf(str(it.item, "source"))), it.had, err)
-	} else if err != nil {
-		u.errors[str(it.item, "id")] = err.Error()
-	}
+	u.unqueue(it.item)
+	it.pkg.remove()
+	u.installEnded(it.item, it.entry, u.publicRepo(u.originOf(str(it.item, "source"))), it.had, err)
 	u.changed()
 }
 
 func (u *updater) unqueue(item O) {
 	for i, q := range u.queue {
-		if q["id"] == item["id"] && q["op"] == "install" {
+		if sameObj(q, item) {
 			u.queue = append(u.queue[:i:i], u.queue[i+1:]...)
 			return
 		}
