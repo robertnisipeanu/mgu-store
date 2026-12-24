@@ -12937,6 +12937,19 @@ function testId8Rollback() {
             fs.readFileSync(path.join(outside, 'root.txt'), 'utf8') === 'root\'s\n', `${sw.out}\n${discarded(ok.root)}`);
     }
     {
+        // the app the manager started on the data folder its reinstall replaced: deleted under it, /var/opt would
+        // not go read-only at the shutdown
+        const held = ok.root.p('var/opt/public/oap/.mgu-deploy-discard/held'), proc = ok.root.p('proc/4242');
+        write(path.join(held, 'made.json'), '{}');
+        fs.mkdirSync(proc, { recursive: true });
+        fs.symlinkSync(held, path.join(proc, 'cwd'));
+        const h1 = ok.root.run(['status']), kept = fs.existsSync(held) && fs.readdirSync(held).length === 0;
+        fs.rmSync(proc, { recursive: true });
+        const h2 = ok.root.run(['status']);
+        check('discard: a folder a process works in is emptied, and goes once none does', h1.status === 0 && kept &&
+            h2.status === 0 && !fs.existsSync(held), `${h1.out}\n${h2.out}`);
+    }
+    {
         // a process holding a folder in an entry swaps a folder for a link while it is emptied: nothing outside goes
         const top = ok.root.p('var/opt/public/oap/.mgu-deploy-discard/race'), outside = ok.root.p('var/opt/outside-race');
         const names = Array.from({ length: 3000 }, (_, i) => `f${i}`);
