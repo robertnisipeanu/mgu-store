@@ -2,8 +2,9 @@
 # Runs the deploy tests in Docker with the unit's code (mgu-deploy.js,
 # fallback_build.js, oap_link.js, the in-place hook) on the head unit's
 # Node 8.16.2 (MGU_TEST_NODE_VERSION=8.9.4: the 2019 MGU's), and the harness
-# and deploy/hu on a current Node, with the head unit's BusyBox for what its sh runs; then, with CAP_SYS_ADMIN and no AppArmor profile (which would
-# deny mount), the tests that mount filesystems (testId8Mounts).
+# and deploy/hu on a current Node, with the head unit's BusyBox for what its sh
+# runs; then, with CAP_SYS_ADMIN and no AppArmor profile (which would deny
+# mount), the tests that mount filesystems (testId8Mounts).
 set -e
 cd "$(dirname "$0")/../.."
 # the crash wipe guard's library, which the deploy tool's artifact carries: built here (Docker), where

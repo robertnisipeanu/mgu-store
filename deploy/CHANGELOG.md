@@ -4,6 +4,7 @@
 
 - Several components install in one run (`install-batch`): tools share one write to the system partition and one 10 s check of their services. One that fails is put back alone and the others stay installed. A run cut short by a power cut leaves every component installed or put back.
 - iDrive 7: app updates of one run go to the app manager together, two at once, which takes about half the time. One that fails is put back alone. When the app manager or its installer stops meanwhile, the rest waits for the next run, and the app manager is not restarted a second time. Updates wait while the CPU or the app manager is busy. Takes effect after the next start of the head unit.
+- iDrive 7: three app updates run at once where one helper process can set their permissions, instead of two new processes for each app. In any doubt the app manager's own script sets them, and two run at once. Takes effect after the next start of the head unit.
 - iDrive 7: after a power cut during app updates, the next start puts back every app that was under way, with its data, and the app manager's list of app users is whole again.
 - `status --json --no-journal` leaves out the units' journals, which take most of its time.
 

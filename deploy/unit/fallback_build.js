@@ -317,17 +317,17 @@ var BATCH_AT_ONCE = 2;
 
 /* For each app it updates, MainApp's AppManagement child starts BMW's
  * scripts/aclManager.js twice (uninstall, install), each time a new Node
- * process that loads 1 MB of code to send the app's joynr and then its SOME/IP
- * permissions. While several updates run, this program does it: one process that keeps
- * BMW's script loaded and runs the whole of it for each call, with the
- * arguments, user and folder the child's own start would give it.
+ * process that loads 1 MB of code to send the app's joynr and then its
+ * SOME/IP permissions. While several updates run, this program does it: one
+ * process that keeps BMW's script loaded and runs the whole of it for each
+ * call, with the arguments, user and folder the child's own start would give it.
  *   node helper.js <aclManager.js> <folder>
  * Each run has its own process.argv and process.exit, whose code is the
  * answer, and its own global, so calls for several apps go side by side. A
  * run's "exit" listeners are left out: the script has shut joynr down by then.
  * It says "acl ready" and "acl <code> <ms>" for each call on stdout, takes
  * "<pid> <action> <app> <uid>" from the FIFO req and answers in the FIFO
- * a.<pid> (aclClient). Once stdin ends (the updates are over, or MainApp is
+ * a.<pid> (ACL_CLIENT). Once stdin ends (the updates are over, or MainApp is
  * gone) it ends with the calls under way. */
 function aclHelper(script, dir) {
     const fs = require("fs"), path = require("path"), Module = require("module"), LAST_MS = 10e3;
@@ -373,8 +373,9 @@ function aclHelper(script, dir) {
  * other case it becomes BMW's script, and notes that in bmw.<pid>. A helper
  * that has not answered in ACL_WAIT_S (BMW's script takes about 1 s, a few on
  * a busy head unit) is killed first, so it cannot take an app's permissions
- * away after BMW's script gave them. "check" asks for an answer alone. SCRIPT: BMW's script.
- * For BusyBox's sh: no redirection here may fail in exec or ":", which would end the shell. */
+ * away after BMW's script gave them. "check" asks for an answer alone.
+ * SCRIPT: BMW's script. A redirection that fails in exec or ":" would end the
+ * shell before it gets there, so there is none. */
 var ACL_WAIT_S = 10;
 var ACL_CLIENT = ['#!/bin/sh', 'd=${0%/src/scripts/*} r=', 'ours() { grep -qF "$d" "/proc/$p/cmdline"; }',
     '{', 'if read p <"$d/pid" && ours && mkfifo -m 600 "$d/a.$$"; then', '{',
@@ -417,14 +418,15 @@ var ACL_CLIENT = ['#!/bin/sh', 'd=${0%/src/scripts/*} r=', 'ours() { grep -qF "$
  * Once the child is gone, no other app begins: those it was updating failed.
  * wanted(): whether the deploy tool still waits for the rest.
  *
- * aclHelp ({helper, client}: aclHelper's program, ACL_CLIENT): the child asks MainApp for
- * the folder its scripts are in before each start of one; while the helper works
- * it gets the helper's folder for aclManager.js, whose aclManager.js is the
- * client. For CertificateManager.js, which it asks for right after the app's security
- * folder, it always gets MainApp's: uidrun runs that script from there alone. A child whose code
- * asks in any other way gets no helper. The helper is not MainApp's own child, whose CPU
- * and memory oapcontroller adds to MainApp's: a shell starts it and ends. After
- * the second call BMW's script had to make in its place it is not asked again. */
+ * aclHelp ({helper, client}: aclHelper's program, ACL_CLIENT): the child asks
+ * MainApp for the folder its scripts are in before each start of one. While the
+ * helper works, the answer for aclManager.js is the helper's folder, where that
+ * name is the client. For CertificateManager.js, asked for right after the
+ * app's security folder, it is always MainApp's: uidrun runs that script from
+ * there alone. A child whose code asks in any other way gets no helper. The
+ * helper is not MainApp's own child, whose CPU and memory oapcontroller adds to
+ * MainApp's: a shell starts it and ends. After the second call BMW's script
+ * had to make in its place it is not asked again. */
 function batchHook(stub, callMethod, registry, mgr, log, atOnce, aclHelp) {
     const fs = require("fs"), path = require("path"), TRS = "trigger_service", WAIT_S = 30, SETTLED_S = 180;
     const fn = (o, m) => !!o && "function" === typeof o[m];
@@ -481,9 +483,9 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce, aclHelp) {
                 const lines = (rest + d).split("\n");
                 rest = lines.pop();
                 lines.forEach(l => {
-                    const c = /^acl (\d+) (\d+)$/.exec(l);
-                    if (c) { h.calls++; h.slowestMs = Math.max(h.slowestMs, Number(c[2])); }
-                    else if ("acl gone" === l) over = true, h.works = false;
+                    const c = /^acl 0 (\d+)$/.exec(l);
+                    if (c) { h.calls++; h.slowestMs = Math.max(h.slowestMs, Number(c[1])); }
+                    else if ("acl gone" === l) { over = true; h.works = false; }
                     /* the way there, as the child will go it */
                     else if ("acl ready" === l) cp.execFile(client, ["check"], e => { h.works = !e && !over; });
                 });
