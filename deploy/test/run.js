@@ -3188,6 +3188,9 @@ function testPairCrash() {
     refused(pairPrivacy('1.2.0'), 'so is the version four short starts put on record');
     // another pair that works
     root.run(['install', '--artifact', pairPrivacy('1.3.0'), '--yes']);
+    b = root.reboots(path.join(T, 'no-node'));
+    check('pair crash: a start that cannot run Node, with a version waiting after a failed one, binds the pair in place', b.status === 0 &&
+        root.shas() === old && root.binds().length === 1 && root.bindSound(), b.out);
     root.reboots();
     root.proves();
     root.manager();

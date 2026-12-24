@@ -9543,9 +9543,11 @@ function pairPending(state, id, made) {
         state.pending_reboot = state.pending_reboot.filter(function (p) { return PAIR_IDS.indexOf(p.id) < 0 || p.reason !== PENDING_NEXT_START; });
         return;
     }
-    /* a stamp made for a pair kept lists the scripts, which another version may share: without it the start looks
-     * at the versions. Else it stays: with no record yet, it alone says the copy fits this firmware. */
-    if ((rec.failed || []).length) rmrf(FALLBACK_COPY + '.stamp');
+    /* a stamp made for a pair kept lists the scripts, which another version may share: with a line more it matches
+     * no start, which then looks at the versions. The lines stay: the boot unit binds the copy by them when
+     * fallback_pair.js does not run, and with no record yet they alone say the copy fits this firmware. */
+    var stamp = FALLBACK_COPY + '.stamp';
+    if ((rec.failed || []).length && fs.existsSync(stamp)) fs.appendFileSync(stamp, 'a change waits\n');
     addPending(state, id, PENDING_NEXT_START);
     say(id + ': the app manager takes it at the next start of the head unit');
 }

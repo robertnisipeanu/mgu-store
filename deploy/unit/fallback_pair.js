@@ -325,8 +325,8 @@ function commit(L, rec) {
 }
 /* The script of a trial that worked is the one that made the pair in place. */
 function takePatcher(L) { if (fs.existsSync(L.nextPatcher)) fs.renameSync(L.nextPatcher, L.patcher); }
-/* The trial's pair does not: recorded, and not tried again. Without a pair
- * before there is nothing to keep instead, so the next start tries again. */
+/* The trial's pair does not: recorded as failed. Without a pair before there
+ * is nothing to keep instead, so the next start tries again. */
 function fail(L, rec, why) {
     var t = rec.trial, at = new Date().toISOString();
     t.failed = { why: why, at: at };
