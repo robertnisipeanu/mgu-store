@@ -24,8 +24,8 @@
  * one started on the pair less than WATCH_S before, asks for the pair before
  * (<run>/trial/again), waits for it and runs it. settle, started by boot in
  * the background, puts it in place (back), or, once the first MainApp has
- * been up WATCH_S, ends the trial (commit). A pair that failed is not tried
- * again (failed).
+ * been up WATCH_S, ends the trial (commit). A pair that failed is kept out
+ * until either tool has another version (failed).
  *
  * <dir>/pair/ holds pair.json and, during a trial, the pair before:
  *   base     md5 of the main.js under the copy that the pair was built from:
@@ -34,13 +34,15 @@
  *   written  { boot, up }: when the files were written, or, at a start, found
  *            as they are to be: the boot id and the uptime, which no change of
  *            the clock moves. A MainApp started later runs them
- *   failed   [{ base, build, privacy, why, at }]: each builder and app-privacy
- *            script (sha256) whose pair did not work on this firmware, and why,
- *            the last FAILED_MAX. While the installed two are one of them the
- *            pair in place is kept, and they are never tried again, whatever
- *            else was tried, worked or was installed since
- *   trial    { base, build, privacy, prev, next, starts, failed, stamp }: a
- *            new pair not proven yet; prev and next as applied, prev.main
+ *   failed   [{ base, build, privacy, versions, why, at }]: each deploy tool
+ *            and app-privacy (their keyOf) whose pair did not work on this
+ *            firmware, and why, the last FAILED_MAX. While the installed two
+ *            are one of them the pair in place is kept, whatever else was
+ *            tried, worked or was installed since. Another version of either
+ *            is tried, and so are they themselves when there is no copy to
+ *            keep; the entry goes once they work
+ *   trial    { base, key, prev, next, starts, failed, stamp }: a new pair not
+ *            proven yet; key its keyOf, prev and next as applied, prev.main
  *            null when there was no copy that fits this main.js
  *   error    { why, at }: a start that kept the pair before because of a
  *            failure that says nothing about the new one; the next start tries again
@@ -164,7 +166,7 @@ function attempt(fn) { try { fn(); return true; } catch (e) { say(e.message); re
 /* The pair made from key did not work on the firmware whose main.js has md5 base. */
 function noteFailed(rec, base, key, why, at) {
     rec.failed = (rec.failed || []).filter(function (f) { return !sameKey(f, key); })
-        .concat([{ base: base, build: key.build, privacy: key.privacy, why: why, at: at }]).slice(-FAILED_MAX);
+        .concat([Object.assign({ base: base, why: why, at: at }, key)]).slice(-FAILED_MAX);
 }
 /* What rec.failed has on key, or null. */
 function failedAs(rec, key) { return (rec.failed || []).filter(function (f) { return sameKey(f, key); })[0] || null; }
@@ -229,9 +231,20 @@ function samePair(a, b) { return !!a && !!b && a.main === b.main && a.app === b.
 function patcherOf(L, rec, app) {
     return rec.trial && rec.trial.next && rec.trial.next.app === app && fs.existsSync(L.nextPatcher) ? L.nextPatcher : L.patcher;
 }
-/* What a pair is made from: the builder's and app-privacy's scripts. */
-function keyOf(buildJs, privacy) { return { build: shaOf(buildJs), privacy: privacy ? shaOf(privacy) : null }; }
-function sameKey(a, b) { return !!a && !!b && a.build === b.build && a.privacy === b.privacy; }
+/* What a pair is made from: the builder's and app-privacy's scripts, and the versions of the two tools. */
+function keyOf(buildJs, privacy) {
+    return { build: shaOf(buildJs), privacy: privacy ? shaOf(privacy) : null, versions: versionOf(buildJs) + ' ' + (privacy ? versionOf(privacy) : null) };
+}
+function keyText(k) { return [k.build, k.privacy, k.versions].join(' '); }
+function sameKey(a, b) { return !!a && !!b && keyText(a) === keyText(b); }
+/* The version of the tool a script belongs to: its component.json's, beside it once installed, above files/ in an artifact. */
+function versionOf(script) {
+    var dir = path.dirname(script), i, dirs = [dir, path.dirname(dir)];
+    for (i = 0; i < dirs.length; i++) {
+        try { return JSON.parse(fs.readFileSync(path.join(dirs[i], 'component.json'), 'utf8')).version || null; } catch (e) { /* not there */ }
+    }
+    return null;
+}
 
 /* ---- in place -------------------------------------------------------------- */
 
@@ -304,6 +317,7 @@ function commit(L, rec) {
     rec.base = rec.trial.base;
     rec.applied = rec.trial.next;
     rec.written = rec.trial.written;
+    rec.failed = (rec.failed || []).filter(function (f) { return !sameKey(f, rec.trial.key); });
     rec.trial = rec.error = null;
     writeRecord(L, rec);
     takePatcher(L);
@@ -316,7 +330,7 @@ function takePatcher(L) { if (fs.existsSync(L.nextPatcher)) fs.renameSync(L.next
 function fail(L, rec, why) {
     var t = rec.trial, at = new Date().toISOString();
     t.failed = { why: why, at: at };
-    if (t.prev.main) noteFailed(rec, t.base, { build: t.build || null, privacy: t.privacy || null }, why, at);
+    if (t.prev.main) noteFailed(rec, t.base, t.key, why, at);
     rec.base = t.base;
     rec.applied = t.prev.main ? t.prev : null;
     writeRecord(L, rec);
@@ -401,7 +415,6 @@ function boot(o) {
     var bad = failedAs(rec, key);
     if (bad && fits) {
         say('the installed versions\' pair is not used: ' + bad.why);
-        rec.error = null;
         return keep(true);
     }
 
@@ -428,8 +441,7 @@ function boot(o) {
         rm(o.stamp);
         if (o.privacy) put(L.nextPatcher, fs.readFileSync(o.privacy)); else rm(L.nextPatcher);
         t.next = next;
-        t.build = key.build;
-        t.privacy = key.privacy;
+        t.key = key;
         t.starts += 1;
         rec.error = null;
         writeRecord(L, rec);
@@ -499,7 +511,10 @@ function back(o, rec) {
     var L = o.L, t = rec.trial, why = 'the app manager stopped within ' + WATCH_S + 's of its first start on it', i;
     say('the new pair failed, ' + (t.prev.main ? 'the one before' : 'the stock files') + ' again: ' + why);
     /* the MainApp that asked runs the pair before from its start */
-    try { rec.written = writtenAt(JSON.parse(fs.readFileSync(path.join(L.trial, 'again'), 'utf8')).up - 1); } catch (e) { rec.written = null; }
+    try {
+        var asked = JSON.parse(fs.readFileSync(path.join(L.trial, 'again'), 'utf8')), up = startOf(asked.pid);
+        rec.written = writtenAt(up === null ? asked.up - 1 : up);
+    } catch (e) { rec.written = null; }
     var tries = [function () { fail(L, rec, why); }, function () { mark(L, true); }, function () { putPreviousCopy(L, t, o); },
         function () { runOk(MOUNT, ['--bind', L.app, o.app]); }, function () { run(UMOUNT, [o.main]); }];
     if (t.prev.main) tries.push(function () { runOk(MOUNT, ['--bind', o.copy, o.main]); });
@@ -507,6 +522,13 @@ function back(o, rec) {
     for (i = 0; i < tries.length; i++) { try { tries[i](); } catch (e) { say(e.message); } }
     put(L.back, JSON.stringify({ file: t.prev.main ? o.copy : o.main }) + '\n');
     return 0;
+}
+/* A process's start in seconds of the uptime, as mgu-deploy.js's startUp; null when unreadable. */
+function startOf(pid) {
+    try {
+        var text = fs.readFileSync(path.join(path.dirname(UPTIME), String(pid), 'stat'), 'utf8');
+        return Number(text.slice(text.lastIndexOf(')') + 2).split(' ')[19]) / 100;
+    } catch (e) { return null; }
 }
 /* On the stock files nothing lists our apps: no app change and no restart
  * of MainApp until the next start (mgu-deploy.js, "the MainApp guard"). */
@@ -534,6 +556,6 @@ function main(argv) {
 }
 
 module.exports = { WATCH_S: WATCH_S, layout: layout, readRecord: readRecord, writeRecord: writeRecord, begin: begin, commit: commit, fail: fail,
-    dropPrevious: dropPrevious, putPrevious: putPrevious, putApp: putApp, shaOf: shaOf, md5Of: md5Of, put: put, mark: mark, patcherOf: patcherOf, keyOf: keyOf, failedAs: failedAs, sameKey: sameKey, samePair: samePair, writtenAt: writtenAt };
+    dropPrevious: dropPrevious, putPrevious: putPrevious, putApp: putApp, shaOf: shaOf, md5Of: md5Of, put: put, mark: mark, patcherOf: patcherOf, keyOf: keyOf, keyText: keyText, failedAs: failedAs, sameKey: sameKey, samePair: samePair, writtenAt: writtenAt };
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

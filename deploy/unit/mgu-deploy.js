@@ -9323,13 +9323,14 @@ function hookAnnounced(m) {
     return hookIsOf(st, m) && st.state !== 'off';
 }
 /* Whether manager m wrote hook status st: its pid, in this boot, after its
- * start by the uptime. A hook that writes no uptime (an earlier copy): the
+ * start by the uptime (the kernel's count since the boot, sleep included,
+ * for both; Node 8 gives the hook whole seconds of it). A hook that writes no uptime (an earlier copy): the
  * same start by the clock, or, as each start of the head unit begins in the
  * past and sets its clock later, which moves one but not the other, an answer. */
 function hookIsOf(st, m) {
     if (!st || st.pid !== m.pid) return false;
     var ps = procStatInfo(m.pid);
-    if (typeof st.up === 'number' && ps && st.boot === bootId() && st.up >= Number(ps.ticks) / 100) return true;
+    if (typeof st.up === 'number' && ps && st.boot === bootId() && st.up + 1 > Number(ps.ticks) / 100) return true;
     return typeof st.start === 'number' && m.started !== null &&
         (Math.abs(st.start / 1000 - m.started) < 5 || (typeof st.up !== 'number' && st.state !== 'off' && !isId8() && hookAnswers(m)));
 }
@@ -9476,8 +9477,7 @@ function withStockMain(fn) {
 /* What the pair is made from: the builder and app-privacy's script. */
 function pairFiles() { return { build: FALLBACK_BUILD_INSTALLED, privacy: fs.existsSync(privacyTool()) ? privacyTool() : null }; }
 function pairKeyText(build) {
-    var k = pairLib().keyOf(build, pairFiles().privacy);
-    return k.build + ' ' + k.privacy;
+    return pairLib().keyText(pairLib().keyOf(build, pairFiles().privacy));
 }
 /* The checksums of the pair files f make, built on temporary copies by the
  * version that will build it at the start (f.pair); refused when either
@@ -9532,17 +9532,20 @@ function pairStage(c, dir, had) {
 /* The version pairStage checked is current: pending when its pair is not the one in place. */
 function pairWaits(state, pair) {
     if (pair.id !== 'mgu-deploy') { selfInstall(); if (fallbackUnitOld()) refreshFallbackUnit(); }
-    state.pair_seen = pair.key.build + ' ' + pair.key.privacy;
+    state.pair_seen = pairLib().keyText(pair.key);
     pairPending(state, pair.id, pair.made);
 }
 /* The pending entries of the two, from the pair they make now (made): none
  * when it is the one in place. */
 function pairPending(state, id, made) {
-    var lib = pairLib(), waits = !lib.samePair(made, pairLive(pairRecord()) || pairNow());
+    var lib = pairLib(), rec = pairRecord(), waits = !lib.samePair(made, pairLive(rec) || pairNow());
     if (!waits) {
         state.pending_reboot = state.pending_reboot.filter(function (p) { return PAIR_IDS.indexOf(p.id) < 0 || p.reason !== PENDING_NEXT_START; });
         return;
     }
+    /* a stamp made for a pair kept lists the scripts, which another version may share: without it the start looks
+     * at the versions. Else it stays: with no record yet, it alone says the copy fits this firmware. */
+    if ((rec.failed || []).length) rmrf(FALLBACK_COPY + '.stamp');
     addPending(state, id, PENDING_NEXT_START);
     say(id + ': the app manager takes it at the next start of the head unit');
 }
@@ -9578,10 +9581,12 @@ function syncPair() {
         if (s.pair_seen !== was) saveState(s);
     });
 }
-/* Why the pair in place is kept instead of the one the installed versions make, { why, at }, or null. */
+/* Why the pair in place is kept instead of the one the installed versions
+ * make, { why, at }, or null, also while that one is tried again. */
 function pairKept() {
     if (!pairApplies()) return null;
-    return pairLib().failedAs(pairRecord(), pairLib().keyOf(fallbackBuildSource(), pairFiles().privacy));
+    var rec = pairRecord();
+    return rec.trial && !rec.trial.failed ? null : pairLib().failedAs(rec, pairLib().keyOf(fallbackBuildSource(), pairFiles().privacy));
 }
 /* The first start on a new pair (one a start put in place: starts) is watched (fallback_pair.js): this tool
  * neither writes the files nor restarts the manager until that is over,
@@ -9634,7 +9639,7 @@ function pairNoteNow() {
         return;
     }
     key = lib.keyOf(fallbackBuildSource(), pairFiles().privacy);
-    t.next = now; t.build = key.build; t.privacy = key.privacy; t.written = lib.writtenAt();
+    t.next = now; t.key = key; t.written = lib.writtenAt();
     if (key.privacy) lib.put(L.nextPatcher, fs.readFileSync(privacyTool()));
     lib.writeRecord(L, rec);
 }

@@ -881,7 +881,8 @@ restarted, and apps are installed, updated and removed in place.
   180 s of its start, the MainApp that follows runs the pair before, in the
   same process, so the supervisor counts one death. The pair that failed is
   not tried again: with the same firmware, installing that version again is
-  refused, whatever was installed since. A newer version is tried.
+  refused, whatever was installed since. Another version of app-privacy or
+  the deploy tool is tried once more.
   Without a pair before (the first start after a firmware update), the
   stock files run for the rest of the start and the next start tries again.
   A trial that four starts in a row do not finish ends the same way.

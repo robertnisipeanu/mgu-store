@@ -2898,9 +2898,18 @@ function testPairWaits() {
     const hookFile = root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-inplace.json`), hook = readJson(hookFile);
     check('pair: the in-place hook says which boot and uptime it wrote its status at', hook.boot === fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() &&
         Math.abs(hook.up - os.uptime()) < 60, JSON.stringify(hook));
-    write(hookFile, JSON.stringify(Object.assign({}, hook, { start: hook.start - 60000, boot: fs.readFileSync(root.p('proc/boot_id'), 'utf8').trim() })));
+    // its uptime is the host's, the fake manager's start one of a unit up an hour: in whole seconds, as Node 8 gives
+    // it, a hook up in the second the manager started in
+    const statOf = root.p(`proc/${root.managerPid()}/stat`), ticks = Number(fs.readFileSync(statOf, 'utf8').split(') ')[1].split(' ')[19]);
+    const from = Math.floor(ticks / 100) * 100 + 80, as = (up) => write(hookFile, JSON.stringify(Object.assign({}, hook,
+        { start: hook.start - 60000, boot: fs.readFileSync(root.p('proc/boot_id'), 'utf8').trim(), up: up })));
+    write(statOf, fs.readFileSync(statOf, 'utf8').replace(` ${ticks} `, ` ${from} `));
+    as(Math.floor(from / 100));
     r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.2.2', true), '--yes']);
     check('pair: nor does it hide the hook', r.status === 0 && r.out.includes('updated in place') && waits(), r.out);
+    as(Math.floor(from / 100) - 1);
+    check('pair: a status from before the manager started is another process\'s', root.status().fallback.manager_runs_copy === false);
+    as(Math.floor(from / 100));
     files.forEach((f, i) => fs.utimesSync(f, times[i], times[i]));
     // a second change on top
     r = root.run(['install', '--artifact', pairPrivacy('1.2.0'), '--yes']);
@@ -3041,29 +3050,59 @@ if (/fallback_pair\\.js$/.test(process.argv[1] || '') && process.argv[2] !== 'bu
     check('pair no room: and the next start has the pair before', b.status === 0 && at.shas() === was && at.binds().length === 1 && at.bindSound() && !fs.existsSync(at.trial), `${b.out} ${at.versions()}`);
 }
 
+/* A start that fails where nothing is meant to: a whole pair MainApp ran is
+ * bound all the same, and nothing else. */
+function testPairLastNet() {
+    const fails = path.join(T, 'fails.js');
+    fs.writeFileSync(fails, `'use strict';
+if (/fallback_pair\\.js$/.test(process.argv[1] || '')) {
+    const fs = require('fs'), read = fs.readdirSync;
+    fs.readdirSync = function (p) { if (/run\\/mgu-deploy\\/trial$/.test(p)) throw new Error('EIO: i/o error, scandir'); return read.apply(fs, arguments); };
+}
+`);
+    const root = pairRoot(), old = root.shas(), node = `${UNIT_NODE} -r ${fails}`;
+    root.run(['install', '--artifact', pairPrivacy('1.1.0', { main: 'throw new Error("crash");' }), '--yes']);
+    let b = root.reboots(node);
+    check('pair last net: the pair recorded is bound, app-privacy\'s boot unit held', b.status === 0 && b.out.includes('EIO') && root.shas() === old &&
+        root.binds().length === 1 && root.bindSound() && fs.existsSync(root.p('run/mgu-deploy/pair-held')), b.out);
+    root.reboots();
+    root.dies();
+    b = root.reboots(node);
+    check('pair last net: after a failed trial the copy before is bound, and AppManagement.js before over the new one', b.status === 0 && b.out.includes('EIO') &&
+        versionIn(root.copy) === '1.0.0' && root.binds().length === 1 && root.bindSound() &&
+        fs.readFileSync(root.p('binds.tsv'), 'utf8').includes(`${root.app}\t${path.join(root.pair, 'AppManagement.js')}\t`), b.out);
+    root.reboots();
+    root.powerCut();
+    fs.rmSync(`${root.copy}.stamp`, { force: true });
+    fs.appendFileSync(root.app, '// changed\n');
+    b = root.bootUnit(node);
+    check('pair last net: files that are no recorded pair are not bound', b.status === 0 && b.out.includes('EIO') && root.binds().length === 0, b.out);
+}
+
 /* MainApp's bytecode loader (up to 6.x) runs the bundle with
  * script.runInNewContext on a copy of its global with require, console,
  * exports, module and process, not as a module. */
 function testPairLoader() {
     const root = pairRoot(), loader = path.join(T, 'loader.js');
     fs.writeFileSync(loader, `'use strict';
-const fs = require('fs'), vm = require('vm');
+const fs = require('fs'), vm = require('vm'), write = fs.writeFileSync;
+let asked = 0;
+fs.writeFileSync = function (p) { if (/again$/.test(p)) asked += 1; return write.apply(fs, arguments); };
 const vars = { require, console, exports: {}, module: { exports: {} }, process };
 const context = Object.assign({}, global, vars);
 context.global = context;
 new vm.Script(fs.readFileSync(process.argv[2], 'utf-8')).runInNewContext(context);
-console.log('runs ' + (context.__privacy || global.__privacy));
+console.log('runs ' + (context.__privacy || global.__privacy) + ', asked ' + asked);
 `);
     const run = () => cp.spawnSync(UNIT_NODE, [loader, root.copy], { encoding: 'utf8' });
     root.run(['install', '--artifact', pairPrivacy('1.1.0', { main: 'if(!process.env.PAIR_WORKS)throw new Error("crash of 1.1.0");' }), '--yes']);
     root.reboots();
     let r = run();
     check('pair loader: the first MainApp notes itself and runs the new pair', root.claims() && r.stderr.includes('crash of 1.1.0'), r.stdout + r.stderr);
-    const from = Date.now();
     write(root.p('run/mgu-deploy/trial-back'), JSON.stringify({ file: path.join(root.pair, 'main.js') }));
     r = run();
-    check('pair loader: the second runs the pair before, once', r.status === 0 && r.stdout.trim() === 'runs 1.0.0' && fs.existsSync(path.join(root.trial, 'again')) &&
-        Date.now() - from < 10000, r.stdout + r.stderr);
+    check('pair loader: the second asks once and runs the pair before, which does not ask again', r.status === 0 && r.stdout.trim() === 'runs 1.0.0, asked 1',
+        r.stdout + r.stderr);
     stopHooked(root);
 }
 
@@ -3085,7 +3124,7 @@ function testPairCrash() {
     // the fake bind does not cover the file: put what MainApp sees there, as the bind does
     fs.writeFileSync(root.app, fs.readFileSync(path.join(root.pair, 'AppManagement.js')));
     const rec = root.record();
-    check('pair crash: the pair counts as written before the MainApp that runs it started', Math.abs(rec.written.up - os.uptime()) < 30 && rec.written.boot === `boot-p${root.boots}`,
+    check('pair crash: the pair counts as written when the MainApp that runs it started', Math.abs(rec.written.up - os.uptime()) < 30 && rec.written.boot === `boot-p${root.boots}`,
         JSON.stringify(rec.written));
     // the fake manager's uptime is not the host's
     rec.written.up = 0;
@@ -3144,8 +3183,10 @@ function testPairCrash() {
     for (let i = 0; i < 5; i += 1) { root.reboots(); seen.push(root.versions()); }
     check('pair crash: a pair no start proves goes back after four starts', seen.slice(0, 3).every((v) => v === '1.2.0 1.2.0') && seen[4] === '1.0.0 1.0.0' &&
         root.record().failed.some((f) => f.why.includes('started 4 times')), `${seen} ${JSON.stringify(root.record())}`);
-    // another pair that works
     root.manager();
+    root.run(['rollback', 'app-privacy', '--yes']);
+    refused(pairPrivacy('1.2.0'), 'so is the version four short starts put on record');
+    // another pair that works
     root.run(['install', '--artifact', pairPrivacy('1.3.0'), '--yes']);
     root.reboots();
     root.proves();
@@ -3265,6 +3306,7 @@ if (process.argv[1] && /fallback_pair\\.js$/.test(process.argv[1]) && process.ar
  * $PAIR_CLOCK exists; uptimes, process starts and the boot id are the host's. */
 function testPairClock() {
     const root = pairRoot(), clock = `${root.R}.clock`, shim = path.join(T, 'clock.js'), BACK = 3.3 * 365 * 86400;
+    const options = `${process.env.NODE_OPTIONS || ''} -r ${shim}`.trim();
     fs.writeFileSync(shim, `'use strict';
 const fs = require('fs'), now = Date.now.bind(Date), at = process.env.PAIR_CLOCK;
 Date.now = () => now() - (fs.existsSync(at) ? 0 : ${BACK * 1000});
@@ -3274,7 +3316,7 @@ if (process.env.PAIR_JUMP_AT_REQUEST && /mgu-deploy\.js$/.test(process.argv[1] |
 }
 `);
     const backClock = () => fs.rmSync(clock, { force: true }), setClock = () => fs.writeFileSync(clock, '');
-    Object.assign(root.env, { NODE_OPTIONS: `-r ${shim}`, PAIR_CLOCK: clock });
+    Object.assign(root.env, { NODE_OPTIONS: options, PAIR_CLOCK: clock });
     const start = (at) => {
         // the host's uptime and boot id under a fake root, with the unit's clock at this moment
         write(at.p('proc/boot_id'), fs.readFileSync('/proc/sys/kernel/random/boot_id'));
@@ -3319,7 +3361,7 @@ if (process.env.PAIR_JUMP_AT_REQUEST && /mgu-deploy\.js$/.test(process.argv[1] |
 
     // MainApp on an earlier deploy tool's copy, whose hook writes no uptime: started on the old clock, asked after
     const pub = pairRoot();
-    Object.assign(pub.env, { NODE_OPTIONS: `-r ${shim}`, PAIR_CLOCK: clock });
+    Object.assign(pub.env, { NODE_OPTIONS: options, PAIR_CLOCK: clock });
     fs.writeFileSync(pub.copy, fs.readFileSync(pub.copy, 'utf8').replace(/,boot:\(\(\)=>.*?up:require\("os"\)\.uptime\(\)/, ''));
     fs.rmSync(pub.pair, { recursive: true });
     old([pub.copy, pub.app, pub.main]);
@@ -3367,6 +3409,40 @@ function testPairDeployTool() {
     check('pair deploy tool: one start takes both', b.status === 0 && root.versions() === '1.1.0 1.1.0' && fs.readFileSync(root.copy, 'utf8').includes('next:1'), b.out);
     root.proves();
     root.manager();
+    // a version that failed, then a deploy tool update with the same scripts: tried once more
+    const bad = pairRoot();
+    bad.run(['install', '--artifact', pairPrivacy('1.1.0', { main: 'if(!process.env.PAIR_WORKS)throw new Error("crash");' }), '--yes']);
+    bad.reboots();
+    bad.dies();
+    const kept = bad.reboots();
+    // as the installed deploy tool has it
+    const state = () => {
+        const x = cp.spawnSync('sh', [bad.p('var/opt/mgu-deploy/mgu-deploy.sh'), 'status', '--json'], { encoding: 'utf8', env: bad.env });
+        return JSON.parse(x.stdout).fallback.pair.state;
+    };
+    bad.reboots();
+    bad.manager();
+    r = bad.run(['install', '--artifact', nextTool((t) => t), '--yes']);
+    check('pair deploy tool: a newer version is not refused for what failed with this one, though its builder is the same', kept.out.includes('is not used') && r.status === 0 &&
+        bad.pending() === 'mgu-deploy' && versionIn(bad.copy) === '1.0.0', `${kept.out}${r.out}`);
+    b = bad.reboots();
+    check('pair deploy tool: and the start tries what failed once more', bad.versions() === '1.1.0 1.1.0' && !!bad.record().trial, b.out);
+    bad.dies();
+    b = bad.reboots();
+    check('pair deploy tool: once: failing again, it is kept out with that version too', bad.versions() === '1.0.0 1.0.0' && !bad.record().trial && bad.record().failed.length === 2 &&
+        state() === 'kept', `${b.out} ${JSON.stringify(bad.record().failed)}`);
+    // with no copy to keep, it is tried again; working, it is no failure any more
+    bad.powerCut();
+    fs.unlinkSync(bad.copy);
+    bad.bootUnit();
+    check('pair deploy tool: with no copy to keep, what failed is tried, and status does not call it kept back', bad.versions() === '1.1.0 1.1.0' && !!bad.record().trial &&
+        state() === 'trial', JSON.stringify(bad.record()));
+    process.env.PAIR_WORKS = '1';
+    try { bad.proves(); } finally { delete process.env.PAIR_WORKS; }
+    check('pair deploy tool: having worked, it is off the list of what failed', !bad.record().trial && bad.record().failed.length === 1 &&
+        state() === 'applied', JSON.stringify(bad.record()));
+    stopHooked(bad);
+
     // back to a deploy tool from before fallback_pair.js: its own boot unit, laid before the switch
     const target = root.p(`var/opt/mgu-deploy/versions/${VERSION}`);
     fs.unlinkSync(path.join(target, 'fallback_pair.js'));
@@ -14549,6 +14625,7 @@ const SUITES = [
     testPairRefused,
     testPairCrash,
     testPairNoRoom,
+    testPairLastNet,
     testPairLoader,
     testPairPowerCut,
     testPairClock,
