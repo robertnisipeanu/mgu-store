@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Apps that build with Python build faster on the head unit: their packages are compressed lightly, as the deploy tool packs them again.
+- Apps that build with Python build faster on the head unit: their packages are compressed lightly.
 
 ## 0.8.96
 

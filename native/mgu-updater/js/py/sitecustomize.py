@@ -6,9 +6,9 @@ to a trusted root, every signature in it, CA constraints, key usages and
 the host name are still checked. A context's verify_flags keep the flag
 whatever they are set to.
 
-gzip compresses at level 1 unless the build names a level: the unit keeps a
-build's package only until the deploy tool has packed it again, and the
-default level 9 is most of a build's time on the unit.
+gzip and tarfile's w:gz compress at level 1 unless the build names a level:
+the default level 9 is most of a build's time on the unit, for a package the
+unit installs right away.
 """
 import gzip
 import ssl
