@@ -464,14 +464,15 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
             if (left.length && !state.stopped && !wanted()) state.stopped = "the deploy tool does not wait for the rest";
             if (!left.length || state.stopped) { running || end(); return; }
             if (running >= most) return;
-            const why = most > 1 ? unknown(left[0]) ? "no provisioning yet" : at.why() : null, now = process.uptime();
+            const next = Math.max(0, left.findIndex(id => !unknown(id)));
+            const why = most > 1 ? unknown(left[next]) ? "no provisioning yet" : at.why() : null, now = process.uptime();
             if (why) {
                 since = since === null ? now : since;
                 if (now - since < WAIT_S) return;
                 oneByOne(why);
             }
             if (since !== null) { state.waitedS += now - since; since = null; }
-            if (running < most) begin(left.shift());
+            if (running < most) begin(left.splice(next, 1)[0]);
         };
         const timer = setInterval(() => { at.sample(); step(); }, 1e3);
         /* pinged as ever: an idle child that does not answer is replaced before the updates */

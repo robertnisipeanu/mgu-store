@@ -5858,6 +5858,9 @@ function testGroupUnknown() {
     check('group: an app begins once provisioning has reached it', r.status === 0 && !groupWrong(root, ['1.1.0']) && mostAtOnce(r.log) === 2 &&
         /waited \d+s for the head unit/.test(r.out) && !/one at a time/.test(r.out), r.out);
     stopHooked(root);
+    const some = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '1500', FAKE_INPLACE_UNKNOWN: 'g_a,g_c' }), s = some.group(), began = s.log.filter((l) => /^begin /.test(l)).map((l) => l.slice(8));
+    check('group: those it has reached go first', s.status === 0 && !groupWrong(some, ['1.1.0']) && began.slice(0, 3).join('') === 'bde', `${began}\n${s.out}`);
+    stopHooked(some);
 }
 
 /* What the hook takes as a batch. */
