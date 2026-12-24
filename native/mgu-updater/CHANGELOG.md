@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Apps that build with Python build faster on the head unit: their packages are compressed lightly, as the deploy tool packs them again.
+
 ## 0.8.96
 
 - Updates of the Store and its tools always come from the MGU Store's own repository, also after another Store pointed them elsewhere.
