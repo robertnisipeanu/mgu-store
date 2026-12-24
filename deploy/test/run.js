@@ -5856,6 +5856,15 @@ function testGroupPermissions() {
     stopHooked(root);
 }
 
+/* The manager dies just after it began an app, between two looks of the deploy tool. */
+function testGroupPermissionsUnseen() {
+    const root = groupRoot({ FAKE_INPLACE_CUT: 'manager:g_b:gone', FAKE_INPLACE_UNSEEN: 'g_b', FAKE_MGR_PASS_MS: '600000' }, { minUp: 2 });
+    const r = root.group([], { FAKE_MGR_HOOK: '1' }), held = path.join(`${root.R}.mgr.pid.permissions`, '');
+    check('permissions: an app the manager began unseen just before it died has them again', r.log.includes('begin g_b') && /g_b not begun/.test(r.out) &&
+        GROUP.every((id) => fs.existsSync(path.join(held, id))), `${fs.readdirSync(held)}\n${r.out}\n${r.log.join('\n')}`);
+    stopHooked(root);
+}
+
 /* One of several whose snapshot does not read: the others are put back. */
 function testGroupRecoverTorn() {
     const root = groupRoot({ FAKE_INPLACE_CUT: 'power:g_a:half' });
@@ -15924,6 +15933,7 @@ const SUITES = [
     testGroupPowerCutSync,
     testGroupRecoverCut,
     testGroupPermissions,
+    testGroupPermissionsUnseen,
     testGroupRecoverTorn,
     testGroupToolKilled,
     testGroupHang,

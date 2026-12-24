@@ -11644,10 +11644,12 @@ function installRun(args, afresh) {
             var ids = ts.map(function (t) { return t.a.id; });
             others = registeredApps(ids);
             var record = function () { saveState(state); };
-            /* the ones of some go back, as putBackUpdates says; the apps MainApp has to load again */
+            /* the ones of some go back, as putBackUpdates says; the apps MainApp has to load again. One was
+             * not begun only by the hook's last answer: an earlier one is up to a look old, and a manager
+             * that starts again takes it away */
             var back = function (some) {
                 var its = some.map(function (t) { return t.a.id; }), untouched = its.filter(function (id) {
-                    return !st || ['running', 'done', 'failed'].indexOf(((st.apps || {})[id] || {}).state) < 0;
+                    return !st || st.state === 'done' && ['running', 'done', 'failed'].indexOf(((st.apps || {})[id] || {}).state) < 0;
                 });
                 var r = putBackUpdates(state, inflights(state).filter(function (fl) { return its.indexOf(fl.id) >= 0; }), true, untouched);
                 settlePermissions(state);

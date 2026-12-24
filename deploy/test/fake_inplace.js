@@ -64,6 +64,8 @@
  * the app unregistered. It asks for the scripts' folder before each, and for the
  * certificate script as well, which only the manager's own folder may answer. The helper's client
  * runs in BusyBox's sh, as on the head unit.
+ * $FAKE_INPLACE_UNSEEN: an app the status file never shows under way, as for a
+ * deploy tool whose last look was before it began.
  * $FAKE_INPLACE_TICK_MS: what the hook's every second takes. The log
  * says when an update begins and ends, each ping, each check of
  * trigger_service, writes of uids.txt that overlap, and what goes to the
@@ -356,6 +358,13 @@ if (env.FAKE_INPLACE_DEAF_FOR) {
             if (deaf.indexOf(action) >= 0) throw Object.assign(new Error(`ENOENT: ${f}`), { code: 'ENOENT' });
         }
         return out;
+    };
+}
+if (env.FAKE_INPLACE_UNSEEN) {
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+        const st = /mgu-deploy-inplace\.json$/.test(to) ? JSON.parse(fs.readFileSync(from, 'utf8')) : {};
+        if (((st.apps || {})[env.FAKE_INPLACE_UNSEEN] || {}).state !== 'running') rename(from, to);
     };
 }
 if (env.FAKE_INPLACE_TICK_MS) {
