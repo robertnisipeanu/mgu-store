@@ -242,6 +242,9 @@ type updater struct {
 	wake              *sync.Cond       // on mu: ahead work, the queue or a build slot changed
 	uidsPending       bool
 	deployError       string
+	canBatch          bool              // the installed deploy tool says it takes several packages in one run
+	batch             *batch            // that run, while it lasts
+	batchSaid         func(line string) // takes the lines of its report. Locked
 	leavingSafe       bool
 	iconFailed        O
 	appIcons          map[string]*appIcon
@@ -1921,6 +1924,8 @@ func (u *updater) makeState() O {
 			queued = queued || q["id"] == row["id"]
 			canCancel = canCancel || (q["id"] == row["id"] && cancellable(q))
 		}
+		// begun with others in one run, while another of them shows as busy
+		queued = queued || u.batch.at(str(row, "id")) != nil && u.busy["id"] != row["id"]
 		var previous any
 		if truthy(row["installed"]) && ours {
 			if p := u.undoTo(unit); p != "" {

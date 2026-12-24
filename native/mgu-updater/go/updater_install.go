@@ -29,6 +29,11 @@ func (u *updater) conflict(item O) string {
 			break
 		}
 	}
+	if same == nil {
+		if it := u.batch.at(str(item, "id")); it != nil {
+			same = it.item
+		}
+	}
 	if same == nil && u.busy != nil && u.busy["id"] == item["id"] {
 		op := u.busy["op"]
 		if !truthy(op) {
@@ -789,7 +794,7 @@ func (u *updater) requestCancel(id string, all bool) any {
 		again = false
 		var kept []O
 		for _, q := range u.queue {
-			if !drop(q) {
+			if !drop(q) || !u.batch.cancel(q) {
 				kept = append(kept, q)
 				continue
 			}
@@ -1081,26 +1086,11 @@ func (u *updater) install(item O) bool {
 	before := ""
 	// a fault is a failed install: its trial, download and room are put back below
 	err := safeCall("install "+id, func() error {
-		req := obj(entry["requires"])
-		for _, dep := range sortedKeys(req) {
-			min := jsStr(req[dep])
-			if u.requirementMet(dep, min) {
-				continue
-			}
-			why := ""
-			if dep == self {
-				why = ": update the updater first"
-			} else if found := u.findRequirement(dep, min, str(item, "source")); found != nil {
-				if f, ok := u.errors[str(found.entry, "id")]; ok {
-					why = fmt.Sprintf(", which did not install from %s: %s", u.sourceLabelOf(jsStr(found.source)), f)
-				}
-			}
-			return fmt.Errorf("needs %s %s or newer%s", dep, min, why)
+		if err := u.requirementsMet(item, entry); err != nil {
+			return err
 		}
-		if u.installedOf(id, "", false) != nil {
-			if lead, ok := u.resolved().get(id); ok && (truthy(lead.entry["unlisted"]) || u.originOf(jsStr(lead.source)) != u.originOf(str(item, "source"))) {
-				return errors.New(u.installedWhy(id, &lead))
-			}
+		if err := u.notAnothers(item, id); err != nil {
+			return err
 		}
 		var err error
 		if pkg, err = u.packageFor(item, rt, entry, own); err != nil {
@@ -1113,6 +1103,9 @@ func (u *updater) install(item O) bool {
 			return fmt.Errorf("deploy tool missing (%s)", u.conf["deploy"])
 		}
 		u.clearFor(id)
+		if run := u.gather(&batchItem{item: item, entry: entry, rt: rt, pkg: pkg, had: had}); run != nil {
+			return u.runBatch(run)
+		}
 		if entry["build"] == "unit" && entry["script"] == nil {
 			u.busy["phase"] = "build"
 		} else {
@@ -1138,49 +1131,13 @@ func (u *updater) install(item O) bool {
 			u.installedVersion(id, "app") != str(entry, "version") {
 			u.startStoreTrial(str(entry, "version"), truthy(item["auto"]))
 		}
-		rec := obj(u.origins[id])
-		moved := entry["kind"] == "tool" && u.installedVersion(id, "tool") != "" && rec != nil && rec["source"] != u.originOf(str(item, "source"))
-		// an app older than the installed one only as asked, when this listing's source never published the installed one
-		have := u.installedVersion(id, "app")
-		older := entry["kind"] == "app" && have != "" && compareVersions(str(entry, "version"), have) < 0 && !truthy(item["auto"]) &&
-			u.goesBack(entry, str(item, "source"), have)
+		moved, older := u.moved(item, entry), u.older(item, entry)
 		code := u.deploy(pkg.g.file, moved, truthy(item["auto"]), false, older, item["recorderInstall"] == true)
 		stopped := code == guardStopped
 		if code != 0 && !stopped {
-			why := u.deployError
-			now := u.installedVersion(id, str(entry, "kind"))
-			left := "the previous version was kept"
-			if now == "" {
-				left = "nothing is installed"
-			} else if now == str(entry, "version") && filepath.Base(before) != str(entry, "version") {
-				left = str(entry, "version") + " stays current"
-			}
-			if code == 2 {
-				if why == "" {
-					why = "refused by the deploy tool"
-				}
-				return fmt.Errorf("%s; nothing changed", why)
-			}
-			if why != "" {
-				return fmt.Errorf("install failed: %s; %s", why, left)
-			}
-			return fmt.Errorf("install failed; %s", left)
+			return u.installFailure(entry, before, u.deployError, code == 2)
 		}
-		if stopped {
-			u.log(fmt.Sprintf("%s@%s: the deploy tool's MainApp guard stopped it; what it did stays until the next start", id, str(entry, "version")))
-		} else {
-			u.log(fmt.Sprintf("installed %s@%s", id, str(entry, "version")))
-		}
-		req2 := entry["requires"]
-		if !truthy(req2) {
-			req2 = O{}
-		}
-		u.origins[id] = O{"source": u.originOf(str(item, "source")), "commit": orNull(entry["commit"]), "content": orNull(entry["content"]), "requires": req2}
-		u.saveOrigins()
-		if truthy(entry["listedId"]) {
-			u.aliases[u.originOf(str(item, "source"))+":"+str(entry, "listedId")] = id
-			u.saveAliases()
-		}
+		u.recordInstalled(item, entry, stopped)
 		if stopped {
 			if u.storeTrial != nil && id == u.conf["store_app"] {
 				u.endStoreTrial()
@@ -1190,15 +1147,14 @@ func (u *updater) install(item O) bool {
 		return u.bootstrapCheck(entry, toolDir, before, wasOnline)
 	})
 	handover := false
+	if errors.Is(err, errNotBegun) {
+		u.queue = append([]O{item}, u.queue...)
+	} else {
+		u.installEnded(item, entry, repo, had, err)
+	}
 	if err == nil {
-		if !had && u.conf["stats_url"] != "" {
-			u.stats.installed(id, repo)
-		}
 		handover = isSelf
 	} else {
-		u.log(fmt.Sprintf("%s@%s: %s", id, str(entry, "version"), err.Error()))
-		u.errors[key] = err.Error()
-		u.statsFailed(id, repo, err.Error(), false)
 		if u.storeTrial != nil && id == u.conf["store_app"] && u.storeTrial.version == str(entry, "version") {
 			u.endStoreTrial()
 		}
@@ -1209,10 +1165,6 @@ func (u *updater) install(item O) bool {
 	if pkg != nil {
 		pkg.remove()
 	}
-	if u.relayOnFail[id] && u.errors[key] != "" {
-		u.queue = append(u.queue, O{"op": "relay", "id": id})
-	}
-	delete(u.relayOnFail, id)
 	u.refresh(false)
 	u.noteHiddenTiles(bounceBefore)
 	u.writeSecrets()
@@ -1220,6 +1172,114 @@ func (u *updater) install(item O) bool {
 	u.busy = nil
 	u.changed()
 	return handover
+}
+
+// requirementsMet: nil, or what the install of item lacks. Locked.
+func (u *updater) requirementsMet(item, entry O) error {
+	req := obj(entry["requires"])
+	for _, dep := range sortedKeys(req) {
+		min := jsStr(req[dep])
+		if u.requirementMet(dep, min) {
+			continue
+		}
+		why := ""
+		if dep == self {
+			why = ": update the updater first"
+		} else if found := u.findRequirement(dep, min, str(item, "source")); found != nil {
+			if f, ok := u.errors[str(found.entry, "id")]; ok {
+				why = fmt.Sprintf(", which did not install from %s: %s", u.sourceLabelOf(jsStr(found.source)), f)
+			}
+		}
+		return fmt.Errorf("needs %s %s or newer%s", dep, min, why)
+	}
+	return nil
+}
+
+// notAnothers: nil, or why id, installed from another source, is not item's to install. Locked.
+func (u *updater) notAnothers(item O, id string) error {
+	if u.installedOf(id, "", false) != nil {
+		if lead, ok := u.resolved().get(id); ok && (truthy(lead.entry["unlisted"]) || u.originOf(jsStr(lead.source)) != u.originOf(str(item, "source"))) {
+			return errors.New(u.installedWhy(id, &lead))
+		}
+	}
+	return nil
+}
+
+// moved: the installed tool came from another source than item's. Locked.
+func (u *updater) moved(item, entry O) bool {
+	id := itemUnit(item)
+	rec := obj(u.origins[id])
+	return entry["kind"] == "tool" && u.installedVersion(id, "tool") != "" && rec != nil && rec["source"] != u.originOf(str(item, "source"))
+}
+
+// older: an app older than the installed one, only as asked, when this
+// listing's source never published the installed one. Locked.
+func (u *updater) older(item, entry O) bool {
+	have := u.installedVersion(itemUnit(item), "app")
+	return entry["kind"] == "app" && have != "" && compareVersions(str(entry, "version"), have) < 0 && !truthy(item["auto"]) &&
+		u.goesBack(entry, str(item, "source"), have)
+}
+
+// installFailure: why the deploy tool did not install entry, and what is
+// there now; before: what current pointed at. Locked.
+func (u *updater) installFailure(entry O, before, why string, refused bool) error {
+	if refused {
+		if why == "" {
+			why = "refused by the deploy tool"
+		}
+		return fmt.Errorf("%s; nothing changed", why)
+	}
+	now := u.installedVersion(str(entry, "id"), str(entry, "kind"))
+	left := "the previous version was kept"
+	if now == "" {
+		left = "nothing is installed"
+	} else if now == str(entry, "version") && filepath.Base(before) != str(entry, "version") {
+		left = str(entry, "version") + " stays current"
+	}
+	if why != "" {
+		return fmt.Errorf("install failed: %s; %s", why, left)
+	}
+	return fmt.Errorf("install failed; %s", left)
+}
+
+// recordInstalled: where the installed item came from; stopped: by the
+// deploy tool's MainApp guard. Locked.
+func (u *updater) recordInstalled(item, entry O, stopped bool) {
+	id := itemUnit(item)
+	if stopped {
+		u.log(fmt.Sprintf("%s@%s: the deploy tool's MainApp guard stopped it; what it did stays until the next start", id, str(entry, "version")))
+	} else {
+		u.log(fmt.Sprintf("installed %s@%s", id, str(entry, "version")))
+	}
+	req := entry["requires"]
+	if !truthy(req) {
+		req = O{}
+	}
+	u.origins[id] = O{"source": u.originOf(str(item, "source")), "commit": orNull(entry["commit"]), "content": orNull(entry["content"]), "requires": req}
+	u.saveOrigins()
+	if truthy(entry["listedId"]) {
+		u.aliases[u.originOf(str(item, "source"))+":"+str(entry, "listedId")] = id
+		u.saveAliases()
+	}
+}
+
+// installEnded: item's outcome on its row and in the statistics; had: a
+// version of it was installed before. Locked.
+func (u *updater) installEnded(item, entry O, repo string, had bool, err error) {
+	id := itemUnit(item)
+	if err == nil {
+		if !had && u.conf["stats_url"] != "" {
+			u.stats.installed(id, repo)
+		}
+	} else {
+		u.log(fmt.Sprintf("%s@%s: %s", id, str(entry, "version"), err.Error()))
+		u.errors[str(item, "id")] = err.Error()
+		u.statsFailed(id, repo, err.Error(), false)
+		if u.relayOnFail[id] {
+			u.queue = append(u.queue, O{"op": "relay", "id": id})
+		}
+	}
+	delete(u.relayOnFail, id)
 }
 
 // uninstall: a component removed through the deploy tool's uninstall. Locked.
@@ -1598,7 +1658,7 @@ func (u *updater) deployTool(args []string) int {
 	if limitS >= 120 {
 		limit = fmt.Sprintf("%d min", int(limitS/60+0.5))
 	}
-	deploy := u.conf["deploy"]
+	deploy, said := u.conf["deploy"], u.batchSaid
 	var deployErr string
 	var mu sync.Mutex // deployErr, written by the readers of its output
 	code := 1
@@ -1628,6 +1688,10 @@ func (u *updater) deployTool(args []string) int {
 		}
 		handle := func(l string) {
 			if l == "" {
+				return
+			}
+			if strings.HasPrefix(l, batchMark) && said != nil {
+				u.locked(func() { said(l) })
 				return
 			}
 			logLine("deploy: " + l)

@@ -1001,6 +1001,9 @@ func (u *updater) refresh(force bool) {
 	u.privacyCheck = nil
 	if checked != nil {
 		privacy = checked.state
+		if privacy != "patched" && startsWith(st, "app-privacy") {
+			privacy = nil // in effect from the next start, which its row says
+		}
 		u.privacyCheck = checked.check
 	}
 	u.refreshedAt = 0
@@ -1016,6 +1019,7 @@ func (u *updater) refresh(force bool) {
 		u.reportStartFailures(st)
 		u.unit = unitOf(st)
 		u.recorder = str(st, "recorder")
+		u.canBatch = canBatch(st)
 		u.providers = providersOf(st)
 		u.appmanager = obj(st["appmanager"])
 		u.appUIDs = st["app_uids"]
@@ -1114,7 +1118,7 @@ func (u *updater) noteHiddenTiles(bounceBefore any) {
 }
 
 func (u *updater) asked(id string) bool {
-	if u.busy != nil && u.busy["id"] == id {
+	if u.busy != nil && u.busy["id"] == id || u.batch.at(id) != nil {
 		return true
 	}
 	for _, q := range u.queue {
