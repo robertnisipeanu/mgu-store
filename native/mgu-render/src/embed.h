@@ -1,10 +1,14 @@
 /*
- * Embed mode's display: the HMI's embedded compositor (HmiMain3D, wayland-1). The page template
- * (js/hmi_template.js) draws ivi surface `id` inside an app's page, stretched over its box; the
+ * Embed mode's display: the HMI's embedded compositor (HmiMain3D, wayland-1). A page template
+ * (js/hmi_template.js) draws an ivi surface inside an app's page, stretched over its box; the
  * renderer draws the shown app there through buffers of the box's size. The surface exists
  * only while an app is shown, so another app's page with the template shows nothing of ours.
+ * One connection serves every template: the surface is made for the one the shown app's page
+ * names (embed_want), and made again, on the same connection, when it changes, over
+ * buffers of that template's size: the buffers of the one before are freed once the compositor
+ * has let go of its surface, so one set is held at a time.
  *
- * Two kinds of buffer, both XRGB8888 rows top-down, one kind per connection (the compositor shows a GPU buffer with
+ * Two kinds of buffer, both XRGB8888 rows top-down, one kind per surface id (the compositor shows a GPU buffer with
  * red and blue swapped once the surface id has shown a shared-memory one in that HMI run):
  * - GPU buffers (zero-copy): dmabufs GL draws into (embed_gl.c), given to the compositor with wl_drm's
  *   create_prime_buffer. Made when the compositor offers wl_drm with PRIME and XRGB8888, and the renderer's
@@ -17,11 +21,19 @@
 #include <poll.h>
 #include <stdint.h>
 
-/* from now on read back (GPU buffers failed: why), at once: a new connection with shared-memory buffers only */
+/* from now on read back on this surface id (GPU buffers failed: why), at once: a new connection with shared-memory
+   buffers for it */
 void embed_readback(const char *why);
 /* starts connecting (0), or -1 when the compositor is not there; embed_changed follows when it is ready.
-   zero_copy: make GPU buffers when the compositor takes them */
+   The surface id and buffer size: as embed_want. zero_copy: make GPU buffers when the compositor takes them */
 int embed_connect(const char *display, uint32_t id, int w, int h, int zero_copy);
+/* The surface id and buffer size wanted. A connection set up for another one makes its surface again for these, on
+   the same connection, once the compositor has let go of the surface before: that surface's buffers freed, new ones
+   of this size made. Started at once (1), or, asked for while the connection's events are dispatched, before its next
+   poll (0; embed_changed follows then). A connection being set up, and the next one, are made for them. */
+int embed_want(uint32_t id, int w, int h);
+int embed_for(uint32_t id, int w, int h);   /* set up and usable for that surface id and size */
+int embed_size(int *w, int *h);      /* the buffers' size while set up: 1, else 0 */
 int embed_connected(void);           /* set up and usable */
 int embed_connecting(void);          /* waiting for the compositor's first answer */
 int embed_zero_copy(void);           /* connected with GPU buffers */

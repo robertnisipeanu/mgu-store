@@ -9,11 +9,12 @@
  * iDrive 7, LT_State_Wide_List with LT_Button_MediaEntry_1Row rows on
  * iDrive 8):
  *
- *   1  ST_OnlineApps_Store             the entry state: a status line, Check for
+ *   1  ST_OnlineApps_Store             the entry state: a status line, Leave
+ *                                      safe mode (in safe mode), Check for
  *                                      updates, the progress of the running
  *                                      install, the rows Apps, Head-unit tools,
- *                                      Sources and Phone access, and Restart
- *                                      head unit
+ *                                      Wi-Fi, Preferred connection, Sources and
+ *                                      Phone access, and Restart head unit
  *   2  ST_OnlineApps_StoreApps         one list, a row (name | state) per app
  *   3  ST_OnlineApps_StoreTools        one list, a row per head-unit tool
  *   4  ST_OnlineApps_StoreRestart      the confirm step of Restart head unit:
@@ -26,7 +27,17 @@
  *   6  ST_OnlineApps_StoreSource       one source: its name and status, Channel,
  *                                      Account, Components, its error, Remove,
  *                                      and the GitHub App's install page (QR
- *                                      code and address) while it needs one
+ *                                      code and address) while it needs one;
+ *                                      an https source's codes (a row each),
+ *                                      Add licence code (the speller) and its status
+ *  36  ST_OnlineApps_StoreCodeRemove   the confirm step of a code's Remove: the
+ *                                      code, Cancel, Remove
+ *  35  ST_OnlineApps_StoreOffer        an offer (an app a source lists without
+ *                                      a download): its name | its status, else
+ *                                      Not owned, Enter licence code (the speller;
+ *                                      none while it has a status) and
+ *                                      the code's status, the QR code (Scan to buy) of its
+ *                                      buyUrl, the description
  *  34  ST_OnlineApps_StoreSourcePick   a GitHub repo being added: a status line
  *                                      (the repo, Checking, Not found or
  *                                      private, ...), one list, a row (name |
@@ -52,13 +63,22 @@
  *                                      lists tools
  *  30  ST_OnlineApps_StorePhone        Phone access: On/Off, the page's QR code,
  *                                      its address, its error
+ *  37  ST_OnlineApps_StoreWifi         the uplink's Wi-Fi: its state, the
+ *                                      uplink's error, Use Wi-Fi (On/Off), Allow
+ *                                      5 GHz (On/Off), Scan, one list, a row
+ *                                      (name | state) per network; a secured
+ *                                      one's password in the speller
+ *  38  ST_OnlineApps_StorePrefer       the preferred connection: what the uplink
+ *                                      is online through, one list, a row per
+ *                                      group (Automatic, Wi-Fi, USB, Phone),
+ *                                      Phone over USB (On/Off)
  *
  * The host states of the screens mgu-render draws (src/am_screens.js),
  * one per page depth: ST_OnlineApps_StoreLayer1..3 (LT_State_Wide, under the
  * renderer's own layer) and, on iDrive 7, ST_OnlineApps_StoreEmbed1..3
  * (LT_State_A4A_WelcomeApp, the page template the renderer draws into).
  * Each holds focusable buttons, the proxies of what the drawn page has to
- * press in focus order (48, 24, 12 by depth): the HMI moves its focus over
+ * press in focus order (50, 48, 12 by depth): the HMI moves its focus over
  * them with the controller and reports focus and presses; BACK closes the
  * state. Each depth's state has the one below as its parent (on iDrive 8
  * none, statesFor); depth 1 is the entry state while its mode is in use.
@@ -86,9 +106,10 @@ const DIR = (hmi) => path.join(PKG, 'rhmiData', 'uiDescriptions', hmi);
 const TEXTS = path.join(PKG, 'rhmiData', 'variantGroups', 'Common', 'texts');
 const ID7 = DIR('ID7');
 const ID8 = DIR('ID8');
-const PROXIES = [48, 24, 12];
+const PROXIES = [50, 48, 12];
 
-/* Abstract components: kind button, row (two columns; a list too), label,
+/* Abstract components: kind button, row (two columns, a name and its
+ * state; a list too; on iDrive 8 one, the state after the name), label,
  * text (a label wrapped over several rows: an error in full), picture,
  * progress. */
 const button = (id, name, text) => ({ id, kind: 'button', name, text, focusable: 3 });
@@ -114,7 +135,7 @@ const WIDGETS = {
     ID8: {
         state: 'LT_State_Wide_List',
         button: (c) => ({ type: 'button', widget: 'LT_Button_MediaEntry_1Row', cells: media(c.text, null) }),
-        row: (c) => ({ type: 'button', widget: 'LT_Button_MediaEntry_1Row', cells: media(c.text, '') }),
+        row: (c) => ({ type: 'button', widget: 'LT_Button_MediaEntry_1Row', cells: media(c.text, null) }),
         label: (c) => ({ type: 'label', widget: 'LT_ScrollLabel', cells: { Text: c.text } }),
         text: (c) => ({ type: 'label', widget: 'LT_ScrollLabel', cells: { Text: c.text } }),
         picture: () => ({ type: 'label', widget: null, cells: {} }),
@@ -135,10 +156,14 @@ const MAIN = {
     id: 1, name: 'ST_OnlineApps_Store', titleId: 10, title: { value: 'SID_STORE_TITLE', type: 'StringId' },
     components: [
         text(20, 'storeStatus', 'Store'),
+        button(150, 'storeSafeModeOff', 'Leave safe mode'),
         button(21, 'storeCheck', 'Check for updates'),
         { id: 22, kind: 'progress', name: 'storeProgress', focusable: 0 },
         row(23, 'storeNavApps', 'Apps'),
         row(24, 'storeNavTools', 'Head-unit tools'),
+        row(184, 'storeNavWifi', 'Wi-Fi'),
+        row(185, 'storeNavPrefer', 'Preferred connection'),
+        row(195, 'storeNavDNS', 'DNS'),
         row(26, 'storeNavSources', 'Sources'),
         row(27, 'storeNavPhone', 'Phone access'),
         button(25, 'storeRestart', 'Restart head unit')
@@ -162,7 +187,10 @@ const SOURCE = state(6, 'ST_OnlineApps_StoreSource', 15, 'Source', SOURCES.id, [
     button(88, 'storeSrcRemove', 'Remove'),
     label(67, 'storeSrcAppLabel', 'Install on GitHub'),
     picture(68, 'storeSrcAppQr'),
-    label(69, 'storeSrcAppUrl')
+    label(69, 'storeSrcAppUrl'),
+    list(151, 'storeSrcCodeList'),
+    label(152, 'storeSrcCodeNote'),
+    button(153, 'storeSrcAddCode', 'Add licence code')
 ]);
 
 const PICK = state(34, 'ST_OnlineApps_StoreSourcePick', 43, 'Add source', SOURCES.id, [
@@ -192,6 +220,19 @@ const WIDGET_STATES = [
     SOURCE,
     PICK,
     ACCOUNTS,
+    state(36, 'ST_OnlineApps_StoreCodeRemove', 45, 'Remove licence code?', SOURCE.id, [
+        label(154, 'storeCodeName'),
+        button(155, 'storeCodeRemoveCancel', 'Cancel'),
+        button(156, 'storeCodeRemoveConfirm', 'Remove')
+    ]),
+    Object.assign(state(35, 'ST_OnlineApps_StoreOffer', 44, '', MAIN.id, [
+        row(157, 'storeOfferName', ''),
+        button(158, 'storeOfferCode', 'Enter licence code'),
+        label(159, 'storeOfferNote'),
+        label(183, 'storeOfferQrLabel', 'Scan to buy'),
+        picture(180, 'storeOfferQr'),
+        text(181, 'storeOfferDesc')
+    ]), { title: { value: 'SID_STORE_TITLE', type: 'StringId' } }),
     state(33, 'ST_OnlineApps_StoreAccountRemove', 42, 'Remove account?', ACCOUNTS.id, [
         label(136, 'storeAccountName'),
         label(137, 'storeAccountSources'),
@@ -221,6 +262,23 @@ const WIDGET_STATES = [
         picture(131, 'storePhoneQr'),
         label(132, 'storePhoneUrl'),
         label(133, 'storePhoneError')
+    ]),
+    state(37, 'ST_OnlineApps_StoreWifi', 46, 'Wi-Fi', MAIN.id, [
+        label(186, 'storeWifiStatus'),
+        text(187, 'storeWifiNote'),
+        row(188, 'storeWifiPower', 'Use Wi-Fi'),
+        row(189, 'storeWifi5', 'Allow 5 GHz'),
+        button(190, 'storeWifiScan', 'Scan'),
+        list(191, 'storeWifiList')
+    ]),
+    state(49, 'ST_OnlineApps_StoreDNS', 48, 'DNS', MAIN.id, [
+        text(196, 'storeDNSStatus'),
+        list(197, 'storeDNSList')
+    ]),
+    state(38, 'ST_OnlineApps_StorePrefer', 47, 'Preferred connection', MAIN.id, [
+        text(192, 'storePreferStatus'),
+        list(193, 'storePreferList'),
+        row(194, 'storePreferUsbPhone', 'Phone over USB')
     ])
 ];
 
@@ -366,10 +424,10 @@ function write() {
     ['ID7', 'ID8'].forEach((hmi) => {
         fs.mkdirSync(DIR(hmi), { recursive: true });
         fs.writeFileSync(path.join(DIR(hmi), 'application.xml'), xml(hmi));
-        fs.writeFileSync(path.join(DIR(hmi), 'uiDescription.json'), JSON.stringify(uiDescription(hmi), null, 2) + '\n');
+        fs.writeFileSync(path.join(DIR(hmi), 'uiDescription.json'), JSON.stringify(uiDescription(hmi)) + '\n');
     });
     const files = texts();
-    Object.keys(files).forEach((n) => fs.writeFileSync(path.join(TEXTS, n), JSON.stringify(files[n], null, 2) + '\n'));
+    Object.keys(files).forEach((n) => fs.writeFileSync(path.join(TEXTS, n), JSON.stringify(files[n]) + '\n'));
 }
 
 if (require.main === module) {

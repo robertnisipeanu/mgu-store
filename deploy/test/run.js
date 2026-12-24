@@ -23,6 +23,10 @@ const donor = require('../../tools/test/synthetic_donor.js');
 const HERE = __dirname;
 const HU = path.join(HERE, '..', 'hu');
 const UNIT_JS = path.join(HERE, '..', 'unit', 'mgu-deploy.js');
+/* The fake app manager's pid: far above any the suite's own processes get, so
+ * that the deploy tool, which never takes its own pid for the manager's,
+ * never runs as it. */
+const FAKE_MGR_PID = 3900000;
 // the Node the unit's code runs under (deploy/test/run.sh: the unit's 8.16.2)
 const UNIT_NODE = process.env.MGU_TEST_UNIT_NODE || process.execPath;
 const DEPLOY = path.join(HERE, '..');
@@ -43,6 +47,11 @@ const INPLACE_ANCHOR = 'mainApp.init()}).then(()=>{';
 let n = 0;
 let failed = 0;
 
+/* No data folder set aside: none in the aside folder, nor in an earlier tool's place beside the homes. */
+function noneAside(root) {
+    const oap = root.p('var/opt/public/oap'), aside = path.join(oap, '.mgu-deploy-aside');
+    return !fs.readdirSync(oap).some((n) => n.startsWith('.mgu-deploy-data-')) && !(fs.existsSync(aside) && fs.readdirSync(aside).length);
+}
 function check(name, cond, detail) {
     n += 1;
     if (cond) {
@@ -286,6 +295,9 @@ function fakeRoot(opts) {
     write(p('proc/stat'), `cpu 0 0 0 0\nbtime ${btime}\n`);
     write(p('proc/mounts'), 'rootfs / ext4 ro,relatime 0 0\n');
     write(p('proc/boot_id'), 'boot-1\n');
+    write(p('proc/meminfo'), 'MemTotal:        6053276 kB\nMemAvailable:    3163008 kB\n');
+    // the unit's /run (RAM): the deploy tool's scratch
+    fs.mkdirSync(p('run/mgu-deploy'), { recursive: true });
     write(p('usr/lib/oap-mainapp/src/main.js'), opts.main || stockMain());
     write(p('usr/lib/oap-mainapp/config/base.json'), JSON.stringify({
         usableUidsAndGids: { min: 13000, max: 13010 },
@@ -308,8 +320,8 @@ function fakeRoot(opts) {
     fs.mkdirSync(p('dev/shm'), { recursive: true });
     // the app manager's node child, up since boot unless told otherwise
     const pidFile = `${R}.mgr.pid`;
-    fs.writeFileSync(pidFile, opts.noManager ? '' : '4000');
-    write(p('proc/4000/stat'), `4000 (node) S 1 4000 4000 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${opts.managerTicks || 0} 0 0\n`);
+    fs.writeFileSync(pidFile, opts.noManager ? '' : String(FAKE_MGR_PID));
+    write(p(`proc/${FAKE_MGR_PID}/stat`), `${FAKE_MGR_PID} (node) S 1 ${FAKE_MGR_PID} ${FAKE_MGR_PID} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${opts.managerTicks || 0} 0 0\n`);
     const log = p('systemctl.log');
     const units = `${R}.units`;
     fs.mkdirSync(units);
@@ -329,6 +341,7 @@ function fakeRoot(opts) {
         MGU_DEPLOY_PROC: p('proc'),
         MGU_DEPLOY_PROC_STAT: p('proc/stat'),
         MGU_DEPLOY_PROC_MOUNTS: p('proc/mounts'),
+        MGU_DEPLOY_RUN: p('run/mgu-deploy'),
         MGU_DEPLOY_CODING: p('dev/shm/rawcodingdata'),
         MGU_DEPLOY_BOOT_ID: p('proc/boot_id'),
         MGU_DEPLOY_SYSTEMCTL: path.join(HERE, 'fake_systemctl.sh'),
@@ -336,6 +349,7 @@ function fakeRoot(opts) {
         MGU_DEPLOY_PS: path.join(HERE, 'fake_ps.sh'),
         MGU_DEPLOY_KILL: path.join(HERE, 'fake_kill.sh'),
         MGU_DEPLOY_SYNC: path.join(HERE, 'fake_sync.sh'),
+        MGU_DEPLOY_LOGGER: 'true',
         MGU_DEPLOY_STOCK_UNITS: p('lib/systemd/system'),
         MGU_DEPLOY_STOCK_BINS: `${p('bin')}:${p('usr/bin')}`,
         FAKE_SYNC_LOG: `${R}.sync.log`,
@@ -582,6 +596,168 @@ function testPendingReboot() {
         !st.pending_reboot.some((p) => p.id === 'fixture-tool'), `${r4.out}\n${JSON.stringify(st.pending_reboot)}`);
     check('pending: and the tool first listed this boot waits for the next one',
         st.pending_reboot.some((p) => p.id === 'app-privacy' && p.reason === PENDING), JSON.stringify(st.pending_reboot));
+
+    // the car's clock goes back: every boot time is before the list's mtime
+    const listAt = Math.floor(fs.statSync(root.p('etc/recmgr-restartlist.conf')).mtimeMs / 1000);
+    root.reboot(listAt - 86400);
+    st = root.status();
+    check('pending: after a reboot with the clock gone back, nothing is pending', st.pending_reboot.length === 0,
+        JSON.stringify(st.pending_reboot));
+
+    // a list from before the record (an older deploy tool): pending until the next start, then not
+    const seen = root.p('var/opt/mgu-deploy/recmgr-seen.json');
+    fs.unlinkSync(seen);
+    root.reboot(listAt - 86000);
+    const ro = root.run(['status', '--read-only', '--json']);
+    check('pending: status --read-only notes nothing', ro.status === 0 && !fs.existsSync(seen), ro.out);
+    st = root.status();
+    check('pending: with no record and the clock gone back, the tools stay pending at this start',
+        st.pending_reboot.some((p) => p.id === 'fixture-tool' && p.reason === PENDING) && fs.existsSync(seen),
+        JSON.stringify(st.pending_reboot));
+    root.reboot(listAt - 85000);
+    st = root.status();
+    check('pending: and not after the next one', st.pending_reboot.length === 0, JSON.stringify(st.pending_reboot));
+
+    // a list changed by someone else since the record: the record does not count
+    const list = root.p('etc/recmgr-restartlist.conf');
+    fs.writeFileSync(list, fs.readFileSync(list, 'utf8').replace('[Other]\n', '[Other]\nother\n'));
+    root.reboot(listAt - 84000);
+    st = root.status();
+    check('pending: a list another writer changed counts by its mtime again', st.pending_reboot.some((p) => p.id === 'fixture-tool'),
+        JSON.stringify(st.pending_reboot));
+
+    // a firmware update puts the stock list back, with the clock behind it (no at-boot copy is taken); status lists the
+    // tool's names again, the same bytes as before
+    const fw = fakeRoot({ btime: now - 1000, active: 'fixture-tool.service' });
+    const stock = fs.readFileSync(fw.p('etc/recmgr-restartlist.conf'));
+    fw.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    const ours = fs.readFileSync(fw.p('etc/recmgr-restartlist.conf'), 'utf8');
+    fw.reboot(now - 500);
+    fw.status();
+    fs.writeFileSync(fw.p('etc/recmgr-restartlist.conf'), stock);
+    fs.utimesSync(fw.p('etc/recmgr-restartlist.conf'), now - 400, now - 400);
+    fw.reboot(now - 450);
+    st = fw.status();
+    check('pending: after a firmware update put the stock list back, the tool waits for the next start',
+        fs.readFileSync(fw.p('etc/recmgr-restartlist.conf'), 'utf8') === ours &&
+        (readJsonOrNull(fw.p('var/opt/mgu-deploy/recmgr-at-boot.json')) || {}).boot !== `boot-${now - 450}` &&
+        st.pending_reboot.some((p) => p.id === 'fixture-tool' && p.reason === PENDING), JSON.stringify(st.pending_reboot));
+    fw.reboot(now - 200);
+    st = fw.status();
+    check('pending: and not after it', !st.pending_reboot.some((p) => p.id === 'fixture-tool'), JSON.stringify(st.pending_reboot));
+}
+
+/* status --json's inputs: what a caller keeps the answer by. */
+function testStatusInputs() {
+    const root = fakeRoot();
+    root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    // older than the second before the run
+    sleep(1200);
+    const st = root.status();
+    const one = (t) => `${t.size}:${t.mtime.getTime()}:${t.ctime.getTime()}:${t.ino}`;
+    const stamp = (f) => {
+        try {
+            const l = fs.lstatSync(f);
+            if (!l.isSymbolicLink()) return one(l);
+            try {
+                return `${one(l)}>${one(fs.statSync(f))}`;
+            } catch (e) {
+                return `${one(l)}>-`;
+            }
+        } catch (e) {
+            return '-';
+        }
+    };
+    const inputs = st.inputs || {};
+    const moved = Object.keys(inputs).filter((f) => f !== '/proc/mounts' && stamp(f) !== inputs[f]);
+    check('status inputs: right after the run, every input it names still holds', Object.keys(inputs).length > 0 && !moved.length, moved.join(' '));
+    const entry = root.p(`var/opt/public/oap/oap_${MGR}/data/apps/stock_app.json`);
+    check('status inputs: a file it read is one, and nothing of the proc root', !!inputs[entry] &&
+        !Object.keys(inputs).some((f) => f.indexOf(root.p('proc')) === 0), Object.keys(inputs).join(' '));
+    // a file changed just before the run: the answer is not given as one to keep
+    fs.writeFileSync(entry, `${fs.readFileSync(entry, 'utf8')} `);
+    check('status inputs: none while a file it read changed within the second before it ran', !root.status().inputs);
+}
+
+/* ---- scratch in RAM, linked backups --------------------------------------------------------- */
+
+function testStorage() {
+    const root = fakeRoot();
+    const { bin } = installBin(root);
+    const mi = require(MGU_INSTALL);
+    const env = { PATH: `${bin}:${root.env.PATH}`, MGU_DEPLOY_RAM_STAGE_MAX: '1' };
+    const setSpace = (stat) => write(path.join(bin, 'stat'), `#!/bin/sh\necho '${stat}'\n`, 0o755);
+    const entries = [{ name: 'run.sh', data: Buffer.from('exit 7\n'), mode: 0o755 }];
+    const upload = (input) => cp.spawnSync('sh', ['-c', mi.kitUpload(entries, mi.kitPath(), true)
+        .split('/var/opt').join(root.p('var/opt')).split('/proc/mounts').join(root.p('proc/mounts'))
+        .split('/run/mgu-first-install').join(root.p('run/first-install'))],
+    { input, env, encoding: 'utf8' });
+    const clean = () => !fs.existsSync(root.p('run/first-install')) &&
+        !fs.readdirSync(root.p('var/opt')).some((n) => /^mgu-deploy-kit-/.test(n));
+    const kit = mi.tgz(entries, 0);
+    const tool = ['install', '--artifact', toolArtifact('0.2.0'), '--yes'];
+    const app = ['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes'];
+    for (const [stat, msg] of [['0 4096 3000', 'MiB'], ['300000 4096 4', 'inodes'], ['unknown', 'measure']]) {
+        setSpace(stat);
+        const first = upload(kit);
+        check(`first install: refuses ${stat} before unpacking`, first.status === 2 && first.stderr.includes(msg) && clean(), first.stderr);
+        for (const args of [tool, app]) {
+            const r = root.run(args, env);
+            check(`deploy: refuses ${args[2]} with ${stat}`, r.status !== 0 && r.out.includes(msg) &&
+                !fs.existsSync(root.entry('fixture_app')) && !fs.existsSync(root.tool('fixture-tool')), r.out);
+        }
+    }
+    write(path.join(bin, 'stat'), `#!/bin/sh
+if [ "$4" = "$MGU_DEPLOY_ROOTFS" ]; then echo '1280 4096 124555'; else echo '400000 4096 5000'; fi
+`, 0o755);
+    const system = root.run(app, env);
+    check('storage: an app must fit on the system partition even with ample data space', system.status !== 0 &&
+        system.out.includes('System partition (/): 5 MiB and 124555 inodes available, 6 MiB and 65 inodes required') &&
+        !fs.existsSync(root.entry('fixture_app')), system.out);
+    setSpace('131072 4096 5000');
+    const exact = root.run(tool, env);
+    check('storage: the unpacked copy must fit above the reserve', exact.status !== 0 && exact.out.includes('Data partition (/var/opt): 512 MiB'), exact.out);
+    setSpace('400000 4096 5000');
+    const lock = root.p('run/first-install');
+    fs.mkdirSync(lock);
+    check('first install: a second upload leaves the first install alone', upload(kit).status === 2 && fs.existsSync(lock));
+    fs.rmdirSync(lock);
+    write(root.p('var/opt/mgu-deploy-kit-12/.install-boot'), 'past-boot\n');
+    write(root.p('var/opt/mgu-deploy-kit-13/.install-boot'), '');
+    const broken = upload(kit.subarray(0, kit.length - 10));
+    check('first install: a power cut and a truncated tar leave no kit or lock after a retry',
+        broken.status === 1 && clean(), broken.stderr);
+    const failed = upload(kit);
+    check('first install: run.sh failure survives cleanup', failed.status === 7 && clean(), failed.stderr);
+    write(path.join(bin, 'stat'), '#!/bin/sh\nkill -TERM "$PPID"\n', 0o755);
+    const interrupted = upload(kit);
+    check('first install: a signal during the space check releases the slot', interrupted.status !== 0 && clean(), interrupted.stderr);
+    write(root.p('proc/mounts'), 'rootfs / ext4 rw,relatime 0 0\n');
+    check('first install: never stages on the root filesystem under a missing mount', upload(kit).status === 2 && clean());
+}
+
+function testScratch() {
+    const root = fakeRoot();
+    const left = () => ['run/mgu-deploy', 'var/opt/mgu-deploy'].map((d) => root.p(d))
+        .filter((d) => fs.existsSync(d)).reduce((all, d) => all.concat(fs.readdirSync(d).filter((n) => /^stage-/.test(n))), []);
+    const r = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes'], { MGU_DEPLOY_RAM_STAGE_MAX: '1' });
+    check('scratch: a package with no room in RAM unpacks on storage, installs, and leaves no stage folder',
+        r.status === 0 && fs.readlinkSync(path.join(root.tool('fixture-tool'), 'current')) === 'versions/0.2.0' && !left().length,
+        `${left()} ${r.out}`);
+
+    const v1 = appArtifact('fixture_app', '1.0.0', true);
+    const one = root.run(['install', '--artifact', v1, '--yes']);
+    const two = root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+    const snap = fs.readdirSync(root.p('var/opt/mgu-deploy/backups')).filter((d) => /-install$/.test(d)).sort().pop();
+    const dir = root.p(`var/opt/mgu-deploy/backups/${snap}`);
+    const e = readJson(path.join(dir, 'manifest.json')).entries.find((x) => x.path === root.preinstalled('fixture_app', '1.0.0'));
+    const stored = e && e.stored ? path.join(dir, e.stored) : null;
+    check('backups: the update\'s backup links the package kept for 1.0.0 instead of storing it again',
+        one.status === 0 && two.status === 0 && !!stored && fs.statSync(stored).nlink > 1, `${JSON.stringify(e)} ${one.out} ${two.out}`);
+    const three = root.run(['install', '--artifact', appArtifact('fixture_app', '1.2.0', true), '--yes']);
+    check('backups: a linked backup keeps its bytes once the kept package it links goes',
+        three.status === 0 && !fs.existsSync(root.p('var/opt/mgu-deploy/kept/fixture_app/fixture_app@1.0.0.tgz')) &&
+        !!stored && sha256(fs.readFileSync(stored)) === sha256(fs.readFileSync(v1)), three.out);
 }
 
 /* ---- apps ---------------------------------------------------------------------------------- */
@@ -681,6 +857,839 @@ function testApps() {
     check('status: the uninstalled app is gone', !st.components.some((c) => c.id === 'fixture_app'));
 }
 
+/* A fresh install with every uid of MainApp's range held: the old homes of
+ * a Store app go, archived, so the manager has uids to give; BMW's homes,
+ * homes only marked like a Store app's, homes of apps registered nowhere,
+ * a recent one and one kept for its data stay, and nothing goes while an
+ * entry cannot be read or the registry is empty. */
+function testAppUids() {
+    const root = fakeRoot();
+    writeProvisioning(root);
+    const leftover = (uid, name, marked, ageS) => {
+        const h = root.home(uid);
+        write(path.join(h, 'source/package.json'), JSON.stringify(Object.assign({ name, version: '1.0.0' },
+            marked ? { mguLocalOnly: true } : {})) + '\n');
+        write(path.join(h, 'data/app.log'), 'x\n');
+        const t = Date.now() / 1000 - ageS;
+        [h, path.join(h, 'data'), path.join(h, 'source')].forEach((d) => fs.utimesSync(d, t, t));
+    };
+    // ours_app, which the Store installed, runs from 13010; 13001-13005 are its old homes
+    leftover(13010, 'ours_app', true, 7200);
+    write(root.entry('ours_app'), JSON.stringify({ userId: 13010, installationSource: 'PREINSTALLED' }), 0o660);
+    for (let uid = 13001; uid <= 13005; uid++) leftover(uid, 'ours_app', true, 7200);
+    // 13002: only the source of an install MainApp never finished
+    fs.renameSync(path.join(root.home(13002), 'source'), path.join(root.home(13002), 'source_tmp'));
+    fs.utimesSync(root.home(13002), Date.now() / 1000 - 7200, Date.now() / 1000 - 7200);
+    leftover(13006, 'ours_app', true, 7200);    // kept for data a move did not take
+    leftover(13007, 'stock_app', false, 7200);  // BMW's
+    leftover(13008, 'ours_app', true, 60);      // changed lately
+    leftover(13009, 'gone_app', true, 7200);    // marked, but registered nowhere and in no Store record
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify({ apps: { ours_app: { uid: 13010, version: '1.0.0' } },
+        pending_reboot: [], homes_kept: { 13006: 'ours_app' } }) + '\n');
+    const env = { MGU_DEPLOY_REPQUOTA: path.join(HERE, 'fake_repquota.sh'), FAKE_MGR_HOMES_HELD: '1' };
+    // an entry that cannot be read may hold any uid: nothing goes while it is there
+    write(root.entry('half_app'), '');
+    const blocked = JSON.parse(root.run(['status', '--json', '--read-only'], env).stdout).app_uids;
+    check('app uids: while a registry entry cannot be read, no home is reclaimable',
+        blocked && blocked.held.length === 9 && !blocked.held.some((h) => h.reclaimable), JSON.stringify(blocked));
+    const full = root.run(['install', '--artifact', appArtifact('blocked_app', '1.0.0', true), '--yes'], env);
+    check('app uids: with no free or safely reclaimable uid no app is added',
+        full.status !== 0 && full.out.includes('no free app uid') && !fs.existsSync(root.entry('blocked_app')), full.out);
+    fs.unlinkSync(root.entry('half_app'));
+    for (const claim of [13010, '13010', null, 0, 13005.5]) {
+        write(root.entry('other_app'), JSON.stringify({ userId: claim }));
+        const invalid = JSON.parse(root.run(['status', '--json'], env).stdout).app_uids;
+        check('app uids: an ambiguous or malformed claim blocks automatic cleanup: ' + JSON.stringify(claim),
+            invalid.registry_valid === false && !invalid.held.some((h) => h.reclaimable) &&
+            fs.existsSync(path.join(root.home(13001), 'data/app.log')), JSON.stringify(invalid));
+        if (claim === 13010) check('app uids: both claims visible',
+            invalid.registered[13010].join(',') === 'other_app,ours_app', JSON.stringify(invalid));
+    }
+    fs.unlinkSync(root.entry('other_app'));
+    // Two unrelated registrations share the stock app's uid, as in #387.
+    write(root.entry('unrelated_app'), JSON.stringify({ userId: 13000 }));
+    let st = JSON.parse(root.run(['status', '--json', '--read-only'], env).stdout).app_uids;
+    check('app uids: status counts the range, no free uid, the held ones and whose; only the Store app\'s old homes are reclaimable',
+        st && st.min === 13000 && st.max === 13010 && st.free === 0 && st.held.length === 9 &&
+        JSON.stringify(st.held.filter((h) => h.reclaimable).map((h) => h.uid)) === '[13001,13002,13003,13004,13005]' &&
+        st.held.find((h) => h.uid === 13007).ours === false, JSON.stringify(st));
+    const temp = st.held.find((h) => h.uid === 13002);
+    check('app uids: inventory links old BMW and unfinished Store homes to their registrations without removing either',
+        st.registry_valid === false && Date.parse(st.sampled_at) > 0 && st.registered[13000].join(',') === 'stock_app,unrelated_app' &&
+        st.held.some((h) => h.uid === 13007 && h.id === 'stock_app' && !h.temporary && !h.reclaimable) &&
+        temp.id === 'ours_app' && temp.temporary && fs.existsSync(root.home(13002)), JSON.stringify(st));
+    const r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes'], env);
+    const entry = readJsonOrNull(root.entry('fixture_app')) || {};
+    check('app uids: the install frees the Store app\'s old homes and the app gets the lowest uid',
+        r.status === 0 && entry.userId === 13001 && r.out.includes('removed 5 old homes of Store apps'), r.out);
+    check('app uids: those homes are gone, archived first',
+        [13002, 13003, 13004, 13005].every((u) => !fs.existsSync(root.home(u))) &&
+        fs.readdirSync(root.p('var/opt/public/mgu-deploy-home-backups')).filter((n) => /-ours_app-1300[1-5]\.tar\.gz$/.test(n)).length === 5, r.out);
+    check("app uids: BMW's home, a home of an app registered nowhere, a recent one and one kept for its data stay",
+        [13006, 13007, 13008, 13009].every((u) => fs.existsSync(path.join(root.home(u), 'data/app.log'))));
+    check('app uids: the registered apps are untouched', readJson(root.entry('stock_app')).userId === 13000 &&
+        fs.existsSync(path.join(root.home(13000), 'source/package.json')) && fs.existsSync(path.join(root.home(13010), 'data/app.log')));
+    const r2 = root.run(['install', '--artifact', appArtifact('second_app', '1.0.0', true), '--yes'], env);
+    check('app uids: a free uid left: nothing goes', r2.status === 0 && readJson(root.entry('second_app')).userId === 13002 &&
+        !r2.out.includes('old homes of Store apps') && fs.existsSync(root.home(13008)), r2.out);
+    // an empty registry (MainApp's data wiped, say): nothing is judged
+    const keep = fs.readdirSync(path.dirname(root.entry('stock_app')));
+    keep.forEach((n) => fs.renameSync(path.join(path.dirname(root.entry('stock_app')), n), `${root.R}.${n}`));
+    leftover(13004, 'ours_app', true, 7200);
+    const empty = JSON.parse(root.run(['status', '--json', '--read-only'], env).stdout).app_uids;
+    keep.forEach((n) => fs.renameSync(`${root.R}.${n}`, path.join(path.dirname(root.entry('stock_app')), n)));
+    check('app uids: with an empty registry, no home is reclaimable', empty && !empty.held.some((h) => h.reclaimable), JSON.stringify(empty));
+    st = JSON.parse(root.run(['status', '--json']).stdout);
+    check('app uids: status without repquota reports none', st.app_uids === null, JSON.stringify(st.app_uids));
+}
+
+/* BMW's provisioning as an iDrive 7 has it: das files naming its apps. */
+function writeProvisioning(root) {
+    write(root.p('usr/share/tm/prov/das_000.xml'), '<das><apps><app supportedECUs="HU">stock_app</app></apps><stock_app enabled="true" allowed="true"/></das>\n');
+    write(root.p('usr/share/tm/prov/das_001.xml'), '<das><apps><app supportedECUs="HU">x_call</app></apps></das>\n');
+}
+
+/* status removes the homes MainApp left behind when it installed a Store
+ * app again under another uid, with their profile copies, after archiving
+ * their data. Every other home, BMW's above all, is left exactly as it is,
+ * as is one that only looks like a Store app's. */
+function testAppHomes() {
+    const root = fakeRoot();
+    writeProvisioning(root);
+    const home = (uid, name, ageS, marked) => {
+        const h = root.home(uid);
+        write(path.join(h, 'source/package.json'), JSON.stringify(Object.assign({ name, version: '1.0.0' },
+            marked ? { mguLocalOnly: true } : {})) + '\n');
+        write(path.join(h, 'data/app.log'), `${uid}\n`);
+        const t = Date.now() / 1000 - ageS;
+        [h, path.join(h, 'data'), path.join(h, 'source')].forEach((d) => fs.utimesSync(d, t, t));
+    };
+    const register = (id, uid) => write(root.entry(id), JSON.stringify({ userId: uid, installationSource: 'PREINSTALLED' }), 0o660);
+    const old = (p) => fs.utimesSync(p, Date.now() / 1000 - 7200, Date.now() / 1000 - 7200);
+    // the Store installed ours_app (this tool's record); other_app carries the mark but the Store never installed it
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify({ apps: { ours_app: { uid: 13003, version: '1.0.0' } }, pending_reboot: [] }) + '\n');
+    home(13003, 'ours_app', 7200, true);
+    register('ours_app', 13003);
+    home(13009, 'other_app', 7200, true);
+    register('other_app', 13009);
+    home(13001, 'stock_app', 7200);          // BMW's: left alone
+    home(13002, 'ours_app', 7200, true);     // a Store app's: goes
+    home(13004, 'gone_app', 7200, true);     // an app registered nowhere
+    home(13005, 'ours_app', 60, true);       // changed lately
+    home(13006, 'ours_app', 7200, true);     // a process runs from it
+    home(13007, 'stock_app', 7200, true);    // BMW's app, its old home marked (forged): its install is not
+    home(13008, 'other_app', 7200, true);    // marked both ways, but the Store never installed it
+    const personal = (pr, uid) => root.p(`var/opt/personal/${pr}/oap/oap_${uid}`);
+    // the driver profiles' copies; 13010: a copy whose uid has no home and no entry
+    [['guest', 13001], ['guest', 13003], ['driver1', 13002], ['guest', 13010]].forEach(([pr, u]) => {
+        write(path.join(personal(pr, u), 'settings.json'), '{}\n');
+        old(personal(pr, u));
+    });
+    const untouched = [13001, 13004, 13005, 13007, 13008];
+    // every file, mode and mtime of the homes and copies to be left alone
+    const snap = () => JSON.stringify(untouched.map((u) => root.home(u)).concat([personal('guest', 13001), personal('guest', 13010)]).map((d) => {
+        const out = [];
+        (function walkTree(x) {
+            const st = fs.lstatSync(x);
+            out.push(`${path.relative(root.R, x)} ${st.mode} ${st.mtimeMs} ${st.isFile() ? sha256(fs.readFileSync(x)) : ''}`);
+            if (st.isDirectory()) fs.readdirSync(x).sort().forEach((n) => walkTree(path.join(x, n)));
+        })(d);
+        return out;
+    }));
+    const before = snap();
+
+    // BMW's provisioning not readable: in doubt, nothing goes
+    fs.renameSync(root.p('usr/share/tm/prov'), root.p('usr/share/tm/prov.away'));
+    const noprov = root.run(['status']);
+    write(root.p('usr/share/tm/prov/das_000.xml'), '');
+    const empty = root.run(['status']);
+    fs.rmSync(root.p('usr/share/tm/prov'), { recursive: true });
+    fs.renameSync(root.p('usr/share/tm/prov.away'), root.p('usr/share/tm/prov'));
+    fs.mkdirSync(root.p('usr/share/tm/prov/das_002.xml'));
+    const unreadable = root.run(['status']);
+    fs.rmdirSync(root.p('usr/share/tm/prov/das_002.xml'));
+    check("app homes: without BMW's provisioning, or with a part of it empty or unreadable, no home goes",
+        noprov.status === 0 && empty.status === 0 && unreadable.status === 0 && fs.existsSync(root.home(13002)) && before === snap(),
+        `${noprov.out}\n${unreadable.out}`);
+    // the registry not there (its storage not mounted, say): nothing is judged
+    const apps = path.dirname(root.entry('ours_app'));
+    fs.renameSync(apps, `${apps}.away`);
+    const away = root.run(['status']);
+    fs.renameSync(`${apps}.away`, apps);
+    check('app homes: without the registry, no home goes',
+        away.status === 0 && fs.existsSync(root.home(13002)) && fs.existsSync(root.home(13006)), away.out);
+    const ro = root.run(['status', '--read-only']);
+    check('app homes: status --read-only removes nothing', ro.status === 0 && fs.existsSync(root.home(13002)), ro.out);
+    const busy = root.run(['status'], { FAKE_WORKER_UNTIL: String(Math.floor(Date.now() / 1000) + 60) });
+    check("app homes: nothing goes while MainApp's install worker runs", busy.status === 0 && fs.existsSync(root.home(13002)), busy.out);
+    write(root.entry('broken_app'), '');
+    const unread = root.run(['status']);
+    check('app homes: nothing goes while a registry entry cannot be read', unread.status === 0 && fs.existsSync(root.home(13002)), unread.out);
+    fs.unlinkSync(root.entry('broken_app'));
+
+    const r = root.run(['status'], { FAKE_PS_EXTRA: ' 5000 13006     1000 S    node /var/opt/public/oap/oap_13006/source/index.js' });
+    check("app homes: status removes the old home of a Store app, with its profile copies",
+        r.status === 0 && !fs.existsSync(root.home(13002)) && !fs.existsSync(personal('driver1', 13002)) &&
+        r.out.includes('installed ours_app again (uid 13002)'), r.out);
+    const archives = fs.readdirSync(root.p('var/opt/public/mgu-deploy-home-backups')).sort();
+    const listing = (n) => cp.execFileSync('tar', ['-tzf', root.p(`var/opt/public/mgu-deploy-home-backups/${n}`)], { encoding: 'utf8' });
+    check("app homes: its data and profile copies are archived first, and nothing of any other app",
+        archives.length === 1 && /-ours_app-13002\.tar\.gz$/.test(archives[0]) &&
+        /oap_13002\/data\/app\.log/.test(listing(archives[0])) && /personal\/driver1\/oap\/oap_13002\/settings\.json/.test(listing(archives[0])),
+        JSON.stringify(archives));
+    check("app homes: BMW's old homes, homes only marked like a Store app's, an app's registered nowhere, and a stray profile copy are left exactly as they are",
+        before === snap() && untouched.every((u) => fs.existsSync(path.join(root.home(u), 'data/app.log'))) &&
+        fs.existsSync(path.join(personal('guest', 13001), 'settings.json')) && fs.existsSync(path.join(personal('guest', 13010), 'settings.json')) &&
+        !r.out.includes('stock_app again') && !r.out.includes('other_app again'), r.out);
+    check("app homes: the registered apps' homes, data and profile copies stay",
+        fs.readFileSync(path.join(root.home(13003), 'data/app.log'), 'utf8') === '13003\n' &&
+        fs.existsSync(path.join(personal('guest', 13003), 'settings.json')) && fs.existsSync(path.join(root.home(13000), 'source/package.json')) &&
+        fs.existsSync(path.join(root.home(13009), 'data/app.log')));
+    check('app homes: a recent home and one a process runs from stay', [13005, 13006].every((u) => fs.existsSync(path.join(root.home(u), 'data/app.log'))));
+    const again = root.run(['status']);
+    check('app homes: once nothing runs from it, that home goes too',
+        again.status === 0 && !fs.existsSync(root.home(13006)) && fs.existsSync(root.home(13005)) && before === snap(), again.out);
+
+    // the app named by BMW's provisioning: left alone, whatever its marks
+    home(13006, 'ours_app', 7200, true);
+    write(root.p('usr/share/tm/prov/das_002.xml'), '<das><ours_app enabled="true" allowed="true"/></das>\n');
+    const prov = root.run(['status']);
+    write(root.p('usr/share/tm/prov/das_002.xml'), '<das><apps><app supportedECUs="HU"> ours_app </app></apps></das>\n');
+    const prov2 = root.run(['status']);
+    fs.unlinkSync(root.p('usr/share/tm/prov/das_002.xml'));
+    check("app homes: an app BMW's provisioning names, as a section or as an app, is left alone",
+        prov.status === 0 && prov2.status === 0 && fs.existsSync(path.join(root.home(13006), 'data/app.log')), `${prov.out}\n${prov2.out}`);
+
+    // an install MainApp never finished: only the source it was building
+    home(13002, 'ours_app', 7200, true);
+    fs.renameSync(path.join(root.home(13002), 'source'), path.join(root.home(13002), 'source_tmp'));
+    old(root.home(13002));
+    // a home holding data a move did not take, and the one of an update under way
+    const st = root.state();
+    st.homes_kept = { 13006: 'ours_app', 12999: 'ours_app' };
+    st.homes_moving = { 13004: 'gone_app' };
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+    // what a stopped removal left
+    write(path.join(root.p('var/opt/public/oap'), '.mgu-deploy-gone-13002-999999', 'data/app.log'), 'x\n');
+    write(path.join(root.p('var/opt/personal/guest/oap'), '.mgu-deploy-gone-13002-999999', 'settings.json'), '{}\n');
+    const more = root.run(['status']);
+    check("app homes: a home with only the source of a Store app's unfinished install goes",
+        more.status === 0 && !fs.existsSync(root.home(13002)) && more.out.includes('installed ours_app again (uid 13002)'), more.out);
+    check('app homes: a home kept for its data stays', fs.existsSync(path.join(root.home(13006), 'data/app.log')));
+    check('app homes: a kept home no longer there is forgotten, one still there is kept',
+        JSON.stringify(root.state().homes_kept) === '{"13006":"ours_app"}', JSON.stringify(root.state().homes_kept));
+    check('app homes: what a stopped removal left goes',
+        !fs.existsSync(path.join(root.p('var/opt/public/oap'), '.mgu-deploy-gone-13002-999999')) &&
+        !fs.existsSync(path.join(root.p('var/opt/personal/guest/oap'), '.mgu-deploy-gone-13002-999999')));
+    // the home of an update under way stays
+    const st2 = root.state();
+    delete st2.homes_kept;
+    st2.inflight = { id: 'ours_app', version: '1.1.0', pid: 999999, boot: 'boot-0', uid: 13006, backup: '/nowhere' };
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st2, null, 2) + '\n');
+    const inflight = root.run(['status']);
+    check('app homes: the home of an update under way stays', inflight.status === 0 && fs.existsSync(path.join(root.home(13006), 'data/app.log')), inflight.out);
+    // the storage not there: a mark is not dropped though its folders look gone
+    const st7 = root.state();
+    st7.homes_kept = { 12998: 'ours_app' };
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st7, null, 2) + '\n');
+    fs.renameSync(apps, `${apps}.away`);
+    const nostorage = root.run(['status']);
+    fs.renameSync(`${apps}.away`, apps);
+    check('app homes: while the storage is not there, no mark is dropped',
+        nostorage.status === 0 && JSON.stringify(root.state().homes_kept) === '{"12998":"ours_app"}', nostorage.out);
+    // a move whose old uid MainApp gave to another app meanwhile: that app's data is not touched
+    write(path.join(root.home(13000), 'data/stock.txt'), 'stock data\n');
+    const st6 = root.state();
+    delete st6.inflight;
+    st6.homes_moving = Object.assign({}, st6.homes_moving, { 13000: 'ours_app' });
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st6, null, 2) + '\n');
+    const other = root.run(['status']);
+    check("app homes: a move never takes a uid's home that another app holds now",
+        other.status === 0 && fs.readFileSync(path.join(root.home(13000), 'data/stock.txt'), 'utf8') === 'stock data\n' &&
+        !('13000' in (root.state().homes_moving || {})), other.out);
+    check('app homes: a home whose data waits to move stays, after the update record is gone',
+        fs.existsSync(path.join(root.home(13004), 'data/app.log')) && JSON.stringify(root.state().homes_moving) === '{"13004":"gone_app"}');
+    // a backup that cannot be made keeps the home
+    home(13006, 'ours_app', 7200, true);
+    const nobackup = root.run(['status'], { MGU_DEPLOY_HOME_BACKUP_MAX: '1' });
+    check('app homes: a home whose data cannot be archived within the limit stays',
+        nobackup.status === 0 && fs.existsSync(path.join(root.home(13006), 'data/app.log')) && nobackup.out.includes('oap_13006 stays: its data'), nobackup.out);
+    // what a stopped archive left, and a status out of time
+    write(root.p('var/opt/public/mgu-deploy-home-backups/x.tar.gz.tmp-999999'), 'half\n');
+    const late = root.run(['status'], { MGU_DEPLOY_HOMES_BUDGET_MS: '-1' });
+    check('app homes: past its time budget, status leaves the rest for the next one, and sweeps a stopped archive',
+        late.status === 0 && fs.existsSync(path.join(root.home(13006), 'data/app.log')) &&
+        !fs.existsSync(root.p('var/opt/public/mgu-deploy-home-backups/x.tar.gz.tmp-999999')), late.out);
+    const next = root.run(['status']);
+    check('app homes: the next status takes it up, and BMW homes still stay as they were',
+        next.status === 0 && !fs.existsSync(root.home(13006)) && before === snap(), next.out);
+}
+
+/* An app update the head unit cut short (its registry entry gone, its
+ * folders half replaced) is put back as it was before at the next start,
+ * before MainApp: same uid, its data untouched. */
+function testRecoverUpdate() {
+    const root = fakeRoot();
+    writeProvisioning(root);
+    const custom = () => readJsonOrNull(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`)) || {};
+    const r1 = root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    const uid = (readJsonOrNull(root.entry('fixture_app')) || {}).userId;
+    write(path.join(root.home(uid), 'data/note.txt'), 'saved\n');
+    // the copy the update keeps of the folders MainApp's update removes, as a run of pid 999999 would
+    const saved = root.p('var/opt/mgu-deploy/app-home-999999'), aside = `${root.R}.app-home`;
+    ['source', 'someipInterfaces', 'rhmiData'].forEach((n) => {
+        if (fs.existsSync(path.join(root.home(uid), n))) fs.cpSync(path.join(root.home(uid), n), path.join(aside, n), { recursive: true });
+    });
+    const entryBefore = fs.readFileSync(root.entry('fixture_app'), 'utf8');
+    const r2 = root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+    const backups = root.p('var/opt/mgu-deploy/backups');
+    const backup = path.join(backups, fs.readdirSync(backups).filter((n) => /-install$/.test(n)).sort().pop());
+    check('recover: set up: 1.0.0, then 1.1.0 installed', r1.status === 0 && r2.status === 0 && uid === 13001, `${r1.out}\n${r2.out}`);
+    // the head unit went off while MainApp's update had the entry deleted and the source half replaced
+    fs.unlinkSync(root.entry('fixture_app'));
+    fs.rmSync(path.join(root.home(uid), 'source'), { recursive: true });
+    write(path.join(root.home(uid), 'source/package.json'), JSON.stringify({ name: 'fixture_app', version: '1.1.0' }) + '\n');
+    fs.renameSync(aside, saved);
+    const st = root.state();
+    st.inflight = { id: 'fixture_app', version: '1.1.0', pid: 999999, boot: 'boot-0', uid, backup };
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+    const unit = fs.readFileSync(path.join(path.dirname(UNIT_JS), 'mgu-app-fallback.service'), 'utf8');
+    check('recover: the boot unit runs recover-update before MainApp while an install is under way',
+        /^ExecStartPre=-\/bin\/sh -c 'grep -qs -e inflight -e homes_moving \/var\/opt\/mgu-deploy\/state\.json \|\| exit 0; \/bin\/sh \/var\/opt\/mgu-deploy\/mgu-deploy\.sh recover-update'$/m.test(unit) &&
+        /^Before=oapcontroller\.service/m.test(unit));
+
+    // the head unit went off while MainApp wrote the entry again: half of it
+    write(root.entry('fixture_app'), '{"userId":', 0o660);
+    // A tool install sweeps dead pids and prunes snapshots. Even with the clock
+    // set back, this update still needs its own snapshot and saved folders.
+    for (let i = 0; i < 10; i++) fs.mkdirSync(path.join(backups, '99999999-install-' + i));
+    const maintenance = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    check('recover: tool maintenance preserves both halves of a pending app rollback',
+        maintenance.status === 0 && fs.existsSync(saved) && fs.existsSync(backup) && root.state().inflight?.uid === uid, maintenance.out);
+    write(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`), JSON.stringify({ other_app: { keep: true } }));
+    write(root.entry('another_app'), JSON.stringify({ userId: String(uid) }));
+    const ambiguous = root.run(['recover-update']);
+    check('recover: an ambiguous claim on the old uid blocks restoring the entry or replacing source',
+        ambiguous.status === 0 && !readJsonOrNull(root.entry('fixture_app')) && fs.existsSync(saved) &&
+        readJson(path.join(root.home(uid), 'source/package.json')).version === '1.1.0', ambiguous.out);
+    fs.unlinkSync(root.entry('another_app'));
+    // Keep an unrelated duplicate through rollback and the later move to a new uid.
+    write(root.entry('unrelated_app'), JSON.stringify({ userId: 13000 }));
+    const r = root.run(['recover-update']);
+    const entry = readJsonOrNull(root.entry('fixture_app')) || {};
+    check('recover: the app is registered again under its uid, its half-written entry as before the update',
+        r.status === 0 && entry.userId === uid && fs.readFileSync(root.entry('fixture_app'), 'utf8') === entryBefore &&
+        r.out.includes('the update of fixture_app to 1.1.0 was cut short'), `${r.status} ${r.out}`);
+    check('recover: its folders are put back as before the update, its data untouched',
+        readJson(path.join(root.home(uid), 'source/package.json')).version === '1.0.0' &&
+        fs.readFileSync(path.join(root.home(uid), 'data/note.txt'), 'utf8') === 'saved\n');
+    check("recover: the update's package goes, the one before it is listed again",
+        fs.existsSync(root.preinstalled('fixture_app', '1.0.0')) && !fs.existsSync(root.preinstalled('fixture_app', '1.1.0')) &&
+        'fixture_app' in custom() && custom().other_app?.keep === true, JSON.stringify(custom()));
+    check('recover: the record of the update and its copy go',
+        !('inflight' in root.state()) && !fs.existsSync(saved), JSON.stringify(root.state()));
+
+    // an update MainApp finished (its entry there): nothing to put back
+    st.inflight = { id: 'fixture_app', version: '1.1.0', pid: 999999, boot: 'boot-0', uid, backup };
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+    fs.mkdirSync(path.join(saved, 'source'), { recursive: true });
+    const same = root.run(['recover-update']);
+    check('recover: an app still registered is left as it is',
+        same.status === 0 && readJson(path.join(root.home(uid), 'source/package.json')).version === '1.0.0' &&
+        !same.out.includes('cut short'), same.out);
+
+    // MainApp's update ended under another uid before the head unit went off: the data goes along
+    const v = 13002, entry2 = readJson(root.entry('fixture_app'));
+    const personal = (u) => root.p(`var/opt/personal/guest/oap/oap_${u}`);
+    fs.cpSync(path.join(root.home(uid), 'source'), path.join(root.home(v), 'source'), { recursive: true });
+    write(path.join(root.home(v), 'data/fresh.txt'), 'new install\n');
+    write(path.join(personal(uid), 'prefs.json'), 'old prefs\n');
+    write(path.join(root.home(uid), 'kvs/store.json'), 'old kvs\n');
+    write(path.join(personal(v), 'prefs.json'), 'new prefs\n');
+    write(root.entry('fixture_app'), JSON.stringify(Object.assign(entry2, { userId: v })), 0o660);
+    const moving = () => {
+        const s3 = root.state();
+        delete s3.homes_kept;
+        s3.inflight = { id: 'fixture_app', version: '1.1.0', pid: 999999, boot: 'boot-0', uid, backup };
+        s3.homes_moving = { [uid]: 'fixture_app' };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s3, null, 2) + '\n');
+    };
+    moving();
+    write(root.entry('other_app'), JSON.stringify({ userId: v }));
+    const conflict = root.run(['recover-update']);
+    check('recover: a duplicate destination uid leaves both data folders intact and the move pending',
+        conflict.status === 0 && root.state().homes_moving?.[uid] === 'fixture_app' &&
+        fs.existsSync(path.join(root.home(uid), 'data/note.txt')) && fs.existsSync(path.join(root.home(v), 'data/fresh.txt')), conflict.out);
+    fs.unlinkSync(root.entry('other_app'));
+    // a new home the move refuses (a link, not a folder), root or not
+    fs.renameSync(root.home(v), `${root.home(v)}.real`);
+    fs.symlinkSync(`${root.home(v)}.real`, root.home(v));
+    const stuck = root.run(['recover-update']);
+    fs.unlinkSync(root.home(v));
+    fs.renameSync(`${root.home(v)}.real`, root.home(v));
+    check('recover: data that cannot be moved keeps its home, the new install keeps its own, and the update is settled',
+        stuck.status === 0 && fs.readFileSync(path.join(root.home(uid), 'data/note.txt'), 'utf8') === 'saved\n' &&
+        fs.readFileSync(path.join(root.home(v), 'data/fresh.txt'), 'utf8') === 'new install\n' &&
+        JSON.stringify(root.state().homes_kept) === `{"${uid}":"fixture_app"}` && !('homes_moving' in root.state()) &&
+        !('inflight' in root.state()), stuck.out);
+    fs.utimesSync(root.home(uid), Date.now() / 1000 - 7200, Date.now() / 1000 - 7200);
+    ['data', 'source'].forEach((n) => fs.utimesSync(path.join(root.home(uid), n), Date.now() / 1000 - 7200, Date.now() / 1000 - 7200));
+    const kept = root.run(['status']);
+    check('recover: status leaves a home kept for its data',
+        kept.status === 0 && fs.readFileSync(path.join(root.home(uid), 'data/note.txt'), 'utf8') === 'saved\n', kept.out);
+    const again = root.run(['recover-update']);
+    check('recover: a later start moves nothing over the data the new install has since',
+        again.status === 0 && fs.readFileSync(path.join(root.home(v), 'data/fresh.txt'), 'utf8') === 'new install\n', again.out);
+
+    // the update record gone (an install ran before the next start): the move still waits, and status does it once the app is idle
+    moving();
+    const s4 = root.state();
+    delete s4.inflight;
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s4, null, 2) + '\n');
+    const busy = root.run(['status'], { FAKE_PS_EXTRA: ` 5000 ${v}     1000 S    node /var/opt/public/oap/oap_${v}/source/index.js` });
+    check('recover: while the new install runs, status neither moves the data nor removes the old home',
+        busy.status === 0 && fs.readFileSync(path.join(root.home(uid), 'data/note.txt'), 'utf8') === 'saved\n' &&
+        fs.readFileSync(path.join(root.home(v), 'data/fresh.txt'), 'utf8') === 'new install\n', busy.out);
+    // out of time for the move: it stays due, and the new install keeps its own data meanwhile
+    const late = root.run(['status'], { MGU_DEPLOY_CARRY_BUDGET_MS: '-1' });
+    check('recover: a move out of time stays due for a later run, the new install keeping its own data meanwhile',
+        late.status === 0 && fs.readFileSync(path.join(root.home(uid), 'data/note.txt'), 'utf8') === 'saved\n' &&
+        fs.readFileSync(path.join(root.home(v), 'data/fresh.txt'), 'utf8') === 'new install\n' &&
+        JSON.stringify(root.state().homes_moving) === `{"${uid}":"fixture_app"}` && !('homes_kept' in root.state()) &&
+        !((root.state().displaced || {}).fixture_app || []).length, late.out);
+    // the app makes its data folder again while its old data is handed over: the move still goes through
+    for (let i = 0; i < 2000; i++) write(path.join(root.home(uid), 'data', `f${i}`), 'x');
+    cp.execFileSync('chown', ['-R', `${uid}:${uid}`, path.join(root.home(uid), 'data')]);
+    const remake = `/tmp/mgu-deploy-racer-${process.pid}-remake`;
+    const maker = cp.spawn(process.execPath, ['-e', `const fs = require('fs'); let done = false;
+        const w = fs.watch('oap_${uid}/data', () => { if (done) return; done = true;
+            try { fs.mkdirSync('oap_${v}/data'); } catch (e) {} fs.writeFileSync('oap_${v}/data/made.txt', 'made'); fs.writeFileSync(${JSON.stringify(remake)} + '.fired', ''); w.close(); });
+        fs.writeFileSync(${JSON.stringify(remake)}, ''); setTimeout(() => process.exit(0), 30000);`], { cwd: root.p('var/opt/public/oap'), stdio: 'ignore' });
+    maker.unref();
+    for (let i = 0; i < 500 && !fs.existsSync(remake); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    if (!fs.existsSync(remake)) { maker.kill('SIGKILL'); throw new Error('the racer did not start'); }
+    const idle = root.run(['status'], { MGU_DEPLOY_FAKE_CHOWN: '1' });
+    maker.kill('SIGKILL');
+    const remade = fs.existsSync(`${remake}.fired`);
+    fs.rmSync(remake, { force: true });
+    fs.rmSync(`${remake}.fired`, { force: true });
+    check('recover: the app making its data folder again during the handover does not strand the move', remade &&
+        !('homes_kept' in root.state()), `${idle.out}\n${JSON.stringify(root.state().homes_kept)}`);
+    const st5 = root.state(), displaced = (st5.displaced || {}).fixture_app || [];
+    check('recover: once it is idle, the data and the profile copies move to the new install',
+        idle.status === 0 && fs.readFileSync(path.join(root.home(v), 'data/note.txt'), 'utf8') === 'saved\n' &&
+        fs.readFileSync(path.join(personal(v), 'prefs.json'), 'utf8') === 'old prefs\n' && !fs.existsSync(personal(uid)) &&
+        fs.readFileSync(path.join(root.home(v), 'kvs/store.json'), 'utf8') === 'old kvs\n' &&
+        !('homes_moving' in st5), idle.out);
+    check("recover: what the new install had is set aside, not lost",
+        displaced.length === 2 && displaced.some((d) => fs.existsSync(path.join(d, 'fresh.txt'))) &&
+        displaced.some((d) => fs.existsSync(path.join(d, 'prefs.json')) && fs.readFileSync(path.join(d, 'prefs.json'), 'utf8') === 'new prefs\n'),
+        JSON.stringify(displaced));
+    [root.home(uid), path.join(root.home(uid), 'source')].forEach((d) => fs.utimesSync(d, Date.now() / 1000 - 7200, Date.now() / 1000 - 7200));
+    const after = root.run(['status']);
+    check('recover: the old home, its data moved, then goes', after.status === 0 && !fs.existsSync(root.home(uid)), after.out);
+    const un = root.run(['uninstall', 'fixture_app', '--yes']);
+    check('recover: an uninstall removes what was set aside', un.status === 0 && displaced.every((d) => !fs.existsSync(d)), un.out);
+}
+
+/* A process of uid, in folder cwd, that at a change in folder watch (of entry on, when given; of an entry whose name
+ * starts with prefix, that entry) renames name to name.real and puts a link to target in its place, once; with watch a
+ * pair of folders, the one of them that did not change. stop() ends it: true when it swapped. */
+function linkSwapper(o) {
+    const ready = `/tmp/mgu-deploy-racer-${process.pid}-${o.tag}`, watch = [].concat(o.watch);
+    const racer = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), watch = ${JSON.stringify(watch)}, on = ${JSON.stringify(o.on || null)}; let done = false;
+        const prefix = ${JSON.stringify(o.prefix || null)};
+        const ws = watch.map((d) => fs.watch(d, (ev, f) => { if (done || (on && String(f) !== on) || (prefix && !String(f).startsWith(prefix))) return;
+            const n = prefix ? String(f) : watch.length === 2 ? watch.filter((x) => x !== d)[0] : ${JSON.stringify(o.name || null)};
+            try { fs.renameSync(n, n + '.real'); fs.symlinkSync(${JSON.stringify(o.target)}, n); done = true; fs.writeFileSync(${JSON.stringify(ready)} + '.swapped', ''); ws.forEach((x) => x.close()); } catch (e) {} }));
+        fs.writeFileSync(${JSON.stringify(ready)}, ''); setTimeout(() => process.exit(0), 60000);`], { cwd: o.cwd, uid: o.uid, gid: o.uid, stdio: 'ignore' });
+    racer.unref();
+    for (let i = 0; i < 500 && !fs.existsSync(ready); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    if (!fs.existsSync(ready)) { racer.kill('SIGKILL'); throw new Error(`${o.tag}: the racer did not start`); }
+    return () => {
+        racer.kill('SIGKILL');
+        const swapped = fs.existsSync(`${ready}.swapped`);
+        fs.rmSync(ready, { force: true });
+        fs.rmSync(`${ready}.swapped`, { force: true });
+        return swapped;
+    };
+}
+const RACE_NAMES = Array.from({ length: 2000 }, (_, i) => `f${i}`);
+/* root's folder outside every app, with RACE_NAMES in it; intact(): all of them there, root's, as they were, and nothing else */
+function rootOutside(root, tag) {
+    const dir = root.p(`var/opt/outside-${tag}`);
+    RACE_NAMES.forEach((n) => write(path.join(dir, n), 'root\'s'));
+    return {
+        dir,
+        intact: () => fs.readdirSync(dir).length === RACE_NAMES.length && RACE_NAMES.every((n) => {
+            const st = lstatOrNullT(path.join(dir, n));
+            return st && st.isFile() && st.uid === 0 && fs.readFileSync(path.join(dir, n), 'utf8') === 'root\'s';
+        }),
+        left: () => fs.readdirSync(dir).length
+    };
+}
+/* RACE_NAMES in folder dir/sub (and in each of subs), dir and all in it uid's */
+function appFolder(dir, uid, subs) {
+    (subs || ['sub']).forEach((d) => RACE_NAMES.forEach((n) => write(path.join(dir, d, n), 'x')));
+    cp.execFileSync('chown', ['-R', `${uid}:${uid}`, dir]);
+}
+const ODD = Buffer.from([0x6f, 0xff, 0xfe]);
+const oddPath = (dir) => Buffer.concat([Buffer.from(`${dir}/`), ODD]);
+
+/* Root removes, copies and hands over what is in an app's folders through descriptors: an app's process that swaps a
+ * folder for a link meanwhile leads root nowhere outside the app, and names that are not UTF-8 are handled. */
+function testAppDataRaces() {
+    {
+        // iDrive 7 uninstall: the app's home, and (another app) what its new installs had set aside
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        root.run(['install', '--artifact', appArtifact('other_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId, data = path.join(root.home(uid), 'data');
+        appFolder(data, uid);
+        const ouid = readJson(root.entry('other_app')).userId;
+        const displaced = root.p('var/opt/public/oap/.mgu-deploy-displaced-other_app@kvs-999999');
+        appFolder(displaced, ouid);
+        const st = root.state();
+        st.displaced = { other_app: [displaced] };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+        const o1 = rootOutside(root, 'home'), o2 = rootOutside(root, 'displaced');
+        const s1 = linkSwapper({ cwd: data, watch: 'sub', name: 'sub', target: o1.dir, uid, tag: 'home' });
+        const un = root.run(['uninstall', 'fixture_app', '--yes']);
+        const w1 = s1();
+        check('races: an uninstall (iDrive 7) removing the app\'s home, a folder in it swapped for a link meanwhile: nothing outside goes, the home goes',
+            w1 && o1.intact() && un.status === 0 && !fs.existsSync(root.home(uid)), `${o1.left()} of ${RACE_NAMES.length} left outside\n${un.out}`);
+        const s2 = linkSwapper({ cwd: displaced, watch: 'sub', name: 'sub', target: o2.dir, uid: ouid, tag: 'displaced' });
+        const un2 = root.run(['uninstall', 'other_app', '--yes']);
+        const w2 = s2();
+        check('races: an uninstall removing what the app\'s new installs set aside, a folder in it swapped for a link meanwhile: nothing outside goes',
+            w2 && o2.intact() && un2.status === 0 && !fs.existsSync(displaced), `${o2.left()} of ${RACE_NAMES.length} left outside\n${un2.out}`);
+    }
+    {
+        // status (iDrive 7): a superseded home, and what a stopped removal of one left
+        const root = fakeRoot();
+        writeProvisioning(root);
+        const old = Date.now() / 1000 - 7200;
+        const home = (uid) => {
+            const h = root.home(uid);
+            write(path.join(h, 'source/package.json'), JSON.stringify({ name: 'ours_app', version: '1.0.0', mguLocalOnly: true }) + '\n');
+            write(path.join(h, 'data/app.log'), `${uid}\n`);
+            return h;
+        };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify({ apps: { ours_app: { uid: 13003, version: '1.0.0' } }, pending_reboot: [] }) + '\n');
+        home(13003);
+        write(root.entry('ours_app'), JSON.stringify({ userId: 13003, installationSource: 'PREINSTALLED' }), 0o660);
+        const h2 = home(13002), h4 = home(13004);
+        appFolder(path.join(h2, 'data'), 13002);
+        fs.writeFileSync(oddPath(path.join(h4, 'data')), 'odd');
+        const gone = root.p('var/opt/public/oap/.mgu-deploy-gone-13005-999999');
+        appFolder(gone, 13005);
+        [h2, h4].forEach((h) => ['', 'data', 'source'].forEach((n) => fs.utimesSync(path.join(h, n), old, old)));
+        const o1 = rootOutside(root, 'superseded'), o2 = rootOutside(root, 'gone');
+        const s1 = linkSwapper({ cwd: path.join(h2, 'data'), watch: 'sub', name: 'sub', target: o1.dir, uid: 13002, tag: 'superseded' });
+        const s2 = linkSwapper({ cwd: gone, watch: 'sub', name: 'sub', target: o2.dir, uid: 13005, tag: 'gone' });
+        const r = root.run(['status']);
+        const w1 = s1(), w2 = s2();
+        check('races: status removing a superseded home, a folder in it swapped for a link meanwhile: nothing outside goes, the home goes',
+            w1 && o1.intact() && r.status === 0 && !fs.existsSync(h2), `${o1.left()} of ${RACE_NAMES.length} left outside\n${r.out}`);
+        check('races: status removing what a stopped removal of a home left, a folder in it swapped for a link meanwhile: nothing outside goes',
+            w2 && o2.intact() && !fs.existsSync(gone), `${o2.left()} of ${RACE_NAMES.length} left outside\n${r.out}`);
+        const archives = fs.readdirSync(root.p('var/opt/public/mgu-deploy-home-backups'));
+        const a4 = archives.filter((n) => /-ours_app-13004\.tar\.gz$/.test(n))[0];
+        check('races: a superseded home whose data has a name that is not UTF-8 is archived whole, then goes',
+            !!a4 && !fs.existsSync(h4) && cp.execFileSync('tar', ['--quoting-style=literal', '-tzf', root.p(`var/opt/public/mgu-deploy-home-backups/${a4}`)]).includes(Buffer.concat([Buffer.from('oap_13004/data/'), ODD])),
+            `${archives.join(' ')}\n${r.out}`);
+    }
+    {
+        // iDrive 7: an app's key-value storage moved to its new uid, handed over first
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId, v = uid + 1, entry = readJson(root.entry('fixture_app'));
+        fs.cpSync(path.join(root.home(uid), 'source'), path.join(root.home(v), 'source'), { recursive: true });
+        fs.mkdirSync(path.join(root.home(v), 'data'), { recursive: true });
+        write(root.entry('fixture_app'), JSON.stringify(Object.assign(entry, { userId: v })), 0o660);
+        const kvs = path.join(root.home(uid), 'kvs');
+        appFolder(kvs, uid, ['a', 'b']);
+        const st = root.state();
+        st.homes_moving = { [uid]: 'fixture_app' };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+        const o = rootOutside(root, 'kvs');
+        // as one folder is handed over, the other becomes a link
+        const s = linkSwapper({ cwd: kvs, watch: ['a', 'b'], target: o.dir, uid, tag: 'kvs' });
+        const r = root.run(['status'], { MGU_DEPLOY_FAKE_CHOWN: '1' });
+        const w = s();
+        const moved = path.join(root.home(v), 'kvs'), real = ['a', 'b'].filter((d) => fs.existsSync(path.join(kvs, `${d}.real`)))[0];
+        check('races: an app\'s key-value storage handed to its new uid, a folder in it swapped for a link meanwhile: nothing outside changes hands',
+            w && o.intact() && r.status === 0, `${RACE_NAMES.filter((n) => fs.lstatSync(path.join(o.dir, n)).uid !== 0).length} outside changed hands\n${r.out}`);
+        const due = !fs.existsSync(moved) && JSON.stringify(root.state().homes_moving) === `{"${uid}":"fixture_app"}`;
+        const r2 = root.run(['status'], { MGU_DEPLOY_FAKE_CHOWN: '1' });
+        check('races: the key-value storage changed meanwhile moves at the next run, whole, the old uid\'s files the new uid\'s',
+            due && r2.status === 0 && !!real && !fs.existsSync(kvs) && fs.readdirSync(path.join(moved, `${real}.real`)).length === RACE_NAMES.length &&
+            fs.lstatSync(path.join(moved, `${real}.real`, 'f0')).uid === v && fs.lstatSync(moved).uid === v && o.intact(), `${r.out}\n${r2.out}`);
+    }
+    {
+        // iDrive 7 update: the folders MainApp's update removes, copied aside first; a name that is not UTF-8 in them
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId;
+        fs.mkdirSync(path.join(root.home(uid), 'rhmiData'), { recursive: true });
+        fs.writeFileSync(oddPath(path.join(root.home(uid), 'rhmiData')), 'odd');
+        const up = root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+        check('races: an update (iDrive 7) of an app with a name that is not UTF-8 in a folder it copies aside goes through',
+            up.status === 0 && readJson(path.join(root.home(uid), 'source/package.json')).version === '1.1.0', up.out);
+    }
+    {
+        // iDrive 7, at the next start: an update cut short put back, its folders copied into the app's home
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId, h = root.home(uid);
+        const saved = root.p('var/opt/mgu-deploy/app-home-999999'), aside = `${root.R}.app-home`;
+        fs.cpSync(path.join(h, 'source'), path.join(aside, 'source'), { recursive: true });
+        RACE_NAMES.forEach((n) => write(path.join(aside, 'rhmiData', n), 'saved'));
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+        const backups = root.p('var/opt/mgu-deploy/backups');
+        const backup = path.join(backups, fs.readdirSync(backups).filter((n) => /-install$/.test(n)).sort().pop());
+        fs.unlinkSync(root.entry('fixture_app'));
+        fs.renameSync(aside, saved);
+        const st = root.state();
+        st.inflight = { id: 'fixture_app', version: '1.1.0', pid: 999999, boot: 'boot-0', uid, backup };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+        // the app's uid can change its home (as by its group)
+        cp.execFileSync('chown', [`${uid}:${uid}`, h]);
+        const outside = root.p('var/opt/outside-putback');
+        fs.mkdirSync(outside);
+        const s = linkSwapper({ cwd: h, watch: '.', on: 'rhmiData', name: 'rhmiData', target: outside, uid, tag: 'putback' });
+        const r = root.run(['recover-update']);
+        const w = s();
+        check('races: an update cut short put back, the folder being filled swapped for a link meanwhile: nothing is written outside',
+            w && r.status === 0 && fs.readdirSync(outside).length === 0 && fs.readdirSync(path.join(h, 'rhmiData.real')).length === RACE_NAMES.length,
+            `${fs.readdirSync(outside).length} written outside\n${r.out}`);
+    }
+    {
+        // the same, with its ACLs put back (a setfacl of the test's own, which gives each name it reaches to the app) and
+        // a link of the app's in it, owners for real
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId, h = root.home(uid);
+        const saved = root.p('var/opt/mgu-deploy/app-home-999999'), aside = `${root.R}.app-home`;
+        fs.cpSync(path.join(h, 'source'), path.join(aside, 'source'), { recursive: true });
+        RACE_NAMES.forEach((n) => write(path.join(aside, 'source', n), 'saved'));
+        fs.symlinkSync('../source', path.join(aside, 'source', 'lnk'));
+        cp.execFileSync('chown', ['-h', `${uid}:${uid}`, path.join(aside, 'source', 'lnk')]);
+        // the copy holds a link where the record, taken a moment later, names a folder (the app swapped it in between)
+        const o2 = rootOutside(root, 'acl-record');
+        fs.symlinkSync(o2.dir, path.join(aside, 'source', 'a'));
+        // a folder named by a blank that holds the path of a folder outside, and a file whose name starts with a blank
+        const o3 = rootOutside(root, 'acl-blank'), blank = path.join(aside, 'source', ' ' + o3.dir);
+        RACE_NAMES.forEach((n) => write(path.join(blank, n), 'app'));
+        write(path.join(aside, 'source', ' readme.txt'), 'app');
+        write(path.join(aside, 'acl.txt'), [path.join(h, 'source')].concat(RACE_NAMES.map((n) => path.join(h, 'source', n)),
+            RACE_NAMES.map((n) => path.join(h, 'source', 'a', n)), RACE_NAMES.map((n) => `${path.join(h, 'source')}/ ${o3.dir}/${n}`),
+            [path.join(h, 'source', ' readme.txt')])
+            .map((p) => `# file: ${p}\n# owner: ${uid}\n# group: ${uid}\nuser::rwx\ngroup::r-x\nother::---\n`).join('\n'));
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+        const backups = root.p('var/opt/mgu-deploy/backups');
+        const backup = path.join(backups, fs.readdirSync(backups).filter((n) => /-install$/.test(n)).sort().pop());
+        fs.unlinkSync(root.entry('fixture_app'));
+        fs.renameSync(aside, saved);
+        const st = root.state();
+        st.inflight = { id: 'fixture_app', version: '1.1.0', pid: 999999, boot: 'boot-0', uid, backup };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+        cp.execFileSync('chown', [`${uid}:${uid}`, h]);
+        const o = rootOutside(root, 'acl'), log = `${root.R}.setfacl.log`;
+        // the folder being filled (source, the first put back), swapped for a link as it is made
+        const s = linkSwapper({ cwd: h, watch: '.', prefix: '.mgu-deploy-copy-', target: o.dir, uid, tag: 'acl' });
+        const r = root.run(['recover-update'], { MGU_DEPLOY_SETFACL: path.join(HERE, 'fake_setfacl.sh'), FAKE_SETFACL_OWNER: String(uid),
+            FAKE_SETFACL_LOG: log, MGU_DEPLOY_FAKE_CHOWN: '1' });
+        const w = s(), runs = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+        // the folder filled is the one setfacl ran in (a folder swapped before it was held open is left empty)
+        const put = runs.length === 1 ? runs[0] : path.join(h, 'source'), real = path.basename(put);
+        check('races: an update cut short put back with its ACLs, the folder being filled swapped for a link meanwhile: nothing outside gets them, the folder does',
+            w && /\.real$/.test(real) && r.status === 0 && o.intact() && RACE_NAMES.every((n) => fs.lstatSync(path.join(put, n)).uid === uid) &&
+            runs.length === 1 && /\.mgu-deploy-copy-/.test(runs[0]), `${RACE_NAMES.filter((n) => fs.lstatSync(path.join(o.dir, n)).uid !== 0).length} outside changed hands; setfacl ran in ${runs.join(', ')}\n${r.out}`);
+        check('races: ACLs recorded for a name that is a link in the copy (swapped between the copy and the record) go nowhere through it',
+            r.status === 0 && o2.intact(), `${RACE_NAMES.filter((n) => fs.lstatSync(path.join(o2.dir, n)).uid !== 0).length} outside changed hands\n${r.out}`);
+        check('races: the folder put back ends with the owner its record names', fs.lstatSync(put).uid === uid, `${fs.lstatSync(put).uid}`);
+        check('races: ACLs recorded for a name that starts with a blank stay with that name: nothing outside gets them, the file does',
+            r.status === 0 && o3.intact() && fs.lstatSync(path.join(put, ' readme.txt')).uid === uid,
+            `${RACE_NAMES.filter((n) => fs.lstatSync(path.join(o3.dir, n)).uid !== 0).length} outside changed hands\n${r.out}`);
+        const l = lstatOrNullT(path.join(put, 'lnk'));
+        check('races: a link of the app\'s put back keeps its owner and target, with no name of root\'s left beside it',
+            !!l && l.isSymbolicLink() && l.uid === uid && fs.readlinkSync(path.join(put, 'lnk')) === '../source' &&
+            !fs.readdirSync(put).some((n) => n.startsWith('.mgu-deploy-')) && !fs.readdirSync(h).some((n) => n.startsWith('.mgu-deploy-') && !n.endsWith('.real')), r.out);
+    }
+    {
+        // iDrive 7: an app's data and key-value storage move to its new uid together; a kvs handover not finished leaves both
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId, v = uid + 1, entry = readJson(root.entry('fixture_app'));
+        fs.cpSync(path.join(root.home(uid), 'source'), path.join(root.home(v), 'source'), { recursive: true });
+        write(path.join(root.home(v), 'data/fresh.txt'), 'new install\n');
+        write(root.entry('fixture_app'), JSON.stringify(Object.assign(entry, { userId: v })), 0o660);
+        write(path.join(root.home(uid), 'data/note.txt'), 'old\n');
+        cp.execFileSync('chown', ['-R', `${uid}:${uid}`, path.join(root.home(uid), 'data')]);
+        const kvs = path.join(root.home(uid), 'kvs');
+        appFolder(kvs, uid, ['a']);
+        const st = root.state();
+        st.homes_moving = { [uid]: 'fixture_app' };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+        // a process of the old uid makes a file in kvs as it is handed over
+        const ready = `/tmp/mgu-deploy-racer-${process.pid}-split`;
+        const late = cp.spawn(process.execPath, ['-e', `const fs = require('fs'); let done = false;
+            const w = fs.watch('a', () => { if (done) return; done = true; fs.writeFileSync('late.txt', 'x'); w.close(); });
+            fs.writeFileSync(${JSON.stringify(ready)}, ''); setTimeout(() => process.exit(0), 60000);`], { cwd: kvs, uid, gid: uid, stdio: 'ignore' });
+        late.unref();
+        for (let i = 0; i < 500 && !fs.existsSync(ready); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        const readOr = (p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null);
+        const r = root.run(['status'], { MGU_DEPLOY_FAKE_CHOWN: '1' });
+        late.kill('SIGKILL');
+        fs.rmSync(ready, { force: true });
+        check('races: a kvs handover not finished in a run moves neither it nor the data; the move stays due',
+            r.status === 0 && fs.existsSync(path.join(kvs, 'late.txt')) && readOr(path.join(root.home(uid), 'data/note.txt')) === 'old\n' &&
+            readOr(path.join(root.home(v), 'data/fresh.txt')) === 'new install\n' && !((root.state().displaced || {}).fixture_app) &&
+            JSON.stringify(root.state().homes_moving) === `{"${uid}":"fixture_app"}`, r.out);
+        const r2 = root.run(['status'], { MGU_DEPLOY_FAKE_CHOWN: '1' });
+        check('races: the next run moves both, the new install\'s set aside',
+            r2.status === 0 && readOr(path.join(root.home(v), 'data/note.txt')) === 'old\n' &&
+            (lstatOrNullT(path.join(root.home(v), 'kvs', 'late.txt')) || {}).uid === v && !fs.existsSync(kvs) &&
+            ((root.state().displaced || {}).fixture_app || []).some((d) => fs.existsSync(path.join(d, 'fresh.txt'))), `${r.out}\n${r2.out}`);
+    }
+    {
+        // iDrive 7: the old uid swaps its kvs for another folder once it is handed over: the move stays due, nothing kept apart
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId, v = uid + 1, entry = readJson(root.entry('fixture_app'));
+        fs.cpSync(path.join(root.home(uid), 'source'), path.join(root.home(v), 'source'), { recursive: true });
+        write(root.entry('fixture_app'), JSON.stringify(Object.assign(entry, { userId: v })), 0o660);
+        write(path.join(root.home(uid), 'data/note.txt'), 'old\n');
+        const kvs = path.join(root.home(uid), 'kvs');
+        appFolder(kvs, uid, ['a']);
+        cp.execFileSync('chown', ['-R', `${uid}:${uid}`, path.join(root.home(uid), 'data')]);
+        cp.execFileSync('chown', [`${uid}:${uid}`, root.home(uid)]);
+        const st = root.state();
+        st.homes_moving = { [uid]: 'fixture_app' };
+        write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+        const ready = `/tmp/mgu-deploy-racer-${process.pid}-kvsswap`;
+        const sw = cp.spawn(process.execPath, ['-e', `const fs = require('fs'); let done = false;
+            const w = fs.watch('kvs/a', () => { if (done) return; done = true; fs.renameSync('kvs', 'kvs.real'); fs.mkdirSync('kvs'); w.close(); });
+            fs.writeFileSync(${JSON.stringify(ready)}, ''); setTimeout(() => process.exit(0), 60000);`], { cwd: root.home(uid), uid, gid: uid, stdio: 'ignore' });
+        sw.unref();
+        for (let i = 0; i < 500 && !fs.existsSync(ready); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        const r = root.run(['status'], { MGU_DEPLOY_FAKE_CHOWN: '1' });
+        sw.kill('SIGKILL');
+        fs.rmSync(ready, { force: true });
+        const s2 = root.state();
+        check('races: a kvs swapped for another folder after its handover leaves the move due, never kept apart from the data moved',
+            r.status === 0 && fs.existsSync(path.join(kvs + '.real', 'a', 'f0')) && JSON.stringify(s2.homes_moving) === `{"${uid}":"fixture_app"}` &&
+            !s2.homes_kept, `${JSON.stringify({ moving: s2.homes_moving, kept: s2.homes_kept })}\n${r.out}`);
+    }
+    {
+        // what copyTree was filling when its run stopped goes at the next status
+        const root = fakeRoot();
+        writeProvisioning(root);
+        root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const uid = readJson(root.entry('fixture_app')).userId, left = path.join(root.home(uid), '.mgu-deploy-copy-999999-0');
+        RACE_NAMES.slice(0, 10).forEach((n) => write(path.join(left, 'sub', n), 'x'));
+        fs.chmodSync(left, 0o700);
+        const late = root.run(['status'], { MGU_DEPLOY_DISCARD_BUDGET_MS: '-1' }), stayed = fs.existsSync(left);
+        const r = root.run(['status']);
+        check('races: a folder a stopped copy left in an app\'s home goes at a status within its time, else at the next',
+            late.status === 0 && r.status === 0 && !fs.existsSync(left), `${late.out}\n${r.out}`);
+        check('races: a status out of time leaves it for the next', late.status === 0 && stayed, late.out);
+    }
+}
+
+/* The registry entry goes in whole: what a write cut short left (a
+ * temporary file beside it) goes at the next start, and MainApp never sees
+ * half an entry. */
+function testRecoverEntryWrite() {
+    const root = fakeRoot();
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    const uid = readJson(root.entry('fixture_app')).userId, saved = root.p('var/opt/mgu-deploy/app-home-999999'), aside = `${root.R}.app-home`;
+    fs.cpSync(path.join(root.home(uid), 'source'), path.join(aside, 'source'), { recursive: true });
+    const before = fs.readFileSync(root.entry('fixture_app'), 'utf8');
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+    const backups = root.p('var/opt/mgu-deploy/backups');
+    const backup = path.join(backups, fs.readdirSync(backups).filter((n) => /-install$/.test(n)).sort().pop());
+    fs.unlinkSync(root.entry('fixture_app'));
+    // a write of the entry cut short: half of it in the temporary file
+    write(`${root.entry('fixture_app')}.tmp-999998`, before.slice(0, 5));
+    fs.renameSync(aside, saved);
+    const st = root.state();
+    st.inflight = { id: 'fixture_app', version: '1.1.0', pid: 999999, boot: 'boot-0', uid, backup };
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st, null, 2) + '\n');
+    const r = root.run(['recover-update']);
+    const apps = fs.readdirSync(path.dirname(root.entry('fixture_app')));
+    check('entry write: the entry is back whole, and no temporary file is left',
+        r.status === 0 && fs.readFileSync(root.entry('fixture_app'), 'utf8') === before && !apps.some((n) => /\.tmp-/.test(n)), `${r.out}\n${apps}`);
+}
+
+/* MainApp hands a uid out again as soon as its files are gone: an
+ * uninstall whose uid MainApp gave to another app meanwhile leaves that
+ * app alone, and no snapshot puts back an entry whose uid another app
+ * holds. */
+function testUninstallUidReused() {
+    const root = fakeRoot();
+    // the in-place child the installs start keeps their environment
+    const env = { FAKE_MGR_HOOK: '1', FAKE_MGR_REUSE_UID: 'bmw_app' };
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes'], env);
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes'], env);
+    const uid = readJson(root.entry('fixture_app')).userId;
+    const r = root.run(['uninstall', 'fixture_app', '--yes'], env);
+    const bmw = readJsonOrNull(root.entry('bmw_app')) || {};
+    check('uid reuse: the uninstall succeeds and says the uid went to the other app',
+        r.status === 0 && r.out.includes(`MainApp gave uid ${uid} to bmw_app meanwhile`), r.out);
+    check("uid reuse: the other app's entry and home stay, and no entry is put back",
+        bmw.userId === uid && readJson(path.join(root.home(uid), 'source/package.json')).name === 'bmw_app' &&
+        !fs.existsSync(root.entry('fixture_app')), JSON.stringify(bmw));
+    const backups = root.p('var/opt/mgu-deploy/backups');
+    const update = fs.readdirSync(backups).filter((n) => /-install$/.test(n)).sort().pop();
+    // MainApp installing into the uid, its entry not written yet
+    fs.unlinkSync(root.entry('bmw_app'));
+    fs.renameSync(path.join(root.home(uid), 'source'), path.join(root.home(uid), 'source_tmp'));
+    write(path.join(root.home(uid), 'source/package.json'), JSON.stringify({ name: 'fixture_app' }));
+    const rs = root.run(['restore', update, '--yes']);
+    check("uid reuse: a restore does not put back an entry whose uid another app holds, and succeeds",
+        rs.status === 0 && !fs.existsSync(root.entry('fixture_app')) &&
+        rs.out.includes("fixture_app's registry entry is not put back: MainApp gave its uid to bmw_app meanwhile"), rs.out);
+}
+
+/* A removed home whose uid stays listed only for cache entries the kernel
+ * keeps: freed now when MainApp has no other uid, else at the next start. */
+function testReleaseUids() {
+    const root = fakeRoot();
+    writeProvisioning(root);
+    const repq = `${root.R}.repquota.sh`, drop = `${root.R}.drop_caches`;
+    // repquota listing every uid of the range, none free; 13001 until the cache entries holding it go
+    fs.writeFileSync(repq, `#!/bin/sh\nfor u in $(seq 13000 13010); do [ $u = 13001 ] && [ -f ${drop} ] && continue; echo "#$u -- 4 0 0 1 0 0"; done\n`, { mode: 0o755 });
+    // ours_app, which the Store installed, runs from 13003; 13001 and 13002 are its old homes
+    const pkg = JSON.stringify({ name: 'ours_app', version: '1.0.0', mguLocalOnly: true }) + '\n';
+    write(path.join(root.home(13003), 'source/package.json'), pkg);
+    write(root.entry('ours_app'), JSON.stringify({ userId: 13003, installationSource: 'PREINSTALLED' }), 0o660);
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify({ apps: { ours_app: { uid: 13003, version: '1.0.0' } }, pending_reboot: [] }) + '\n');
+    write(path.join(root.home(13001), 'source/package.json'), pkg);
+    write(path.join(root.home(13001), 'data/app.log'), 'x\n');
+    const t = Date.now() / 1000 - 7200;
+    [root.home(13001), path.join(root.home(13001), 'data'), path.join(root.home(13001), 'source')].forEach((d) => fs.utimesSync(d, t, t));
+    const r = root.run(['status'], { MGU_DEPLOY_REPQUOTA: repq, MGU_DEPLOY_DROP_CACHES: drop });
+    check('release: with no uid free, the cache entries holding a freed uid are released',
+        r.status === 0 && !fs.existsSync(root.home(13001)) && fs.existsSync(drop) && fs.readFileSync(drop, 'utf8') === '2\n' &&
+        r.out.includes('MainApp had no free uid: released the cache entries holding 13001'), r.out);
+    write(path.join(root.home(13002), 'source/package.json'), pkg);
+    [root.home(13002), path.join(root.home(13002), 'source')].forEach((d) => fs.utimesSync(d, t, t));
+    fs.writeFileSync(repq, '#!/bin/sh\necho "#13002 -- 4 0 0 1 0 0"\n', { mode: 0o755 });
+    fs.unlinkSync(drop);
+    const r2 = root.run(['status'], { MGU_DEPLOY_REPQUOTA: repq, MGU_DEPLOY_DROP_CACHES: drop });
+    check('release: with uids free, nothing is dropped and the uid is free from the next start',
+        r2.status === 0 && !fs.existsSync(drop) && r2.out.includes('uid 13002 is free from the next start'), r2.out);
+}
+
 /* Every bounce waits until the running manager has been up the minimum
  * and the last bounce (state.json) is that long ago. */
 function testBounceGuard() {
@@ -724,6 +1733,63 @@ function testBounceGuard() {
     const r = none.run(['fallback', 'on', '--yes']);
     check('bounce: no manager running: no bounce, no wait', r.status === 0 && r.out.includes('not found') &&
         !r.out.includes('waiting') && Date.now() - n0 < MIN * 1000 && none.kills().length === 0, r.out);
+}
+
+/* Every bounce waits until MainApp's install worker has not run for
+ * idleQuietS, up to idleMaxS; still busy then, nothing is restarted and the
+ * change waits for the next start (pending). */
+function testIdleWait() {
+    const src = fs.readFileSync(UNIT_JS, 'utf8');
+    check('idle: the defaults are 5 s quiet and 180 s at most',
+        src.includes("env('MGU_DEPLOY_IDLE_QUIET_S', '5')") && src.includes("env('MGU_DEPLOY_IDLE_MAX_S', '180')"));
+    const nowS = () => Math.floor(Date.now() / 1000);
+    const W = { MGU_DEPLOY_IDLE_QUIET_S: '1', MGU_DEPLOY_IDLE_MAX_S: '30' };
+
+    const idle = fakeRoot();
+    const t0 = Date.now();
+    const r0 = idle.run(['fallback', 'on', '--yes'], Object.assign({
+        FAKE_PS_EXTRA: '  90 root      1000 S    grep /usr/lib/oap-mainapp/src/AppManagement/AppManagement' }, W));
+    check('idle: no worker running: the bounce does not wait', r0.status === 0 && idle.kills().length === 1 &&
+        !r0.out.includes('waiting for the app manager') && Date.now() - t0 < 5000, r0.out);
+
+    const busy = fakeRoot();
+    const until = nowS() + 3;
+    const r1 = busy.run(['fallback', 'on', '--yes'], Object.assign({ FAKE_WORKER_UNTIL: String(until) }, W));
+    const k1 = busy.kills();
+    check('idle: a running worker is waited out, then 1 s of quiet, then the bounce', r1.status === 0 && k1.length === 1 &&
+        k1[0].at >= until * 1000 + 400, `${until} ${r1.out}\n${JSON.stringify(k1)}`);
+    check('idle: the wait is said once', (r1.out.match(/waiting for the app manager to finish installing or updating apps/g) || []).length === 1,
+        r1.out);
+    check('idle: nothing pending after a bounce that waited', !busy.status().pending_reboot.length, JSON.stringify(busy.status().pending_reboot));
+
+    const stuck = fakeRoot();
+    const t2 = Date.now();
+    const r2 = stuck.run(['fallback', 'on', '--yes'], { FAKE_WORKER_UNTIL: String(nowS() + 3600), MGU_DEPLOY_IDLE_QUIET_S: '1',
+        MGU_DEPLOY_IDLE_MAX_S: '2' });
+    check('idle: still busy at the bound: no bounce, exit 0', r2.status === 0 && stuck.kills().length === 0 &&
+        Date.now() - t2 >= 2000, r2.out);
+    check('idle: the defer is said', r2.out.includes('still installing or updating apps after 2s: it is not restarted'), r2.out);
+    const p2 = stuck.status().pending_reboot;
+    check('idle: the restart is pending under mgu-deploy', p2.some((p) => p.id === 'mgu-deploy' && /next start/.test(p.reason)),
+        JSON.stringify(p2));
+    check('idle: the change itself stays (the fallback is on)', fs.existsSync(stuck.p('etc/systemd/system/mgu-app-fallback.service')), r2.out);
+
+    // an app install through a bounce, MainApp busy past the bound: refused and rolled back
+    const app = fakeRoot();
+    const custom = () => readJsonOrNull(app.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`)) || {};
+    const r3 = app.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes'],
+        { FAKE_WORKER_UNTIL: String(nowS() + 3600), MGU_DEPLOY_IDLE_QUIET_S: '1', MGU_DEPLOY_IDLE_MAX_S: '2' });
+    check('idle: a deferred app install fails with no bounce, and says to run it again', r3.status === 1 && app.kills().length === 0 &&
+        r3.out.includes('the app manager is busy installing or updating apps, so fixture_app 1.0.0 cannot be installed now'), r3.out);
+    const st3 = app.status();
+    check('idle: the deferred app install is rolled back: not placed, listed, recorded or lost; the restart stays pending',
+        !fs.existsSync(app.preinstalled('fixture_app', '1.0.0')) && !('fixture_app' in custom()) && !app.state().apps.fixture_app &&
+        !st3.lost_apps.length && !st3.pending_reboot.some((p) => p.id === 'fixture_app') &&
+        st3.pending_reboot.some((p) => p.id === 'mgu-deploy'),
+        `${r3.out}\n${JSON.stringify(st3.pending_reboot)}`);
+    const r4 = app.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes'], W);
+    check('idle: once MainApp is idle the same install goes through', r4.status === 0 && app.kills().length === 1 &&
+        app.state().apps.fixture_app.version === '1.0.0', r4.out);
 }
 
 /* After every bounce the respawned manager is watched: one that dies within
@@ -921,14 +1987,15 @@ function testGuardStops() {
         res.status === 0 && !fs.existsSync(r2.entry('fixture_app')) && !('fixture_app' in ((r2.state() || {}).apps || {})) &&
         !fs.existsSync(r2.p('var/opt/mgu-deploy/kept/fixture_app')) && st2.lost_apps.length === 0, `${res.out}\n${JSON.stringify(st2.lost_apps)}`);
 
-    // an uninstall that fails after the home went is rolled back: record, kept package and registry entry stay
+    // an uninstall that fails after the home went is rolled back: the registry entry is back, the record goes with the removal
     const r3 = fakeRoot();
     r3.run(['install', '--artifact', privacyArtifact(), '--yes']);
     r3.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
     const f = r3.run(['uninstall', 'fixture_app', '--yes'], { FAKE_MGR_STAY_DOWN_AT: String(r3.kills().length + 1) });
     const st3 = r3.status();
+    // a removal that went part way (the home gone) stays a removal: no record, so nothing installs it again
     check('uninstall rolled back: the registry entry is back and the app is no lost app',
-        f.status === 1 && fs.existsSync(r3.entry('fixture_app')) && 'fixture_app' in r3.state().apps && st3.lost_apps.length === 0,
+        f.status === 1 && fs.existsSync(r3.entry('fixture_app')) && !('fixture_app' in r3.state().apps) && st3.lost_apps.length === 0,
         `${f.out}\n${JSON.stringify(st3.lost_apps)}`);
 }
 
@@ -1049,6 +2116,35 @@ function testGuardStash() {
     check('stash: a changing run finds the app registered again and carries its folder in whole',
         tool.status === 0 && read(path.join(data, 'note.txt')) === 'old note\n' && !(root.state().data_stash || {}).fixture_app, tool.out);
 
+    // a changing run that first waits (here for the lock another run holds) longer than the handovers' whole budget:
+    // the time spent before the handover does not count, and the folder still goes in
+    root = stashed();
+    data = managerInstalls(root);
+    const other = root.state();
+    other.data_stash.fixture_app[0].uid = 13009; // handed over from another uid: a walk the budget holds
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(other));
+    const lock = root.p('var/opt/mgu-deploy/lock');
+    const holder = cp.spawn('sh', ['-c', `sleep 3; rm -f ${lock}`], { stdio: 'ignore' });
+    write(lock, `${holder.pid} ${fs.readFileSync(root.p('proc/boot_id'), 'utf8').trim()}\n`);
+    const t0 = Date.now();
+    const waited = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes'], { MGU_DEPLOY_CARRY_BUDGET_MS: '1500' });
+    check('stash: time a run spends before its handover (a lock wait longer than the budget) does not count against it',
+        waited.status === 0 && Date.now() - t0 >= 2500 && read(path.join(data, 'note.txt')) === 'old note\n' &&
+        !(root.state().data_stash || {}).fixture_app, waited.out);
+
+    // out of time handing a folder over into an empty data folder: not held, nothing said about data of its own
+    root = stashed();
+    data = managerInstalls(root);
+    const ot = root.state();
+    ot.data_stash.fixture_app[0].uid = 13009;
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(ot));
+    const otr = root.run(['status'], { MGU_DEPLOY_CARRY_BUDGET_MS: '-1' });
+    const otd = (root.state().data_stash || {}).fixture_app || [];
+    const otr2 = root.run(['status']);
+    check('stash: a handover out of time is neither held nor said to meet data of its own; a later run takes it',
+        otr.status === 0 && otd.length === 1 && !otd[0].held && !otr.out.includes('has data of its own') &&
+        otr2.status === 0 && read(path.join(data, 'note.txt')) === 'old note\n', `${otr.out}\n${JSON.stringify(otd)}`);
+
     // removed on purpose once registered: nothing comes back into a later fresh install
     root = stashed();
     write(path.join(managerInstalls(root), 'own.txt'), 'own\n');
@@ -1057,7 +2153,29 @@ function testGuardStash() {
     data = path.join(root.home(readJson(root.entry('fixture_app')).userId), 'data');
     check('stash: after a removal on purpose a fresh install gets none of the old data, nothing left set aside',
         read(path.join(data, 'note.txt')) === null && !(root.state().data_stash || {}).fixture_app &&
-        !fs.readdirSync(root.p('var/opt/public/oap')).some((n) => n.startsWith('.mgu-deploy-data-')), fs.readdirSync(root.p('var/opt/public/oap')).join(' '));
+        noneAside(root), fs.readdirSync(root.p('var/opt/public/oap')).join(' '));
+
+    // data set aside that could not go when the app was removed (drop): never put back, and no hold on a newer folder
+    root = stashed();
+    const dropped = root.state();
+    dropped.data_stash.fixture_app[0].drop = true;
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(dropped));
+    write(root.p('var/opt/public/oap/.mgu-deploy-discard'), 'x');
+    const di = root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    data = path.join(root.home(readJson(root.entry('fixture_app')).userId), 'data');
+    check('stash: data set aside that could not go is not put back by an install', di.status === 0 && read(path.join(data, 'note.txt')) === null &&
+        fs.existsSync(root.stash.path) && !di.out.includes('carried over'), di.out);
+    root = stashed();
+    const older = root.p('var/opt/public/oap/.mgu-deploy-aside/fixture_app-1');
+    write(path.join(older, 'note.txt'), 'oldest note\n');
+    const twoAside = root.state();
+    twoAside.data_stash.fixture_app.unshift({ path: older, uid: 13009, gid: 13009, drop: true });
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(twoAside));
+    write(root.p('var/opt/public/oap/.mgu-deploy-discard'), 'x');
+    data = managerInstalls(root);
+    const ds = root.run(['status']);
+    check('stash: one that could not go holds no newer folder back', ds.status === 0 && read(path.join(data, 'note.txt')) === 'old note\n' &&
+        fs.existsSync(older) && (root.state().data_stash.fixture_app || []).length === 1, `${ds.out}\n${JSON.stringify(root.state().data_stash)}`);
 
     // a stash held beside data of its own, then a reinstall of the app (an update, then its rollback)
     const held = () => {
@@ -1124,7 +2242,7 @@ function testGuardStash() {
     root = stashed();
     const all = root.run(['remove-all', '--yes']);
     check('stash: remove-all removes the data folder set aside for a lost app', !fs.existsSync(root.stash.path) &&
-        !fs.readdirSync(root.p('var/opt/public/oap')).some((n) => n.startsWith('.mgu-deploy-data-')), all.out);
+        noneAside(root), all.out);
 
     // restore removes an app with a folder set aside for it
     root = fakeRoot();
@@ -1145,7 +2263,8 @@ function testGuardStash() {
     root.run(['install', '--artifact', privacyArtifact(), '--yes']);
     root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
     root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
-    fs.writeFileSync(root.p('var/opt/mgu-deploy/kept/fixture_app/fixture_app@1.0.0.tgz'), 'not a package');
+    // a package that reads, and that the install refuses (not for this head unit), after the rollback's removal
+    fs.copyFileSync(appArtifact('fixture_app', '1.0.0', true, { mguHmi: ['ID8'] }), root.p('var/opt/mgu-deploy/kept/fixture_app/fixture_app@1.0.0.tgz'));
     // the manager restarted by that install's bounce has not installed it yet when it dies
     const fb = root.run(['rollback', 'fixture_app', '--yes'],
         Object.assign({ FAKE_MGR_CRASH_AT: String(root.kills().length + 2), FAKE_MGR_NO_START_INSTALL: '1' }, W));
@@ -1627,6 +2746,26 @@ function testStatusJson() {
         });
 }
 
+/* A status answer far longer than a pipe holds (a unit's journal lines
+ * make it so) reaches the reader whole, through a pipe as the updater
+ * reads it. */
+function testStatusJsonLong() {
+    const root = fakeRoot();
+    root.run(['install', '--artifact', toolArtifact('0.2.0')]);
+    const journal = `${root.R}.long-journalctl.sh`;
+    write(`${journal}.lines`, `${'x'.repeat(100000)}\n`.repeat(5));
+    write(journal, `#!/bin/sh\ncat '${journal}.lines'\n`);
+    fs.chmodSync(journal, 0o755);
+    const r = root.run(['status', '--json'], { MGU_DEPLOY_JOURNALCTL: journal });
+    let obj = null;
+    try {
+        obj = JSON.parse(r.stdout);
+    } catch (e) { /* checked below */ }
+    check('status --json longer than 400 KB: whole through a pipe', r.status === 0 && r.stdout.length > 400 * 1024 &&
+        obj && obj.version && obj.components.some((c) => c.id === 'fixture-tool'),
+        `exit ${r.status}, ${r.stdout.length} bytes, ends ${JSON.stringify(r.stdout.slice(-40))}`);
+}
+
 /* ---- provisioning fallback ------------------------------------------------------------- */
 
 function testFallback() {
@@ -1712,12 +2851,42 @@ function testFallback() {
     const command = fs.readFileSync(path.join(HERE, '..', 'unit', 'mgu-app-fallback.service'), 'utf8')
         .match(/^ExecStart=\/bin\/sh -c '(.*)'$/m)[1]
         .split('/usr/bin/node').join(UNIT_NODE).split('/var/opt/').join(boot.p('var/opt/'))
-        .split('/usr/lib/').join(boot.p('usr/lib/'));
-    const bootRun = () => cp.spawnSync('sh', ['-c', `mount() { echo "$*" >> '${mounts}'; }; ${command}`], { encoding: 'utf8' });
+        .split('/usr/lib/').join(boot.p('usr/lib/')).split('/etc/systemd/').join(boot.p('etc/systemd/'));
+    const bootRun = (cmd) => cp.spawnSync('sh', ['-c', `mount() { echo "$*" >> '${mounts}'; }; ${cmd || command}`], { encoding: 'utf8' });
     let b = bootRun();
     check('boot unit: a copy that parses is bound', b.status === 0 &&
         fs.readFileSync(mounts, 'utf8').includes(`--bind ${boot.p('var/opt/mgu-deploy/main.js')}`), `${b.stdout}${b.stderr}`);
     fs.unlinkSync(mounts);
+    // a start with everything as at the copy's build binds it with no Node; any change builds it again
+    const noNode = command.split(UNIT_NODE).join(path.join(T, 'no-node'));
+    const bound = () => { const m = fs.existsSync(mounts) && fs.readFileSync(mounts, 'utf8'); fs.rmSync(mounts, { force: true }); return !!m && m.includes('--bind'); };
+    b = bootRun(noNode);
+    check('boot unit: with its inputs and the copy as at its build, the copy is bound and no Node runs',
+        b.status === 0 && bound() && b.stdout.includes('fallback copy unchanged since its build'), `${b.stdout}${b.stderr}`);
+    const copyFile = boot.p('var/opt/mgu-deploy/main.js'), stockFile = boot.p('usr/lib/oap-mainapp/src/main.js');
+    const builtCopy = fs.readFileSync(copyFile), stock = fs.readFileSync(stockFile);
+    [['the copy', copyFile, Buffer.concat([builtCopy, Buffer.from('\n')])],
+        ['the stock main.js', stockFile, Buffer.concat([stock, Buffer.from('\n')])],
+        ['the builder', boot.p('var/opt/mgu-deploy/current/fallback_build.js'), null],
+        ['the unit', boot.p('etc/systemd/system/mgu-app-fallback.service'), null]].forEach(([what, file, data]) => {
+        const was = fs.readFileSync(file);
+        const lnk = fs.lstatSync(file).isSymbolicLink() ? fs.readlinkSync(file) : null;
+        if (lnk) fs.unlinkSync(file);
+        fs.writeFileSync(file, data || Buffer.concat([was, Buffer.from('\n')]));
+        b = bootRun(noNode);
+        const skipped = bound();
+        b = bootRun();
+        const rebuilt = bound();
+        check(`boot unit: ${what} changed: the copy is built again`, !skipped && rebuilt, `${b.stdout}${b.stderr}`);
+        if (lnk) { fs.unlinkSync(file); fs.symlinkSync(lnk, file); } else fs.writeFileSync(file, was);
+        bootRun();
+        bound();
+    });
+    fs.rmSync(boot.p('var/opt/mgu-deploy/main.js.stamp'), { force: true });
+    b = bootRun(noNode);
+    check('boot unit: without its stamp the copy is built', !bound(), `${b.stdout}${b.stderr}`);
+    bootRun();
+    bound();
     fs.writeFileSync(boot.p('usr/lib/oap-mainapp/src/main.js'), unparsable);
     b = bootRun();
     check('boot unit: a copy that does not parse is not bound, the unit succeeds', b.status === 0 && !fs.existsSync(mounts) &&
@@ -1746,6 +2915,23 @@ function testFallback() {
     check('MainApp 6.5.5 (.bundle.js): boot unit builds from and binds over main.bundle.js', b655.status === 0 &&
         fs.readFileSync(mounts655, 'utf8').trim() ===
         `--bind ${boot655.p('var/opt/mgu-deploy/main.js')} ${boot655.p('usr/lib/oap-mainapp/src/main.bundle.js')}`, `${b655.stdout}${b655.stderr}`);
+    // status brings an older boot unit up to date, without an app install
+    const older = fakeRoot();
+    older.run(['fallback', 'on', '--yes']);
+    const olderUnit = older.p('etc/systemd/system/mgu-app-fallback.service');
+    write(olderUnit, '[Unit]\nDescription=an older boot unit\n');
+    const killed = older.kills().length;
+    const os7 = older.status();
+    check('boot unit: status brings an older one up to date, and only the unit file',
+        fs.readFileSync(olderUnit, 'utf8') === fs.readFileSync(path.join(HERE, '..', 'unit', 'mgu-app-fallback.service'), 'utf8') &&
+        os7.listing.reason === 'boot unit brought up to date' && older.kills().length === killed && older.status().listing.state === 'ok',
+        JSON.stringify(os7.listing));
+    // a unit whose kind is not known (both MainApp folders, no HMI running) keeps its boot unit as it is
+    fs.mkdirSync(older.p('usr/lib/oap-mainapp21'), { recursive: true });
+    write(olderUnit, '[Unit]\nDescription=an older boot unit\n');
+    older.status();
+    check('boot unit: status leaves it on a unit whose kind is not known',
+        fs.readFileSync(olderUnit, 'utf8') === '[Unit]\nDescription=an older boot unit\n');
 }
 
 /* The fallback built from the fixture main.js, run: its handle() is
@@ -1854,6 +3040,12 @@ function sleep(ms) {
 function inplaceStatus(root) {
     return readJsonOrNull(root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-inplace.json`));
 }
+/* What a new boot leaves MainApp-21's guard (fallback_build.js guardSource):
+ * the tests share the host's boot id, so its guard and status files go. */
+function newBootId8(root) {
+    ['mgu-deploy-guard.json', 'mgu-deploy-inplace.json'].forEach((n) =>
+        fs.rmSync(root.p(`var/opt/public/oap/oap_${MGR}/data/${n}`), { force: true }));
+}
 /* fake_inplace.js as the running manager, on the fallback copy's hook;
  * back once the hook announced itself ("late": once the process runs). */
 function startInplace(root, mode, env) {
@@ -1883,6 +3075,79 @@ function inplaceRoot(mode, opts, env) {
     return { root, first, mgr: startInplace(root, mode, env) };
 }
 
+/* The code cache an install makes, as the stock entry point (runner.js)
+ * would at the app's first start: compiled by the unit's node with the app
+ * manager's V8 flags, which V8 checks when it takes the cache. */
+function testCodeCache() {
+    const RUNNER = "'use strict';\n// the firmware's runner.js compiles in a child: outOfProcessCompile\n";
+    const art = (version, js, settings, more) => {
+        const pkg = { name: 'cache_app', version, main: 'javascript/runner.js', mguLocalOnly: true, files: ['javascript'] };
+        if (settings !== null) pkg.oapAppSettings = settings || { memoryThresholdKB: 131072 };
+        const file = path.join(fs.mkdtempSync(path.join(T, 'cache-')), `cache_app@${version}.tgz`);
+        fs.writeFileSync(file, tgz([
+            { name: 'javascript/app.js', data: Buffer.from(js), mode: 0o644 },
+            { name: 'javascript/runner.js', data: Buffer.from(RUNNER), mode: 0o644 },
+            { name: 'package.json', data: Buffer.from(JSON.stringify(pkg, null, 2) + '\n'), mode: 0o644 }
+        ].concat(more || []), 1700000000));
+        return file;
+    };
+    const root = fakeRoot();
+    const first = root.run(['install', '--artifact', art('1.0.0', 'var one = 1;\n'), '--yes']);
+    const uid = root.state().apps.cache_app.uid;
+    const data = path.join(root.home(uid), 'data'), cache = path.join(data, 'app.js.bytecode');
+    const js = path.join(root.home(uid), 'source', 'javascript', 'app.js');
+    check('code cache: no data folder, no cache, nothing said', first.status === 0 && !fs.existsSync(cache) &&
+        !first.out.includes('code cache'), first.out);
+    fs.mkdirSync(data);
+    write(cache + '.mgu-deploy-999998-abcdefabcdef', 'partial');
+    const BODY = 'function add(a, b) { return a + b; }\nvar total = add(1, 2);\n';
+    const r = root.run(['install', '--artifact', art('1.1.0', BODY), '--yes']);
+    check('code cache: an update makes it, the app\'s to read and write (0660)', r.status === 0 && fs.existsSync(cache) &&
+        r.out.includes('cache_app: code cache made (') && (fs.statSync(cache).mode & 0o777) === 0o660 &&
+        fs.readdirSync(data).join(' ') === 'app.js.bytecode', r.out);
+    const probe = (flags, file) => cp.spawnSync(UNIT_NODE, flags.concat(['-e', "var fs = require('fs'), vm = require('vm');" +
+        "var s = new vm.Script(fs.readFileSync(process.argv[1], 'utf-8'), { cachedData: fs.readFileSync(process.argv[2]) });" +
+        'process.stdout.write(String(s.cachedDataRejected));', file || js, cache]), { encoding: 'utf8' }).stdout;
+    const FLAGS = ['--expose-gc', '--serialize_eager', '--max_old_space_size=128'];
+    check('code cache: V8 takes it with the flags the app manager starts the app with (memoryThresholdKB 131072: 128 MB)',
+        probe(FLAGS) === 'false', probe(FLAGS));
+    check('code cache: V8 refuses it with other flags', probe(['--expose-gc', '--max_old_space_size=128']) === 'true',
+        probe(['--expose-gc', '--max_old_space_size=128']));
+    const other = path.join(T, 'other-app.js');
+    fs.writeFileSync(other, BODY.replace('a + b', 'b + a + 0'));
+    check('code cache: made for the bundle installed', probe(FLAGS, other) === 'true');
+    const odd = root.run(['install', '--artifact', art('1.2.0', 'var x = 2;\n', { memoryThresholdKB: 150000 }), '--yes']);
+    check('code cache: an odd budget rounds down to whole MB, as the app manager\'s does (150000 KB: 146)',
+        odd.status === 0 && probe(['--expose-gc', '--serialize_eager', '--max_old_space_size=146']) === 'false' &&
+        probe(FLAGS) === 'true', odd.out);
+    const none = root.run(['install', '--artifact', art('1.3.0', 'var x = 3;\n', null), '--yes']);
+    check('code cache: no memoryThresholdKB, no cache, said', none.status === 0 && !fs.existsSync(cache) &&
+        none.out.includes('cache_app: no code cache made at the install: its package.json names no memoryThresholdKB'), none.out);
+    const bad = root.run(['install', '--artifact', art('1.4.0', 'var = ;\n'), '--yes']);
+    check('code cache: a bundle V8 cannot compile leaves no cache and no file beside it, and the install stands',
+        bad.status === 0 && !fs.existsSync(cache) && fs.readdirSync(data).length === 0 &&
+        bad.out.includes('warning: cache_app: no code cache made at the install (node exited 1') &&
+        root.state().apps.cache_app.version === '1.4.0', bad.out);
+    const slow = root.run(['install', '--artifact', art('1.5.0', BODY), '--yes'], { MGU_DEPLOY_CODE_CACHE_MS: '1' });
+    check('code cache: a compile cut short leaves none', slow.status === 0 && !fs.existsSync(cache) && fs.readdirSync(data).length === 0 &&
+        slow.out.includes('no code cache made at the install ('), slow.out);
+    const pre = root.run(['install', '--artifact', art('1.6.0', BODY, undefined,
+        [{ name: 'pregenerated.bytecode', data: Buffer.from('the app manager\'s'), mode: 0o644 }]), '--yes']);
+    check('code cache: none beside the one the app manager made at the install (iDrive 8), which the entry point takes first',
+        pre.status === 0 && !fs.existsSync(cache) && !pre.out.includes('code cache made'), pre.out);
+    fs.writeFileSync(cache, 'the cache of 1.6.0');
+    const stat = root.run(['status']);
+    check('code cache: a run that installs nothing makes none', stat.status === 0 && fs.readFileSync(cache, 'utf8') === 'the cache of 1.6.0' &&
+        !stat.out.includes('code cache made'), stat.out);
+    const stock = fakeRoot();
+    stock.run(['install', '--artifact', appArtifact('plain_app', '1.0.0', true), '--yes']);
+    const puid = stock.state().apps.plain_app.uid;
+    fs.mkdirSync(path.join(stock.home(puid), 'data'));
+    const plain = stock.run(['install', '--artifact', appArtifact('plain_app', '1.1.0', true, { oapAppSettings: { memoryThresholdKB: 131072 } }), '--yes']);
+    check('code cache: an entry point that compiles no cache gets none', plain.status === 0 &&
+        !fs.existsSync(path.join(stock.home(puid), 'data', 'app.js.bytecode')) && !plain.out.includes('code cache'), plain.out);
+}
+
 function testInplace() {
     const { root, first, mgr } = inplaceRoot();
     const request = root.p('var/opt/mgu-deploy/inplace/request.json');
@@ -1904,7 +3169,13 @@ function testInplace() {
         'second_app' in (readJsonOrNull(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`)) || {}) &&
         JSON.stringify(root.state().apps.second_app) === JSON.stringify({ uid: 13002, version: '1.0.0' }), JSON.stringify(root.state()));
     check('in place: the fallback copy is not rewritten when its bytes are the same', fs.statSync(copy).mtimeMs === copyAt);
+    // the entry point's code cache of 1.0.0's bundle: the firmware's V8 runs it for a bundle of the same length
+    const cache = path.join(root.home(13001), 'data/app.js.bytecode'), own = path.join(root.home(13001), 'data/settings.json');
+    write(cache, 'cache of 1.0.0');
+    write(own, '{}');
     const up = root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+    check('in place: an update removes the app\'s code cache, its other data stays', up.status === 0 && !fs.existsSync(cache) &&
+        fs.existsSync(own) && up.out.includes('fixture_app: its code cache goes'), up.out);
     check('in place: an update is the running manager\'s own update, uid kept, no re-seed, no bounce', up.status === 0 &&
         root.kills().length === 1 && readJson(root.entry('fixture_app')).userId === 13001 &&
         readJson(path.join(root.home(13001), 'source/package.json')).version === '1.1.0' &&
@@ -1915,6 +3186,16 @@ function testInplace() {
     check('in place: the hook logged both requests in the manager\'s log',
         root.managerLog().includes('hook mgu-deploy in-place install second_app: done') &&
         root.managerLog().includes('hook mgu-deploy in-place update fixture_app: done'), root.managerLog().join('\n'));
+    // the app owns its home: a data folder that is a link leads the removal nowhere
+    const elsewhere = root.p('var/opt/elsewhere');
+    write(path.join(elsewhere, 'app.js.bytecode'), 'not the app\'s');
+    fs.renameSync(path.join(root.home(13001), 'data'), root.p('var/opt/fixture_data'));
+    fs.symlinkSync(elsewhere, path.join(root.home(13001), 'data'));
+    const linked = root.run(['install', '--artifact', appArtifact('fixture_app', '1.2.0', true), '--yes']);
+    check('in place: an update leaves a file a linked data folder leads to', linked.status === 0 &&
+        fs.existsSync(path.join(elsewhere, 'app.js.bytecode')) && !linked.out.includes('its code cache goes'), linked.out);
+    fs.unlinkSync(path.join(root.home(13001), 'data'));
+    fs.renameSync(root.p('var/opt/fixture_data'), path.join(root.home(13001), 'data'));
 
     // a copy written after the manager started: it runs older code, so a bounce
     fs.utimesSync(copy, Date.now() / 1000 + 60, Date.now() / 1000 + 60);
@@ -1931,13 +3212,29 @@ function testInplace() {
     // UPDATE_FAILED; an install's reason or code; else its message): the same install after a bounce fails too
     [['an update (UPDATE_FAILED)', () => appArtifact('fixture_app', '1.1.0', true), { FAKE_INPLACE_REASON: 'UPDATE_FAILED' },
         'could not update fixture_app 1.1.0: UPDATE_FAILED', true],
+    ['an update (UPDATE_FAILED) with the installer\'s cause', () => appArtifact('fixture_app', '1.1.0', true), {
+        FAKE_INPLACE_REASON: 'UPDATE_FAILED', FAKE_INPLACE_ERROR: 'AppManagerStub::_callMethod appManager.update(fixture_app, PLATFORM,) ' +
+        'failed due to Error: AppManager::update (fixture_app, PLATFORM, null)(fixture_app) Package update failed due to Error: ' +
+        'AppManager::install Failed due to Error: AppDiskSpaceManager::allocate Not enough memory available. Can\'t allocate 0 Bytes, ' +
+        'there are only -3606181696 Bytes available.\n    at AppDiskSpaceManager.allocate (AppManagement.js:3233:4321)' },
+        'could not update fixture_app 1.1.0: UPDATE_FAILED: AppDiskSpaceManager::allocate Not enough memory available. ' +
+        'Can\'t allocate 0 Bytes, there are only -3606181696 Bytes available; the disk space the head unit gives apps is 3440 MB short, ' +
+        'the largest reservations: other_app 4096 MB, fixture_app 25 MB\n', true, (c) => {
+            // the reservations as the manager counts them: every registered app's, whatever its package names
+            const pkg = path.join(c.root.home(13001), 'source', 'package.json');
+            write(pkg, JSON.stringify(Object.assign(readJson(pkg), { oapAppSettings: { maxDiskUsage: 26214400 } })));
+            write(c.root.entry('other_app'), JSON.stringify({ userId: 13005 }));
+            write(path.join(c.root.home(13005), 'source', 'package.json'),
+                JSON.stringify({ name: 'another_name', version: '1.0.0', oapAppSettings: { maxDiskUsage: 4294967296 } }));
+        }],
     ['a fresh install with a reason code', () => appArtifact('second_app', '1.0.0', true), { FAKE_INPLACE_REASON: 'APP_INSTALLATION_FAILED' },
         'could not install second_app 1.0.0: APP_INSTALLATION_FAILED', false],
     ['a fresh install with AppManager\'s message', () => appArtifact('second_app', '1.0.0', true), { FAKE_INPLACE_ERROR:
         'AppManagerStub::_callMethod appManager.install(second_app, ) failed due to Error: AppManager::install Failed due to validation failed' },
         'could not install second_app 1.0.0: validation failed', false]]
-        .forEach(([what, artifact, env, why, update]) => {
+        .forEach(([what, artifact, env, why, update, prep]) => {
             const c = inplaceRoot('fail', { minUp: 1 }, env);
+            if (prep) prep(c);
             const r = c.root.run(['install', '--artifact', artifact(), '--yes']);
             check(`in place: ${what} the manager failed in its installer fails with its reason, exit 1, no bounce, rolled back`,
                 r.status === 1 && r.out.includes(`mgu-deploy: the app manager ${why}`) && r.out.includes('rolling back') &&
@@ -2352,6 +3649,8 @@ function testInterrupted() {
     const a = fakeRoot();
     interrupted(a, 'ghost_app');
     record(a, 'ghost_app');
+    const tool = ['install', '--artifact', toolArtifact('0.2.0'), '--yes'];
+    for (let i = 0; i < 4; i++) a.run(tool);
     const ar = next(a);
     const cleanup = fs.readdirSync(a.p('var/opt/mgu-deploy/backups')).filter((n) => /-cleanup$/.test(n))[0];
     const cman = cleanup ? readJson(a.p(`var/opt/mgu-deploy/backups/${cleanup}/manifest.json`)) : { entries: [] };
@@ -2368,6 +3667,7 @@ function testInterrupted() {
     // no record: the snapshot of its install shows this tool placed it
     const b = fakeRoot();
     interrupted(b, 'ghost_app');
+    for (let i = 0; i < 4; i++) b.run(tool);
     const br = next(b);
     check('interrupted: without a record, the snapshot of its install shows this tool placed it: removed',
         br.status === 0 && br.out.includes('removed what an interrupted install of ghost_app left') &&
@@ -2746,7 +4046,7 @@ function deployCopy(version) {
     const top = fs.mkdtempSync(path.join(T, 'deploy-'));
     const dir = path.join(top, 'deploy');
     fs.mkdirSync(dir);
-    cp.execFileSync('cp', ['-R', path.join(DEPLOY, 'unit'), path.join(DEPLOY, 'component.json'), dir]);
+    cp.execFileSync('cp', ['-R', path.join(DEPLOY, 'unit'), path.join(DEPLOY, 'wipe-guard'), path.join(DEPLOY, 'component.json'), dir]);
     fs.mkdirSync(path.join(top, 'tools'));
     LINK_FILES.forEach((n) => fs.copyFileSync(path.join(TOOLS, n), path.join(top, 'tools', n)));
     const c = readJson(path.join(dir, 'component.json'));
@@ -2769,17 +4069,26 @@ function testSelf() {
     check('self: deploy/hu artifact deploy builds mgu-deploy@<version>.tgz', builds.every((b) => b.r.status === 0 && fs.existsSync(b.file)),
         builds.map((b) => b.r.stderr).join('\n'));
     check('self: two builds are byte-identical', sha256(fs.readFileSync(builds[0].file)) === sha256(fs.readFileSync(builds[1].file)));
-    check('self: the artifact holds its ten files and its manifest', JSON.stringify(tarList(builds[0].file)) === JSON.stringify([
-        'component.json', 'files/fallback_build.js', 'files/mgu-app-fallback-id8.service', 'files/mgu-app-fallback.service',
-        'files/mgu-deploy-apply.service', 'files/mgu-deploy-cleanup.service', 'files/mgu-deploy-verify.service',
-        'files/mgu-deploy.js', 'files/mgu-deploy.sh',
-        'files/oap_link.js', 'files/oap_pack.js']),
+    check('self: the artifact holds its eighteen files and its manifest', JSON.stringify(tarList(builds[0].file)) === JSON.stringify([
+        'component.json', 'files/fallback_build.js', 'files/libmgu-wipe-guard.so', 'files/mgu-app-fallback-id8.service',
+        'files/mgu-app-fallback.service', 'files/mgu-deploy-apply.service', 'files/mgu-deploy-cleanup.service',
+        'files/mgu-deploy-safe-mode.service', 'files/mgu-deploy-verify.service', 'files/mgu-deploy-wipe-guard.service',
+        'files/mgu-deploy.js', 'files/mgu-deploy.sh', 'files/oap_link.js', 'files/oap_pack.js', 'files/oapcontroller-wipe-guard.conf',
+        'files/safe_mode.sh', 'files/var-opt-ro-safe-mode.conf', 'files/wipe_guard.js']),
     tarList(builds[0].file).join(' '));
     const built = untar(builds[0].file)['component.json'].data;
-    const huText = fs.readFileSync(HU, 'utf8');
-    const unstaged = readJson(path.join(DEPLOY, 'component.json')).files.map((f) => f.path)
-        .filter((n) => huText.indexOf(`{ name: '${n}'`) < 0);
-    check('self: deploy/hu stages every file of the deploy tool\'s manifest', unstaged.length === 0, unstaged.join(' '));
+    const compManifest = readJson(path.join(DEPLOY, 'component.json'));
+    const bin16 = fs.mkdtempSync(path.join(T, 'bin16-'));
+    fs.symlinkSync(path.join(HERE, 'fake_ssh.sh'), path.join(bin16, 'ssh'));
+    const log16 = path.join(fs.mkdtempSync(path.join(T, 'ssh16-')), 'log');
+    const stage16 = hu(['status'], { PATH: `${bin16}:${process.env.PATH}`, FAKE_SSH_LOG: log16, HU_HOST: '127.0.0.1' });
+    const stageTar = path.join(path.dirname(log16), 'stage.tgz');
+    if (fs.existsSync(`${log16}.0`)) fs.copyFileSync(`${log16}.0`, stageTar);
+    const stagedFiles = fs.existsSync(stageTar) ? untar(stageTar) : {};
+    const unstaged = compManifest.files.filter((f) => !stagedFiles[f.path] || stagedFiles[f.path].mode !== parseInt(f.mode, 8))
+        .map((f) => `${f.path}(want ${f.mode}, got ${stagedFiles[f.path] ? stagedFiles[f.path].mode.toString(8) : 'missing'})`);
+    check('self: deploy/hu stages every file of the deploy tool\'s manifest with its mode',
+        stage16.status === 0 && unstaged.length === 0, unstaged.join(' ') || stage16.stderr);
 
     // run from deploy/unit (no component.json beside it): the manifest is synthesized
     const root = fakeRoot();
@@ -2801,8 +4110,10 @@ function testSelf() {
     // the kit layout: component.json beside the script
     const kit = fs.mkdtempSync(path.join(T, 'kit-'));
     ['mgu-deploy.js', 'mgu-deploy.sh', 'fallback_build.js', 'mgu-app-fallback.service', 'mgu-deploy-apply.service', 'mgu-deploy-verify.service',
-        'mgu-deploy-cleanup.service', 'mgu-app-fallback-id8.service'].forEach((n) =>
+        'mgu-deploy-cleanup.service', 'mgu-app-fallback-id8.service', 'safe_mode.sh', 'mgu-deploy-safe-mode.service',
+        'var-opt-ro-safe-mode.conf', 'wipe_guard.js', 'mgu-deploy-wipe-guard.service', 'oapcontroller-wipe-guard.conf'].forEach((n) =>
         fs.copyFileSync(path.join(DEPLOY, 'unit', n), path.join(kit, n)));
+    fs.copyFileSync(path.join(DEPLOY, 'wipe-guard', 'build', 'target', 'libmgu-wipe-guard.so'), path.join(kit, 'libmgu-wipe-guard.so'));
     LINK_FILES.forEach((n) => fs.copyFileSync(path.join(TOOLS, n), path.join(kit, n)));
     fs.copyFileSync(path.join(DEPLOY, 'component.json'), path.join(kit, 'component.json'));
     const kroot = fakeRoot();
@@ -3041,6 +4352,75 @@ function testCheck() {
     root.run(['install', '--artifact', checkArtifact('0.3.0'), '--yes'], env);
     root.run(['rollback', 'fixture-tool', '--yes'], env);
     check('check: a rollback drops the note for the next start', !fs.existsSync(root.p('var/opt/mgu-deploy/verify.json')));
+
+    // versions installed while the one before them still waits for its check (the boot check waits for its
+    // uptime without the lock): the version that passed a check stays the one to go back to
+    const kept = (rt) => fs.readdirSync(path.join(rt.tool('fixture-tool'), 'versions')).sort().join(',');
+    const atBoot = (rt, text) => write(rt.p('var/opt/mgu-deploy/recmgr-at-boot.json'),
+        JSON.stringify({ boot: fs.readFileSync(rt.p('proc/boot_id'), 'utf8').trim(), text }));
+    /* 0.2.0 passed its check, 0.3.0 waits for its check at this start */
+    const due = () => {
+        const rt = fakeRoot({ active: 'fixture-tool.service' });
+        rt.run(['install', '--artifact', checkArtifact('0.2.0'), '--yes'], env);
+        rt.reboot(Math.floor(Date.now() / 1000) + 5);
+        rt.run(['verify'], env);
+        atBoot(rt, '[Whitelist]\n');
+        rt.run(['install', '--artifact', checkArtifact('0.3.0'), '--yes'], env);
+        rt.reboot(Math.floor(Date.now() / 1000) + 10);
+        return rt;
+    };
+    const chain = () => {
+        const rt = due();
+        atBoot(rt, '[Whitelist]\n');
+        const r4 = rt.run(['install', '--artifact', checkArtifact('0.4.0'), '--yes'], env);
+        const r5 = rt.run(['install', '--artifact', checkArtifact('0.5.0'), '--yes'], env);
+        return { rt, out: r4.out + r5.out, noted: (readJsonOrNull(rt.p('var/opt/mgu-deploy/verify.json')) || {})['fixture-tool'] };
+    };
+    let c = chain();
+    check('check: an update over a version not checked yet keeps the version before that as the one to go back to',
+        c.noted && c.noted.version === '0.5.0' && c.noted.previous === '0.2.0' && JSON.stringify(c.noted.unchecked) === '["0.3.0","0.4.0"]' &&
+        kept(c.rt) === '0.2.0,0.4.0,0.5.0' && c.out.includes('0.2.0 comes back if it does not work (0.3.0 was not checked yet)') &&
+        c.out.includes('0.2.0 comes back if it does not work (0.4.0 was not checked yet)'),
+        `${c.out}\n${JSON.stringify(c.noted)} ${kept(c.rt)}`);
+    c.rt.reboot(Math.floor(Date.now() / 1000) + 15);
+    fs.writeFileSync(path.join(dir, 'fail-0.5.0'), '');
+    r = c.rt.run(['verify'], env);
+    last = readJsonOrNull(c.rt.p('var/opt/mgu-deploy/last-verify.json')) || {};
+    check('check: one that fails then goes back to the version that passed its check',
+        r.status === 0 && cur(c.rt) === 'versions/0.2.0' && last.results && last.results[0].rolledBack === true &&
+        last.results[0].previous === '0.2.0', `${r.out}\n${JSON.stringify(last)}`);
+    fs.unlinkSync(path.join(dir, 'fail-0.5.0'));
+    c = chain();
+    c.rt.reboot(Math.floor(Date.now() / 1000) + 15);
+    r = c.rt.run(['verify'], env);
+    check('check: one that passes then keeps the version to go back to beside it, the versions between go',
+        r.status === 0 && cur(c.rt) === 'versions/0.5.0' && kept(c.rt) === '0.2.0,0.5.0' &&
+        c.rt.status().components.find((x) => x.id === 'fixture-tool').previous === '0.2.0', `${r.out}\n${kept(c.rt)}`);
+    // meanwhile Undo update goes back to it too
+    c = chain();
+    check('check: Undo update while it waits for its check names the version that passed its check',
+        c.rt.status().components.find((x) => x.id === 'fixture-tool').previous === '0.2.0');
+    r = c.rt.run(['rollback', 'fixture-tool', '--yes'], env);
+    check('check: a rollback then goes back to it', r.status === 0 && cur(c.rt) === 'versions/0.2.0' &&
+        !fs.existsSync(c.rt.p('var/opt/mgu-deploy/verify.json')), r.out);
+}
+
+/* A tool an installed app requires (the updater's record of its install)
+ * stays while the app is installed. */
+function testUninstallRequired() {
+    const root = fakeRoot();
+    root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    fs.mkdirSync(root.p('var/opt/mgu-updater/state'), { recursive: true });
+    fs.writeFileSync(root.p('var/opt/mgu-updater/state/origins.json'),
+        JSON.stringify({ fixture_app: { source: 'mgu-store', commit: null, requires: { 'fixture-tool': '0.1.0' } } }));
+    const tool = () => fs.existsSync(root.p('var/opt/fixture-tool/current/component.json'));
+    let r = root.run(['uninstall', 'fixture-tool', '--yes']);
+    check('uninstall: a tool an installed app requires is refused, naming the app', r.status === 2 &&
+        r.out.includes('fixture-tool is required by fixture_app') && tool(), r.out);
+    r = root.run(['uninstall', 'fixture_app', '--yes']);
+    r = r.status === 0 ? root.run(['uninstall', 'fixture-tool', '--yes']) : r;
+    check('uninstall: the tool goes once the app is removed', r.status === 0 && !tool(), r.out);
 }
 
 function testAppRollback() {
@@ -3060,6 +4440,14 @@ function testAppRollback() {
         r.status === 0 && !fs.existsSync(kept('1.0.0')) && fs.existsSync(kept('1.1.0')) && fs.existsSync(kept('1.2.0')) &&
         app().previous === '1.1.0', fs.readdirSync(root.p('var/opt/mgu-deploy/kept/fixture_app')).join(' '));
 
+    const { bin } = installBin(root);
+    const original = fs.readFileSync(kept('1.2.0'));
+    fs.copyFileSync(appArtifact('fixture_app', '1.2.0', true, { description: 'x'.repeat(1048576) }), kept('1.2.0'));
+    write(path.join(bin, 'stat'), '#!/bin/sh\necho "131328 4096 6000"\n', 0o755);
+    const short = root.run(['rollback', 'fixture_app', '--yes'], { PATH: `${bin}:${root.env.PATH}` });
+    check('app rollback: the current package must fit for recovery before uninstall',
+        short.status !== 0 && short.out.includes('MiB') && app().version === '1.2.0', short.out);
+    fs.writeFileSync(kept('1.2.0'), original);
     r = root.run(['rollback', 'fixture_app', '--yes']);
     const now = app();
     check('app rollback: uninstall, then the kept older package installs', r.status === 0 && now.version === '1.1.0' &&
@@ -3073,15 +4461,50 @@ function testAppRollback() {
 
     // the older package does not install: the version that was there comes back
     root.run(['install', '--artifact', appArtifact('fixture_app', '1.3.0', true), '--yes']);
-    fs.writeFileSync(kept('1.1.0'), 'not a package');
+    fs.copyFileSync(appArtifact('fixture_app', '1.1.0', true, { mguHmi: ['ID8'] }), kept('1.1.0'));
     r = root.run(['rollback', 'fixture_app', '--yes']);
     const back = app();
     check('app rollback: an older package that does not install puts the installed version back, exit 1',
         r.status === 1 && back.version === '1.3.0' && r.out.includes('installing fixture_app 1.3.0 again') &&
         fs.readFileSync(path.join(root.home(back.uid), 'data/settings.json'), 'utf8') === '{"theme":"dark"}\n', r.out);
 
+    fs.writeFileSync(kept('1.1.0'), 'not a package');
+    r = root.run(['rollback', 'fixture_app', '--yes']);
+    check('app rollback: an older package that does not read is refused before the removal, exit 2',
+        r.status === 2 && r.out.includes('unreadable tgz') && app().version === '1.3.0' && app().uid === back.uid, r.out);
+
     root.run(['uninstall', 'fixture_app', '--yes']);
     check('app rollback: an uninstall removes its kept packages', !fs.existsSync(root.p('var/opt/mgu-deploy/kept/fixture_app')));
+}
+
+/* install --older: an app older than the installed one, as its source wants it. */
+function testAppOlder() {
+    const root = fakeRoot();
+    const app = () => root.status().components.find((c) => c.id === 'fixture_app') || {};
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    let r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.4.0', true), '--yes']);
+    write(path.join(root.home(app().uid), 'data/settings.json'), '{"theme":"dark"}\n');
+    r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.2.0', true), '--yes']);
+    check('app older: without --older a lower version is refused, exit 2', r.status === 2 && r.out.includes('downgrade') && app().version === '1.4.0', r.out);
+    r = root.run(['install', '--older', '--artifact', appArtifact('fixture_app', '1.2.0', true), '--yes']);
+    const now = app();
+    check('app older: --older installs it, its data carried over', r.status === 0 && now.version === '1.2.0' &&
+        r.out.includes('installing fixture_app 1.2.0 over 1.4.0') &&
+        fs.readFileSync(path.join(root.home(now.uid), 'data/settings.json'), 'utf8') === '{"theme":"dark"}\n', r.out);
+    r = root.run(['install', '--older', '--artifact', appArtifact('fixture_app', '1.3.0', true), '--yes']);
+    check('app older: --older with a newer version is an update', r.status === 0 && app().version === '1.3.0' &&
+        !r.out.includes(' over '), r.out);
+    r = root.run(['install', '--older', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+    check('app older: --older takes one artifact, exit 2', r.status === 2 && r.out.includes('--older takes one --artifact'), r.out);
+    const uid = app().uid;
+    r = root.run(['install', '--older', '--artifact', appArtifact('fixture_app', '1.2.0', true, { mguHmi: ['ID8'] }), '--yes']);
+    check('app older: one not for this head unit is refused before the removal, exit 2',
+        r.status === 2 && r.out.includes('is for iDrive 8') && app().version === '1.3.0' && app().uid === uid, r.out);
+    fs.rmSync(root.p('var/opt/mgu-deploy/kept/fixture_app/fixture_app@1.3.0.tgz'), { force: true });
+    fs.rmSync(root.preinstalled('fixture_app', '1.3.0'), { force: true });
+    r = root.run(['install', '--older', '--artifact', appArtifact('fixture_app', '1.2.0', true), '--yes']);
+    check('app older: with the installed version\'s package not kept it is refused before the removal, exit 2',
+        r.status === 2 && r.out.includes('its package is not kept to come back to') && app().version === '1.3.0' && app().uid === uid, r.out);
 }
 
 function testRollback() {
@@ -3453,6 +4876,89 @@ function hookArtifact(version, edit) {
     return path.join(out, `fixture-tool@${version}.tgz`);
 }
 
+/* restore: a tool the backup puts on another version, or removes, runs the
+ * deactivate of the version it leaves first, all of it in place; one that
+ * fails refuses the restore and that version is activated again; a tool
+ * the backup leaves on its version runs no hook. */
+function testRestoreDeactivate() {
+    const fresh = () => {
+        const root = fakeRoot({ recmgr: ['fixture-tool'], active: 'fixture-tool.service' });
+        root.log = `${root.R}.hooks.log`;
+        root.hooks = () => (fs.existsSync(root.log) ? fs.readFileSync(root.log, 'utf8').split('\n').filter(Boolean) : []);
+        root.env = (extra) => Object.assign({ FAKE_HOOK_LOG: root.log }, extra || {});
+        root.current = () => { try { return fs.readlinkSync(path.join(root.tool('fixture-tool'), 'current')); } catch (e) { return null; } };
+        root.snap = () => fs.readdirSync(root.p('var/opt/mgu-deploy/backups')).filter((d) => /-install$/.test(d)).sort().pop();
+        let r = root.run(['install', '--artifact', hookArtifact('1.0.0'), '--yes'], root.env());
+        if (r.status !== 0) throw new Error(r.out);
+        r = root.run(['install', '--artifact', hookArtifact('1.1.0'), '--yes'], root.env());
+        if (r.status !== 0) throw new Error(r.out);
+        return root;
+    };
+    const short = (lines) => lines.map((l) => l.split(' ').slice(0, 2).join(' '));
+
+    // back to the version before the update
+    let root = fresh(), snap = root.snap(), n = root.hooks().length;
+    let r = root.run(['restore', snap, '--yes'], root.env());
+    check('restore deactivate: a restore putting a tool back on its earlier version runs the deactivate of the version it leaves first, all of it in place',
+        r.status === 0 && root.current() === 'versions/1.0.0' && root.hooks().slice(n).length === 1 &&
+        root.hooks()[n] === 'deactivate 1.1.0 cwd=fixture-tool/versions/1.1.0 current=versions/1.1.0 unit=yes active=active', `${r.out}\n${root.hooks().slice(n).join('\n')}`);
+    check('restore deactivate: the version left is recorded deactivated',
+        ((root.state().deactivated || {})['fixture-tool'] || []).includes('1.1.0'), JSON.stringify(root.state().deactivated));
+
+    // to a version recorded deactivated (a rollback left it): its record goes once the restore makes it current
+    root = fresh();
+    r = root.run(['rollback', 'fixture-tool', '--yes'], root.env());
+    if (r.status !== 0 || root.current() !== 'versions/1.0.0') throw new Error(r.out);
+    snap = fs.readdirSync(root.p('var/opt/mgu-deploy/backups')).filter((d) => /-rollback$/.test(d)).sort().pop();
+    n = root.hooks().length;
+    r = root.run(['restore', snap, '--yes'], root.env());
+    const marks = (root.state().deactivated || {})['fixture-tool'] || [];
+    check('restore deactivate: a restore back to a version recorded deactivated runs the deactivate of the one it leaves, and the version made current keeps no record',
+        r.status === 0 && root.current() === 'versions/1.1.0' && JSON.stringify(short(root.hooks().slice(n))) === JSON.stringify(['deactivate 1.0.0']) &&
+        !marks.includes('1.1.0') && marks.includes('1.0.0'), `${r.out}\n${JSON.stringify(marks)}\n${root.hooks().slice(n).join('\n')}`);
+
+    // a backup recording the tool's current on the version it is on: no hook
+    root = fresh();
+    r = root.run(['install', '--artifact', hookArtifact('1.1.0'), '--yes'], root.env());
+    if (r.status !== 0) throw new Error(r.out);
+    snap = root.snap(); n = root.hooks().length;
+    r = root.run(['restore', snap, '--yes'], root.env());
+    check('restore deactivate: a backup recording the tool on its current version runs no hook of it',
+        r.status === 0 && root.current() === 'versions/1.1.0' && root.hooks().slice(n).length === 0, `${r.out}\n${root.hooks().slice(n).join('\n')}`);
+
+    // a deactivate that fails: refused, nothing restored, activated again
+    root = fresh(); snap = root.snap(); n = root.hooks().length;
+    r = root.run(['restore', snap, '--yes'], root.env({ FAKE_HOOK_FAIL: 'deactivate@1.1.0' }));
+    check('restore deactivate: a deactivate that fails refuses the restore, exit 2, nothing restored, and that version is activated again',
+        r.status === 2 && root.current() === 'versions/1.1.0' && r.out.includes('fixture-tool 1.1.0: deactivate exited 3') && r.out.includes('nothing restored') &&
+        JSON.stringify(short(root.hooks().slice(n))) === JSON.stringify(['deactivate 1.1.0', 'activate 1.1.0']), `${r.out}\n${root.hooks().slice(n).join('\n')}`);
+
+    // restore stock: the tool goes, after the hooks of its removal (a kept version whose deactivate is owed
+    // runs it too); a restart its deactivate asks for is pending under the deploy tool
+    root = fresh();
+    const owed = root.state();
+    owed.deactivate_owed = { 'fixture-tool': ['1.0.0'] };
+    write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(owed));
+    n = root.hooks().length;
+    r = root.run(['restore', 'stock', '--yes'], root.env({ FAKE_HOOK_REBOOT: 'patch removed; the original runs from the next start', FAKE_HOOK_REBOOT_ON: 'deactivate@1.1.0' }));
+    const after = root.state();
+    check('restore deactivate: a restore that removes a tool runs the hooks of its removal first, and keeps no record of it',
+        r.status === 0 && root.current() === null && JSON.stringify(short(root.hooks().slice(n))) === JSON.stringify(['deactivate 1.1.0', 'deactivate 1.0.0']) &&
+        !((after.deactivated || {})['fixture-tool']) && !((after.deactivate_owed || {})['fixture-tool']), `${r.out}\n${root.hooks().slice(n).join('\n')}`);
+    check('restore deactivate: a restart the removed tool\'s deactivate asks for is pending under the deploy tool',
+        (after.pending_reboot || []).some((p) => p.id === 'mgu-deploy' && /fixture-tool removed: patch removed/.test(p.reason)) &&
+        !(after.pending_reboot || []).some((p) => p.id === 'fixture-tool'), JSON.stringify(after.pending_reboot));
+
+    // a backup that leaves the tool on its version: no hook
+    root = fresh();
+    r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes'], root.env());
+    if (r.status !== 0) throw new Error(r.out);
+    snap = root.snap(); n = root.hooks().length;
+    r = root.run(['restore', snap, '--yes'], root.env());
+    check('restore deactivate: a restore that leaves a tool on its version runs no hook of it',
+        r.status === 0 && root.current() === 'versions/1.1.0' && root.hooks().slice(n).length === 0, `${r.out}\n${root.hooks().slice(n).join('\n')}`);
+}
+
 function testHooks() {
     const art = (v) => hookArtifact(v);
     const m = JSON.parse(untar(art('1.0.0'))['component.json'].data);
@@ -3755,6 +5261,8 @@ function testRollbackRemoves() {
     const setup = (art) => {
         const root = fakeRoot({ recmgr: ['fixture-tool', 'fixture-tool-extra'], active: `fixture-tool.service ${extra}` });
         write(root.p('etc/crashhandler-restartlist.conf'), CRASH_LIST);
+        // the names recmgr loaded are the firmware's list's: they stay
+        const stockRec = fs.readFileSync(root.p('etc/recmgr-restartlist.conf'), 'utf8');
         const log = `${root.R}.hooks.log`;
         root.run(['install', '--artifact', older, '--yes'], { FAKE_HOOK_LOG: log });
         const r = root.run(['install', '--artifact', art, '--yes'], { FAKE_HOOK_LOG: log });
@@ -3764,7 +5272,7 @@ function testRollbackRemoves() {
         fs.writeFileSync(log, '');
         const sys = (rel) => root.p(`etc/systemd/system/${rel}`);
         return {
-            root, log,
+            root, log, stockRec,
             hooks: () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean),
             short: () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' ').slice(0, 2).join(' ')),
             current: () => fs.readlinkSync(path.join(root.tool('fixture-tool'), 'current')),
@@ -3789,8 +5297,8 @@ function testRollbackRemoves() {
         t.hooks()[1].startsWith('activate 1.0.0 cwd=fixture-tool/versions/1.0.0 current=versions/1.0.0 '), `${r.out}\n${t.hooks().join('\n')}`);
     check('rollback removal: what only 1.1.0 installed goes (its running unit stopped first), what 1.0.0 lists stays',
         t.pieces().length === 0 && t.kept() && t.root.systemctlCalls().slice(before).includes(`stop ${extra}`), `${r.out}\n${t.pieces().join()}`);
-    check('rollback removal: its recmgr and crash handler names go, the rest of each list stays',
-        t.recmgr() === recBefore.split('\nfixture-extra-name').join('').split('\nfixture-tool-extra').join('') &&
+    check('rollback removal: the recmgr and crash handler names it added go; the names the list had before it and the rest of each list stay',
+        t.recmgr() === t.stockRec && recBefore.split('\nfixture-extra-name').join('') === t.stockRec &&
         t.crash() === CRASH_LIST && r.out.includes('crash handler whitelist: removed fixture-extra-prog'), `${t.recmgr()}\n${t.crash()}`);
     check('rollback removal: the newer version stays kept', fs.existsSync(path.join(t.root.tool('fixture-tool'), 'versions/1.1.0/component.json')));
     r = t.root.run(['rollback', 'fixture-tool', '--yes'], { FAKE_HOOK_LOG: t.log });
@@ -3837,9 +5345,9 @@ function testRollbackRemoves() {
     fs.unlinkSync(cur);
     fs.symlinkSync('versions/1.0.0', cur);
     r = t.root.run(['uninstall', 'fixture-tool', '--yes'], { FAKE_HOOK_LOG: t.log });
-    check('rollback removal: an uninstall takes out the units, links, drop-ins and list names of every kept version',
+    check('rollback removal: an uninstall takes out the units, links, drop-ins and the list names it added of every kept version',
         r.status === 0 && !fs.existsSync(t.root.tool('fixture-tool')) && t.pieces().length === 0 &&
-        !/fixture-(tool|extra)/.test(t.recmgr()) && t.crash() === CRASH_LIST, `${r.out}\n${t.pieces().join()}\n${t.recmgr()}`);
+        t.recmgr() === t.stockRec && t.crash() === CRASH_LIST, `${r.out}\n${t.pieces().join()}\n${t.recmgr()}`);
 
     // a failed install whose deactivate fails too: the new version stays current
     t = setup(withDeactivate);
@@ -3863,7 +5371,7 @@ function testRollbackRemoves() {
     r = t.root.run(['install', '--artifact', plain, '--yes'], { FAKE_HOOK_LOG: t.log });
     check('version change: an update runs only its own activate; what only the version before installed goes',
         r.status === 0 && t.current() === 'versions/1.2.0' && JSON.stringify(t.short()) === JSON.stringify(['activate 1.2.0']) &&
-        t.pieces().length === 0 && t.kept() && t.recmgr() === recBefore.split('\nfixture-extra-name').join('').split('\nfixture-tool-extra').join('') &&
+        t.pieces().length === 0 && t.kept() && t.recmgr() === t.stockRec &&
         t.crash() === CRASH_LIST, `${r.out}\n${t.hooks().join('\n')}\n${t.pieces().join()}`);
 
     // an update after a rollback that left 1.1.0's pieces in place (as an earlier deploy tool's did)
@@ -4227,6 +5735,9 @@ function testRemoveWhenUnused() {
         !fs.existsSync(fl.p('etc/systemd/system/late.target.wants/mgu-deploy-cleanup.service')) &&
         !fs.existsSync(fl.p('var/opt/mgu-deploy/remove-when-unused.json')) &&
         fs.readFileSync(fl.p('etc/recmgr-restartlist.conf'), 'utf8') === recBefore, r.out);
+    const flCalls = fl.systemctlCalls();
+    check('unused: that rollback reloads systemd after the units are back',
+        flCalls.lastIndexOf('daemon-reload') > flCalls.lastIndexOf('stop fixture-tool.service'), flCalls.join("; ") + "\n" + r.out);
     const flog = fs.readFileSync(`${fl.R}.hooks.log`, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' ').slice(0, 2).join(' '));
     check('unused: and the tool, back after its deactivate ran, is activated again',
         JSON.stringify(flog.slice(-2)) === JSON.stringify(['deactivate 1.0.0', 'activate 1.0.0']), flog.join('; '));
@@ -4249,13 +5760,16 @@ function testRemoveWhenUnused() {
         r.out.includes('../etc/passwd') && r.out.includes('is not an absolute file path'), r.out);
 }
 
-/* stock and the newest ten snapshots stay */
 function testBackupRetention() {
     const root = fakeRoot();
-    for (let i = 0; i < 12; i++) root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    const recent = [];
+    for (let i = 0; i < 5; i++) {
+        const run = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+        recent.push(path.basename(/^backup: (.+)$/m.exec(run.out)[1]));
+    }
     const names = fs.readdirSync(root.p('var/opt/mgu-deploy/backups')).sort();
-    check('backups: stock and the 10 newest snapshots are kept',
-        names.length === 11 && names.includes('stock'), names.join(' '));
+    check('backups: stock and the three newest snapshots are kept',
+        names.join() === recent.slice(-3).concat('stock').sort().join(), names.join(' '));
     const r = root.run(['restore', 'stock', '--yes']);
     check('backups: stock still restores after pruning', r.status === 0 && !fs.existsSync(root.tool('fixture-tool')), r.out);
 }
@@ -4288,6 +5802,26 @@ function testLock() {
     r = root.run(['uninstall', 'fixture-tool', '--yes']);
     check('lock: a lock whose holder is gone is taken over', r.status === 0 && !fs.existsSync(root.tool('fixture-tool')) &&
         !fs.existsSync(lock), r.out);
+    // the boot check waits for its uptime without the lock: the start's other runs go ahead meanwhile
+    write(root.p('proc/uptime'), '20.00 10.00\n');
+    write(root.p('var/opt/mgu-deploy/verify.json'), JSON.stringify({ 'fixture-tool': { version: '0.2.0', previous: null, boot: 'boot-0' } }));
+    const outFile = `${root.R}.verify.out`;
+    const fd = fs.openSync(outFile, 'w');
+    const child = cp.spawn(UNIT_NODE, [UNIT_JS, 'verify'],
+        { env: Object.assign({}, root.env, { MGU_DEPLOY_VERIFY_AFTER_S: '32' }), stdio: ['ignore', fd, fd] });
+    fs.closeSync(fd);
+    const t0 = Date.now();
+    while (!fs.readFileSync(outFile, 'utf8').includes('once the head unit has been up 32s') && Date.now() - t0 < 10000) sleep(100);
+    r = runWait(['install', '--artifact', toolArtifact('0.2.0'), '--yes'], 500);
+    check('lock: an install runs while the boot check waits', r.status === 0 && !r.out.includes('waiting for the mgu-deploy run') &&
+        fs.existsSync(root.tool('fixture-tool')), r.out);
+    const lastFile = root.p('var/opt/mgu-deploy/last-verify.json');
+    while (!(fs.existsSync(lastFile) && !fs.existsSync(lock)) && Date.now() - t0 < 30000) sleep(100);
+    const last = readJsonOrNull(lastFile);
+    check('lock: the boot check then takes the lock and checks the version current at that time',
+        last && JSON.stringify(last.results) === JSON.stringify([{ id: 'fixture-tool', version: '0.2.0', ok: true }]) &&
+        !fs.existsSync(root.p('var/opt/mgu-deploy/verify.json')) && !fs.existsSync(lock), fs.readFileSync(outFile, 'utf8') + JSON.stringify(last));
+    child.kill();
 }
 
 /* An id provisioning already uses keeps provisioning's flags: hidden. */
@@ -4383,6 +5917,39 @@ function testLegacyCurrent() {
     check('legacy current: a tool whose current is a folder uninstalls', r.status === 0 && !fs.existsSync(root.tool('fixture-tool')), r.out);
 }
 
+function testRootTemps() {
+    const root = fakeRoot();
+    const install = ['install', '--artifact', toolArtifact('0.2.0'), '--yes'];
+    root.run(install);
+    const file = root.p('var/opt/mgu-deploy/state.json');
+    const st = readJson(file);
+    const pid = 3900011;
+    st.inflight = { id: 'fixture_app', version: '1.0.0', pid, boot: 'other' };
+    write(file, JSON.stringify(st));
+    const pkg = root.preinstalled('fixture_app', '1.0.0');
+    const temp = (v) => root.preinstalled('fixture_app', v) + '.mgu-deploy.tmp-' + pid;
+    const old = pkg + '.tmp-' + pid;
+    const gone = temp('2.0.0');
+    const linked = temp('4.0.0');
+    const mounted = temp('5.0.0');
+    const keep = [pkg, pkg + '.tmp-3900012', pkg + '.mgu-deploy.tmp-' + process.pid,
+        root.preinstalled('foreign', '1.0.0') + '.tmp-' + pid, mounted, linked];
+    for (const f of keep.concat([old, gone])) write(f, 'package', 0o644);
+    fs.appendFileSync(root.p('proc/mounts'), 'tmpfs ' + mounted + ' tmpfs ro 0 0\n');
+    fs.symlinkSync(pkg, temp('3.0.0'));
+    fs.linkSync(linked, root.p('protected'));
+    fs.mkdirSync(temp('6.0.0'));
+    const status = root.run(['status', '--json', '--read-only']);
+    check('storage: reading status leaves interrupted copies alone', !status.status && fs.existsSync(old) && fs.existsSync(gone));
+    const tool = root.run(install);
+    check('storage: a tool install leaves package copies for the next app install', tool.status === 0 &&
+        fs.existsSync(old) && fs.existsSync(gone), tool.out);
+    const result = root.run(['install', '--artifact', appArtifact('second_app', '1.0.0', true), '--yes']);
+    check('storage: an app install removes marked and recorded dead package copies only', result.status === 0 &&
+        !fs.existsSync(old) && !fs.existsSync(gone) && keep.every((f) => fs.existsSync(f)) &&
+        fs.lstatSync(temp('3.0.0')).isSymbolicLink() && fs.statSync(temp('6.0.0')).isDirectory(), result.out);
+}
+
 /* A killed run's files go at the next changing run. */
 function testStaleFiles() {
     const root = fakeRoot();
@@ -4390,6 +5957,7 @@ function testStaleFiles() {
     const gone = Number(cp.spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim());
     const dd = root.p('var/opt/mgu-deploy');
     ['stage-', 'window-', 'main.fallback-'].forEach((p, i) => fs.mkdirSync(path.join(dd, `${p}${gone}${['', '.sh', '.js'][i]}`)));
+    write(path.join(dd, `snapshot.tmp-${gone}/files/0`), 'partial');
     fs.writeFileSync(path.join(dd, `write-${gone}-0`), 'x');
     fs.writeFileSync(path.join(dd, `state.json.tmp-${gone}`), 'x');
     fs.mkdirSync(path.join(root.tool('fixture-tool'), 'versions', `0.3.0.partial-${gone}`));
@@ -4398,6 +5966,14 @@ function testStaleFiles() {
     fs.writeFileSync(path.join(dd, `write-${process.pid}-0`), 'live');
     const oldKit = root.p('var/opt/mgu-deploy-kit-11'), newKit = root.p('var/opt/mgu-deploy-kit-12');
     fs.mkdirSync(oldKit); fs.mkdirSync(newKit);
+    const kept = path.join(dd, 'kept/fixture_app/fixture_app@1.2.3.tgz');
+    const temp = `${kept}.tmp-${gone}`;
+    const queued = path.join(dd, `id8/queue/fixture_app@1.2.3.tgz.tmp-${gone}`);
+    const partial = path.join(dd, `kept/fixture-tool/0.1.0.partial-${gone}`);
+    for (const f of [kept, temp, queued, path.join(partial, 'component.json')]) write(f, 'data');
+    const foreign = root.p(`private/1.2.3.partial-${gone}`);
+    write(foreign, 'data');
+    fs.symlinkSync(root.p('private'), path.join(dd, 'kept/other'));
     fs.utimesSync(oldKit, Date.now() / 1000 - 2 * 86400, Date.now() / 1000 - 2 * 86400);
     const r = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
     const left = fs.readdirSync(dd).filter((n) => n.includes(String(gone)))
@@ -4406,7 +5982,24 @@ function testStaleFiles() {
         .concat(fs.readdirSync(root.p('var/opt')).filter((n) => n.includes(String(gone))));
     check('stale: a killed run\'s staging, window, write, temp, probe and partial files go (a never-finished tool\'s too); a live run\'s stay',
         r.status === 0 && left.length === 0 && fs.existsSync(path.join(dd, `write-${process.pid}-0`)), `${r.out}\n${left.join(' ')}`);
+    check('stale: a killed package copy goes, finished copies and symlink targets stay',
+        [temp, queued, partial].every((p) => !fs.existsSync(p)) && fs.existsSync(kept) && fs.existsSync(foreign));
     check('stale: a day-old deploy/hu kit folder goes, a fresh one stays', !fs.existsSync(oldKit) && fs.existsSync(newKit));
+    // exec keeps the pid, as if the next boot assigned the interrupted snapshot's pid again.
+    const reused = cp.spawnSync('sh', ['-c', 'mkdir "$MGU_DEPLOY_VAR_OPT/mgu-deploy/snapshot.tmp-$$" && exec "$@"',
+        'sh', UNIT_NODE, UNIT_JS, 'install', '--artifact', toolArtifact('0.2.0'), '--yes'], { env: root.env, encoding: 'utf8' });
+    check('stale: a snapshot interrupted under the same pid does not block installation',
+        reused.status === 0 && !fs.readdirSync(dd).some((n) => n.startsWith('snapshot.tmp-')), reused.stdout + reused.stderr);
+    // an install of a version already on disk, cut short between moving that version's folder aside and putting the new one in
+    const versions = path.join(root.tool('fixture-tool'), 'versions');
+    fs.renameSync(path.join(versions, '0.2.0'), path.join(versions, `0.2.0.old-${gone}`));
+    fs.mkdirSync(path.join(versions, `0.2.0.partial-${gone}`));
+    const r2 = root.run(['status', '--json']);
+    const r3 = root.run(['install', '--artifact', toolArtifact('0.2.1'), '--yes']);
+    check('stale: a version folder a cut-short install moved aside comes back where current points, at the next changing run',
+        r2.status === 0 && r3.status === 0 && /the version folder a stopped install moved aside is back/.test(r3.out) &&
+        fs.existsSync(path.join(versions, '0.2.0', 'component.json')) &&
+        fs.readdirSync(versions).every((n) => !n.includes(String(gone))), `${r3.out}\n${fs.readdirSync(versions).join(' ')}`);
 }
 
 /* restore refuses what it would leave broken: a component installed after
@@ -4504,26 +6097,6 @@ function testTransactions() {
     root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
     root.run(['uninstall', 'fixture-tool', '--yes']);
     check('wants: a stock .wants folder stays, even empty', fs.existsSync(root.p('etc/systemd/system/sockets.target.wants')));
-}
-
-function testTodoLines() {
-    const root = fakeRoot();
-    // display-bridge installs through this tool; status lists its notes
-    write(root.p('var/opt/display-bridge/current/display-bridge.conf'), [
-        '# "TODO(on-car)" marks values the bring-up (BRINGUP.md) must confirm.',
-        '# The group apps connect with. TODO(on-car): confirm',
-        '# (BRINGUP.md step 6).',
-        'socket_group =',
-        '# Touch range. TODO(on-car): step 8.3.',
-        'touch_range = 0,0,4095,4095',
-        'mode = "TODO(on-car) in a value is not a note"',
-        ''].join('\n'));
-    const st = root.status();
-    check('status: each TODO(on-car) note in full, after its key, notes only',
-        st.display_bridge_todo_on_car.length === 2 &&
-        st.display_bridge_todo_on_car.includes('socket_group: TODO(on-car): confirm (BRINGUP.md step 6).') &&
-        st.display_bridge_todo_on_car.includes('touch_range: TODO(on-car): step 8.3.') &&
-        st.display_bridge_todo_on_car.every((l) => /^[a-z_]+: TODO\(on-car\)/.test(l)), JSON.stringify(st.display_bridge_todo_on_car));
 }
 
 /* ---- the updater's tokens ------------------------------------------------------------------ */
@@ -4647,7 +6220,7 @@ function testHuToken() {
         x.stdin(1).toString() === `${TOKEN}\n`, `${x.r.stderr}\n${x.calls.join('\n')}`);
     const staged = Object.keys(untarBuf(x.stdin(0))).sort().join(' ');
     check('hu: the staging upload carries the deploy tool with its linker and packer', staged ===
-        'component.json fallback_build.js mgu-app-fallback-id8.service mgu-app-fallback.service mgu-deploy-apply.service mgu-deploy-cleanup.service mgu-deploy-verify.service mgu-deploy.js mgu-deploy.sh oap_link.js oap_pack.js', staged);
+        'component.json fallback_build.js libmgu-wipe-guard.so mgu-app-fallback-id8.service mgu-app-fallback.service mgu-deploy-apply.service mgu-deploy-cleanup.service mgu-deploy-safe-mode.service mgu-deploy-verify.service mgu-deploy-wipe-guard.service mgu-deploy.js mgu-deploy.sh oap_link.js oap_pack.js oapcontroller-wipe-guard.conf safe_mode.sh var-opt-ro-safe-mode.conf wipe_guard.js', staged);
     check('hu token: not in any ssh argument, the staging upload or the output',
         x.calls.every((c) => !c.includes(TOKEN)) && !zlib.gunzipSync(x.stdin(0)).includes(TOKEN) &&
         !`${x.r.stdout}${x.r.stderr}`.includes(TOKEN));
@@ -5222,6 +6795,102 @@ function testSourcePackages() {
     check('source: a bad mgu-app.json is refused, exit 2', nr.status === 2 && nr.out.includes('mgu-app.json: version is not x.y.z'), nr.out);
 }
 
+/* Safe mode through an install that installs an app afresh inside it
+ * (reinstallApp's own install): every run with work lifts it, only the
+ * outermost settles it, and a shortfall anywhere in it keeps it. */
+function testSafeModeAfresh() {
+    const file = sourceArtifact('1.2.3');
+    const on = '{"at": "2026-11-09T10:00:00Z", "reason": "test"}\n';
+    const entryFile = (root) => root.p(`var/opt/public/oap/oap_${MGR}/data/apps/robertn_demo.json`);
+    const setup = (fresh) => {
+        const root = donorRoot({ recmgr: ['fixture-tool'], active: 'fixture-tool.service' });
+        [file, plainArtifact('0.2.0')].forEach((a) => {
+            const res = root.run(['install', '--artifact', a, '--yes']);
+            if (res.status !== 0) throw new Error(`setup: ${res.out}`);
+        });
+        // the app waits for its update after a firmware update: an install installs it afresh
+        const e = JSON.parse(fs.readFileSync(entryFile(root), 'utf8'));
+        e.NO_FORCED_UPDATE_NEEDED = false;
+        fs.writeFileSync(entryFile(root), JSON.stringify(e));
+        // the tool lacks its unit: the install lays it again from its kept copy
+        if (!fresh) fs.unlinkSync(root.p('etc/systemd/system/fixture-tool.service'));
+        write(root.p('var/opt/mgu-deploy/safe-mode'), on);
+        return root;
+    };
+    const on_ = (root) => fs.existsSync(root.p('var/opt/mgu-deploy/safe-mode'));
+    const lifted = (root) => fs.existsSync(root.p('run/mgu-deploy/safe-mode-lifted'));
+
+    let root = setup();
+    let r = root.run(['install', '--artifact', file, '--yes']);
+    check('safe mode afresh: a run that lays a tool again and installs an app afresh, all of it through, leaves it',
+        r.status === 0 && r.out.includes('laid again from the copy kept here') && r.out.includes('robertn_demo 1.2.3 installed afresh') &&
+        !on_(root) && !lifted(root) && root.status().pending_reboot.some((p) => p.id === 'mgu-deploy'), r.out);
+
+    // an app installed afresh, nothing else to do
+    root = setup(true);
+    r = root.run(['install', '--artifact', file, '--yes']);
+    check('safe mode afresh: an install that only installs an app afresh, which goes through, leaves it',
+        r.status === 0 && !r.out.includes('laid again') && r.out.includes('robertn_demo 1.2.3 installed afresh') && !on_(root) && !lifted(root), r.out);
+    root = setup(true);
+    r = root.run(['install', '--artifact', file, '--yes'], { FAKE_MGR_REJECT: '1' });
+    check('safe mode afresh: an install that only installs an app afresh, which fails, keeps it',
+        r.status === 1 && r.out.includes('installing afresh failed: robertn_demo') && on_(root) && !lifted(root), r.out);
+
+    // an app's Undo update: one install as to safe mode
+    const undo = () => {
+        const u = fakeRoot();
+        u.run(['install', '--artifact', privacyArtifact(), '--yes']);
+        u.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        const up = u.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+        if (up.status !== 0) throw new Error(`setup: ${up.out}`);
+        write(u.p('var/opt/mgu-deploy/safe-mode'), on);
+        return u;
+    };
+    root = undo();
+    fs.copyFileSync(appArtifact('fixture_app', '1.0.0', true, { mguHmi: ['ID8'] }), root.p('var/opt/mgu-deploy/kept/fixture_app/fixture_app@1.0.0.tgz'));
+    r = root.run(['rollback', 'fixture_app', '--yes']);
+    check('safe mode: an app rollback that fails, the version before installed again, keeps it',
+        r.status === 1 && /installing fixture_app 1\.1\.0 again/.test(r.out) && on_(root) && !lifted(root), r.out);
+    root = undo();
+    r = root.run(['rollback', 'fixture_app', '--yes']);
+    check('safe mode: an app rollback that goes through leaves it', r.status === 0 && !on_(root) && !lifted(root), r.out);
+    root = undo();
+    r = root.run(['rollback', 'fixture_app', '--keep-safe-mode', '--yes']);
+    check('safe mode: an app rollback with --keep-safe-mode that goes through keeps it', r.status === 0 && on_(root) && !lifted(root), r.out);
+
+    // the tool's first lay fails (its next start runs), the app's install afresh lays it again and goes through
+    root = setup();
+    const starts = Number(fs.readFileSync(root.unitFile('fixture-tool.service.starts'), 'utf8'));
+    fs.writeFileSync(root.unitFile('fixture-tool.service.crash'), `${path.join(root.tool('fixture-tool'), 'current')} versions/0.2.0 ${starts + 1}\n`);
+    r = root.run(['install', '--artifact', file, '--yes']);
+    check('safe mode afresh: a tool laid again that fails (warned), then is laid again by the app\'s install afresh, which goes through, keeps it',
+        r.status === 0 && /fixture-tool 0\.2\.0 is not laid again/.test(r.out) && r.out.includes('robertn_demo 1.2.3 installed afresh') &&
+        fs.existsSync(root.p('etc/systemd/system/fixture-tool.service')) && (r.out.match(/is not laid again/g) || []).length === 1 &&
+        on_(root) && !lifted(root), r.out);
+
+    root = setup();
+    r = root.run(['install', '--artifact', file, '--yes'], { FAKE_MGR_REJECT: '1' });
+    check('safe mode afresh: a tool laid again that goes through and an app installed afresh that fails keep it',
+        r.status === 1 && r.out.includes('laid again from the copy kept here') && r.out.includes('installing afresh failed: robertn_demo') &&
+        on_(root) && !lifted(root), r.out);
+
+    // two apps installed afresh: the first goes through, the second fails
+    const two = sourceArtifact('1.0.0', { id: 'robertn_two', tree: 'robertn_two@1.0.0' });
+    root = setup();
+    r = root.run(['install', '--artifact', two, '--yes']);
+    const e2 = JSON.parse(fs.readFileSync(root.p(`var/opt/public/oap/oap_${MGR}/data/apps/robertn_two.json`), 'utf8'));
+    e2.NO_FORCED_UPDATE_NEEDED = false;
+    fs.writeFileSync(root.p(`var/opt/public/oap/oap_${MGR}/data/apps/robertn_two.json`), JSON.stringify(e2));
+    // that install went through: safe mode on again, the tool lacking its unit again
+    fs.unlinkSync(root.p('etc/systemd/system/fixture-tool.service'));
+    write(root.p('var/opt/mgu-deploy/safe-mode'), on);
+    r = root.run(['install', '--artifact', file, '--artifact', two, '--yes'], { FAKE_MGR_REJECT: 'robertn_two' });
+    check('safe mode afresh: an app installed afresh that goes through, then one that fails, keep it',
+        r.status === 1 && r.out.includes('laid again from the copy kept here') && r.out.includes('robertn_demo 1.2.3 installed afresh') &&
+        r.out.includes('installing afresh failed: robertn_two') &&
+        on_(root) && !lifted(root), r.out);
+}
+
 /* iDrive 7: a current app the app manager marked for an update at its
  * first start after a firmware update ("NO_FORCED_UPDATE_NEEDED": false,
  * which it starts no app with) is installed afresh, its data carried over. */
@@ -5239,6 +6908,7 @@ function testSetUpElsewhere() {
     let root = donorRoot();
     let r = root.run(['install', '--artifact', file, '--yes']);
     write(path.join(root.home(app(root).uid), 'data/settings.json'), '{"theme":"dark"}\n');
+    const cacheOf = (root) => path.join(root.home(app(root).uid), 'data/app.js.bytecode');
     check('forced update: a current app the manager starts is not touched, nor built', r.status === 0 && app(root).stale === null &&
         !root.run(['install', '--artifact', file, '--yes']).out.includes('built robertn_demo'), r.out);
     mark(root);
@@ -5247,13 +6917,14 @@ function testSetUpElsewhere() {
         root.run(['status']).out.includes(`(not working: ${WHY})`), JSON.stringify(app(root)));
     fs.unlinkSync(root.preinstalled('donor_app', '1.0.0'));
     donor.tgz(root.preinstalled('donor_app', '1.1.0'));
+    write(cacheOf(root), 'cache of the build for the firmware before');
     r = root.run(['install', '--artifact', file, '--yes']);
     const entry = JSON.parse(fs.readFileSync(entryFile(root), 'utf8'));
     check('forced update: an install installs it afresh, built for this unit, its data carried over, the mark gone',
         r.status === 0 && r.out.includes(`robertn_demo 1.2.3 already installed; ${WHY}: installed afresh after the rest`) &&
         r.out.includes('uninstalling app robertn_demo') && r.out.includes('robertn_demo 1.2.3 installed afresh') &&
         app(root).version === '1.2.3' && app(root).stale === null && !('NO_FORCED_UPDATE_NEEDED' in entry) &&
-        dataOf(root) === '{"theme":"dark"}\n' &&
+        dataOf(root) === '{"theme":"dark"}\n' && !fs.existsSync(cacheOf(root)) &&
         untarBuf(fs.readFileSync(root.preinstalled('robertn_demo', '1.2.3')))['javascript/build.json'].includes('donor_app@1.1.0.tgz'), r.out);
     check('forced update: the fresh install keeps its package and leaves no copy behind',
         fs.existsSync(root.p('var/opt/mgu-deploy/kept/robertn_demo/robertn_demo@1.2.3.tgz')) &&
@@ -5277,7 +6948,7 @@ function testSetUpElsewhere() {
     write(path.join(root.home(app(root).uid), 'data/settings.json'), '{"theme":"dark"}\n');
     mark(root);
     r = root.run(['install', '--artifact', file, '--yes'], { FAKE_MGR_REJECT: '1' });
-    const stash = fs.readdirSync(root.p('var/opt/public/oap')).filter((n) => /^\.mgu-deploy-data-robertn_demo-/.test(n));
+    const stash = fs.readdirSync(root.p('var/opt/public/oap/.mgu-deploy-aside')).filter((n) => /^robertn_demo-/.test(n)).map((n) => `.mgu-deploy-aside/${n}`);
     check('forced update: a fresh install that fails tries the kept package, exits 1 and keeps the data folder, naming it',
         r.status === 1 && r.out.includes('installing robertn_demo 1.2.3 again') && r.out.includes('installing afresh failed: robertn_demo') &&
         stash.length === 1 && r.out.includes(`robertn_demo's data is kept in`) &&
@@ -5359,6 +7030,47 @@ function namedTool(id, version, edit) {
     return path.join(out, `${id}@${version}.tgz`);
 }
 
+/* With the Store installed, an updater or deploy tool of another Store under
+ * the ids of this one's is refused before anything changes; the Store's own
+ * go in, and without the Store any does. */
+function testForeignStore() {
+    const own = 'store_app = robertn_store\nbuiltin_repo = robertnisipeanu/mgu-store\n';
+    const packed = (id, name, text) => {
+        const out = fs.mkdtempSync(path.join(T, 'art-'));
+        const dir = fixtureCopy('10.0.0', (c) => {
+            Object.assign(c, { id, units: [], enable: [], recmgr: [], restart: [] });
+            c.files = c.files.concat([{ path: name, mode: '0644' }]);
+        });
+        fs.writeFileSync(path.join(dir, name), text);
+        const r = hu(['artifact', dir, '--out', out]);
+        if (r.status !== 0) {
+            throw new Error(r.stderr);
+        }
+        return path.join(out, `${id}@10.0.0.tgz`);
+    };
+    const updater = (conf) => packed('mgu-updater', 'updater.conf', conf);
+    const others = {
+        'another Store': updater(own.replace('robertn_store', 'other_store')),
+        'another repository': updater(own.replace('robertnisipeanu/', 'other/')),
+        'another built-in address': updater(`${own}builtin_url = https://example.com/catalog.json\n`)
+    };
+    const root = fakeRoot();
+    write(root.entry('robertn_store'), JSON.stringify({ userId: 13077 }));
+    write(root.p('var/opt/public/oap/oap_13077/source/package.json'), JSON.stringify({ name: 'robertn_store', version: '1.0.0' }));
+    Object.keys(others).forEach((k) => {
+        const r = root.run(['install', '--artifact', toolArtifact('0.1.0'), '--artifact', others[k], '--yes']);
+        check(`another Store's updater (${k}): refused, exit 2, nothing installed`, r.status === 2 && r.out.includes("is another Store's") &&
+            !fs.existsSync(root.tool('mgu-updater')) && !fs.existsSync(root.tool('fixture-tool')), r.out);
+    });
+    let r = root.run(['install', '--artifact', packed('mgu-deploy', 'mgu-deploy.js', "\nvar STORE_APPS = ['other_store', 'robertn_store'];\n"), '--yes']);
+    check("another Store's deploy tool: refused, exit 2", r.status === 2 && r.out.includes("is another Store's"), r.out);
+    r = root.run(['install', '--artifact', updater(own), '--yes']);
+    check("the Store's own updater goes in", r.status === 0 && fs.existsSync(root.tool('mgu-updater')), r.out);
+    const bare = fakeRoot();
+    r = bare.run(['install', '--artifact', others['another Store'], '--yes']);
+    check("without the Store, another Store's updater goes in", r.status === 0 && fs.existsSync(bare.tool('mgu-updater')), r.out);
+}
+
 /* Every installed tool's .service units get the limits drop-in (no core
  * dump, a start limit): written by an install, removed by an uninstall,
  * brought in line by status for tools installed before it and for a unit
@@ -5366,8 +7078,14 @@ function namedTool(id, version, edit) {
  * start limit stopped starts again with an install; iDrive 7 and 8. */
 function testServiceLimits() {
     const LIMITS = '# Written by mgu-deploy for every service a tool installs: a crash leaves no core dump for the\n' +
-        '# crash handler, which would restart the head unit, and a service that keeps failing stops.\n' +
-        '[Unit]\nStartLimitIntervalSec=600\nStartLimitBurst=20\n\n[Service]\nLimitCORE=1\n';
+        '# crash handler, which would restart the head unit, a service that keeps failing stops, and\n' +
+        '# it does not start in safe mode.\n' +
+        '[Unit]\nStartLimitIntervalSec=600\nStartLimitBurst=20\n' +
+        'ConditionPathExists=|!/var/opt/mgu-deploy/safe-mode\nConditionPathExists=|/run/mgu-deploy/safe-mode-lifted\nConditionPathExists=|!/var/opt/mgu-deploy/current/safe_mode.sh\n' +
+        'After=mgu-deploy-safe-mode.service\n\n[Service]\nLimitCORE=1\n';
+    const SOCKET = '# Written by mgu-deploy for every unit a tool installs: it does not start in safe mode.\n' +
+        '[Unit]\nConditionPathExists=|!/var/opt/mgu-deploy/safe-mode\nConditionPathExists=|/run/mgu-deploy/safe-mode-lifted\nConditionPathExists=|!/var/opt/mgu-deploy/current/safe_mode.sh\n' +
+        'After=mgu-deploy-safe-mode.service\n';
     const sys = (root, rel) => root.p(`etc/systemd/system/${rel}`);
     const dropIn = (root, unit) => sys(root, `${unit}.d/zz-mgu-deploy-limits.conf`);
     const limitsState = (res) => { try { return JSON.parse(res.stdout).service_limits; } catch (e) { return null; } };
@@ -5375,9 +7093,9 @@ function testServiceLimits() {
 
     const root = fakeRoot({ recmgr: ['fixture-tool'] });
     let r = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
-    check('limits: a fresh tool install gives its service the drop-in, not its socket, and reloads systemd',
+    check('limits: a fresh tool install gives its service the drop-in, its socket the safe mode condition, and reloads systemd',
         r.status === 0 && fs.readFileSync(dropIn(root, 'fixture-tool.service'), 'utf8') === LIMITS &&
-        mode(dropIn(root, 'fixture-tool.service')) === 0o644 && !fs.existsSync(sys(root, 'fixture-tool.socket.d')) &&
+        mode(dropIn(root, 'fixture-tool.service')) === 0o644 && fs.readFileSync(dropIn(root, 'fixture-tool.socket'), 'utf8') === SOCKET &&
         root.systemctlCalls().includes('daemon-reload'), r.out);
     check('limits: a stock unit gets none', !fs.existsSync(sys(root, 'stock.service.d')));
     const snap = fs.readdirSync(root.p('var/opt/mgu-deploy/backups')).filter((n) => /-install$/.test(n)).sort().pop();
@@ -5490,9 +7208,11 @@ function testServiceLimits() {
     const h0 = clean.hash();
     clean.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
     r = clean.run(['uninstall', 'fixture-tool', '--yes']);
+    // the deploy tool's safe mode guard stays with the deploy tool
+    const guardRel = (rel) => /mgu-deploy-safe-mode|^etc\/systemd\/system\/var-opt-ro\.service\.d/.test(rel);
     check('limits: uninstall removes the drop-in with its folder',
         r.status === 0 && !fs.existsSync(sys(clean, 'fixture-tool.service.d')) &&
-        !treeDiff(h0, clean.hash((rel) => rel.startsWith('var/opt/mgu-deploy') || rel.startsWith('var/opt/public'))).split('\n')
+        !treeDiff(h0, clean.hash((rel) => rel.startsWith('var/opt/mgu-deploy') || rel.startsWith('var/opt/public') || guardRel(rel))).split('\n')
             .some((l) => /etc\/systemd/.test(l)), r.out);
 
     // a restore to the snapshot before the install takes the drop-in out with the tool
@@ -5526,6 +7246,652 @@ function testServiceLimits() {
     });
 }
 
+/* Safe mode (deploy/README.md, "Safe mode"): safe_mode.sh's count of
+ * failed starts against made-up restart records and uptimes, on the sh the
+ * tests run under; then the deploy tool: the drop-in's condition for a
+ * tool's units and none for one that runs in safe mode, the guard laid by
+ * an install and by status, safe_mode in status --json, the boot check
+ * waiting, leaving safe mode (safe-mode off, an install that goes through,
+ * not a refused or failed one) and remove-all taking the guard out. */
+function testSafeMode() {
+    const SCRIPT = path.join(DEPLOY, 'unit', 'safe_mode.sh');
+    const G = fs.mkdtempSync(path.join(T, 'guard-'));
+    const gp = (rel) => path.join(G, rel);
+    fs.mkdirSync(gp('var/opt/mgu-deploy'), { recursive: true });
+    const now = () => Math.floor(Date.now() / 1000);
+    // sqlite3 stands in for recmgr's crash statistics: its last crash key, from a file
+    write(gp('bin/sqlite3'), `#!/bin/sh\n[ -f '${gp('crash-key')}' ] || exit 1\necho 500\ncat '${gp('crash-key')}'\n`, 0o755);
+    write(gp('var/opt/public/sin/recmgr/recmgr_stats.db'), 'stats\n');
+    const crashKey = (k) => (k === null ? fs.rmSync(gp('crash-key'), { force: true }) : write(gp('crash-key'), `${k}\n`));
+    crashKey(5);
+    const env = { PATH: `${gp('bin')}:${process.env.PATH}`, MGU_DEPLOY_VAR_OPT: gp('var/opt'), MGU_DEPLOY_BOOT_ID: gp('proc/boot_id'),
+        MGU_DEPLOY_PROC: gp('proc'), MGU_DEPLOY_PROC_STAT: gp('proc/stat') };
+    const guard = (cmd) => cp.spawnSync('sh', [SCRIPT, cmd], { encoding: 'utf8', env, timeout: 15000 });
+    // the up step while the uptime moves on: the shell commands in bg run beside it
+    const upWhile = (bg) => cp.spawnSync('sh', ['-c', `( ${bg} ) >/dev/null 2>&1 & exec sh '${SCRIPT}' up`],
+        { encoding: 'utf8', env, timeout: 30000 });
+    const setUp = (secs) => `echo '${secs}.42 77.00' > '${gp('proc/uptime')}'`;
+    const up = (s) => write(gp('proc/uptime'), `${s}.42 77.00\n`);
+    let n8 = 0;
+    // a start of the head unit: a new boot id and btime; recmgr and crashhandler delete their records
+    const start = () => {
+        n8 += 1;
+        write(gp('proc/boot_id'), `${String(n8).padStart(8, '0')}-aaaa-4bbb-8ccc-dddddddddddd\n`);
+        write(gp('proc/stat'), `cpu 0 0 0 0\nbtime ${now() - 20}\n`);
+        ['recmgr', 'crashhandler'].forEach((m) => fs.rmSync(gp(`var/opt/public/sin/${m}/restartInfo.xml`), { force: true }));
+        up(20);
+    };
+    const bootNow = () => fs.readFileSync(gp('proc/boot_id'), 'utf8').trim();
+    const record = (m, at) => {
+        const f = gp(`var/opt/public/sin/${m}/restartInfo.xml`);
+        write(f, '<restartInfo/>\n');
+        fs.utimesSync(f, at, at);
+    };
+    const flag = gp('var/opt/mgu-deploy/safe-mode');
+    const countFile = gp('var/opt/mgu-deploy/safe-mode-count');
+    // the failed starts in a row: before the start the count line names, and with it
+    const before = () => (fs.existsSync(countFile) ? fs.readFileSync(countFile, 'utf8').trim().split(' ')[0] : null);
+    const count = () => (fs.existsSync(countFile) ? fs.readFileSync(countFile, 'utf8').trim().split(' ')[2] : null);
+    // how this start ends; the next start's boot step
+    const crashAt = (s, m) => { up(s); record(m || 'recmgr', now()); guard('mark'); };
+    const endAt = (s) => { up(s); guard('mark'); };
+    const next = () => { start(); return guard('boot'); };
+
+    start();
+    up(360);
+    const reserve = gp('var/opt/mgu-deploy/boot-reserve');
+    const room = (blocks) => write(gp('bin/stat'), `#!/bin/sh\nif [ "$2" = -c ]; then echo "${blocks} 4096 6000"; else exec /usr/bin/stat "$@"; fi\n`, 0o755);
+    room(400000);
+    write(reserve, 'interrupted');
+    guard('up');
+    check('safe mode: a healthy start sets aside real blocks', fs.existsSync(reserve) && fs.statSync(reserve).blocks * 512 >= 64 * 1048576);
+    room(0);
+    start();
+    guard('start');
+    up(360);
+    guard('up');
+    check('safe mode: the next start releases blocks at zero available and avoids refilling', !fs.existsSync(reserve) && count() === '0');
+    fs.unlinkSync(countFile);
+    start();
+    let r = guard('boot');
+    check('safe mode: the boot step records recmgr\'s crash key, and counts this start as failed until it shows otherwise',
+        r.status === 0 && fs.readFileSync(gp('var/opt/mgu-deploy/safe-mode-crashes'), 'utf8') === `${bootNow()} 5\n` &&
+        fs.readFileSync(countFile, 'utf8') === `0 ${bootNow()} 1\n` && !fs.existsSync(flag), r.stdout + r.stderr);
+    r = guard('start');
+    check('safe mode: the start step again in the same start counts it once', r.status === 0 &&
+        fs.readFileSync(countFile, 'utf8') === `0 ${bootNow()} 1\n`, fs.readFileSync(countFile, 'utf8'));
+    let t0 = Date.now();
+    crashAt(60);
+    check('safe mode: the shutdown mark records a restart recmgr asked for, with the uptime, and reads the statistics at once',
+        fs.readFileSync(gp('var/opt/mgu-deploy/last-shutdown'), 'utf8') === `${bootNow()} crash 60 recmgr\n` && Date.now() - t0 < 1500,
+    `${Date.now() - t0} ms`);
+    check('safe mode: a restart after a crash within 5 minutes counts', count() === '1' &&
+        fs.readFileSync(countFile, 'utf8') === `0 ${bootNow()} 1\n`);
+    crashAt(70);
+    check('safe mode: the mark run again in the same start counts it once', count() === '1');
+    next();
+    crashAt(150, 'crashhandler');
+    check('safe mode: a restart crashhandler asks for some 2 1/2 minutes in (it restarts a minute and a half after a crash) counts',
+        count() === '2');
+    next();
+    endAt(320);
+    check('safe mode: a switch-off or a restart the HMI or the Store asked for (a shutdown without a restart record) after 5 minutes clears the count',
+        count() === '0');
+    next();
+    crashAt(30);
+    next();
+    endAt(150);
+    check('safe mode: such a shutdown within 5 minutes (a short drive, or a restart whose records were lost) neither counts nor clears',
+        count() === '1');
+    next();
+    endAt(40);
+    check('safe mode: nor does a second', count() === '1');
+    next();
+    // recmgr's startup deletes its restartInfo.xml, also one of the same start: its crash statistics still tell
+    crashKey(9);
+    fs.utimesSync(gp('var/opt/public/sin/recmgr/recmgr_stats.db'), now(), now());
+    endAt(12);
+    check('safe mode: a row recmgr added to its crash statistics in this start marks a crash restart, and counts',
+        fs.readFileSync(gp('var/opt/mgu-deploy/last-shutdown'), 'utf8') === `${bootNow()} crash 12 recmgr_stats\n` && count() === '2');
+    next();
+    crashKey(10);
+    fs.utimesSync(gp('var/opt/public/sin/recmgr/recmgr_stats.db'), now() - 120, now() - 120);
+    endAt(60);
+    check('safe mode: a row whose statistics were written over a minute before the shutdown is no record of it', count() === '2' &&
+        /normal 60$/.test(fs.readFileSync(gp('var/opt/mgu-deploy/last-shutdown'), 'utf8').trim()));
+    fs.utimesSync(gp('var/opt/public/sin/recmgr/recmgr_stats.db'), now(), now());
+    next();
+    endAt(60);
+    check('safe mode: statistics that did not grow in the start: no crash', count() === '2' &&
+        /normal 60$/.test(fs.readFileSync(gp('var/opt/mgu-deploy/last-shutdown'), 'utf8').trim()));
+    crashKey(null);
+    next();
+    crashKey(12);
+    fs.utimesSync(gp('var/opt/public/sin/recmgr/recmgr_stats.db'), now(), now());
+    endAt(60);
+    check('safe mode: no statistics at the boot step: no baseline, nothing taken from them', count() === '2' &&
+        /normal 60$/.test(fs.readFileSync(gp('var/opt/mgu-deploy/last-shutdown'), 'utf8').trim()));
+    next();
+    write(gp('crash-key'), 'database is locked\n');
+    endAt(60);
+    check('safe mode: statistics that do not read as a key: no crash', count() === '2');
+    crashKey(12);
+    next();
+    write(gp('var/opt/mgu-deploy/restart-requested'), `${bootNow()}\n`);
+    crashAt(20);
+    check('safe mode: a restart our tools asked for (restart-requested names the start) does not count, and clears', count() === '0');
+    next();
+    crashAt(30);
+    next();
+    crashAt(400);
+    check('safe mode: a crash restart after 5 minutes clears it', count() === '0');
+    next();
+    // three in a row, each ended by a restart recmgr or crashhandler asked for: decided at the third's shutdown
+    [['recmgr', 30], ['crashhandler', 135]].forEach(([m, s]) => { crashAt(s, m); next(); });
+    check('safe mode: two in a row: no safe mode', before() === '2' && !fs.existsSync(flag));
+    crashAt(90);
+    let f = null;
+    try { f = JSON.parse(fs.readFileSync(flag, 'utf8')); } catch (e) { /* checked below */ }
+    check('safe mode: the third in a row turns it on at its shutdown: the flag with the time and the reason, the count from zero',
+        f && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(f.at) && /^3 failed starts in a row, each within 300 s$/.test(f.reason) &&
+        count() === '0', JSON.stringify(f));
+    crashAt(16);
+    check('safe mode: a second mark of that start keeps it as it is', count() === '0' && fs.existsSync(flag));
+    r = next();
+    check('safe mode: the next start\'s boot step says so', /safe mode: on/.test(r.stdout), r.stdout);
+    const flagBytes = fs.readFileSync(flag);
+    [1, 2, 3, 4].forEach(() => { crashAt(10); next(); });
+    check('safe mode: once on, the flag stays as it was written', fs.readFileSync(flag).equals(flagBytes));
+    fs.unlinkSync(flag);
+    endAt(320);
+    next();
+
+    // starts that end with no shutdown mark: power cuts, resets that skip var-opt-ro.service, a head unit that hangs and is reset
+    crashAt(30);
+    next();
+    // the start step alone (the guard's unit as this deploy tool lays it): the flag is there before our units start
+    const startOnly = () => { start(); return guard('start'); };
+    r = startOnly();
+    check('safe mode: a start with no shutdown mark within 5 minutes counts', count() === '3' && !fs.existsSync(flag) &&
+        fs.readFileSync(countFile, 'utf8') === `2 ${bootNow()} 3\n`, fs.readFileSync(countFile, 'utf8'));
+    r = startOnly();
+    f = null;
+    try { f = JSON.parse(fs.readFileSync(flag, 'utf8')); } catch (e) { /* checked below */ }
+    check('safe mode: after the third in a row the next start step turns it on, before our units start, and says so',
+        r.status === 0 && f && /^3 failed starts in a row, each within 300 s$/.test(f.reason) &&
+        fs.readFileSync(countFile, 'utf8') === `0 ${bootNow()} 1\n` && /safe mode: on: 3 failed starts in a row/.test(r.stdout), r.stdout + JSON.stringify(f));
+    fs.unlinkSync(flag);
+    for (let i = 0; i < 2; i += 1) startOnly();
+    check('safe mode: power cuts and resets in a row count like crash restarts', count() === '3' && !fs.existsSync(flag));
+    endAt(320);
+    check('safe mode: and a switch-off after 5 minutes clears them', count() === '0');
+    // a restart our tools asked for whose shutdown left no mark (hddmgr remounted /var/opt read-only before the mark)
+    for (let i = 0; i < 3; i += 1) startOnly();
+    write(gp('var/opt/mgu-deploy/restart-requested'), `${bootNow()}\n`);
+    r = startOnly();
+    check('safe mode: a restart our tools asked for, with no mark at its shutdown, does not count, and clears, at the next start step, ' +
+        'also as the third start in a row', r.status === 0 && fs.readFileSync(countFile, 'utf8') === `0 ${bootNow()} 1\n` &&
+        !fs.existsSync(flag), fs.readFileSync(countFile, 'utf8'));
+    for (let i = 0; i < 3; i += 1) {
+        write(gp('var/opt/mgu-deploy/restart-requested'), `${bootNow()}\n`);
+        startOnly();
+    }
+    check('safe mode: three such restarts in a row leave safe mode off', count() === '1' && !fs.existsSync(flag));
+    startOnly();
+    check('safe mode: a start with no mark that restart-requested does not name still counts', count() === '2' && !fs.existsSync(flag));
+    startOnly();
+    write(gp('var/opt/mgu-deploy/restart-requested'), `${bootNow()}\n`);
+    start();
+    endAt(30);
+    check('safe mode: the mark of a start whose start step did not run clears the restart our tools asked for before it, with no mark of its own', fs.readFileSync(countFile, 'utf8') === `0 ${bootNow()} 0\n` &&
+        !fs.existsSync(flag), fs.readFileSync(countFile, 'utf8'));
+    endAt(320);
+    // a start up 5 minutes clears the count (the guard's up step)
+    startOnly();
+    crashAt(30);
+    startOnly();
+    up(299);
+    t0 = Date.now();
+    r = upWhile(`sleep 1; ${setUp(300)}`);
+    check('safe mode: a start that stays up 5 minutes clears the count, waiting until its uptime says so', r.status === 0 && count() === '0' &&
+        Date.now() - t0 >= 900 && /up 300 s/.test(r.stdout), r.stdout + r.stderr);
+    // the guard's stop at an orderly stop of the system (systemctl reboot or poweroff), no NodeStateManager shutdown
+    const stopAs = (sys) => {
+        write(gp('bin/systemctl'), `#!/bin/sh\ncase "$1" in is-system-running) echo ${sys} ;; show) echo Job= ;; esac\n`, 0o755);
+        return cp.spawnSync('sh', [SCRIPT, 'stop'], { encoding: 'utf8', env: Object.assign({}, env, { MGU_DEPLOY_SYSTEMCTL: gp('bin/systemctl') }),
+            timeout: 15000 });
+    };
+    startOnly();
+    crashAt(30);
+    startOnly();
+    up(40);
+    r = stopAs('running');
+    check('safe mode: the guard stopped alone (the system running on) marks nothing', r.status === 0 && count() === '2' &&
+        !fs.readFileSync(gp('var/opt/mgu-deploy/last-shutdown'), 'utf8').startsWith(bootNow()));
+    r = stopAs('stopping');
+    check('safe mode: an orderly stop of the system within 5 minutes is a shutdown without a record: it neither counts nor clears',
+        r.status === 0 && count() === '1' && fs.readFileSync(gp('var/opt/mgu-deploy/last-shutdown'), 'utf8') === `${bootNow()} normal 40\n`, r.stdout);
+    startOnly();
+    crashAt(30);
+    r = stopAs('stopping');
+    check('safe mode: a start the NodeStateManager\'s shutdown marked keeps its mark at the stop', count() === '2' &&
+        /crash 30 recmgr$/.test(fs.readFileSync(gp('var/opt/mgu-deploy/last-shutdown'), 'utf8').trim()));
+    startOnly();
+    up(320);
+    stopAs('stopping');
+    check('safe mode: one after 5 minutes clears the count', count() === '0');
+
+    // corrupt or missing files never turn safe mode on
+    startOnly();
+    write(countFile, `0 x 9\n`);
+    crashAt(30);
+    check('safe mode: a count line that does not read as written reads as no count: this start counts one', count() === '1' && !fs.existsSync(flag));
+    write(countFile, `0 x 9\n`);
+    startOnly();
+    check('safe mode: nor at the next start step', count() === '1' && !fs.existsSync(flag), fs.readFileSync(countFile, 'utf8'));
+    write(countFile, '3\n');
+    crashAt(30);
+    check('safe mode: a count without its start reads as none', count() === '1' && !fs.existsSync(flag));
+    startOnly();
+    write(countFile, 'garbage words here\n');
+    crashAt(30);
+    check('safe mode: a count that does not read as written reads as none', count() === '1' && !fs.existsSync(flag));
+    startOnly();
+    fs.unlinkSync(countFile);
+    crashAt(30);
+    check('safe mode: no count file: this start counts one', count() === '1' && !fs.existsSync(flag));
+    startOnly();
+    write(countFile, `0 x 1\n`);
+    startOnly();
+    up(30);
+    record('recmgr', now() - 3600);
+    guard('mark');
+    check('safe mode: a restart record from before this start is not this start\'s', /normal 30$/.test(fs.readFileSync(gp('var/opt/mgu-deploy/last-shutdown'), 'utf8').trim()));
+    record('recmgr', now() + 120);
+    guard('mark');
+    check('safe mode: nor one from after now', /normal 30$/.test(fs.readFileSync(gp('var/opt/mgu-deploy/last-shutdown'), 'utf8').trim()));
+    check('safe mode: so that start counts nothing', count() === '1' && !fs.existsSync(flag));
+    startOnly();
+    fs.writeFileSync(gp('proc/uptime'), 'x\n');
+    record('recmgr', now());
+    const countBefore = fs.readFileSync(countFile, 'utf8');
+    r = guard('mark');
+    check('safe mode: no mark and no count without the uptime', r.status === 0 && fs.readFileSync(countFile, 'utf8') === countBefore);
+    fs.writeFileSync(gp('proc/boot_id'), '');
+    up(30);
+    r = guard('mark');
+    check('safe mode: no boot id: nothing written, exit 0', r.status === 0 && fs.readFileSync(countFile, 'utf8') === countBefore && !fs.existsSync(flag));
+    r = guard('start');
+    check('safe mode: nor at the start step', r.status === 0 && fs.readFileSync(countFile, 'utf8') === countBefore && !fs.existsSync(flag));
+    const bare = fs.mkdtempSync(path.join(T, 'bare-'));
+    r = cp.spawnSync('sh', [SCRIPT, 'mark'], { encoding: 'utf8', env: Object.assign({}, env, { MGU_DEPLOY_VAR_OPT: bare }) });
+    const r2 = cp.spawnSync('sh', [SCRIPT, 'start'], { encoding: 'utf8', env: Object.assign({}, env, { MGU_DEPLOY_VAR_OPT: bare }) });
+    check('safe mode: without the deploy tool\'s folder it writes nothing', r.status === 0 && r2.status === 0 && fs.readdirSync(bare).length === 0);
+    check('safe mode: the script leaves no temporary file', fs.readdirSync(gp('var/opt/mgu-deploy')).every((n) => !/\.tmp$|^\.crash-key/.test(n)),
+        fs.readdirSync(gp('var/opt/mgu-deploy')).join(' '));
+    // a statistics read that hangs is given up after 2 s
+    start();
+    write(gp('bin/sqlite3'), '#!/bin/sh\nexec sleep 30\n', 0o755);
+    t0 = Date.now();
+    r = guard('stats');
+    check('safe mode: a statistics read that does not answer is given up after 2 s, no baseline', r.status === 0 &&
+        Date.now() - t0 < 6000 && !fs.existsSync(gp('var/opt/mgu-deploy/safe-mode-crashes')), `${Date.now() - t0} ms`);
+    // a shutdown cut during that read: the mark so far is on disk, the count as it was
+    write(gp('var/opt/mgu-deploy/safe-mode-crashes'), `${bootNow()} 5\n`);
+    const countWas = fs.readFileSync(countFile, 'utf8');
+    up(30);
+    record('recmgr', now());
+    cp.spawnSync('sh', [SCRIPT, 'mark'], { env, timeout: 1000, killSignal: 'SIGKILL', stdio: 'ignore' });
+    check('safe mode: a shutdown cut during the statistics read leaves the start marked, with the records read before it, the count as it was',
+        fs.readFileSync(gp('var/opt/mgu-deploy/last-shutdown'), 'utf8') === `${bootNow()} crash 30 recmgr\n` &&
+        fs.readFileSync(countFile, 'utf8') === countWas, fs.readFileSync(gp('var/opt/mgu-deploy/last-shutdown'), 'utf8'));
+    fs.rmSync(gp('var/opt/public/sin/recmgr/restartInfo.xml'), { force: true });
+    up(30);
+    cp.spawnSync('sh', [SCRIPT, 'mark'], { env, timeout: 1000, killSignal: 'SIGKILL', stdio: 'ignore' });
+    check('safe mode: and without records the start is marked normal before that read, the count as it was',
+        fs.readFileSync(gp('var/opt/mgu-deploy/last-shutdown'), 'utf8') === `${bootNow()} normal 30\n` &&
+        fs.readFileSync(countFile, 'utf8') === countWas, fs.readFileSync(gp('var/opt/mgu-deploy/last-shutdown'), 'utf8'));
+
+    // ---- the deploy tool ----
+    const sys = (root, rel) => root.p(`etc/systemd/system/${rel}`);
+    const dropIn = (root, unit) => fs.readFileSync(sys(root, `${unit}.d/zz-mgu-deploy-limits.conf`), 'utf8');
+    const COND = 'ConditionPathExists=|!/var/opt/mgu-deploy/safe-mode\nConditionPathExists=|/run/mgu-deploy/safe-mode-lifted\nConditionPathExists=|!/var/opt/mgu-deploy/current/safe_mode.sh\n';
+    const out = fs.mkdtempSync(path.join(T, 'safe-'));
+    const kit = (version) => {
+        const res = hu(['artifact', fixtureCopy(version, (x) => {
+            x.units.push({ name: 'fixture-tool-boot.service', from: 'systemd/fixture-tool.service', runsInSafeMode: true });
+        }), '--out', out]);
+        if (res.status !== 0) throw new Error(res.stderr);
+        return path.join(out, `fixture-tool@${version}.tgz`);
+    };
+    const manifest = JSON.parse(untar(kit('0.2.0'))['component.json'].data);
+    check('safe mode: the kit carries runsInSafeMode for its unit only', JSON.stringify(manifest.units) === JSON.stringify([
+        { name: 'fixture-tool.socket' }, { name: 'fixture-tool.service' }, { name: 'fixture-tool-boot.service', runsInSafeMode: true }]),
+    JSON.stringify(manifest.units));
+    const root = fakeRoot({ recmgr: ['fixture-tool'] });
+    r = root.run(['install', '--artifact', kit('0.2.0'), '--yes']);
+    check('safe mode: no guard on a unit without the firmware\'s var-opt-ro.service (no start would be marked)',
+        r.status === 0 && !fs.existsSync(sys(root, 'mgu-deploy-safe-mode.service')) && !fs.existsSync(sys(root, 'var-opt-ro.service.d')), r.out);
+    write(root.p('lib/systemd/system/var-opt-ro.service'), '[Service]\nType=oneshot\nExecStart=/bin/mount -o remount,ro /var/opt\n');
+    r = root.run(['install', '--artifact', kit('0.2.0'), '--yes']);
+    const svc = dropIn(root, 'fixture-tool.service');
+    check('safe mode: a tool\'s service: its limits, off in safe mode',
+        r.status === 0 && svc.includes('StartLimitBurst=20') && svc.includes('LimitCORE=1') && svc.includes(COND), r.out + svc);
+    const sock = dropIn(root, 'fixture-tool.socket');
+    check('safe mode: its socket: off in safe mode, nothing else', sock.includes(COND) && !/\[Service\]|StartLimit/.test(sock), sock);
+    const dropIns = fs.readdirSync(sys(root, '')).filter((n) => /\.d$/.test(n) && fs.existsSync(sys(root, `${n}/zz-mgu-deploy-limits.conf`)));
+    const orders = (n) => dropIn(root, n.slice(0, -2)).split('\n').filter((l) => /^(Wants|After|Before|Requires|BindsTo|Requisite)=/.test(l));
+    check('safe mode: a tool unit off in safe mode starts after the guard\'s start step, and needs nothing of it; one that runs in it: no order',
+        dropIns.length === 3 && dropIns.every((n) => JSON.stringify(orders(n)) ===
+            (n === 'fixture-tool-boot.service.d' ? '[]' : '["After=mgu-deploy-safe-mode.service"]')),
+    dropIns.map((n) => `${n}: ${orders(n).join(',')}`).join(' '));
+    const guardUnit = fs.readFileSync(path.join(DEPLOY, 'unit', 'mgu-deploy-safe-mode.service'), 'utf8');
+    check('safe mode: the guard waits for nothing but /var/opt, and orders itself before nothing but the shutdown',
+        !/^(After|Requires|Wants)=/m.test(guardUnit) && /^RequiresMountsFor=\/var\/opt$/m.test(guardUnit) &&
+        !/^(Before=(?!shutdown\.target$)|RequiredBy|WantedBy=(sockets|basic|sysinit|local-fs)\.target)/m.test(guardUnit) &&
+        /^ExecStartPre=-\/bin\/sh \/var\/opt\/mgu-deploy\/current\/safe_mode\.sh start$/m.test(guardUnit) &&
+        /^ExecStop=-\/bin\/sh \/var\/opt\/mgu-deploy\/current\/safe_mode\.sh stop$/m.test(guardUnit));
+    const plainLimits = dropIn(root, 'fixture-tool-boot.service');
+    check('safe mode: a unit that runs in safe mode: the limits alone', !plainLimits.includes('safe-mode') && plainLimits.includes('LimitCORE=1'),
+        plainLimits);
+    const rec = fs.readFileSync(root.p('etc/recmgr-restartlist.conf'), 'utf8');
+    check('safe mode: the install lays the guard: its unit, enabled, the shutdown mark for var-opt-ro.service, its recmgr entry in both sections',
+        fs.readFileSync(sys(root, 'mgu-deploy-safe-mode.service'), 'utf8') === fs.readFileSync(path.join(DEPLOY, 'unit', 'mgu-deploy-safe-mode.service'), 'utf8') &&
+        fs.readlinkSync(sys(root, 'multi-user.target.wants/mgu-deploy-safe-mode.service')) === '../mgu-deploy-safe-mode.service' &&
+        fs.readFileSync(sys(root, 'var-opt-ro.service.d/40-mgu-deploy-safe-mode.conf'), 'utf8') ===
+            fs.readFileSync(path.join(DEPLOY, 'unit', 'var-opt-ro-safe-mode.conf'), 'utf8') &&
+        /\[Whitelist\][^[]*mgu-deploy-safe-mode/.test(rec) && /\[WhitelistExitSuccess\][^[]*mgu-deploy-safe-mode/.test(rec) &&
+        fs.existsSync(root.p('var/opt/mgu-deploy/current/safe_mode.sh')), r.out + rec);
+    r = root.run(['status', '--json']);
+    let st = JSON.parse(r.stdout);
+    check('safe mode: status after the install changes nothing and reports safe mode off',
+        r.status === 0 && st.safe_mode === null && st.service_limits.state === 'ok' && !r.stderr, r.out);
+    // a deploy tool update that brings the guard: status lays it
+    ['mgu-deploy-safe-mode.service', 'multi-user.target.wants/mgu-deploy-safe-mode.service', 'var-opt-ro.service.d'].forEach((rel) =>
+        fs.rmSync(sys(root, rel), { recursive: true }));
+    write(sys(root, 'fixture-tool.service.d/zz-mgu-deploy-limits.conf'), 'older\n');
+    r = root.run(['status', '--json']);
+    st = JSON.parse(r.stdout);
+    check('safe mode: status lays the guard and the drop-ins again',
+        r.status === 0 && st.service_limits.state === 'changed' && /safe mode guard mgu-deploy-safe-mode.service/.test(st.service_limits.reason) &&
+        fs.existsSync(sys(root, 'mgu-deploy-safe-mode.service')) && fs.existsSync(sys(root, 'var-opt-ro.service.d/40-mgu-deploy-safe-mode.conf')) &&
+        dropIn(root, 'fixture-tool.service') === svc, r.out);
+
+    // safe mode on
+    const FLAG = root.p('var/opt/mgu-deploy/safe-mode');
+    const on = '{"at": "2026-11-09T10:00:00Z", "reason": "3 failed starts in a row, each within 300 s"}\n';
+    write(FLAG, on);
+    st = root.status();
+    check('safe mode: status --json reports it', JSON.stringify(st.safe_mode) ===
+        JSON.stringify({ at: '2026-11-09T10:00:00Z', reason: '3 failed starts in a row, each within 300 s' }), JSON.stringify(st.safe_mode));
+    r = root.run(['status']);
+    check('safe mode: plain status says so', r.stdout.includes('safe mode: on since 2026-11-09T10:00:00Z'), r.stdout);
+    write(FLAG, 'torn');
+    check('safe mode: a flag that does not read as written is still on', JSON.stringify(root.status().safe_mode) === '{"at":null,"reason":null}');
+    write(FLAG, on);
+    // the boot check waits for a start without safe mode
+    write(root.p('var/opt/mgu-deploy/verify.json'), JSON.stringify({ 'fixture-tool': { version: '0.2.0', previous: null, boot: 'boot-0' } }));
+    r = root.run(['verify'], { MGU_DEPLOY_VERIFY_AFTER_S: '0' });
+    check('safe mode: the boot check waits, its entries kept', r.status === 0 && /safe mode is on: fixture-tool checked at a start without it/.test(r.out) &&
+        !!readJson(root.p('var/opt/mgu-deploy/verify.json'))['fixture-tool'], r.out);
+    fs.unlinkSync(root.p('var/opt/mgu-deploy/verify.json'));
+    r = root.run(['safe-mode', 'off']);
+    check('safe mode: safe-mode off needs --yes', r.status === 2 && fs.existsSync(FLAG), r.out);
+    r = root.run(['safe-mode', '--json']);
+    check('safe mode: safe-mode --json', r.status === 0 && JSON.parse(r.stdout).safe_mode.at === '2026-11-09T10:00:00Z', r.out);
+    r = root.run(['safe-mode', 'off', '--yes']);
+    st = root.status();
+    check('safe mode: safe-mode off --yes (the Store\'s button): the flag gone, the count from zero, the tools pending the next start',
+        r.status === 0 && !fs.existsSync(FLAG) && st.safe_mode === null &&
+        fs.readFileSync(root.p('var/opt/mgu-deploy/safe-mode-count'), 'utf8') === '0 boot-1 0\n' &&
+        st.pending_reboot.some((p) => p.id === 'mgu-deploy' && p.reason === 'our tools start at the next start'), r.out + JSON.stringify(st.pending_reboot));
+    r = root.run(['safe-mode', 'off', '--yes']);
+    check('safe mode: safe-mode off when it is off', r.status === 0 && /safe mode is off/.test(r.stdout), r.out);
+    // an install that goes through leaves it
+    write(FLAG, on);
+    r = root.run(['install', '--artifact', kit('0.2.1'), '--yes']);
+    check('safe mode: an install that goes through leaves it, the tools pending the next start',
+        r.status === 0 && !fs.existsSync(FLAG) && /safe mode off/.test(r.out) &&
+        root.status().pending_reboot.some((p) => p.id === 'mgu-deploy' && p.reason === 'our tools start at the next start'), r.out);
+    // the updater's own repairs (--keep-safe-mode): an install that goes through keeps it, its lift in RAM gone
+    write(FLAG, on);
+    r = root.run(['install', '--artifact', kit('0.2.1'), '--yes', '--keep-safe-mode']);
+    check('safe mode: an install with --keep-safe-mode that goes through keeps it',
+        r.status === 0 && fs.readFileSync(FLAG, 'utf8') === on && !/safe mode off/.test(r.out) &&
+        !fs.existsSync(root.p('run/mgu-deploy/safe-mode-lifted')), r.out);
+    write(FLAG, on);
+    r = root.run(['install', '--artifact', path.join(T, 'no-such.tgz'), '--yes']);
+    check('safe mode: a refused install keeps it', r.status === 2 && fs.readFileSync(FLAG, 'utf8') === on, r.out);
+    // a socket newly marked runsInSafeMode loses its drop-in at the install that marks it
+    const exempt = fs.mkdtempSync(path.join(T, 'safe-'));
+    let res = hu(['artifact', fixtureCopy('0.2.3', (x) => {
+        x.units[0].runsInSafeMode = true;
+        x.units.push({ name: 'fixture-tool-boot.service', from: 'systemd/fixture-tool.service', runsInSafeMode: true });
+    }), '--out', exempt]);
+    r = root.run(['install', '--artifact', path.join(exempt, 'fixture-tool@0.2.3.tgz'), '--yes']);
+    check('safe mode: an install that marks a socket runsInSafeMode takes its drop-in out', res.status === 0 && r.status === 0 &&
+        !fs.existsSync(sys(root, 'fixture-tool.socket.d')) && dropIn(root, 'fixture-tool.service').includes(COND), r.out);
+    r = root.run(['install', '--artifact', kit('0.2.4'), '--yes']);
+    check('safe mode: and the next version without the flag gives it back', r.status === 0 && dropIn(root, 'fixture-tool.socket').includes(COND), r.out);
+    // a failed install keeps it: its update crash-loops and goes back
+    const fr = fakeRoot({ recmgr: ['fixture-tool', 'a-tool'], active: 'fixture-tool.service' });
+    fr.run(['install', '--artifact', plainArtifact('0.2.0'), '--yes']);
+    fs.writeFileSync(fr.unitFile('fixture-tool.service.crash'), `${path.join(fr.tool('fixture-tool'), 'current')} versions/0.4.0\n`);
+    write(fr.p('var/opt/mgu-deploy/safe-mode'), on);
+    r = fr.run(['install', '--artifact', plainArtifact('0.4.0'), '--yes']);
+    check('safe mode: a failed install keeps it', r.status === 1 && fs.readFileSync(fr.p('var/opt/mgu-deploy/safe-mode'), 'utf8') === on &&
+        !fr.status().pending_reboot.some((p) => p.id === 'mgu-deploy'), r.out);
+    // nor when one artifact goes through and a later one fails
+    res = hu(['artifact', fixtureCopy('0.1.0', (x) => {
+        x.id = 'a-tool';
+        x.units = [{ name: 'a-tool.service', from: 'systemd/fixture-tool.service' }];
+        x.enable = [];
+        x.recmgr = ['a-tool'];
+        x.restart = [];
+    }), '--out', exempt]);
+    r = fr.run(['install', '--artifact', path.join(exempt, 'a-tool@0.1.0.tgz'), '--artifact', plainArtifact('0.4.0'), '--yes']);
+    check('safe mode: an install whose first artifact goes through and a later one fails keeps it', res.status === 0 && r.status === 1 &&
+        fs.existsSync(fr.tool('a-tool')) && fs.readFileSync(fr.p('var/opt/mgu-deploy/safe-mode'), 'utf8') === on &&
+        !fs.existsSync(fr.p('run/mgu-deploy/safe-mode-lifted')), r.out);
+    // an install lifts it in RAM (/run) only: the flag stays on disk until the install went through
+    const lifted = fr.p('run/mgu-deploy/safe-mode-lifted');
+    fs.writeFileSync(fr.unitFile('fixture-tool.service.crash'), '');
+    r = fr.run(['install', '--artifact', path.join(exempt, 'a-tool@0.1.0.tgz'), '--yes']);
+    check('safe mode: an install that goes through leaves it, and its lift in RAM goes',
+        r.status === 0 && !fs.existsSync(fr.p('var/opt/mgu-deploy/safe-mode')) && !fs.existsSync(lifted), r.out);
+    // a run cut short leaves it lifted in RAM; the next run of the deploy tool (or the next start) ends that
+    write(fr.p('var/opt/mgu-deploy/safe-mode'), on);
+    write(lifted, '1\n');
+    r = fr.run(['safe-mode', 'off']);
+    check('safe mode: a lift a cut-short install left goes at the next run, the flag kept', fs.readFileSync(fr.p('var/opt/mgu-deploy/safe-mode'), 'utf8') === on &&
+        !fs.existsSync(lifted), r.out);
+    // a tool to lay again that fails without failing the run keeps it
+    fs.unlinkSync(fr.p('etc/systemd/system/fixture-tool.service'));
+    fs.writeFileSync(fr.unitFile('fixture-tool.service.crash'), `${path.join(fr.tool('fixture-tool'), 'current')} versions/0.2.0\n`);
+    r = fr.run(['install', '--artifact', path.join(exempt, 'a-tool@0.1.0.tgz'), '--yes']);
+    check('safe mode: an install whose re-lay of another tool fails (warned, exit 0) keeps it', r.status === 0 &&
+        /fixture-tool 0\.2\.0 is not laid again/.test(r.out) && fs.readFileSync(fr.p('var/opt/mgu-deploy/safe-mode'), 'utf8') === on &&
+        !fs.existsSync(lifted), r.out);
+    // an older deploy tool without safe mode, installed or rolled back to: the guard and safe mode go, the drop-ins let every unit start
+    const dg = fakeRoot({ recmgr: ['fixture-tool'] });
+    write(dg.p('lib/systemd/system/var-opt-ro.service'), '[Service]\nType=oneshot\nExecStart=/bin/mount -o remount,ro /var/opt\n');
+    const selfOut = fs.mkdtempSync(path.join(T, 'safe-self-'));
+    const older = deployCopy('0.0.1');
+    const oc = readJson(path.join(older, 'component.json'));
+    oc.files = oc.files.filter((f) => !/safe_mode\.sh|safe-mode/.test(f.path));
+    fs.writeFileSync(path.join(older, 'component.json'), JSON.stringify(oc, null, 2) + '\n');
+    res = hu(['artifact', older, '--out', selfOut]);
+    hu(['artifact', DEPLOY, '--out', selfOut]);
+    dg.run(['install', '--artifact', kit('0.2.0'), '--yes']);
+    const guardPieces = ['mgu-deploy-safe-mode.service', 'multi-user.target.wants/mgu-deploy-safe-mode.service',
+        'var-opt-ro.service.d/40-mgu-deploy-safe-mode.conf'];
+    const records = ['safe-mode', 'safe-mode-count', 'safe-mode-crashes', 'last-shutdown'].map((n) => dg.p(`var/opt/mgu-deploy/${n}`));
+    const turnOn = () => {
+        write(records[0], on);
+        write(records[1], '0 boot-0 3\n');
+        write(records[2], 'boot-0 5\n');
+        write(records[3], 'boot-0 crash 30 recmgr\n');
+    };
+    // as on the unit: the installed deploy tool runs, through its shim
+    const shim = (args) => {
+        const x = cp.spawnSync('sh', [dg.p('var/opt/mgu-deploy/mgu-deploy.sh')].concat(args),
+            { encoding: 'utf8', env: Object.assign({}, dg.env, { MGU_DEPLOY_NODE: UNIT_NODE }) });
+        return { status: x.status, out: x.stdout + x.stderr };
+    };
+    turnOn();
+    r = shim(['install', '--artifact', path.join(selfOut, 'mgu-deploy@0.0.1.tgz'), '--yes']);
+    check('safe mode: an install of an older deploy tool without it takes the guard out and leaves safe mode, its count and records gone',
+        res.status === 0 && r.status === 0 && fs.readlinkSync(dg.p('var/opt/mgu-deploy/current')) === 'versions/0.0.1' &&
+        guardPieces.every((rel) => !fs.existsSync(sys(dg, rel))) && records.every((f) => !fs.existsSync(f)) &&
+        /safe mode guard mgu-deploy-safe-mode.service removed/.test(r.out) &&
+        dg.status().pending_reboot.some((p) => p.id === 'mgu-deploy' && p.reason === 'our tools start at the next start'), r.out);
+    check('safe mode: the tools\' drop-ins left let every unit start under it (no safe_mode.sh in its version)',
+        dropIn(dg, 'fixture-tool.service').includes('ConditionPathExists=|!/var/opt/mgu-deploy/current/safe_mode.sh') &&
+        !fs.existsSync(dg.p('var/opt/mgu-deploy/current/safe_mode.sh')));
+    r = shim(['install', '--artifact', path.join(selfOut, `mgu-deploy@${VERSION}.tgz`), '--yes']);
+    check('safe mode: the deploy tool with it installed again lays the guard again, safe mode off',
+        r.status === 0 && guardPieces.every((rel) => fs.existsSync(sys(dg, rel))) && !fs.existsSync(records[0]), r.out);
+    turnOn();
+    r = shim(['rollback', 'mgu-deploy', '--yes']);
+    check('safe mode: a rollback to an older deploy tool without it does the same',
+        r.status === 0 && fs.readlinkSync(dg.p('var/opt/mgu-deploy/current')) === 'versions/0.0.1' &&
+        guardPieces.every((rel) => !fs.existsSync(sys(dg, rel))) && records.every((f) => !fs.existsSync(f)), r.out);
+
+    // remove-all takes the guard out
+    fs.rmSync(FLAG, { force: true });
+    r = root.run(['remove-all', '--yes']);
+    const recAfter = fs.readFileSync(root.p('etc/recmgr-restartlist.conf'), 'utf8');
+    check('safe mode: remove-all takes the guard, its link, the shutdown mark and its recmgr entry out',
+        r.status === 0 && !fs.existsSync(sys(root, 'mgu-deploy-safe-mode.service')) &&
+        !fs.existsSync(sys(root, 'multi-user.target.wants/mgu-deploy-safe-mode.service')) && !fs.existsSync(sys(root, 'var-opt-ro.service.d')) &&
+        !recAfter.includes('mgu-deploy-safe-mode'), r.out + recAfter);
+}
+
+/* The crash wipe guard (README.md, "Crash wipe guard"): on iDrive 8 with
+ * the firmware's oapcontroller.service, an install of the deploy tool lays
+ * its boot unit, its recmgr entry and oapcontroller's drop-in; status (as
+ * root) lays them again; status reports the boot check's result; safe mode
+ * reports it off; remove-all takes it out; nothing on iDrive 7. */
+function testWipeGuard() {
+    const sys = (root, rel) => root.p(`etc/systemd/system/${rel}`);
+    const UNIT = 'mgu-deploy-wipe-guard.service', DROPIN = 'oapcontroller.service.d/zz-mgu-deploy-wipe-guard.conf';
+    const src = (n) => fs.readFileSync(path.join(DEPLOY, 'unit', n), 'utf8');
+    const laid = (root) => fs.existsSync(sys(root, UNIT)) && fs.readFileSync(sys(root, UNIT), 'utf8') === src(UNIT) &&
+        fs.existsSync(sys(root, DROPIN)) && fs.readFileSync(sys(root, DROPIN), 'utf8') === src('oapcontroller-wipe-guard.conf');
+    const none = (root) => !fs.existsSync(sys(root, UNIT)) && !fs.existsSync(sys(root, 'oapcontroller.service.d'));
+    const rec = (root) => fs.readFileSync(root.p('etc/recmgr-restartlist.conf'), 'utf8');
+    const stockOap = (root) => write(root.p('lib/systemd/system/oapcontroller.service'), '[Service]\nExecStart=/usr/bin/oapcontroller\n');
+
+    const unit = fs.readFileSync(path.join(DEPLOY, 'unit', UNIT), 'utf8');
+    check('wipe guard: its unit runs before oapcontroller, after the safe mode guard, and not in safe mode',
+        /^Before=oapcontroller\.service$/m.test(unit) && /^After=mgu-deploy-safe-mode\.service$/m.test(unit) &&
+        /^ConditionPathExists=!\/var\/opt\/mgu-deploy\/safe-mode$/m.test(unit) &&
+        /^ExecStart=-\/usr\/bin\/node \/var\/opt\/mgu-deploy\/current\/wipe_guard\.js boot$/m.test(unit) && !/^\[Install\]/m.test(unit), unit);
+    const dropin = src('oapcontroller-wipe-guard.conf');
+    check('wipe guard: oapcontroller\'s drop-in pulls the unit in, after it, and reads its env file only if there',
+        /^Wants=mgu-deploy-wipe-guard\.service$/m.test(dropin) && /^After=mgu-deploy-wipe-guard\.service$/m.test(dropin) &&
+        /^EnvironmentFile=-\/run\/mgu-deploy\/wipe-guard\.env$/m.test(dropin), dropin);
+
+    // iDrive 8
+    const root = id8Root({ recmgr: ['fixture-tool'] });
+    let r = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    check('wipe guard: not laid without the firmware\'s oapcontroller.service', r.status === 0 && none(root), r.out);
+    stockOap(root);
+    write(root.p('lib/systemd/system/var-opt-ro.service'), '[Service]\nType=oneshot\nExecStart=/bin/mount -o remount,ro /var/opt\n');
+    r = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    check('wipe guard: an install lays its unit, oapcontroller\'s drop-in and its recmgr entry in both sections, with the library and helper in place',
+        r.status === 0 && laid(root) && /\[Whitelist\][^[]*mgu-deploy-wipe-guard/.test(rec(root)) &&
+        /\[WhitelistExitSuccess\][^[]*mgu-deploy-wipe-guard/.test(rec(root)) &&
+        fs.existsSync(root.p('var/opt/mgu-deploy/current/libmgu-wipe-guard.so')) &&
+        fs.existsSync(root.p('var/opt/mgu-deploy/current/wipe_guard.js')) &&
+        /crash wipe guard mgu-deploy-wipe-guard\.service set up: active from the next start/.test(r.out), r.out);
+    let st = root.status();
+    check('wipe guard: status: pending until the boot check runs, nothing to lay',
+        JSON.stringify(st.wipe_guard) === JSON.stringify({ state: 'pending', reason: 'active from the next start of the head unit' }) &&
+        st.service_limits.state === 'ok', JSON.stringify(st.wipe_guard) + JSON.stringify(st.service_limits));
+    const result = root.p('run/mgu-deploy/wipe-guard.json');
+    write(result, JSON.stringify({ active: true, reason: null, at: '2026-12-15T10:00:00Z' }) + '\n');
+    st = root.status();
+    check('wipe guard: status: active when the boot check passed', JSON.stringify(st.wipe_guard) ===
+        JSON.stringify({ state: 'active', reason: null }), JSON.stringify(st.wipe_guard));
+    r = root.run(['status']);
+    check('wipe guard: plain status says so', r.stdout.includes('crash wipe guard: active'), r.stdout);
+    write(result, JSON.stringify({ active: false, reason: 'libOapControllerLib.so has no _ZN23CommandDeleteAclAppData7executeEv', at: 'x' }) + '\n');
+    st = root.status();
+    check('wipe guard: status: off with the boot check\'s reason', JSON.stringify(st.wipe_guard) ===
+        JSON.stringify({ state: 'off', reason: 'libOapControllerLib.so has no _ZN23CommandDeleteAclAppData7executeEv' }), JSON.stringify(st.wipe_guard));
+    write(root.p('var/opt/mgu-deploy/safe-mode'), '{"at": "2026-12-15T10:00:00Z", "reason": "3 failed starts in a row, each within 300 s"}\n');
+    st = root.status();
+    check('wipe guard: status: off in safe mode', JSON.stringify(st.wipe_guard) === JSON.stringify({ state: 'off', reason: 'safe mode is on' }),
+        JSON.stringify(st.wipe_guard));
+    fs.rmSync(root.p('var/opt/mgu-deploy/safe-mode'));
+
+    // a deploy tool update that brings it, a restore or a firmware update: status lays it again
+    fs.rmSync(sys(root, UNIT));
+    fs.rmSync(sys(root, 'oapcontroller.service.d'), { recursive: true });
+    write(sys(root, 'oapcontroller.service.d/other.conf'), '[Service]\n');
+    r = root.run(['status', '--json']);
+    st = JSON.parse(r.stdout);
+    check('wipe guard: status lays it again beside another drop-in',
+        r.status === 0 && st.service_limits.state === 'changed' && /crash wipe guard mgu-deploy-wipe-guard\.service/.test(st.service_limits.reason) &&
+        laid(root) && fs.existsSync(sys(root, 'oapcontroller.service.d/other.conf')), r.out);
+    write(sys(root, UNIT), 'older\n');
+    r = root.run(['status', '--json']);
+    check('wipe guard: status brings a changed unit back', JSON.parse(r.stdout).service_limits.state === 'changed' && laid(root), r.out);
+    // a recmgr list without any of our names (a firmware update puts the stock one back): one status adds every one
+    const names = ['fixture-tool', 'mgu-deploy-safe-mode', 'mgu-deploy-wipe-guard'];
+    const inBoth = (text, n) => ['Whitelist', 'WhitelistExitSuccess'].every((sec) =>
+        new RegExp(`\\[${sec}\\][^[]*\\n${n}\\n`).test(text));
+    check('wipe guard: the list holds every name before', names.every((n) => inBoth(rec(root), n)), rec(root));
+    write(root.p('etc/recmgr-restartlist.conf'), '[Whitelist]\nstockd\n\n[WhitelistExitSuccess]\nstockd\n\n[ForceRestartList]\ndbus\n\n[Other]\nkeepme\n');
+    r = root.run(['status', '--json']);
+    check('wipe guard: one status puts back the tools\' and both guards\' recmgr names together, none dropping another',
+        r.status === 0 && names.every((n) => inBoth(rec(root), n)) && /\[Other\]\nkeepme/.test(rec(root)) && /\[ForceRestartList\]\ndbus/.test(rec(root)),
+        r.out + rec(root));
+
+    // an older deploy tool without it: a rollback takes it out
+    const older = deployCopy('0.0.1');
+    const oc = readJson(path.join(older, 'component.json'));
+    oc.files = oc.files.filter((f) => !/wipe/.test(f.path));
+    delete oc.build;
+    fs.writeFileSync(path.join(older, 'component.json'), JSON.stringify(oc, null, 2) + '\n');
+    const out = fs.mkdtempSync(path.join(T, 'wipe-'));
+    const res = hu(['artifact', older, '--out', out]);
+    hu(['artifact', DEPLOY, '--out', out]);
+    const shim = (args) => {
+        const x = cp.spawnSync('sh', [root.p('var/opt/mgu-deploy/mgu-deploy.sh')].concat(args),
+            { encoding: 'utf8', env: Object.assign({}, root.env, { MGU_DEPLOY_NODE: UNIT_NODE }) });
+        return { status: x.status, out: x.stdout + x.stderr };
+    };
+    r = shim(['install', '--artifact', path.join(out, `mgu-deploy@${VERSION}.tgz`), '--yes']);
+    check('wipe guard: the deploy tool\'s own artifact sets it up', res.status === 0 && r.status === 0 && laid(root), r.out + res.stderr);
+    const current = () => fs.readlinkSync(root.p('var/opt/mgu-deploy/current'));
+    const gone = () => !fs.existsSync(sys(root, UNIT)) && !fs.existsSync(sys(root, DROPIN)) &&
+        fs.existsSync(sys(root, 'oapcontroller.service.d/other.conf'));
+    r = shim(['install', '--artifact', path.join(out, 'mgu-deploy@0.0.1.tgz'), '--yes']);
+    check('wipe guard: an install of an older deploy tool without it takes its unit and drop-in out, another drop-in stays',
+        r.status === 0 && current() === 'versions/0.0.1' && gone() && /crash wipe guard mgu-deploy-wipe-guard\.service removed/.test(r.out), r.out);
+    r = shim(['rollback', 'mgu-deploy', '--yes']);
+    check('wipe guard: a rollback to one with it lays it again', r.status === 0 && current() === `versions/${VERSION}` && laid(root), r.out);
+    r = shim(['rollback', 'mgu-deploy', '--yes']);
+    check('wipe guard: a rollback to one without it takes it out', r.status === 0 && current() === 'versions/0.0.1' && gone(), r.out);
+    r = shim(['rollback', 'mgu-deploy', '--yes']);
+
+    // remove-all
+    fs.rmSync(sys(root, 'oapcontroller.service.d/other.conf'));
+    r = root.run(['remove-all', '--yes']);
+    check('wipe guard: remove-all takes its unit, the drop-in, its folder and its recmgr entry out',
+        r.status === 0 && none(root) && !rec(root).includes('mgu-deploy-wipe-guard'), r.out + rec(root));
+
+    // iDrive 7: nothing
+    const r7 = fakeRoot({ recmgr: ['fixture-tool'] });
+    stockOap(r7);
+    r = r7.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    st = r7.status();
+    check('wipe guard: nothing on iDrive 7, and status reports none', r.status === 0 && none(r7) && !rec(r7).includes('mgu-deploy-wipe-guard') &&
+        st.wipe_guard === null && st.service_limits.state === 'ok', r.out + JSON.stringify(st.wipe_guard));
+}
+
 /* The crash handler's restart list, as iDrive 8 ships it (no newline at
  * the end). */
 const CRASH_LIST = '\n[Whitelist]\nMonitor\nnode\n; a comment\nsocat\n\n[ForceRestartList]\ndbus-daemon\nNodeStateManager';
@@ -5544,12 +7910,13 @@ function testCrashList() {
     fs.chmodSync(list, 0o640);
     const uplink = namedTool('mgu-uplink', '0.8.0', (c) => { c.crashNames = ['mgu-uplink', 'mgu-wpa', 'node']; });
     let r = root.run(['install', '--artifact', uplink, '--yes']);
-    const after = CRASH_LIST.replace('socat\n', 'socat\nmgu-uplink\nmgu-wpa\n');
+    const after = CRASH_LIST.replace('socat\n', 'socat\nmgu-uplink\nmgu-uplink (deleted)\nmgu-wpa\nmgu-wpa (deleted)\nnode (deleted)\n');
     check('crash list: install adds the names after [Whitelist]\'s last entry, the rest byte for byte',
         r.status === 0 && fs.readFileSync(list, 'utf8') === after && mode(list) === 0o640 &&
-        r.out.includes('crash handler whitelist: added mgu-uplink, mgu-wpa'), r.out + fs.readFileSync(list, 'utf8'));
+        r.out.includes('crash handler whitelist: added mgu-uplink, mgu-uplink (deleted), mgu-wpa, mgu-wpa (deleted), node (deleted)'),
+        r.out + fs.readFileSync(list, 'utf8'));
     check('crash list: only the names it added are recorded as its own (node is stock)',
-        JSON.stringify(readJson(owned).names) === JSON.stringify(['mgu-uplink', 'mgu-wpa']));
+        JSON.stringify(readJson(owned).names) === JSON.stringify(['mgu-uplink', 'mgu-uplink (deleted)', 'mgu-wpa', 'mgu-wpa (deleted)', 'node (deleted)']));
     const backups = fs.readdirSync(root.p('var/opt/mgu-deploy/backups')).filter((b) => b !== 'stock').sort();
     const manifest = readJson(root.p(`var/opt/mgu-deploy/backups/${backups[backups.length - 1]}/manifest.json`));
     check('crash list: the install\'s snapshot holds the list as it was',
@@ -5559,12 +7926,12 @@ function testCrashList() {
         !r.out.includes('crash handler whitelist'), r.out);
     r = root.run(['install', '--artifact', namedTool('mgu-render', '0.4.0'), '--yes']);
     check('crash list: a tool without crashNames gets its built-in names',
-        r.status === 0 && fs.readFileSync(list, 'utf8') === after.replace('mgu-wpa\n', 'mgu-wpa\nmgu-render\n'), r.out);
+        r.status === 0 && fs.readFileSync(list, 'utf8') === after.replace('node (deleted)\n', 'node (deleted)\nmgu-render\nmgu-render (deleted)\n'), r.out);
     r = root.run(['uninstall', 'mgu-uplink', '--yes']);
     check('crash list: uninstalling removes its names, the stock one stays',
-        r.status === 0 && fs.readFileSync(list, 'utf8') === CRASH_LIST.replace('socat\n', 'socat\nmgu-render\n') &&
-        JSON.stringify(readJson(owned).names) === JSON.stringify(['mgu-render']) &&
-        r.out.includes('crash handler whitelist: removed mgu-uplink, mgu-wpa'), r.out);
+        r.status === 0 && fs.readFileSync(list, 'utf8') === CRASH_LIST.replace('socat\n', 'socat\nmgu-render\nmgu-render (deleted)\n') &&
+        JSON.stringify(readJson(owned).names) === JSON.stringify(['mgu-render', 'mgu-render (deleted)']) &&
+        r.out.includes('crash handler whitelist: removed mgu-uplink, mgu-uplink (deleted), mgu-wpa, mgu-wpa (deleted), node (deleted)'), r.out);
     r = root.run(['uninstall', 'mgu-render', '--yes']);
     check('crash list: with none of ours left the file is as it was', r.status === 0 && fs.readFileSync(list, 'utf8') === CRASH_LIST, r.out);
     r = root.run(['install', '--artifact', namedTool('mgu-uplink', '0.8.1', (c) => { c.crashNames = ['mgu uplink']; }), '--yes']);
@@ -5578,13 +7945,23 @@ function testCrashList() {
     const r1 = root.run(['status', '--json']), text1 = fs.readFileSync(list, 'utf8');
     const r2 = root.run(['status', '--json']);
     check('crash list: a long file name is listed; bad names in an installed manifest are skipped, status settles',
-        r.status === 0 && r1.status === 0 && r2.status === 0 && text1 === CRASH_LIST.replace('socat\n', 'socat\nrobertn-logger-enet\n') &&
+        r.status === 0 && r1.status === 0 && r2.status === 0 && text1 === CRASH_LIST.replace('socat\n', 'socat\nrobertn-logger-enet\nrobertn-logger-enet (deleted)\n') &&
         fs.readFileSync(list, 'utf8') === text1, r.out + r1.out + r2.out + text1);
     root.run(['uninstall', 'long-names', '--yes']);
     r = root.run(['install', '--artifact', namedTool('constructor', '0.1.0'), '--yes']);
     check('crash list: a tool whose id is an Object property name has no built-in names',
         r.status === 0 && fs.readFileSync(list, 'utf8') === CRASH_LIST, r.out);
     root.run(['uninstall', 'constructor', '--yes']);
+    // a process whose executable an update replaced while it ran crashes as "<name> (deleted)":
+    // a list that holds only the plain name gets that form at the next status
+    root.run(['install', '--artifact', namedTool('aa-tool', '0.1.0', (c) => { c.crashNames = ['aapd']; }), '--yes']);
+    write(list, CRASH_LIST.replace('socat\n', 'socat\naapd\n'));
+    write(owned, JSON.stringify({ names: ['aapd'] }));
+    r = root.run(['status', '--json']);
+    check('crash list: status adds "<name> (deleted)" beside a name the list holds without it',
+        r.status === 0 && fs.readFileSync(list, 'utf8') === CRASH_LIST.replace('socat\n', 'socat\naapd\naapd (deleted)\n') &&
+        JSON.stringify(readJson(owned).names) === JSON.stringify(['aapd', 'aapd (deleted)']), r.out + fs.readFileSync(list, 'utf8'));
+    root.run(['uninstall', 'aa-tool', '--yes']);
 
     // a tool installed while the list was absent: nothing written; status catches up once it is there
     const bare = fakeRoot();
@@ -5596,6 +7973,9 @@ function testCrashList() {
     write(bareList, bareStock);
     const crashState = (res) => { try { return JSON.parse(res.stdout).crash_list; } catch (e) { return null; } };
     const unchanged = () => fs.readFileSync(bareList, 'utf8') === bareStock;
+    r = bare.run(['status', '--read-only', '--json']);
+    check('crash list: status --read-only leaves a list that lacks our names, pending', r.status === 0 && unchanged() &&
+        JSON.stringify(crashState(r)) === '{"state":"pending","reason":"read-only"}', r.out);
     write(bare.p('var/opt/mgu-deploy/lock'), `1 ${fs.readFileSync(bare.p('proc/boot_id'), 'utf8').trim()}\n`);
     r = bare.run(['status', '--json']);
     check('crash list: status leaves it while another run holds the lock, and says so',
@@ -5645,10 +8025,10 @@ function testCrashList() {
     r = bare.run(['status', '--json']);
     check('crash list: once the boot is done, status adds the built-in names (in the file\'s line ending), snapshotted, one line, reported',
         r.status === 0 && crashState(r) && crashState(r).state === 'changed' &&
-        crashState(r).reason === 'added mgu-uplink; / remounted read-write for it and back to read-only' &&
-        fs.readFileSync(bareList, 'utf8') === bareStock.replace('node\r\n', 'node\r\nmgu-uplink\r\n') &&
+        crashState(r).reason === 'added mgu-uplink, mgu-uplink (deleted); / remounted read-write for it and back to read-only' &&
+        fs.readFileSync(bareList, 'utf8') === bareStock.replace('node\r\n', 'node\r\nmgu-uplink\r\nmgu-uplink (deleted)\r\n') &&
         fs.readdirSync(bare.p('var/opt/mgu-deploy/backups')).length === before + 1 &&
-        r.stderr === 'crash handler whitelist: added mgu-uplink; / remounted read-write for it and back to read-only\n' &&
+        r.stderr === 'crash handler whitelist: added mgu-uplink, mgu-uplink (deleted); / remounted read-write for it and back to read-only\n' &&
         !fs.existsSync(bare.p('var/opt/mgu-deploy/lock')), r.out);
     r = bare.run(['status', '--json']);
     check('crash list: status again changes nothing and says ok',
@@ -5699,8 +8079,9 @@ function testBootLists() {
     });
     let r = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes'], watch);
     let s = syncs();
+    const firstPayload = s.findIndex((x) => x.payload);
     check('boot lists: an install syncs its payload before the list, and the list entry before the unit and its link',
-        r.status === 0 && s.length > 2 && s[0].payload && !s[0].listed && !s[0].unit &&
+        r.status === 0 && s.length > 2 && firstPayload >= 0 && !s[firstPayload].listed && !s[firstPayload].unit &&
         s.some((x) => x.listed && x.payload && !x.unit && !x.link) &&
         s.every((x) => !(x.unit || x.link) || x.listed) && s[s.length - 1].unit && s[s.length - 1].link,
     `${r.out}\n${JSON.stringify(s)}`);
@@ -5743,7 +8124,7 @@ function testBootLists() {
     let autoText = fs.readFileSync(autoRec, 'utf8');
     check('boot lists: a tool without recmgr names gets its units\' name in both recmgr sections, its ELF program in the crash list',
         r.status === 0 && listed(autoText, 'Whitelist', 'fixture-tool') && listed(autoText, 'WhitelistExitSuccess', 'fixture-tool') &&
-        fs.readFileSync(autoCrash, 'utf8') === CRASH_LIST.replace('socat\n', 'socat\nfixture-tool\n'), r.out + autoText);
+        fs.readFileSync(autoCrash, 'utf8') === CRASH_LIST.replace('socat\n', 'socat\nfixture-tool\nfixture-tool (deleted)\n'), r.out + autoText);
     r = auto.run(['uninstall', 'fixture-tool', '--yes']);
     check('boot lists: its uninstall takes both out, the lists as they were',
         r.status === 0 && fs.readFileSync(autoRec, 'utf8') === recStock && fs.readFileSync(autoCrash, 'utf8') === CRASH_LIST, r.out);
@@ -5760,8 +8141,8 @@ function testBootLists() {
     check('boot lists: status adds an installed tool\'s missing names to both lists, one line each',
         r.status === 0 && listed(autoText, 'Whitelist', 'fixture-tool') && listed(autoText, 'WhitelistExitSuccess', 'fixture-tool') &&
         /\[ForceRestartList\]\ndbus\n/.test(autoText) &&
-        fs.readFileSync(autoCrash, 'utf8') === CRASH_LIST.replace('socat\n', 'socat\nfixture-tool\n') &&
-        r.stderr === 'crash handler whitelist: added fixture-tool; / remounted read-write for it and back to read-only\nrecmgr list: added fixture-tool\n' &&
+        fs.readFileSync(autoCrash, 'utf8') === CRASH_LIST.replace('socat\n', 'socat\nfixture-tool\nfixture-tool (deleted)\n') &&
+        r.stderr === 'crash handler whitelist: added fixture-tool, fixture-tool (deleted); / remounted read-write for it and back to read-only\nrecmgr list: added fixture-tool\n' &&
         JSON.parse(r.stdout).crash_list.state === 'changed', r.out + autoText);
     r = auto.run(['status', '--json']);
     check('boot lists: status again changes nothing', r.status === 0 && !r.stderr && JSON.parse(r.stdout).crash_list.state === 'ok', r.out);
@@ -5771,7 +8152,7 @@ function testBootLists() {
     write(crashList, '\n[Whitelist]\n\n');
     r = crash.run(['install', '--artifact', namedTool('mgu-uplink', '0.8.0'), '--yes']);
     check('boot lists: a crash handler list of an empty [Whitelist] alone is edited',
-        r.status === 0 && fs.readFileSync(crashList, 'utf8') === '\n[Whitelist]\nmgu-uplink\n\n', r.out);
+        r.status === 0 && fs.readFileSync(crashList, 'utf8') === '\n[Whitelist]\nmgu-uplink\nmgu-uplink (deleted)\n\n', r.out);
     const noWhite = fakeRoot();
     write(noWhite.p('etc/crashhandler-restartlist.conf'), '[ForceRestartList]\ndbus-daemon\n');
     r = noWhite.run(['install', '--artifact', namedTool('mgu-uplink', '0.8.0'), '--yes']);
@@ -5882,7 +8263,8 @@ function testListSafety() {
         const crlf = /\r\n/.test(recText);
         check(`list safety (${what}): an install adds only our lines, once per section, in the file's line ending`,
             r.status === 0 && ours(rec1, ['fixture-tool']) === recText && count(rec1, 'fixture-tool') === 2 &&
-            ours(crash1, ['fixture-tool']) === crashText && count(crash1, 'fixture-tool') === 1 &&
+            ours(crash1, ['fixture-tool', 'fixture-tool (deleted)']) === crashText && count(crash1, 'fixture-tool') === 1 &&
+            count(crash1, 'fixture-tool (deleted)') === 1 &&
             (!crlf || rec1.split('\n').slice(0, -1).every((l) => /\r$/.test(l))),
         `${r.out}\n${JSON.stringify(rec1).slice(0, 600)}\n${JSON.stringify(crash1).slice(0, 400)}`);
         r = root.run(['install', '--artifact', art, '--yes']);
@@ -5939,7 +8321,12 @@ function testListSafety() {
         }
         root = setup(REC_STOCK, CRASH_LIST);
         r = root.run(['install', '--artifact', art, '--yes'], { FAKE_SYNC_FAIL_AT: String(k) });
-        if (r.status === 0 || root.rec() !== REC_STOCK || root.crash() !== CRASH_LIST || unitThere(root)) {
+        // the deploy tool's own install, after the tool's: the tool stays whole, the deploy tool's current not switched
+        const saved = readJsonOrNull(root.p('var/opt/mgu-deploy/state.json'));
+        const selfFailed = /fixture-tool 0\.2\.0 installed\n/.test(r.out) && root.rec() === recNew && root.crash() === crashNew &&
+            unitThere(root) && !lstatOrNullT(root.p('var/opt/mgu-deploy/current')) &&
+            !!(saved && saved.tools && saved.tools['fixture-tool'] && saved.tools['fixture-tool'].version === '0.2.0');
+        if (r.status === 0 || (!selfFailed && (root.rec() !== REC_STOCK || root.crash() !== CRASH_LIST || unitThere(root)))) {
             failed.push(`install, sync ${k} failing: exit ${r.status} unit ${unitThere(root)}`);
         }
     }
@@ -5965,7 +8352,8 @@ function testListSafety() {
     }
     check(`list safety: a power cut at each of an install's ${installSyncs} and an uninstall's ${uninstallSyncs} syncs leaves each list old or new, ` +
         'never a unit enabled without its entries', installSyncs > 3 && uninstallSyncs > 2 && !cut.length, cut.join('\n'));
-    check('list safety: a sync failing at each of those points fails the change and leaves the lists and units as they were',
+    check('list safety: a sync failing at each of those points fails the change and leaves the lists and units as they were ' +
+        '(at the deploy tool\'s own install after it, the tool whole and recorded, the deploy tool not switched)',
         !failed.length, failed.join('\n'));
 
     // a fresh install whose activate fails is rolled back: a power cut, or a failing sync, at each sync of it
@@ -6151,6 +8539,214 @@ function testListSafety() {
     check('list safety: and goes with mgu-python', r.status === 0 && py.crash() === CRASH_LIST, r.out);
 }
 
+/* A new version's files are on disk before current points to them, on
+ * every path that switches current: the sync before the switch saw the
+ * version's files whole (in the folder they are written to), and current
+ * still on the version before. */
+function testDurableSwitch() {
+    // what each sync of a fake root found of the watched files, by name (fake_sync.sh: " <name>=<lines>" each)
+    const syncsOf = (r, names) => {
+        const log = `${r.R}.sync.log`;
+        return (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []).map((l) => {
+            const o = {};
+            names.forEach((k, i) => {
+                const at = l.indexOf(` ${k}=`);
+                const next = i + 1 < names.length ? l.indexOf(` ${names[i + 1]}=`, at + 1) : l.length;
+                o[k] = l.slice(at + k.length + 2, next);
+            });
+            return o;
+        });
+    };
+    // the last sync before current first pointed to target: current not there yet, the file whole
+    const syncedFirst = (s, target, key, whole) => {
+        const at = s.findIndex((x) => x.current === `->${target}`);
+        const before = at < 0 ? s[s.length - 1] : s[at - 1];
+        return !!before && before.current !== `->${target}` && before[key] === whole;
+    };
+    const joined = (file) => fs.readFileSync(file, 'utf8').split('\n').join('|');
+    const conf = joined(path.join(FIXTURE_TOOL, 'fixture-tool.conf'));
+    const keys = ['current', 'fixture-tool.conf'];
+    // the version's folder is written as versions/<version>.partial-<pid> (the shell expands the pattern)
+    const toolWatch = (root, version) => ({ FAKE_SYNC_WATCH: [root.p('var/opt/fixture-tool/current'),
+        root.p(`var/opt/fixture-tool/versions/${version}.partial-*/fixture-tool.conf`)].join(' ') });
+
+    const root = fakeRoot();
+    let r = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes'], toolWatch(root, '0.2.0'));
+    let s = syncsOf(root, keys);
+    check('durable switch: a first install syncs the version\'s files before current points to them',
+        r.status === 0 && syncedFirst(s, 'versions/0.2.0', 'fixture-tool.conf', conf), `${r.out}\n${JSON.stringify(s)}`);
+    // the same units and list entries: no rootfs window follows the switch
+    fs.unlinkSync(`${root.R}.sync.log`);
+    r = root.run(['install', '--artifact', toolArtifact('0.3.0'), '--yes'], toolWatch(root, '0.3.0'));
+    s = syncsOf(root, keys);
+    check('durable switch: an update that changes no unit or list syncs the new version\'s files before current switches',
+        r.status === 0 && syncedFirst(s, 'versions/0.3.0', 'fixture-tool.conf', conf) &&
+        fs.readlinkSync(root.p('var/opt/fixture-tool/current')) === 'versions/0.3.0', `${r.out}\n${JSON.stringify(s)}`);
+
+    // a power cut at that sync: current stays on the version before; the next install goes through
+    const cut = fakeRoot();
+    cut.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    fs.unlinkSync(`${cut.R}.sync.log`);
+    r = cut.run(['install', '--artifact', toolArtifact('0.3.0'), '--yes'], { FAKE_SYNC_KILL_AT: '1' });
+    const cutCurrent = fs.readlinkSync(cut.p('var/opt/fixture-tool/current'));
+    const again = cut.run(['install', '--artifact', toolArtifact('0.3.0'), '--yes']);
+    check('durable switch: a power cut at the sync before the switch leaves current on the version before; the install then goes through',
+        r.signal === 'SIGKILL' && cutCurrent === 'versions/0.2.0' && again.status === 0 &&
+        fs.readlinkSync(cut.p('var/opt/fixture-tool/current')) === 'versions/0.3.0' &&
+        !fs.readdirSync(cut.p('var/opt/fixture-tool/versions')).some((n) => /partial|old/.test(n)),
+    `${r.signal} ${cutCurrent}\n${again.out}`);
+    // a failing sync there fails the update before the switch
+    const failing = fakeRoot();
+    failing.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    fs.unlinkSync(`${failing.R}.sync.log`);
+    r = failing.run(['install', '--artifact', toolArtifact('0.3.0'), '--yes'], { FAKE_SYNC_FAIL_AT: '1' });
+    check('durable switch: a failing sync before the switch fails the update; current stays on the version before',
+        r.status !== 0 && fs.readlinkSync(failing.p('var/opt/fixture-tool/current')) === 'versions/0.2.0', r.out);
+
+    // the deploy tool installing itself
+    const self = fakeRoot();
+    const version = /var VERSION = '([^']+)'/.exec(fs.readFileSync(UNIT_JS, 'utf8'))[1];
+    const selfDir = self.p('var/opt/mgu-deploy');
+    r = self.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes'],
+        { FAKE_SYNC_WATCH: [path.join(selfDir, 'current'), path.join(selfDir, 'versions', `${version}.partial-*`, 'mgu-deploy.sh')].join(' ') });
+    s = syncsOf(self, ['current', 'mgu-deploy.sh']);
+    check('durable switch: the deploy tool syncs its own files before its current points to them',
+        r.status === 0 && fs.readlinkSync(path.join(selfDir, 'current')) === `versions/${version}` &&
+        syncedFirst(s, `versions/${version}`, 'mgu-deploy.sh', joined(path.join(selfDir, 'versions', version, 'mgu-deploy.sh'))),
+    `${r.out}\n${JSON.stringify(s)}`);
+}
+
+/* recmgr's list keeps the firmware's entries: only the names this tool
+ * added come out, by section, at an update, a rollback and an uninstall. */
+function testRecmgrOwned() {
+    const setup = (recText, firmware) => {
+        const root = fakeRoot();
+        Object.assign(root.env, { MGU_DEPLOY_FAKE_SH_WINDOW: '1', MGU_DEPLOY_MOUNT: path.join(HERE, 'fake_mount.sh') });
+        write(root.p('etc/recmgr-restartlist.conf'), recText);
+        if (firmware) write(root.p('etc/os-release-id-dlt'), `${firmware}\n`);
+        root.rec = () => fs.readFileSync(root.p('etc/recmgr-restartlist.conf'), 'utf8');
+        root.owned = () => readJsonOrNull(root.p('var/opt/mgu-deploy/recmgr-names.json'));
+        return root;
+    };
+    // carplay as the firmware lists it: in both sections, or in [Whitelist] only
+    const BOTH = REC_STOCK.replace('[WhitelistExitSuccess]\n', '[WhitelistExitSuccess]\ncarplay\n').replace('[Whitelist]\n', '[Whitelist]\ncarplay\n');
+    const HALF = REC_STOCK.replace('[Whitelist]\n', '[Whitelist]\ncarplay\n');
+    const tool = (version, names) => namedTool('cp-tool', version, (c) => { c.recmgr = names; });
+    const v1 = tool('1.0.0', ['carplay', 'cp-tool']);
+    const has = (text, sec, n) => (sectionsOf(text)[sec] || []).indexOf(n) >= 0;
+    const both = (text, n) => has(text, 'Whitelist', n) && has(text, 'WhitelistExitSuccess', n);
+
+    let root = setup(BOTH);
+    let r = root.run(['install', '--artifact', v1, '--yes']);
+    check('recmgr names: an install adds only what the list lacks and records just that',
+        r.status === 0 && both(root.rec(), 'cp-tool') && root.rec().split('\ncarplay\n').length === 3 && root.owned() &&
+        JSON.stringify(root.owned().names) === JSON.stringify({ Whitelist: ['cp-tool'], WhitelistExitSuccess: ['cp-tool'] }),
+    `${r.out}\n${root.rec()}\n${JSON.stringify(root.owned())}`);
+    r = root.run(['install', '--artifact', tool('1.0.1', ['cp-tool']), '--yes']);
+    check('recmgr names: an update that drops a firmware name it listed keeps it in the list',
+        r.status === 0 && both(root.rec(), 'carplay') && both(root.rec(), 'cp-tool') && r.out.includes('recmgr list: kept carplay in [Whitelist] and [WhitelistExitSuccess] (in the stock list)\n'),
+        `${r.out}\n${root.rec()}`);
+    r = root.run(['install', '--artifact', tool('1.0.2', ['carplay', 'cp-tool', 'cp-extra']), '--yes']);
+    r = root.run(['rollback', 'cp-tool', '--yes']);
+    check('recmgr names: a rollback takes out the name it added for the version going, the firmware\'s stay',
+        r.status === 0 && !has(root.rec(), 'Whitelist', 'cp-extra') && !has(root.rec(), 'WhitelistExitSuccess', 'cp-extra') &&
+        both(root.rec(), 'carplay') && both(root.rec(), 'cp-tool'), `${r.out}\n${root.rec()}`);
+    r = root.run(['uninstall', 'cp-tool', '--yes']);
+    check('recmgr names: the uninstall leaves the list as the firmware\'s, carplay in it, byte for byte',
+        r.status === 0 && root.rec() === BOTH && r.out.includes('recmgr list: kept carplay in [Whitelist] and [WhitelistExitSuccess] (in the stock list)\n') &&
+        JSON.stringify(root.owned().names) === JSON.stringify({ Whitelist: [], WhitelistExitSuccess: [] }), `${r.out}\n${root.rec()}`);
+
+    // a name the firmware has in one section: added to the other, and taken out of that one only
+    root = setup(HALF);
+    r = root.run(['install', '--artifact', v1, '--yes']);
+    const halfOwned = root.owned();
+    check('recmgr names: a firmware name missing from one section goes into it, recorded for that section only',
+        r.status === 0 && both(root.rec(), 'carplay') && root.rec().split('\ncarplay\n').length === 3 &&
+        halfOwned.names.WhitelistExitSuccess.indexOf('carplay') >= 0 && halfOwned.names.Whitelist.indexOf('carplay') < 0,
+    `${r.out}\n${root.rec()}\n${JSON.stringify(halfOwned)}`);
+    r = root.run(['uninstall', 'cp-tool', '--yes']);
+    check('recmgr names: its uninstall takes carplay out of that section only, the list as the firmware\'s',
+        r.status === 0 && root.rec() === HALF, `${r.out}\n${root.rec()}`);
+
+    // an install from before the record: the stock backup tells the firmware's names from ours
+    root = setup(HALF);
+    root.run(['install', '--artifact', v1, '--yes']);
+    fs.unlinkSync(root.p('var/opt/mgu-deploy/recmgr-names.json'));
+    r = root.run(['uninstall', 'cp-tool', '--yes']);
+    check('recmgr names: without a record, the uninstall takes out only the names the stock backup\'s list lacks',
+        r.status === 0 && root.rec() === HALF, `${r.out}\n${root.rec()}`);
+
+    // without a record and a stock backup, nothing goes, and that is said
+    root = setup(HALF);
+    root.run(['install', '--artifact', v1, '--yes']);
+    let installed = root.rec();
+    fs.unlinkSync(root.p('var/opt/mgu-deploy/recmgr-names.json'));
+    fs.rmSync(root.p('var/opt/mgu-deploy/backups/stock'), { recursive: true });
+    r = root.run(['uninstall', 'cp-tool', '--yes']);
+    check('recmgr names: without a record or a stock backup, the uninstall keeps the names and says why',
+        r.status === 0 && root.rec() === installed && !fs.existsSync(root.tool('cp-tool')) &&
+        r.out.includes('recmgr list: kept carplay in [Whitelist] and [WhitelistExitSuccess] (no record, and no stock backup from this firmware), ' +
+            'cp-tool in [Whitelist] and [WhitelistExitSuccess] (no record, and no stock backup from this firmware)\n'),
+    `${r.out}\n${root.rec()}`);
+
+    // a stock backup from another firmware tells nothing
+    root = setup(HALF, 'fw-A');
+    root.run(['install', '--artifact', v1, '--yes']);
+    installed = root.rec();
+    fs.unlinkSync(root.p('var/opt/mgu-deploy/recmgr-names.json'));
+    write(root.p('etc/os-release-id-dlt'), 'fw-B\n');
+    r = root.run(['uninstall', 'cp-tool', '--yes']);
+    check('recmgr names: without a record, a stock backup from another firmware keeps the names',
+        r.status === 0 && root.rec() === installed && r.out.includes('recmgr list: kept carplay in [Whitelist] (in the stock list), ' +
+            'cp-tool in [Whitelist] and [WhitelistExitSuccess] (no record, and no stock backup from this firmware), carplay in [WhitelistExitSuccess] (no record, and no stock backup from this firmware)\n'),
+        `${r.out}\n${root.rec()}`);
+
+    // a record from another firmware: the firmware update put its own list back
+    root = setup(HALF, 'fw-A');
+    root.run(['install', '--artifact', v1, '--yes']);
+    installed = root.rec();
+    write(root.p('etc/os-release-id-dlt'), 'fw-B\n');
+    r = root.run(['uninstall', 'cp-tool', '--yes']);
+    check('recmgr names: a record written under another firmware takes nothing out, and says so',
+        r.status === 0 && root.rec() === installed &&
+        r.out.includes("cp-tool in [Whitelist] and [WhitelistExitSuccess] (mgu-deploy's record is from other firmware)"), `${r.out}\n${root.rec()}`);
+    // a record that does not hold a name in the list: an earlier deploy tool may have added it
+    root = setup(HALF);
+    root.run(['install', '--artifact', v1, '--yes']);
+    installed = root.rec();
+    write(root.p('var/opt/mgu-deploy/recmgr-names.json'), JSON.stringify({ firmware: null, names: { Whitelist: [], WhitelistExitSuccess: [] } }) + '\n');
+    r = root.run(['uninstall', 'cp-tool', '--yes']);
+    check('recmgr names: a name the record does not hold stays, said as not in the record',
+        r.status === 0 && root.rec() === installed && r.out.includes('recmgr list: kept carplay in [Whitelist] (in the stock list), ' +
+            "cp-tool in [Whitelist] and [WhitelistExitSuccess] (not in mgu-deploy's record; an earlier version may have added it), " +
+            "carplay in [WhitelistExitSuccess] (not in mgu-deploy's record; an earlier version may have added it)\n"), `${r.out}\n${root.rec()}`);
+    // the next edit under this firmware records what it adds
+    root = setup(HALF, 'fw-A');
+    root.run(['install', '--artifact', v1, '--yes']);
+    write(root.p('etc/os-release-id-dlt'), 'fw-B\n');
+    write(root.p('etc/recmgr-restartlist.conf'), HALF);
+    r = root.run(['status', '--json']);
+    const fwOwned = root.owned();
+    const uninstall = root.run(['uninstall', 'cp-tool', '--yes']);
+    check('recmgr names: after a firmware update, status adds the names back and records them under that firmware; the uninstall takes them out',
+        r.status === 0 && fwOwned.firmware === 'fw-B' && fwOwned.names.WhitelistExitSuccess.join() === 'carplay,cp-tool' &&
+        fwOwned.names.Whitelist.join() === 'cp-tool' && uninstall.status === 0 && root.rec() === HALF,
+    `${r.stderr}\n${JSON.stringify(fwOwned)}\n${uninstall.out}\n${root.rec()}`);
+
+    // an update rolled back puts the record back with the list
+    root = setup(HALF);
+    const hooked = (version, names) => hookArtifact(version, (c) => { delete c.requires; c.recmgr = names; });
+    const hookEnv = { FAKE_HOOK_LOG: `${root.R}.hooks.log` };
+    root.run(['install', '--artifact', hooked('0.2.0', ['carplay', 'fixture-tool']), '--yes'], hookEnv);
+    const before = { rec: root.rec(), owned: JSON.stringify(root.owned()) };
+    r = root.run(['install', '--artifact', hooked('0.3.0', ['fixture-tool', 'cp-extra']), '--yes'],
+        Object.assign({ FAKE_HOOK_FAIL: 'activate@0.3.0' }, hookEnv));
+    check('recmgr names: an update rolled back leaves the list and the record as before it',
+        r.status !== 0 && /rolling back/.test(r.out) && before.owned.indexOf('carplay') >= 0 &&
+        root.rec() === before.rec && JSON.stringify(root.owned()) === before.owned,
+    `${r.out}\n${root.rec()}\n${before.owned}\n${JSON.stringify(root.owned())}`);
+}
+
 function testInternet() {
     const root = fakeRoot();
     const uids = root.p('var/opt/mgu-uplink/uids.d/net-tool');
@@ -6270,6 +8866,8 @@ function testUpdaterStateRestore() {
 
 const MGU_INSTALL = path.join(DEPLOY, 'mgu-install.js');
 const STORE_REPO = 'robertnisipeanu/mgu-store';
+// the installer's run logs (MGU_INSTALL_LOG_DIR)
+const INSTALL_LOGS = path.join(T, 'install-logs');
 
 function sleepSync(ms) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -6347,6 +8945,7 @@ function installBin(root) {
     fs.writeFileSync(path.join(bin, 'nsm_control'), `#!/bin/sh\necho "$*" >> '${bin}/nsm.log'\ncat '${bin}/nsm.out' 2>/dev/null\nexit 0\n`, { mode: 0o755 });
     const envFile = path.join(bin, 'env.json');
     if (root) {
+        fs.appendFileSync(root.p('proc/mounts'), 'data ' + root.p('var/opt') + ' ext4 rw,relatime 0 0\n');
         fs.writeFileSync(envFile, JSON.stringify(Object.assign({}, root.env, { PATH: `${bin}:${root.env.PATH}` })));
     }
     return { bin, envFile };
@@ -6373,14 +8972,16 @@ function nsmCalls(bin) {
 
 /* mgu-install in a terminal (a pseudo-terminal from python3's pty): answer
  * typed once "[y/N]" shows ('' for Enter, null for nothing; the run then
- * ends without input), after writing file.text to file.path when given.
- * { status, out, calls } */
+ * ends without input), after writing file.text to file.path when given;
+ * an array: one answer each time the prompt shows, prompt (or "[y/N]")
+ * marking it. { status, out, calls } */
 const IN_TERMINAL = `import json, os, pty, select, sys
-argv, answer, file = json.loads(sys.argv[1]), json.loads(sys.argv[2]), json.loads(sys.argv[3])
+argv, answer, file, prompt = json.loads(sys.argv[1]), json.loads(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4].encode()
+answers = answer if isinstance(answer, list) else [] if answer is None else [answer]
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(argv[0], argv)
-out, sent = b'', False
+out, sent = b'', 0
 while True:
     if not select.select([fd], [], [], 120)[0]:
         break
@@ -6391,43 +8992,177 @@ while True:
     if not d:
         break
     out += d
-    if not sent and answer is not None and b'[y/N]' in out:
-        if file:
+    if sent < len(answers) and out.count(prompt) > sent:
+        if file and not sent:
             open(file['path'], 'w').write(file['text'])
-        os.write(fd, answer.encode() + b'\\r')
-        sent = True
+        os.write(fd, answers[sent].encode() + b'\\r')
+        sent += 1
 st = os.waitpid(pid, 0)[1]
 sys.stdout.buffer.write(out)
 sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128)
 `;
-function mguInstallTerminal(args, opts, answer, file) {
+function mguInstallTerminal(args, opts, answer, file, prompt = '[y/N]') {
     const log = path.join(fs.mkdtempSync(path.join(T, 'ssh-')), 'log');
     fs.writeFileSync(log, '');
     const env = Object.assign({}, process.env, { PATH: `${opts.bin.bin}:${process.env.PATH}`, FAKE_SSH_LOG: log,
-        FAKE_SSH_ENV: opts.bin.envFile, MGU_INSTALL_GITHUB_API: opts.api, FAKE_GH_TOKEN: '' }, opts.env || {});
+        FAKE_SSH_ENV: opts.bin.envFile, MGU_INSTALL_GITHUB_API: opts.api, FAKE_GH_TOKEN: '', MGU_INSTALL_LOG_DIR: INSTALL_LOGS }, opts.env || {});
     if (!(opts.env && 'CI' in opts.env)) {
         delete env.CI;
     }
     // opts.command: the whole command line instead of mgu-install with args
     const argv = opts.command || (process.env.MGU_TEST_INSTALL_EXE ? [process.env.MGU_TEST_INSTALL_EXE] : [process.execPath, MGU_INSTALL]).concat(args);
-    const r = cp.spawnSync('python3', ['-c', IN_TERMINAL, JSON.stringify(argv), JSON.stringify(answer), JSON.stringify(file || null)], { encoding: 'utf8', env });
-    r.out = String(r.stdout).replace(/\r\n/g, '\n');
+    const r = cp.spawnSync('python3', ['-c', IN_TERMINAL, JSON.stringify(argv), JSON.stringify(answer), JSON.stringify(file || null), prompt], { encoding: 'utf8', env });
+    r.out = withoutLogLines(r, String(r.stdout).replace(/\r\n/g, '\n'));
     r.calls = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((a) => a[0] !== '-V');
     return r;
+}
+
+/* The run's own lines about its log, set aside: r.log the path "Log:"
+ * names, r.logHint the path "Send this log ..." names; out without them. */
+const LOG_LINE = /^Log: (.*)\n/m;
+const LOG_HINT = /^Send this log when you report the problem: (.*)\n/m;
+function withoutLogLines(r, out) {
+    const log = LOG_LINE.exec(out), hint = LOG_HINT.exec(out);
+    r.log = log ? log[1] : null;
+    r.logHint = hint ? hint[1] : null;
+    return out.replace(LOG_LINE, '').replace(LOG_HINT, '');
 }
 
 function mguInstall(args, opts) {
     const log = path.join(fs.mkdtempSync(path.join(T, 'ssh-')), 'log');
     fs.writeFileSync(log, '');
     const env = Object.assign({}, process.env, { PATH: `${opts.bin.bin}:${process.env.PATH}`, FAKE_SSH_LOG: log,
-        FAKE_SSH_ENV: opts.bin.envFile, MGU_INSTALL_GITHUB_API: opts.api, FAKE_GH_TOKEN: '' }, opts.env || {});
+        FAKE_SSH_ENV: opts.bin.envFile, MGU_INSTALL_GITHUB_API: opts.api, FAKE_GH_TOKEN: '', MGU_INSTALL_LOG_DIR: INSTALL_LOGS }, opts.env || {});
     // stdin: the script itself on stdin (node -), with no terminal; MGU_TEST_INSTALL_EXE: a standalone executable of it
     const r = opts.stdin ? cp.spawnSync(process.execPath, ['-'].concat(args), { encoding: 'utf8', env, input: fs.readFileSync(MGU_INSTALL), detached: true }) :
         process.env.MGU_TEST_INSTALL_EXE ? cp.spawnSync(process.env.MGU_TEST_INSTALL_EXE, args, { encoding: 'utf8', env, input: opts.input || '' }) :
         cp.spawnSync(process.execPath, [MGU_INSTALL].concat(args), { encoding: 'utf8', env, input: opts.input || '' });
-    r.out = `${r.stdout}${r.stderr}`;
+    r.out = withoutLogLines(r, `${r.stdout}${r.stderr}`);
     r.calls = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((a) => a[0] !== '-V');
     return r;
+}
+
+/* Each run's log on this computer; first-install against a unit that
+ * stops answering, restarts, or is still busy with an earlier install;
+ * downloads that fail or stall. */
+function testMguInstallRobust() {
+    const gh = fakeGithub({ files: [], repos: {} });
+    try {
+        const rel = fakeRelease(gh.api);
+        const config = { files: rel.files, repos: { [STORE_REPO]: { catalog: rel.catalogIndex } } };
+        gh.set(config);
+        const unit = () => {
+            const root = donorRoot();
+            writeCoding(root, 0x09);
+            return { root, opts: { bin: installBin(root), api: gh.api } };
+        };
+        const args = ['first-install', '--host', '10.0.0.9', '--no-uplink', '--no-renderer'];
+        const quick = { MGU_INSTALL_POLL_MS: '100', MGU_INSTALL_ANSWER_AGAIN_MS: '600', MGU_INSTALL_GET_RETRY_MS: '50' };
+
+        // the log: what the run printed, under its command's name; a token never in it
+        let u = unit();
+        let r = mguInstall(args.concat(['--token']), Object.assign({ input: `${TOKEN}\n` }, u.opts));
+        let text = r.log && fs.existsSync(r.log) ? fs.readFileSync(r.log, 'utf8') : '';
+        check('mgu-install log: a run names its log first, in the logs folder, under its command',
+            r.status === 0 && r.log && path.dirname(r.log) === INSTALL_LOGS && /^mgu-install-\d{8}-\d{6}-first-install\.log$/.test(path.basename(r.log)) &&
+            r.stderr.startsWith(`Log: ${r.log}\n`), r.out.slice(-1500));
+        check('mgu-install log: holds the command, what the run printed and how each step on the unit ended; no token',
+            text.startsWith(`mgu-install ${args.concat(['--token']).join(' ')}\n`) && text.includes('installing on 10.0.0.9:22') &&
+            text.includes('built robertn_store') && /\[ssh: .*: exit 0\]/.test(text) && !text.includes(TOKEN), text.slice(0, 2000));
+        check('mgu-install log: a run that succeeds does not point at it again', r.logHint === null, r.out.slice(-500));
+        const old = fs.mkdtempSync(path.join(T, 'logs-'));
+        for (let i = 0; i < 25; i += 1) {
+            fs.writeFileSync(path.join(old, `mgu-install-20200101-0000${String(i).padStart(2, '0')}-status.log`), 'old\n');
+        }
+        fs.writeFileSync(path.join(old, 'notes.txt'), 'kept\n');
+        r = mguInstall(['status', '--host', '10.0.0.9'], Object.assign({}, u.opts, { env: { MGU_INSTALL_LOG_DIR: old } }));
+        const left = fs.readdirSync(old);
+        check('mgu-install log: the newest 20 logs are kept, other files left alone',
+            left.filter((n) => n.endsWith('.log')).length === 20 && left.includes(path.basename(r.log || '')) &&
+            !left.includes('mgu-install-20200101-000005-status.log') && left.includes('mgu-install-20200101-000006-status.log') &&
+            left.includes('notes.txt'), left.join(' '));
+
+        // the connection lost during the install: ssh ends 255 for the kit; after it the lock and boot id read
+        // answer FAKE_AFTER (none: no answer)
+        const lostSsh = (bin) => fs.writeFileSync(path.join(bin.bin, 'ssh'), `#!/bin/sh
+for a; do last=$a; done
+case "$last" in
+*mgu-deploy-kit-*) cat > /dev/null; touch "$FAKE_LOST"; exit 255;;
+*/var/opt/mgu-deploy/lock*) if [ -e "$FAKE_LOST" ]; then [ "$FAKE_AFTER" = none ] && exit 255; printf '%s\\n' "$FAKE_AFTER"; exit 0; fi;;
+esac
+exec '${process.execPath}' '${path.join(HERE, 'fake_ssh_exec.js')}' "$@"
+`, { mode: 0o755 });
+        [['the head unit restarted', () => 'other-boot', 'The head unit restarted during the install. Check that it starts normally, then run the same command again to finish.'],
+            ['a deploy tool run holds the lock', (b) => `4242\n${b}`, 'The install continues on the head unit by itself. Run the same command again to finish setup; it waits for that install first.'],
+            ['no deploy tool run', (b) => b, 'The install on the head unit may not have finished. Run the same command again to finish setup.'],
+            ['no answer', () => 'none', 'The head unit has not answered for 0 s. Check that it starts normally and is still connected, then run the same command again.']]
+            .forEach(([what, after, line]) => {
+                u = unit();
+                lostSsh(u.opts.bin);
+                const b = fs.readFileSync(u.root.p('proc/boot_id'), 'utf8').trim();
+                r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ FAKE_AFTER: after(b), FAKE_LOST: path.join(u.opts.bin.bin, 'lost') }, quick) }));
+                check(`mgu-install first-install, connection lost during the install, then ${what}: says so, exit 1, points at the log`,
+                    r.status === 1 && r.stdout.includes('The connection to the head unit was lost during the install.\n') &&
+                    r.stdout.endsWith(`\n${line}\n`) && r.logHint === r.log && r.log, r.out.slice(-800));
+            });
+
+        // an earlier install holds the deploy tool's lock: first-install waits for it, saying so
+        u = unit();
+        const boot = fs.readFileSync(u.root.p('proc/boot_id'), 'utf8').trim();
+        const lock = u.root.p('var/opt/mgu-deploy/lock');
+        fs.mkdirSync(path.dirname(lock), { recursive: true });
+        // the earlier run: this process, until a helper of its own removes the lock 1.5 s in (this one blocks meanwhile)
+        fs.writeFileSync(lock, `${process.pid} ${boot}\n`);
+        cp.spawn(process.execPath, ['-e', 'setTimeout(() => require(`fs`).unlinkSync(process.argv[1]), 1500)', lock],
+            { detached: true, stdio: 'ignore' }).unref();
+        r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ MGU_INSTALL_EARLIER_RUN_MS: '20000' }, quick) }));
+        check('mgu-install first-install while an earlier install runs: waits for it, saying so, then installs',
+            r.status === 0 && r.out.includes('An earlier install is still running on the head unit; waiting for it to finish.\n') &&
+            r.out.indexOf('waiting for it to finish') < r.out.indexOf('installing on 10.0.0.9') && u.root.status().components.some((c) => c.id === 'robertn_store'),
+            r.out.slice(-1500));
+        // another first-install's kit holds its slot in /run (between deploy tool runs, no lock held): waited for the same way
+        u = unit();
+        // the unit's /run/mgu-first-install, as fake_ssh_exec.js maps it
+        const slot = path.join(u.root.env.MGU_DEPLOY_RUN, 'first-install');
+        fs.mkdirSync(slot, { recursive: true });
+        cp.spawn(process.execPath, ['-e', 'setTimeout(() => require(`fs`).rmdirSync(process.argv[1]), 1500)', slot],
+            { detached: true, stdio: 'ignore' }).unref();
+        r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ MGU_INSTALL_EARLIER_RUN_MS: '20000' }, quick) }));
+        check('mgu-install first-install while another first-install holds its slot: waits for it, saying so, then installs',
+            r.status === 0 && r.out.includes('An earlier install is still running on the head unit; waiting for it to finish.\n') &&
+            !fs.existsSync(slot) && u.root.status().components.some((c) => c.id === 'robertn_store'), r.out.slice(-1500));
+        u = unit();
+        fs.mkdirSync(path.dirname(u.root.p('var/opt/mgu-deploy/lock')), { recursive: true });
+        fs.writeFileSync(u.root.p('var/opt/mgu-deploy/lock'), `${process.pid} ${fs.readFileSync(u.root.p('proc/boot_id'), 'utf8').trim()}\n`);
+        r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ MGU_INSTALL_EARLIER_RUN_MS: '800' }, quick) }));
+        check('mgu-install first-install while an earlier install runs too long: stops saying so, exit 1, nothing sent',
+            r.status === 1 && r.stdout.endsWith('\nAn earlier install has been running on the head unit for over 0 s. Restart the head unit, then run the same command again.\n') &&
+            !r.calls.some((a) => a[a.length - 1].includes('mgu-deploy-kit-')) && r.logHint === r.log, r.out.slice(-800));
+
+        // downloads: one that fails or gets no answer is tried again; one that keeps failing stops after three tries
+        u = unit();
+        gh.set(Object.assign({}, config, { fail: { '/blob/': 1 } }));
+        r = mguInstall(args, Object.assign({}, u.opts, { env: quick }));
+        check('mgu-install first-install: a download the server fails is tried again',
+            r.status === 0 && /\/blob\/\d+: HTTP 503; trying again \(2 of 3\)\n/.test(r.out), r.out.slice(0, 1500));
+        u = unit();
+        gh.set(Object.assign({}, config, { stall: { '/blob/': 1 } }));
+        r = mguInstall(args, Object.assign({}, u.opts, { env: Object.assign({ MGU_INSTALL_GET_IDLE_MS: '700' }, quick) }));
+        check('mgu-install first-install: a download that gets no answer is given up and tried again',
+            r.status === 0 && /\/blob\/\d+: no answer for 1 s; trying again \(2 of 3\)\n/.test(r.out), r.out.slice(0, 1500));
+        u = unit();
+        gh.set(Object.assign({}, config, { fail: { '/blob/': 99 } }));
+        r = mguInstall(args, Object.assign({}, u.opts, { env: quick }));
+        check('mgu-install first-install: a download that keeps failing stops the run after three tries, nothing sent, the log named',
+            r.status === 1 && (r.out.match(/trying again/g) || []).length === 2 && /mgu-install: .*\/blob\/\d+: HTTP 503\n/.test(r.out) &&
+            !r.calls.some((a) => a[a.length - 1].includes('mgu-deploy-kit-')) && r.logHint === r.log, r.out.slice(-800));
+        gh.set(Object.assign({}, config, { fail: { '/repos/': 99 } }));
+        r = mguInstall(args, Object.assign({}, unit().opts, { env: quick }));
+        check('mgu-install first-install: GitHub answering 503 is tried three times',
+            r.status === 1 && (r.out.match(/HTTP 503; trying again/g) || []).length === 2, r.out.slice(-800));
+    } finally {
+        gh.stop();
+    }
 }
 
 /* first-install on a unit whose coding keeps MainApp from starting: it
@@ -6460,7 +9195,7 @@ function testMguInstallCoding() {
         // a running app manager (node running MainApp's main.js): the coding check lets it go on
         for (const dir of ['oap-mainapp', 'oap-mainapp21']) {
             const m = unit(0x0a, {});
-            write(m.root.p('proc/4000/cmdline'), `/usr/bin/node\0--max-old-space-size=200\0/usr/lib/${dir}/src/main.js\0`);
+            write(m.root.p(`proc/${FAKE_MGR_PID}/cmdline`), `/usr/bin/node\0--max-old-space-size=200\0/usr/lib/${dir}/src/main.js\0`);
             r = mguInstall(['first-install', '--host', '10.0.0.9', '--no-uplink', '--no-renderer'], m.opts);
             check(`mgu-install first-install, default coding with ${dir} running: installs`, r.status === 0 &&
                 !r.out.includes('coding is missing'), r.out.slice(-2000));
@@ -6517,8 +9252,11 @@ function testMguInstall() {
         check('mgu-install first-install: no remote command carries a double quote or a backslash (Windows passes them through its own quoting)',
             r.calls.every((a) => !/["\\]/.test(a[a.length - 1])), r.calls.map((a) => a[a.length - 1]).join('\n'));
         check('mgu-install first-install: leaves no staging folder', !fs.readdirSync(root.p('var/opt')).some((n) => /^mgu-deploy-kit-/.test(n)));
+        check('mgu-install first-install: queries mgu-deploy status once',
+            r.calls.every((a) => (a[a.length - 1].match(/mgu-deploy\.sh status\b/g) || []).length <= 1),
+            r.calls.map((a) => a[a.length - 1]).join('\n'));
         check('mgu-install first-install: the kit runs under umask 022, in a folder made root\'s alone by its mode',
-            r.calls.some((a) => /^rm -rf '\/var\/opt\/mgu-deploy-kit-\d+' && umask 022 && mkdir -m 700 -p '\/var\/opt\/mgu-deploy-kit-\d+' && tar /.test(a[a.length - 1])),
+            r.calls.some((a) => /umask 022; mkdir -m 700 .*trap .*tar -xzf/.test(a[a.length - 1])),
             r.calls.map((a) => a[a.length - 1]).join('\n'));
         // again, the updater running since the next start, the manager on the fallback copy, the token from the GitHub CLI
         fs.writeFileSync(root.unitFile('mgu-updater.service.active'), 'active\n');
@@ -6684,7 +9422,8 @@ function testMguInstall() {
         r = mguInstall(['token'], one);
         check('mgu-install from stdin without a terminal: token is refused before connecting, saying how to run it',
             r.status === 2 && r.stderr.includes('no terminal') && !r.calls.length, r.out);
-        r = mguInstall(['first-install'], Object.assign({}, one, { env: { FAKE_GH_TOKEN: TOKEN, MGU_INSTALL_HOTSPOT: '127.0.0.1:9' } }));
+        // an address no host answers (TEST-NET-1): no head unit; a refused port is one found with SSH closed (testMguInstallClosed)
+        r = mguInstall(['first-install'], Object.assign({}, one, { env: { FAKE_GH_TOKEN: TOKEN, MGU_INSTALL_HOTSPOT: '192.0.2.1:22' } }));
         check('mgu-install: no unit answering SSH stops before any download or ssh, saying what to check',
             r.status === 1 && !r.calls.length && r.stderr.includes('no head unit answered SSH') && r.stderr.includes('--host'), r.out);
     } finally {
@@ -6990,21 +9729,25 @@ function testRemoveAllAgain() {
         !fs.existsSync(root.p('var/opt/mgu-deploy')), r2.out);
 }
 
-/* After a firmware update: the lists are the new firmware's; remove-all
- * takes our names out of them as they are, and restore refuses to write the
- * old firmware's files. */
+/* After a firmware update: the lists are the new firmware's, our names
+ * written again by status; remove-all takes our names out of them as they
+ * are, and restore refuses to write the old firmware's files. */
 function testRemoveAllFirmware() {
-    const root = fakeRoot({ recmgr: ['fixture-tool'] });
+    const root = fakeRoot();
     write(root.p('etc/os-release-id-dlt'), 'BMW MGU FW-1 mgu-high\n');
     write(root.p('etc/crashhandler-restartlist.conf'), '[Whitelist]\nstockcrash\n');
+    const stockRec = fs.readFileSync(root.p('etc/recmgr-restartlist.conf'), 'utf8');
     root.run(['install', '--artifact', elfArtifact('fixture-tool', '0.2.0', 'fixtured'), '--yes']);
-    // the firmware update: new lists, written again with our names by the next status
+    // the firmware update: its own lists, with lines of its own; the next status writes our names again
     write(root.p('etc/os-release-id-dlt'), 'BMW MGU FW-2 mgu-high\n');
-    const rec = fs.readFileSync(root.p('etc/recmgr-restartlist.conf'), 'utf8').replace('[Other]\n', '[Other]\nnewfw-entry\n')
-        .replace('[Whitelist]\n', '[Whitelist]\nnewfwd\n');
-    write(root.p('etc/recmgr-restartlist.conf'), rec);
-    const crash = fs.readFileSync(root.p('etc/crashhandler-restartlist.conf'), 'utf8').replace('stockcrash\n', 'stockcrash\nnewcrash\n');
-    write(root.p('etc/crashhandler-restartlist.conf'), crash);
+    const fwRec = stockRec.replace('[Other]\n', '[Other]\nnewfw-entry\n').replace('[Whitelist]\n', '[Whitelist]\nnewfwd\n');
+    write(root.p('etc/recmgr-restartlist.conf'), fwRec);
+    write(root.p('etc/crashhandler-restartlist.conf'), '[Whitelist]\nstockcrash\nnewcrash\n');
+    const st = root.run(['status', '--json']);
+    const rec = fs.readFileSync(root.p('etc/recmgr-restartlist.conf'), 'utf8');
+    check('status after a firmware update: our names back in the new firmware\'s lists',
+        st.status === 0 && sectionsOf(rec).Whitelist.indexOf('fixture-tool') >= 0 && sectionsOf(rec).WhitelistExitSuccess.indexOf('fixture-tool') >= 0 &&
+        /fixtured/.test(fs.readFileSync(root.p('etc/crashhandler-restartlist.conf'), 'utf8')), `${st.stderr}\n${rec}`);
     const before = root.hash();
     const res = root.run(['restore', 'stock', '--yes']);
     check('restore: refused for a backup taken on other firmware, nothing changed', res.status === 2 &&
@@ -7013,9 +9756,7 @@ function testRemoveAllFirmware() {
     const r = root.run(['remove-all', '--yes']);
     const recNow = fs.readFileSync(root.p('etc/recmgr-restartlist.conf'), 'utf8');
     check('remove-all after a firmware update: our names out of the lists as they are now; the new firmware\'s lines stay',
-        r.status === 0 && recNow === rec.split('\n').filter((l) => !/^fixture-tool$/.test(l)).join('\n').replace(/\nfixture-tool\n/g, '\n') &&
-        !/fixture-tool|fixtured/.test(recNow + fs.readFileSync(root.p('etc/crashhandler-restartlist.conf'), 'utf8')) &&
-        recNow.includes('newfwd') && recNow.includes('newfw-entry') &&
+        r.status === 0 && recNow === fwRec &&
         fs.readFileSync(root.p('etc/crashhandler-restartlist.conf'), 'utf8') === '[Whitelist]\nstockcrash\nnewcrash\n', `${r.out}\n${recNow}`);
 }
 
@@ -7072,13 +9813,16 @@ function testRemoveAllId8() {
         r.status === 0 && res.self === 'next-start' && res.restart === true && JSON.stringify(res.next_start) === '["oap-cardash"]' &&
         fs.existsSync(root.p('etc/systemd/system/mgu-deploy-apply.service')) && fs.existsSync(root.p('var/opt/mgu-deploy/remove-all.json')) &&
         !fs.existsSync(root.p('var/opt/mgu-deploy/backups')) && !fs.existsSync(listed), r.out);
+    write(root.p('var/opt/public/oap/.mgu-deploy-discard/13001-1-1/f'), 'x');
+    fs.chmodSync(root.p('var/opt/public/oap/.mgu-deploy-discard'), 0o700);
     const a = root.run(['apply-pending']);
-    check('id8 remove-all, next start: the app, its das lines, the boot unit, its recmgr entry and the deploy tool are gone',
+    check('id8 remove-all, next start: the app, its das lines, the boot unit, its recmgr entry, the discard folder and the deploy tool are gone',
         a.status === 0 && !fs.existsSync(root.entry('oap-cardash')) && JSON.stringify(id8Das(root)) === JSON.stringify(dasBefore) &&
         !fs.existsSync(root.p('etc/systemd/system/mgu-deploy-apply.service')) &&
         !fs.existsSync(root.p('etc/systemd/system/late.target.wants/mgu-deploy-apply.service')) &&
         fs.readFileSync(root.p('etc/recmgr-restartlist.conf'), 'utf8') === recBefore && !fs.existsSync(listed) &&
         !fs.existsSync(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`)) &&
+        !fs.existsSync(root.p('var/opt/public/oap/.mgu-deploy-discard')) &&
         JSON.stringify(fs.readdirSync(root.p('var/opt'))) === '["public"]', `${a.out}\n${fs.readdirSync(root.p('var/opt'))}`);
 }
 
@@ -7113,7 +9857,7 @@ function testRemoveAllId8Kept() {
     root.run(['apply-pending']);
     write(root.entry('oap-cardash'), JSON.stringify({ userId: 13001, installationSource: 'PREINSTALLED' }));
     write(root.p('var/opt/public/oap/oap_13001/source/package.json'), JSON.stringify({ name: 'oap-cardash', version: '1.1.4', mguLocalOnly: true }));
-    fs.writeFileSync(`${root.R}.mgr.pid`, '4000');
+    fs.writeFileSync(`${root.R}.mgr.pid`, String(FAKE_MGR_PID));
     root.run(['remove-all', '--yes']);
     root.run(['install', '--artifact', namedTool('mgu-updater', '0.2.0'), '--yes']);
     root.noManager();
@@ -7184,8 +9928,233 @@ function testMguInstallUninstall() {
             r.status === 0 && !r.out.includes('[y/N]') && gh.requests().some((x) => x.path.startsWith('/blob/')) &&
             JSON.stringify(fs.readdirSync(root.p('var/opt'))) === '["public"]', r.out.slice(-3000));
         check('mgu-install uninstall: the published deploy tool runs under umask 022, in a folder made root\'s alone by its mode',
-            r.calls.some((a) => /^rm -rf '\/var\/opt\/mgu-deploy-kit-\d+' && umask 022 && mkdir -m 700 -p '\/var\/opt\/mgu-deploy-kit-\d+' && tar .* remove-all /.test(a[a.length - 1])),
+            r.calls.some((a) => /K='\/var\/opt\/mgu-deploy-kit-\d+'; umask 022; mkdir -m 700 \$K .*tar .* remove-all /.test(a[a.length - 1])),
             r.calls.map((a) => a[a.length - 1]).join('\n'));
+        check('mgu-install uninstall: uploads and unpacks the fallback deploy tool kit once',
+            r.calls.filter((a) => a[a.length - 1].includes('tar -xzf -')).length === 1,
+            r.calls.map((a) => a[a.length - 1]).join('\n'));
+        // aborted fallback uninstall cleans up the staged kit folder
+        ({ root, bin, opts } = setup());
+        fs.writeFileSync(root.p('var/opt/mgu-deploy/mgu-deploy.sh'), `[ "$1" = help ] && { echo 'mgu-deploy 0.7.15'; exit 0; }\n${real}`);
+        r = mguInstall(['uninstall', '--host', '10.0.0.9'], opts);
+        check('mgu-install uninstall: an aborted fallback uninstall removes the staged kit folder',
+            r.status === 2 && !fs.readdirSync(root.p('var/opt')).some((n) => /^mgu-deploy-kit-/.test(n)), r.out);
+        write(path.join(bin.bin, 'stat'), '#!/bin/sh\necho "0 4096 5000"\n', 0o755);
+        r = mguInstall(['uninstall', '--host', '10.0.0.9', '--yes'], opts);
+        check('mgu-install uninstall: a refused upload reports storage pressure and leaves the setup',
+            r.status === 2 && r.out.includes('MiB required') && !r.out.includes('has no uninstall') &&
+            fs.existsSync(root.p('var/opt/mgu-deploy/current')), r.out);
+    } finally {
+        gh.stop();
+    }
+}
+
+/* mgu-install status: the deploy tool's status --read-only, changing
+ * nothing; with an older deploy tool its plain status, said so. */
+function testMguInstallStatus() {
+    const gh = fakeGithub({ files: [], repos: {} });
+    try {
+        const rel = fakeRelease(gh.api);
+        gh.set({ files: rel.files, repos: { [STORE_REPO]: { token: TOKEN, catalog: rel.catalogIndex } } });
+        const root = donorRoot();
+        writeCoding(root, 0x09);
+        const bin = installBin(root);
+        const opts = { bin, api: gh.api, env: { FAKE_GH_TOKEN: TOKEN } };
+        let r = mguInstall(['first-install', '--host', '10.0.0.9', '--no-uplink', '--no-renderer'], opts);
+        if (r.status !== 0) {
+            throw new Error(r.out);
+        }
+        const before = root.hash();
+        r = mguInstall(['status', '--host', '10.0.0.9'], opts);
+        check('mgu-install status: prints the deploy tool\'s status --read-only, each app\'s tile, and changes nothing',
+            r.status === 0 && /app robertn_store \S+ uid=\d+ .* tile=/.test(r.stdout) && !r.stdout.includes('no read-only status') &&
+            r.calls.some((a) => / status --read-only 2>&1$/.test(a[a.length - 1])) && root.hash().hash === before.hash, r.out);
+        check('mgu-install status: no remote command carries a double quote or a backslash',
+            r.calls.every((a) => !/["\\]/.test(a[a.length - 1])), r.calls.map((a) => a[a.length - 1]).join('\n'));
+        ['--yes', '--token', '--from', 'x'].forEach((extra) => {
+            const x = mguInstall(['status', '--host', '10.0.0.9', extra], opts);
+            check(`mgu-install status ${extra}: refused before anything reaches the unit`, x.status === 2 && !x.calls.length, x.out);
+        });
+        const shim = root.p('var/opt/mgu-deploy/mgu-deploy.sh');
+        fs.writeFileSync(shim, `[ "$1" = help ] && { echo 'mgu-deploy 0.8.9'; exit 0; }\n${fs.readFileSync(shim, 'utf8')}`);
+        r = mguInstall(['status', '--host', '10.0.0.9'], opts);
+        check('mgu-install status: with an older deploy tool, its plain status and one line that it may have repaired things',
+            r.status === 0 && r.stdout.includes('app robertn_store') && r.calls.some((a) => / status 2>&1$/.test(a[a.length - 1])) &&
+            r.stdout.endsWith('it may have repaired things, as the updater does at its start.)\n'), r.out);
+        fs.rmSync(root.p('var/opt/mgu-deploy'), { recursive: true });
+        r = mguInstall(['status', '--host', '10.0.0.9'], opts);
+        check('mgu-install status: without a deploy tool, says the Store is not installed', r.status === 1 &&
+            r.stdout.includes('The Store is not installed on this head unit: it has no deploy tool.') &&
+            r.calls.some((a) => a[a.length - 1] === 'df -Pk /var/opt'), r.out);
+    } finally {
+        gh.stop();
+    }
+}
+
+/* mgu-install's own command line: node with the file, or the standalone executable under test. */
+function installArgv() {
+    return process.env.MGU_TEST_INSTALL_EXE ? [process.env.MGU_TEST_INSTALL_EXE] : [process.execPath, MGU_INSTALL];
+}
+
+/* Ctrl+C (SIGINT) or SIGTERM while the head unit works: one line saying how
+ * to finish, the ssh it runs stopped, the exit the signal makes. */
+function testMguInstallStop() {
+    const bin = installBin(null);
+    fs.unlinkSync(path.join(bin.bin, 'ssh'));
+    fs.writeFileSync(path.join(bin.bin, 'ssh'), '#!/bin/sh\n[ "$1" = -V ] && { echo OpenSSH_9.6p1 >&2; exit 0; }\nexec sleep 20\n', { mode: 0o755 });
+    // the signal 1.5 s in; the run ends once the sleeping ssh has gone too, as it holds stderr open
+    const SIGNAL_AFTER = `const c = require('child_process').spawn(process.argv[1], JSON.parse(process.argv[2]), { stdio: ['ignore', 'ignore', 'pipe'] });
+let err = ''; const t0 = Date.now();
+c.stderr.on('data', (d) => { err += d; });
+setTimeout(() => c.kill(process.argv[3]), 1500);
+c.on('close', (code, signal) => process.stdout.write(JSON.stringify({ code, signal, err, ms: Date.now() - t0 })));`;
+    const argv = installArgv();
+    ['SIGINT', 'SIGTERM'].forEach((signal) => {
+        const x = cp.spawnSync(process.execPath, ['-e', SIGNAL_AFTER, argv[0], JSON.stringify(argv.slice(1).concat(['status', '--host', '10.0.0.9'])), signal],
+            { encoding: 'utf8', env: Object.assign({}, process.env, { PATH: `${bin.bin}:${process.env.PATH}`, MGU_INSTALL_LOG_DIR: INSTALL_LOGS }), timeout: 30000 });
+        let r = {};
+        try {
+            r = JSON.parse(x.stdout);
+        } catch (e) {
+            r = { err: x.stderr };
+        }
+        check(`mgu-install: ${signal} while the head unit works says to run the command again, stops ssh, ends by the signal`,
+            r.signal === signal && r.err.split('\n').filter((l) => l === 'stopped; run the same command again to finish').length === 1 &&
+            r.ms < 10000, JSON.stringify(r));
+    });
+}
+
+/* A head unit found whose SSH does not answer (the hotspot's address
+ * refuses port 22): every command that connects says so, nothing run. */
+function testMguInstallClosed() {
+    const port = cp.execFileSync(process.execPath, ['-e', "const s = require('net').createServer().listen(0, '127.0.0.1', () => " +
+        '{ process.stdout.write(String(s.address().port)); s.close(); });'], { encoding: 'utf8' });
+    const opts = { bin: installBin(null), api: 'http://127.0.0.1:9', env: { MGU_INSTALL_HOTSPOT: `127.0.0.1:${port}` } };
+    [['first-install'], ['status'], ['uninstall', '--yes'], ['token', '--list']].forEach((args) => {
+        const r = mguInstall(args, opts);
+        check(`mgu-install ${args[0]}: a found head unit with SSH closed is named so, exit 1, nothing run`, r.status === 1 &&
+            r.stderr.includes(`found the head unit at 127.0.0.1:${port}, but its SSH is closed: enable root SSH first, then run this again`) &&
+            !r.stderr.includes('no head unit answered') && !r.calls.length, r.out);
+    });
+}
+
+/* root's key, asked for at a terminal when the unit refuses this
+ * computer's own keys or --identity names no file: the SSH root tool's
+ * folder (or a file in it, or the key) dragged onto the prompt. */
+function testMguInstallKey() {
+    const root = donorRoot();
+    writeCoding(root, 0x09);
+    const bin = installBin(root);
+    const tool = path.join(fs.mkdtempSync(path.join(T, 'key-')), 'SSH root tool');
+    const key = path.join(tool, 'data', 'enrollments', 'WBS1234ABCDX12345', 'id_rsa');
+    fs.mkdirSync(path.dirname(key), { recursive: true });
+    fs.writeFileSync(key, '-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(tool, 'MGU-SSH'), 'the tool\n');
+    const empty = fs.mkdtempSync(path.join(T, 'nokey-'));
+    const opts = { bin, env: { FAKE_SSH_KEY: key } };
+    const PROMPT = 'press Enter: ';
+    // the head unit answers (status: no deploy tool) only through ssh signed in with the key
+    const signedIn = (r) => r.out.includes('The Store is not installed on this head unit') &&
+        r.calls.filter((a) => !a.includes('PreferredAuthentications=publickey')).every((a) => a[a.indexOf('-i') + 1] === key);
+    [['the folder, in quotes', `'${tool}' `], ['the folder, backslash-escaped', tool.replace(/ /g, '\\ ')],
+        ['a file in it', `"${path.join(tool, 'MGU-SSH')}"`], ['the key itself', `'${key}'`]].forEach(([what, answer]) => {
+        const r = mguInstallTerminal(['status', '--host', '10.0.0.9'], opts, [answer], null, PROMPT);
+        check(`mgu-install: a refused key asks for the SSH root tool; ${what} signs in with the key in it`, r.status === 1 && signedIn(r) &&
+            r.out.includes(`signing in with ${key}; next time add --identity "${key}"`), r.out);
+    });
+    let r = mguInstallTerminal(['status', '--host', '10.0.0.9'], opts, [empty, `'${tool}'`], null, PROMPT);
+    check('mgu-install: a folder without a key says so and asks again', signedIn(r) &&
+        r.out.includes(`no SSH key at ${empty}: run Flash + Enable in the SSH root tool first, then select it again.`) &&
+        r.out.split(PROMPT).length === 3, r.out);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9'], opts, [''], null, PROMPT);
+    check('mgu-install: nothing selected stops, naming --identity, exit 1', r.status === 1 &&
+        r.out.includes('no SSH key selected; give root\'s key with --identity <key file>') && r.calls.length === 1, r.out);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9', '--identity', path.join(empty, 'mgu_root_key')], opts, [`'${tool}'`], null, PROMPT);
+    check('mgu-install: --identity naming no file says so and asks', signedIn(r) &&
+        r.out.includes(`no file at ${path.join(empty, 'mgu_root_key')}`) && !r.calls.some((a) => a.includes('PreferredAuthentications=publickey') && !a.includes('-i')), r.out);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9'], { bin, env: { FAKE_SSH_KEY: '' } }, null, null, PROMPT);
+    check('mgu-install: keys ssh finds itself that sign in: nothing asked', r.status === 1 && !r.out.includes(PROMPT) &&
+        r.out.includes('The Store is not installed on this head unit'), r.out);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9', '--identity', key], opts, null, null, PROMPT);
+    check('mgu-install: --identity naming a file: used as given, nothing asked', signedIn(r) && !r.out.includes(PROMPT) &&
+        !r.calls.some((a) => a.includes('PreferredAuthentications=publickey')), r.out);
+    fs.chmodSync(key, 0o644);
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9'], opts, [`'${tool}'`, ''], null, PROMPT);
+    check('mgu-install: a key ssh will not use is refused with what ssh said about it, and asked again', r.status === 1 &&
+        r.out.includes(`the head unit refused ${key}:\nPermissions 0644 for '${key}' are too open.`) && r.out.split(PROMPT).length === 3, r.out);
+    fs.chmodSync(key, 0o600);
+    const home = path.dirname(path.dirname(tool));
+    r = mguInstallTerminal(['status', '--host', '10.0.0.9', '--identity', `~/${path.relative(home, key)}`], { bin, env: { HOME: home, FAKE_SSH_KEY: `~/${path.relative(home, key)}` } },
+        null, null, PROMPT);
+    check('mgu-install: --identity ~/<file> naming a file: used as given, nothing asked', r.status === 1 && !r.out.includes(PROMPT) &&
+        r.out.includes('The Store is not installed on this head unit'), r.out);
+    r = mguInstall(['status', '--host', '10.0.0.9'], Object.assign({ api: 'http://127.0.0.1:9' }, opts));
+    check('mgu-install: without a terminal a refused key fails as ssh does, nothing asked', r.status === 1 &&
+        r.out.includes('Permission denied (publickey)') && !r.out.includes(PROMPT) && !r.calls.some((a) => a.includes('PreferredAuthentications=publickey')), r.out);
+}
+
+/* usb-repo copies each listed icon beside the stick's catalog.json,
+ * checked against its iconSha256; the updater reads it from the stick. */
+function testMguInstallUsbIcons() {
+    const gh = fakeGithub({ files: [], repos: {} });
+    try {
+        const dir = fs.mkdtempSync(path.join(T, 'icons-'));
+        const png = (name) => {
+            const f = path.join(dir, name);
+            fs.writeFileSync(f, Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(300, name)]));
+            return f;
+        };
+        const apps = ['good_icon', 'bad_icon', 'gone_icon', 'no_icon'].map((id) => thirdPartyArtifact(id, '1.0.0', 'npm'));
+        const good = png('good.png');
+        const bad = png('bad.png');
+        const entries = [
+            publishedEntry(gh.api, apps[0], 0, 'app', { icon: 'good_icon.png', iconSha256: sha256(fs.readFileSync(good)) }),
+            publishedEntry(gh.api, apps[1], 1, 'app', { icon: 'bad_icon.png', iconSha256: sha256(Buffer.from('another picture')) }),
+            publishedEntry(gh.api, apps[2], 2, 'app', { icon: 'gone_icon.png', iconSha256: 'a'.repeat(64) }),
+            publishedEntry(gh.api, apps[3], 3, 'app')];
+        const catalog = path.join(dir, 'catalog.json');
+        fs.writeFileSync(catalog, JSON.stringify({ schema: 2, components: entries }));
+        gh.set({ files: apps.concat([good, bad, catalog]), repos: { [STORE_REPO]: { catalog: 6,
+            catalogAssets: [{ name: 'good_icon.png', n: 4 }, { name: 'bad_icon.png', n: 5 }] } } });
+        // a dir: publish whose icon is a file in a folder of it
+        const pub = path.join(fs.mkdtempSync(path.join(T, 'pub-')), 'with-icons');
+        const dirApp = thirdPartyArtifact('dir_icon', '1.0.0', 'npm');
+        const dirPng = png('dir.png');
+        write(path.join(pub, 'icons', 'dir.png'), fs.readFileSync(dirPng));
+        fs.copyFileSync(dirApp, path.join(pub, 'dir_icon@1.0.0.tgz'));
+        const dd = fs.readFileSync(dirApp);
+        fs.writeFileSync(path.join(pub, 'catalog.json'), JSON.stringify({ schema: 2, components: [{ id: 'dir_icon', kind: 'app', version: '1.0.0',
+            icon: 'icons/dir.png', iconSha256: sha256(fs.readFileSync(dirPng)),
+            artifact: { name: 'dir_icon@1.0.0.tgz', size: dd.length, sha256: sha256(dd), url: 'dir_icon@1.0.0.tgz' } }] }));
+        const media = fs.mkdtempSync(path.join(T, 'media-'));
+        const stick = path.join(media, 'STICK');
+        fs.mkdirSync(stick);
+        const r = mguInstall(['usb-repo', stick, `github:${STORE_REPO}`, pub], { bin: installBin(null), api: gh.api });
+        const repo = path.join(stick, 'mgu-repo');
+        const listed = (name) => (readJson(path.join(repo, name, 'catalog.json')).components || []).reduce((m, c) => Object.assign(m, { [c.id]: c }), {});
+        const store = listed('mgu-store');
+        const same = (a, b) => fs.existsSync(a) && fs.readFileSync(a).equals(fs.readFileSync(b));
+        check('mgu-install usb-repo: a listed icon is copied beside catalog.json as <id>.png, its entry naming it with its sha256',
+            r.status === 0 && same(path.join(repo, 'mgu-store', 'good_icon.png'), good) && store.good_icon && store.good_icon.icon === 'good_icon.png' &&
+            store.good_icon.iconSha256 === sha256(fs.readFileSync(good)) && same(path.join(repo, 'with-icons', 'dir_icon.png'), dirPng) &&
+            listed('with-icons').dir_icon.icon === 'dir_icon.png', `${r.out}\n${JSON.stringify(store)}`);
+        check('mgu-install usb-repo: an icon that does not match its iconSha256, or is missing, is left out, said, and the stick is written',
+            r.status === 0 && !fs.existsSync(path.join(repo, 'mgu-store', 'bad_icon.png')) && !fs.existsSync(path.join(repo, 'mgu-store', 'gone_icon.png')) &&
+            ['bad_icon', 'gone_icon', 'no_icon'].every((id) => store[id] && store[id].icon === undefined && store[id].iconSha256 === undefined) &&
+            r.stdout.includes('bad_icon: icon left out (its sha256 does not match the catalog\'s)') && r.stdout.includes('gone_icon: icon left out (') &&
+            !r.stdout.includes('no_icon: icon'), r.out);
+        const x = cp.spawnSync(UNIT_NODE, [path.join(HERE, 'stick_read.js'), media], { encoding: 'utf8' });
+        let seen = {};
+        try {
+            seen = JSON.parse(x.stdout);
+        } catch (e) {
+            seen = { error: x.stderr };
+        }
+        const comps = [].concat(...Object.keys(seen).map((k) => seen[k].components || []));
+        const byId = comps.reduce((m, c) => Object.assign(m, { [c.id]: c }), {});
+        check('mgu-install usb-repo: the updater reads the copied icons from the stick, matching their sha256 (unit Node)',
+            comps.length === 5 && comps.every((c) => c.ok === true) && byId.good_icon.icon === true && byId.dir_icon.icon === true &&
+            byId.bad_icon.icon === undefined, JSON.stringify(seen));
     } finally {
         gh.stop();
     }
@@ -7308,6 +10277,120 @@ function testUnitDetect() {
     const r = both.run(['install', '--artifact', rhmiApp('x8', '1.0.0', ['ID8']), '--yes']);
     check('unit: unknown, the install says mguHmi is not checked', both.status().unit.hmi === null &&
         r.out.includes('which head unit this is is unknown (both MainApp folders, no HMI running): mguHmi is not checked'), r.out);
+}
+
+/* An app with iDrive 7 and iDrive 8 HMI parts, as MainApp's AppDescription reads them. */
+function hmiPartsApp(name, version) {
+    const application = { name,
+        uiDescriptions: ['ID7', 'ID8'].map((h) => ({ applicationFilePath: `./uiDescriptions/${h}/application.xml`,
+            uiDescriptionFilePath: `./uiDescriptions/${h}/uiDescription.json`, hmi: [h] })),
+        variantGroups: [{ stringsPath: './variantGroups/Common/texts', resourcesPath: './variantGroups/Common/images', hmi: ['ID7'], brands: ['BMW'] },
+            { stringsPath: './variantGroups/Eight/texts', resourcesPath: './variantGroups/Eight/images', hmi: ['ID8'], brands: ['BMW'] }] };
+    const pkg = { name, version, description: 'hmi parts test app', main: './javascript/app.js', mguLocalOnly: true };
+    const entries = [
+        { name: 'javascript/app.js', data: Buffer.from('console.log(1);\n'), mode: 0o644 },
+        { name: 'package.json', data: Buffer.from(JSON.stringify(pkg, null, 2) + '\n'), mode: 0o644 },
+        { name: 'rhmiData/application.json', data: Buffer.from(JSON.stringify({ application }, null, 2)), mode: 0o644 },
+        { name: 'rhmiData/variantGroups/Common/texts/en_US.json', data: Buffer.from('{"SID_TITLE":"Seven"}'), mode: 0o644 },
+        { name: 'rhmiData/variantGroups/Common/images/icon.png', data: Buffer.from('seven icon'), mode: 0o644 },
+        { name: 'rhmiData/variantGroups/Eight/texts/en_US.json', data: Buffer.from('{"SID_TITLE":"Eight"}'), mode: 0o644 },
+        { name: 'rhmiData/variantGroups/Eight/images/icon.png', data: Buffer.from('eight icon'), mode: 0o644 }];
+    ['ID7', 'ID8'].forEach((h) => {
+        entries.push({ name: `rhmiData/uiDescriptions/${h}/application.xml`, data: Buffer.from(`<${h}/>\n`), mode: 0o644 });
+        entries.push({ name: `rhmiData/uiDescriptions/${h}/uiDescription.json`, data: Buffer.from(`{"${h}":1}\n`), mode: 0o644 });
+    });
+    const file = path.join(fs.mkdtempSync(path.join(T, 'hmiapp-')), `${name}@${version}.tgz`);
+    fs.writeFileSync(file, tgz(entries, 1700000000));
+    return file;
+}
+
+function testHmiParts() {
+    const app = hmiPartsApp('kitapp', '1.0.0');
+    const appJson = (file) => {
+        const m = untar(file);
+        return JSON.parse((m['rhmiData/application.json'] || m['package/rhmiData/application.json']).data).application;
+    };
+    // a unit that reports ID8: MainApp gets a package whose iDrive 7 parts are listed for ID8 and its iDrive 8 ones for nothing
+    const r8 = fakeRoot();
+    r8.env.MGU_DEPLOY_HMI_VERSION = '3';
+    const i8 = r8.run(['install', '--artifact', app, '--yes']);
+    const placed = fs.existsSync(r8.preinstalled('kitapp', '1.0.0')) ? appJson(r8.preinstalled('kitapp', '1.0.0')) : null;
+    check('hmi parts: on an iDrive 7 unit reporting ID8 the package MainApp installs lists its iDrive 7 parts for ID8, its iDrive 8 ones for nothing',
+        i8.status === 0 && placed && JSON.stringify(placed.uiDescriptions.map((u) => u.hmi)) === '[["ID7","ID8"],[]]' &&
+        JSON.stringify(placed.variantGroups.map((g) => g.hmi)) === '[["ID7","ID8"],[]]' &&
+        i8.out.includes('kitapp 1.0.0: its iDrive 7 HMI parts listed for ID8'), `${i8.out}\n${JSON.stringify(placed)}`);
+    const r7 = fakeRoot();
+    r7.env.MGU_DEPLOY_HMI_VERSION = '2';
+    const i7 = r7.run(['install', '--artifact', app, '--yes']);
+    check('hmi parts: a unit reporting ID7 gets the package as it is', i7.status === 0 &&
+        sha256(fs.readFileSync(r7.preinstalled('kitapp', '1.0.0'))) === sha256(fs.readFileSync(app)), i7.out);
+
+    // installed with MainApp's iDrive 8 choice: its iDrive 8 UI, its strings and resources folders empty
+    const uid = r8.state().apps.kitapp.uid;
+    const miss = (root) => {
+        const h = root.home(uid);
+        ['strings', 'resources'].forEach((d) => fs.mkdirSync(path.join(h, 'rhmiData', d), { recursive: true }));
+        write(path.join(h, 'rhmiData/uiDescription/application.xml'), '<ID8/>\n');
+        write(path.join(h, 'rhmiData/uiDescription/uiDescription.json'), '{"ID8":1}\n');
+    };
+    miss(r8);
+    const h0 = r8.hash();
+    const ro = r8.run(['status', '--read-only', '--json']);
+    const rep = JSON.parse(ro.stdout).hmi_parts;
+    check('hmi parts: status --read-only names the app and its files, and changes nothing', ro.status === 0 && rep.length === 1 &&
+        rep[0].id === 'kitapp' && JSON.stringify(rep[0].files) === JSON.stringify(['rhmiData/uiDescription/application.xml',
+            'rhmiData/uiDescription/uiDescription.json', 'rhmiData/strings/en_US.json', 'rhmiData/resources/icon.png']) &&
+        r8.hash().hash === h0.hash, `${ro.out}\n${treeDiff(h0, r8.hash())}`);
+    const st = r8.status();
+    const f = (rel) => path.join(r8.home(uid), 'rhmiData', rel);
+    check('hmi parts: status puts the iDrive 7 files in place as MainApp merges them, modes as MainApp\'s', st.hmi_parts.length === 0 &&
+        fs.readFileSync(f('uiDescription/application.xml'), 'utf8') === '<ID7/>\n' &&
+        fs.readFileSync(f('uiDescription/uiDescription.json'), 'utf8') === '{"ID7":1}\n' &&
+        fs.readFileSync(f('strings/en_US.json'), 'utf8') === '{"SID_TITLE":"Seven"}' &&
+        fs.readFileSync(f('resources/icon.png'), 'utf8') === 'seven icon' &&
+        mode(f('strings/en_US.json')) === 0o660 && mode(f('resources/icon.png')) === 0o644 && mode(f('uiDescription/application.xml')) === 0o644,
+        JSON.stringify(st.hmi_parts));
+    check('hmi parts: the tile then waits for a restart (Restart pending)', st.pending_reboot.some((p) => p.id === 'kitapp' &&
+        p.reason === 'its tile shows from the next start (its iDrive 7 HMI files were put in place)'), JSON.stringify(st.pending_reboot));
+    const h1 = r8.hash();
+    const again = r8.run(['status', '--json']);
+    check('hmi parts: status again changes nothing', again.status === 0 && r8.hash().hash === h1.hash, treeDiff(h1, r8.hash()));
+
+    // a report not read yet: what MainApp installed stays until it is
+    miss(r8);
+    const hu = r8.hash();
+    const unread = r8.run(['status', '--json'], { MGU_DEPLOY_HMI_VERSION: '' });
+    check('hmi parts: while the reported HMI is not read status leaves the installed files', unread.status === 0 &&
+        r8.hash().hash === hu.hash, treeDiff(hu, r8.hash()));
+
+    // paths in application.json outside rhmiData are never read
+    const outside = rebuild(hmiPartsApp('outside', '1.0.0'), (entries) => tgz(entries.map((e) => (e.name !== 'rhmiData/application.json' ? e :
+        Object.assign({}, e, { data: Buffer.from(e.data.toString().split('./uiDescriptions/ID7/uiDescription.json')
+            .join('./../../../../../../../../etc/passwd')) }))), 1700000000));
+    const ri = r8.run(['install', '--artifact', outside, '--yes']);
+    const ouid = r8.state().apps.outside && r8.state().apps.outside.uid;
+    fs.mkdirSync(path.join(r8.home(ouid), 'rhmiData', 'uiDescription'), { recursive: true });
+    const so = r8.status();
+    check('hmi parts: a UI file outside the package is never copied', ri.status === 0 &&
+        !fs.existsSync(path.join(r8.home(ouid), 'rhmiData/uiDescription/passwd')) && !so.hmi_parts.some((a) => a.id === 'outside'),
+        `${ri.out}\n${JSON.stringify(so.hmi_parts)}`);
+
+    // iDrive 8 gets the package's HMI parts as they are, whatever is reported
+    const e8 = id8Root();
+    e8.env.MGU_DEPLOY_HMI_VERSION = '3';
+    const q8 = e8.run(['install', '--artifact', hmiPartsApp('kitapp', '1.0.0'), '--yes']);
+    const qf = e8.p('var/opt/mgu-deploy/id8/queue/kitapp@1.0.0.tgz');
+    const queued = fs.existsSync(qf) ? appJson(qf) : null;
+    check('hmi parts: iDrive 8 installs the package\'s HMI lists as they are', q8.status === 0 && queued &&
+        JSON.stringify(queued.uiDescriptions.map((u) => u.hmi)) === '[["ID7"],["ID8"]]' && !q8.out.includes('HMI parts listed') &&
+        e8.status().hmi_parts.length === 0, `${q8.out}\n${JSON.stringify(queued)}`);
+
+    // a unit that reports ID7 keeps what MainApp installed
+    miss(r7);
+    const h7 = r7.hash();
+    const st7 = r7.status();
+    check('hmi parts: on a unit reporting ID7 status leaves the installed files', st7.hmi_parts.length === 0 && r7.hash().hash === h7.hash,
+        treeDiff(h7, r7.hash()));
 }
 
 function testCompat() {
@@ -7460,6 +10543,18 @@ function testToolsAfterFirmware() {
     check('tools after firmware: relay lays a tool with no install step again whole, never needing setup',
         r.status === 0 && r.out.includes('laid again from the copy kept here') && fs.existsSync(sys(root, 'fixture-tool.service')) &&
         tool(root).stale === null && tool(root).needs_setup === null, r.out);
+    // in safe mode: relay --keep-safe-mode (the updater's repair) keeps it, a plain relay, an install of it, leaves it
+    const safeFlag = root.p('var/opt/mgu-deploy/safe-mode');
+    const safeOn = '{"at":"2026-11-09T10:00:00Z","reason":"test"}\n';
+    [[['relay', '--keep-safe-mode', '--yes'], true], [['relay', '--yes'], false]].forEach(([args, kept]) => {
+        reset(root, 'BMW MGU P18_23w44.2-1-3 mgu-high');
+        write(safeFlag, safeOn);
+        r = root.run(args);
+        check(`tools after firmware: in safe mode, ${args.join(' ')} lays it again whole and ${kept ? 'keeps' : 'leaves'} safe mode`,
+            r.status === 0 && r.out.includes('laid again from the copy kept here') && tool(root).stale === null &&
+            fs.existsSync(safeFlag) === kept && !fs.existsSync(root.p('run/mgu-deploy/safe-mode-lifted')), r.out);
+    });
+    if (fs.existsSync(safeFlag)) fs.unlinkSync(safeFlag);
 
     write(root.p(FW), 'BMW MGU P18_24w07 mgu-high\n');
     check('tools after firmware: with its pieces in place, another firmware still counts',
@@ -7588,18 +10683,34 @@ function testToolsAfterFirmwareSetup() {
         r.status === 0 && !hooks(root).slice(n).some((l) => /^deactivate 3\.0\.0/.test(l)) && hooks(root).slice(n).some((l) => /^activate 3\.0\.1/.test(l)) &&
         tool(root).needs_setup === null, `${r.out}\n${hooks(root).slice(n).join('\n')}`);
 
-    // a downgrade after a firmware move, then another install: the replaced 3.0.1's deactivate runs in neither
+    // a downgrade after a firmware move: the replaced 3.0.1's deactivate runs first (it may have changed the
+    // firmware's files since, through its own tool), then 3.0.0's activate; the install after it runs no deactivate
     root = setUp();
     r = root.run(['install', '--artifact', hookArtifact('3.0.1'), '--yes']);
     if (r.status !== 0) throw new Error(r.out);
     firmwareUpdate(root, 'BMW MGU P18_24w07 mgu-high');
     n = hooks(root).length;
     r = root.run(['install', '--artifact', hookArtifact('3.0.0'), '--yes']);
+    const ranDown = hooks(root).slice(n).map((l) => l.split(' ').slice(0, 2).join(' '));
+    n = hooks(root).length;
     const r2 = root.run(['install', '--artifact', hookArtifact('3.0.0'), '--yes']);
-    check('tools after firmware, with an install step: a downgrade after a firmware move, and the install after it, run no deactivate of the version replaced',
-        r.status === 0 && r2.status === 0 && !hooks(root).slice(n).some((l) => /^deactivate/.test(l)) &&
-        hooks(root).slice(n).filter((l) => /^activate 3\.0\.0/.test(l)).length === 2,
-        `${r.out}\n${r2.out}\n${hooks(root).slice(n).join('\n')}`);
+    check('tools after firmware, with an install step: a downgrade after a firmware move runs the deactivate of the version replaced, ' +
+        'all of it in place, then its own activate; the install after it runs no deactivate',
+        r.status === 0 && r2.status === 0 && JSON.stringify(ranDown) === JSON.stringify(['deactivate 3.0.1', 'activate 3.0.0']) &&
+        !hooks(root).slice(n).some((l) => /^deactivate/.test(l)) && fs.readlinkSync(root.p('var/opt/fixture-tool/current')) === 'versions/3.0.0',
+        `${r.out}\n${r2.out}\n${ranDown.join('\n')}`);
+    // the same downgrade whose deactivate fails: refused, exit 2, 3.0.1 stays current
+    root = setUp();
+    r = root.run(['install', '--artifact', hookArtifact('3.0.1'), '--yes']);
+    if (r.status !== 0) throw new Error(r.out);
+    firmwareUpdate(root, 'BMW MGU P18_24w07 mgu-high');
+    n = hooks(root).length;
+    r = root.run(['install', '--artifact', hookArtifact('3.0.0'), '--yes'], { FAKE_HOOK_FAIL: 'deactivate@3.0.1' });
+    check('tools after firmware, with an install step: a downgrade after a firmware move whose deactivate fails is refused, exit 2, ' +
+        'the version replaced stays current, no activate, needing setup',
+        r.status === 2 && r.out.includes('fixture-tool 3.0.1: deactivate exited 3') && fs.readlinkSync(root.p('var/opt/fixture-tool/current')) === 'versions/3.0.1' &&
+        JSON.stringify(hooks(root).slice(n).map((l) => l.split(' ').slice(0, 2).join(' '))) === JSON.stringify(['deactivate 3.0.1']) &&
+        /failed after a firmware update$/.test(tool(root).needs_setup), `${r.out}\n${hooks(root).slice(n).join('\n')}`);
     // the same from another source
     root = setUp();
     n = hooks(root).length;
@@ -7613,7 +10724,7 @@ function testToolsAfterFirmwareSetup() {
     r = root.run(['install', '--artifact', namedHookTool('other-hook', '1.0.0'), '--yes']);
     if (r.status !== 0) throw new Error(r.out);
     firmwareUpdate(root, 'BMW MGU P18_24w07 mgu-high');
-    // other-hook was set up under this firmware's predecessor too: put its record on this one, so its downgrade runs the deactivate
+    // other-hook's record put on this firmware, so its downgrade is not after a firmware update
     const st0 = stateOf(root);
     st0.tools['other-hook'].firmware = 'BMW MGU P18_24w07 mgu-high';
     write(root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(st0));
@@ -7998,6 +11109,101 @@ function id8LiveRoot(mode, env) {
     return { root, first, mgr };
 }
 
+function testId8Recorder() {
+    const id = 'oap-driverecorder-next';
+    const art = (v) => rhmiApp(id, v, ['ID8'], { npm: true, acl: ACL, marked: true,
+        pkg: { author: 'IterioDev', mguRequires: { 'iteriodev-drplay': '1.2.0' } } });
+    const install = ['install', '--artifact', art('2.5.4'), '--yes'];
+    const explicit = ['install-recorder'].concat(install.slice(1));
+    const remove = ['uninstall', id, '--yes'];
+    const data = (r) => r.p(`var/opt/public/oap/oap_${MGR}/data`);
+    const override = (r) => path.join(data(r), 'local-only-apps.json');
+    function bmw(r, uid) {
+        write(r.entry(id), JSON.stringify({ userId: uid, installationSource: 'BACKEND' }));
+        write(path.join(r.home(uid), 'source/package.json'), JSON.stringify({ name: id, version: '1.93.0' }));
+        write(path.join(r.home(uid), 'data/keep'), 'saved');
+    }
+    const { root } = id8LiveRoot();
+    const list = override(root);
+    const custom = path.join(data(root), 'custom_apps.json');
+    const uid = 13006;
+    const saved = path.join(root.home(uid), 'data/keep');
+    write(list, JSON.stringify(['other', id, 'another', id]), 0o640);
+    write(custom, JSON.stringify({ other: { keep: true }, [id]: {} }));
+    write(path.join(root.home(13004), 'source/package.json'), JSON.stringify({ name: id, version: '1.87.0' }));
+    root.run(['status', '--json', '--read-only']);
+    check('recorder: read-only status preserves stale overrides', readJson(list).includes(id));
+    check('recorder: an orphan home is not an install; release the override without touching other entries or modes',
+        root.status().recorder === 'absent' && readJson(list).join() === 'other,another' && (fs.statSync(list).mode & 0o777) === 0o640 &&
+        id8Custom(root).other.keep && !(id in id8Custom(root)) && fs.existsSync(path.join(root.home(13004), 'source/package.json')));
+    bmw(root, uid);
+    check('recorder: old updater, repair and removal requests cannot replace BMW', root.status().recorder === 'backend' &&
+        root.run(install).status === 2 && root.run(install.concat('--repair')).status === 2 && root.run(remove).status === 2 &&
+        readJson(root.entry(id)).installationSource === 'BACKEND' && fs.readFileSync(saved, 'utf8') === 'saved');
+    const local = root.run(explicit);
+    check('recorder: explicit install over BACKEND in place keeps the uid and data', local.status === 0 &&
+        root.status().recorder === 'local' && readJson(root.entry(id)).userId === uid && fs.readFileSync(saved, 'utf8') === 'saved', local.out);
+    const update = root.run(['install', '--artifact', art('2.5.5'), '--yes']);
+    check('recorder: normal update of a local registration', update.status === 0 &&
+        readJson(path.join(root.home(uid), 'source/package.json')).version === '2.5.5', update.out);
+    write(list, JSON.stringify(['other', id]));
+    const queued = root.run(remove);
+    check('recorder: removal waits for MainApp to stop', queued.status === 0 && readJson(list).includes(id) &&
+        root.status().pending_reboot.some((c) => c.id === id), queued.out);
+    root.noManager();
+    const state = root.p('var/opt/mgu-deploy/state.json');
+    const stash = root.p('var/opt/mgu-deploy/other-recorder-data');
+    write(path.join(stash, 'keep'), 'other');
+    write(state, JSON.stringify(Object.assign(readJson(state), { data_stash: {
+        [id]: [{ path: stash, uid, gid: uid, fresh: true }] } })));
+    write(root.p('var/opt/mgu-deploy/id8/recover.json'), JSON.stringify([{ id, version: '2.5.4' }]));
+    const uids = root.p(`var/opt/public/oap/oap_${MGR}/security/uids.txt`);
+    write(uids, `13004=${id}\n${uid}=${id}\n13005=other\n`);
+    write(list, '{');
+    const interrupted = root.run(['apply-pending']);
+    check('recorder: a legacy recovery cannot replace current data with another installation’s stash',
+        fs.readFileSync(saved, 'utf8') === 'saved' && fs.readFileSync(path.join(stash, 'keep'), 'utf8') === 'other');
+    check('recorder: unreadable overrides fail removal without unregistering or overwriting anything',
+        interrupted.status === 1 && fs.readFileSync(list, 'utf8') === '{' && fs.existsSync(root.entry(id)) &&
+        fs.existsSync(root.pre21(id, '2.5.5')), interrupted.out);
+    write(list, JSON.stringify(['other', id]));
+    check('recorder: failed removal can be queued again', root.run(remove).status === 0);
+    const boot = root.run(['apply-pending']);
+    check('recorder: only the local registration and package go; BMW can provision again',
+        boot.status === 0 && !fs.existsSync(root.entry(id)) && !fs.existsSync(root.pre21(id, '2.5.5')) &&
+        !(id in id8Custom(root)) && id8Custom(root).other.keep && readJson(list).join() === 'other' &&
+        fs.readFileSync(uids, 'utf8') === `13004=${id}\n13005=other\n` && fs.readFileSync(saved, 'utf8') === 'saved' &&
+        id8Das(root).every((text) => !text.includes(dasLine(id))), boot.out);
+    bmw(root, 13007);
+    check('recorder: restored BACKEND remains protected', root.status().recorder === 'backend' && root.run(remove).status === 2);
+    const reject = id8LiveRoot('reject').root;
+    bmw(reject, uid);
+    const failed = reject.run(explicit);
+    check('recorder: rejected install rolls BMW back without queuing a replacement', failed.status === 1 &&
+        reject.status().recorder === 'backend' && !reject.status().pending_reboot.some((p) => p.id === id) &&
+        !fs.existsSync(reject.pre21(id, '2.5.4')), failed.out);
+    const mixed = id8LiveRoot().root;
+    const fresh = mixed.run(explicit);
+    check('recorder: explicit fresh install', fresh.status === 0 && mixed.run(remove).status === 0, fresh.out);
+    bmw(mixed, 13008);
+    mixed.noManager();
+    const race = mixed.run(['apply-pending']);
+    check('recorder: a pending removal cannot remove a new BMW registration', race.status === 1 &&
+        mixed.status().recorder === 'backend' && readJson(mixed.entry(id)).userId === 13008 &&
+        !fs.existsSync(mixed.pre21(id, '2.5.4')), race.out);
+    write(override(mixed), JSON.stringify([id, 'other']));
+    write(mixed.entry(id), JSON.stringify({ userId: 13008, installationSource: 'PREINSTALLED' }));
+    check('recorder: a preinstalled BMW package with a stale override is not proof of local ownership',
+        mixed.status().recorder === 'unknown' && mixed.run(remove).status === 2);
+    write(path.join(mixed.home(13008), 'source/package.json'), JSON.stringify({ name: id, version: '2.2.0',
+        author: 'IterioDev', mguRequires: { 'iteriodev-drplay': '1.1.0' } }));
+    check('recorder: a legacy IterioDev package without a marker keeps its privacy override',
+        mixed.status().recorder === 'local' && readJson(override(mixed)).includes(id));
+    write(mixed.entry(id), '{');
+    check('recorder: unreadable registration is not absence', mixed.status().recorder === 'unknown' &&
+        readJson(override(mixed)).includes(id) && mixed.run(explicit).status === 2 && mixed.run(remove).status === 2);
+}
+
 function testId8Inplace() {
     const { root, first, mgr } = id8LiveRoot();
     const copy = fs.existsSync(root.p(ID8_COPY)) ? fs.readFileSync(root.p(ID8_COPY), 'utf8') : '';
@@ -8099,13 +11305,16 @@ function testId8Inplace() {
     // the guard turned the hook off for this boot: queued, saying why
     const g = id8Root();
     g.run(['install', '--artifact', rhmiApp('first8', '1.0.0', ['ID8'], { npm: true, acl: ACL, marked: true }), '--yes']);
-    write(g.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-guard.json`), JSON.stringify({ boot: fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(),
-        loads: 1, ready: 0 }));
+    write(g.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-inplace.json`), JSON.stringify({ pid: 1, start: 0, at: Date.now(),
+        state: 'running', request: 'r1', app: 'first8', action: 'update' }));
     startInplace(g);
     const gr = g.run(['install', '--artifact', rhmiApp('live8', '1.0.0', ['ID8'], { npm: true, acl: ACL, marked: true }), '--yes']);
-    check('id8 in place: with the hook off after a restart within a minute of a start, the install is queued, saying why', gr.status === 0 &&
-        gr.out.includes('its in-place hook is off until the next start: MainApp-21 restarted within a minute of its start') &&
+    check('id8 in place: with the hook off after a restart during an in-place change, the install is queued, saying why', gr.status === 0 &&
+        gr.out.includes('its in-place hook is off until the next start: MainApp-21 restarted during the in-place update of first8') &&
         gr.out.includes('live8 1.0.0 installs at the next start') && g.kills().length === 0, gr.out);
+    write(g.p('proc/boot_id'), fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8'));
+    check('id8 in place: status reports the hook\'s guard as the MainApp guard', g.status().mainapp_guard ===
+        'MainApp-21 restarted during the in-place update of first8', JSON.stringify(g.status().mainapp_guard));
 
     // at boot the queue applies while the copy is built: that build is not MainApp-21
     const ap = id8Root();
@@ -8145,6 +11354,764 @@ function testId8Inplace() {
         check(`id8 boot unit: with ${what} nothing is bound, the unit succeeds`, b.status === 0 && !fs.existsSync(mounts) &&
             b.stderr.includes('refusing to build'), `${b.stdout}${b.stderr}`);
     });
+}
+
+/* iDrive 8: app id 1.0.0 then 1.1.0 in place, with data; mode/env: the fake manager for a rollback.
+ * Owners change for real, as on the unit. */
+function id8Updated(mode, env, id) {
+    id = id || 'live8';
+    const pkg = (i, v) => rhmiApp(i, v, ['ID8'], { npm: true, acl: ACL, marked: true });
+    const { root, mgr } = id8LiveRoot();
+    root.env.MGU_DEPLOY_FAKE_CHOWN = '1';
+    root.run(['install', '--artifact', pkg(id, '1.0.0'), '--yes']);
+    const up = root.run(['install', '--artifact', pkg(id, '1.1.0'), '--yes']);
+    if (!fs.existsSync(root.entry(id))) throw new Error(up.out);
+    const uid = readJson(root.entry(id)).userId;
+    write(root.p(`var/opt/public/oap/oap_${uid}/data/settings.json`), '{"kept":true}');
+    let m = mgr;
+    if (mode || env) {
+        mgr.kill('SIGKILL');
+        // a manager of this start's own, not one restarted by a crash (its guard)
+        newBootId8(root);
+        m = startInplace(root, mode, env);
+    }
+    return { root, up, uid, mgr: m };
+}
+/* id8Updated's live8 with an empty data folder and data set aside for it in root's own folder (uid 13009's);
+ * files(stash) adds to it. */
+function id8AsideRoot(files) {
+    const a = id8Updated('');
+    const nu = readJson(a.root.entry('live8')).userId, h = a.root.p(`var/opt/public/oap/oap_${nu}`), data = path.join(h, 'data');
+    fs.rmSync(data, { recursive: true });
+    fs.mkdirSync(data);
+    cp.execFileSync('chown', [`${nu}:${nu}`, data]);
+    const aside = a.root.p('var/opt/public/oap/.mgu-deploy-aside');
+    fs.mkdirSync(aside, { recursive: true });
+    fs.chmodSync(aside, 0o700);
+    const st = path.join(aside, 'live8-t');
+    write(path.join(st, 'settings.json'), '{"kept":true}');
+    if (files) files(st);
+    cp.execFileSync('chown', ['-R', '13009:13009', st]);
+    const s = readJson(a.root.p('var/opt/mgu-deploy/state.json'));
+    s.data_stash = { live8: [{ path: st, uid: 13009, gid: 13009 }] };
+    write(a.root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s));
+    return { root: a.root, stash: st, data, nu, mgr: a.mgr };
+}
+
+/* iDrive 8, with filesystems mounted (run.sh runs it alone, with CAP_SYS_ADMIN: MGU_TEST_MOUNTS=1): a
+ * mounted filesystem is neither emptied nor handed over, and a reinstall whose data folder cannot move
+ * leaves nothing recorded. */
+function testId8Mounts() {
+    if (cp.spawnSync('sh', ['-c', 'd=$(mktemp -d) && { mount -t tmpfs tmpfs "$d" && umount "$d"; r=$?; rmdir "$d"; exit $r; }']).status !== 0) {
+        console.log('ok 1 - # SKIP mounting a filesystem is not allowed here (run.sh needs CAP_SYS_ADMIN and no AppArmor profile)');
+        n += 1;
+        return;
+    }
+    const updated = id8Updated, asideRoot = id8AsideRoot;
+    const owner = (q) => { const t = fs.lstatSync(q); return `${t.uid}:${t.gid}`; };
+    const mount = (dir) => cp.spawnSync('mount', ['-t', 'tmpfs', 'tmpfs', dir]).status === 0;
+    const homeOf = (root) => root.p(`var/opt/public/oap/oap_${readJson(root.entry('live8')).userId}`);
+    const stashes = (root) => ((readJsonOrNull(root.p('var/opt/mgu-deploy/state.json')) || {}).data_stash || {}).live8 || [];
+    const recoverOf = (root) => readJsonOrNull(root.p('var/opt/mgu-deploy/id8/recover.json')) || [];
+    // a filesystem mounted in a tree: neither emptied by a sweep nor handed over
+    const m = updated('');
+    const mdir = m.root.p('var/opt/public/oap/.mgu-deploy-discard/mnt/m');
+    fs.mkdirSync(mdir, { recursive: true });
+    fs.chmodSync(m.root.p('var/opt/public/oap/.mgu-deploy-discard'), 0o700);
+    const mounted = mount(mdir);
+    if (mounted) write(path.join(mdir, 'keep'), 'x');
+    const ms = m.root.run(['status']);
+    check('id8 discard: a filesystem mounted in an entry is not emptied (needs CAP_SYS_ADMIN, which run.sh grants)',
+        mounted && ms.status === 0 && fs.existsSync(path.join(mdir, 'keep')), ms.out);
+    if (mounted) cp.spawnSync('umount', [mdir]);
+    const mc = asideRoot((st) => fs.mkdirSync(path.join(st, 'm')));
+    const cmounted = mount(path.join(mc.stash, 'm'));
+    if (cmounted) { write(path.join(mc.stash, 'm', 'f'), 'x'); cp.execFileSync('chown', ['13009:13009', path.join(mc.stash, 'm', 'f')]); }
+    const mcs = mc.root.run(['status']);
+    check('id8 stash: data with a filesystem mounted in it is not handed over across it', cmounted && mcs.status === 0 &&
+        owner(path.join(mc.stash, 'm', 'f')) === '13009:13009' && fs.existsSync(mc.stash), mcs.out);
+    if (cmounted) cp.spawnSync('umount', [path.join(mc.stash, 'm')]);
+
+    // a reinstall whose data folder cannot move (a mount point): nothing recorded to come back
+    const r8 = updated('', { FAKE_MGR_SKIP_UIDS: '13001', FAKE_MGR_MAKES_DATA: '1' }), r8d = path.join(homeOf(r8.root), 'data');
+    const r8mounted = mount(r8d);
+    if (r8mounted) write(path.join(r8d, 'settings.json'), '{"kept":true}');
+    const r8r = r8.root.run(['rollback', 'live8', '--yes']);
+    const r8st = r8.root.status();
+    if (r8mounted) cp.spawnSync('umount', [r8d]);
+    check('id8 rollback: a data folder that cannot move fails it with nothing recorded to come back, nor data set aside',
+        r8mounted && r8r.status !== 0 && !recoverOf(r8.root).length && stashes(r8.root).length === 0 &&
+        !fs.readdirSync(r8.root.p('var/opt/mgu-deploy/id8/queue')).some((n) => /recover/.test(n)) &&
+        !(r8st.pending_reboot || []).some((x) => x.id === 'live8'), r8r.out);
+
+    // a handover at the next start whose last rename fails (the data set aside on another filesystem): the new install's
+    // data folder comes back as it was
+    const x = asideRoot();
+    const aside = path.dirname(x.stash), keep = path.join(x.root.p('var/opt'), 'aside-keep');
+    fs.renameSync(x.stash, keep);
+    const xm = mount(aside);
+    if (xm) { fs.chmodSync(aside, 0o700); cp.execFileSync('cp', ['-a', keep, x.stash]); }
+    const xs = readJson(x.root.p('var/opt/mgu-deploy/state.json'));
+    xs.data_stash.live8[0].fresh = true;
+    write(x.root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(xs));
+    write(path.join(x.data, 'made.json'), '{}');
+    const ino = fs.lstatSync(x.data).ino;
+    write(x.root.p('var/opt/mgu-deploy/id8/recover.json'), JSON.stringify([{ id: 'live8', version: '1.1.0', file: x.root.p('none.tgz'), sha256: '0' }]));
+    x.mgr.kill('SIGKILL');
+    x.root.noManager();
+    const xa = x.root.run(['apply-pending']);
+    const xd = lstatOrNullT(x.data);
+    check('id8 recover: a handover whose last rename fails gives the new install\'s data folder back as it was, the data still set aside',
+        xm && !!xd && xd.ino === ino && fs.existsSync(path.join(x.data, 'made.json')) && fs.existsSync(path.join(x.stash, 'settings.json')) &&
+        stashes(x.root).length === 1, xa.out);
+    if (xm) cp.spawnSync('umount', [aside]);
+
+    // a queued update with the homes on a filesystem of their own, as on the unit (the trash on another): the app's data,
+    // a name that is not UTF-8 in it, goes to the trash whole, and comes back with the version before
+    const q = id8Root(), art = (v) => rhmiApp('odd8', v, ['ID8'], { npm: true, acl: ACL, marked: true });
+    q.run(['install', '--artifact', art('1.0.0'), '--yes']);
+    q.noManager();
+    q.run(['apply-pending']);
+    const qh = q.p('var/opt/public/oap/oap_13001');
+    write(q.entry('odd8'), JSON.stringify({ userId: 13001, installationSource: 'PREINSTALLED' }));
+    write(path.join(qh, 'source/package.json'), JSON.stringify({ name: 'odd8', version: '1.0.0' }));
+    write(path.join(qh, 'data/x'), 'data\n');
+    fs.writeFileSync(oddPath(path.join(qh, 'data')), 'odd');
+    cp.execFileSync('chown', ['-R', '13001:13001', qh]);
+    const qu = q.run(['install', '--artifact', art('1.1.0'), '--yes']);
+    const pub = q.p('var/opt/public'), keepPub = `${q.R}.public`;
+    fs.renameSync(pub, keepPub);
+    fs.mkdirSync(pub);
+    const qm = mount(pub);
+    if (qm) cp.execFileSync('cp', ['-a', `${keepPub}/.`, pub]);
+    const qa = q.run(['apply-pending']);
+    const trash = q.p('var/opt/mgu-deploy/id8/trash'), bins = fs.existsSync(trash) ? fs.readdirSync(trash).sort() : [];
+    const trashed = bins.length ? path.join(trash, bins[bins.length - 1], qh, 'data') : '';
+    check('id8 queued update, the homes on a filesystem of their own: the app\'s data, a name that is not UTF-8 in it, goes to the trash whole',
+        qm && qu.status === 0 && qa.status === 0 && !fs.existsSync(qh) && !!trashed && fs.existsSync(oddPath(trashed)) &&
+        fs.readFileSync(path.join(trashed, 'x'), 'utf8') === 'data\n', `${qu.out}\n${qa.out}`);
+    const qb = q.run(['apply-pending']);
+    check('id8 queued update not installed by MainApp-21: the version before comes back from the trash with its data, the name that is not UTF-8 too',
+        qm && qa.status === 0 && !!trashed && qb.status === 0 && fs.existsSync(oddPath(path.join(qh, 'data'))) && fs.readFileSync(path.join(qh, 'data/x'), 'utf8') === 'data\n' &&
+        !fs.existsSync(oddPath(trashed)), qb.out);
+    if (qm) cp.spawnSync('umount', [pub]);
+
+    // an uninstall (iDrive 7) whose home has a filesystem mounted in it: it stays, said at once
+    const u7 = fakeRoot();
+    writeProvisioning(u7);
+    u7.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    const u7m = path.join(u7.home(readJson(u7.entry('fixture_app')).userId), 'data', 'm');
+    fs.mkdirSync(u7m, { recursive: true });
+    const u7ok = mount(u7m);
+    if (u7ok) write(path.join(u7m, 'keep'), 'x');
+    const u7r = u7.run(['uninstall', 'fixture_app', '--yes']);
+    check('id8 mounts: an iDrive 7 uninstall whose home has a filesystem mounted in it fails naming it, the mount untouched',
+        u7ok && u7r.status !== 0 && u7r.out.includes('is on another filesystem') && fs.existsSync(path.join(u7m, 'keep')), u7r.out);
+    if (u7ok) cp.spawnSync('umount', [u7m]);
+
+    // the same with a filesystem mounted in the app's data: nothing of the home goes, nothing of the mount is copied
+    const z = id8Root(), zart = (v) => rhmiApp('mnt8', v, ['ID8'], { npm: true, acl: ACL, marked: true });
+    z.run(['install', '--artifact', zart('1.0.0'), '--yes']);
+    z.noManager();
+    z.run(['apply-pending']);
+    const zh = z.p('var/opt/public/oap/oap_13001');
+    write(z.entry('mnt8'), JSON.stringify({ userId: 13001, installationSource: 'PREINSTALLED' }));
+    write(path.join(zh, 'source/package.json'), JSON.stringify({ name: 'mnt8', version: '1.0.0' }));
+    RACE_NAMES.forEach((n) => write(path.join(zh, 'data', n), 'data'));
+    fs.mkdirSync(path.join(zh, 'data', 'zz'));
+    z.run(['install', '--artifact', zart('1.1.0'), '--yes']);
+    const zpub = z.p('var/opt/public'), zkeep = `${z.R}.public`;
+    fs.renameSync(zpub, zkeep);
+    fs.mkdirSync(zpub);
+    const zm = mount(zpub);
+    if (zm) cp.execFileSync('cp', ['-a', `${zkeep}/.`, zpub]);
+    const zmm = zm && mount(path.join(zh, 'data', 'zz'));
+    if (zmm) write(path.join(zh, 'data', 'zz', 'keep'), 'x');
+    const za = z.run(['apply-pending']);
+    const ztrash = z.p('var/opt/mgu-deploy/id8/trash'), zbin = fs.existsSync(ztrash) ? fs.readdirSync(ztrash).sort().pop() : null;
+    check('id8 queued change, a filesystem mounted in the app\'s data: the home stays whole, the mount untouched and not copied',
+        zmm && RACE_NAMES.every((n) => fs.existsSync(path.join(zh, 'data', n))) && fs.existsSync(path.join(zh, 'data', 'zz', 'keep')) &&
+        !(zbin && fs.existsSync(path.join(ztrash, zbin, zh, 'data', 'zz', 'keep'))), za.out);
+    if (zmm) cp.spawnSync('umount', [path.join(zh, 'data', 'zz')]);
+    if (zm) cp.spawnSync('umount', [zpub]);
+}
+
+/* An app's rollback on iDrive 8: MainApp-21 uninstalls it and installs
+ * the kept older package in place, its data carried over; every step in
+ * place or the rollback fails, the app back, now or at the next start, with
+ * its data, and nothing of an app's own folders is followed or written by
+ * root on the way. */
+function testId8Rollback() {
+    const pkg = (id, v) => rhmiApp(id, v, ['ID8'], { npm: true, acl: ACL, marked: true });
+    const pendingOf = (root) => readJsonOrNull(root.p('var/opt/mgu-deploy/id8/pending.json')) || {};
+    const recoverOf = (root) => readJsonOrNull(root.p('var/opt/mgu-deploy/id8/recover.json')) || [];
+    const stashes = (root, id) => ((readJsonOrNull(root.p('var/opt/mgu-deploy/state.json')) || {}).data_stash || {})[id || 'live8'] || [];
+    const app = (root) => root.status().components.filter((c) => c.id === 'live8')[0] || {};
+    const homeOf = (root, id) => { const e = readJsonOrNull(root.entry(id || 'live8')); return e && root.p(`var/opt/public/oap/oap_${e.userId}`); };
+    const dataOf = (root, id) => {
+        const h = homeOf(root, id), f = h && path.join(h, 'data', 'settings.json');
+        return f && fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null;
+    };
+    const discarded = (root) => (fs.existsSync(root.p('var/opt/public/oap/.mgu-deploy-discard')) ?
+        fs.readdirSync(root.p('var/opt/public/oap/.mgu-deploy-discard')) : []);
+    const updated = id8Updated;
+    /* the next start: MainApp-21 not running yet, the queued changes applied */
+    const nextStart = (root, mgr) => {
+        mgr.kill('SIGKILL');
+        root.noManager();
+        return root.run(['apply-pending']);
+    };
+    /* MainApp-21 installs id at that start, under uid */
+    const registers = (root, id, uid, version) => {
+        write(root.entry(id), JSON.stringify({ userId: uid, installationSource: 'PREINSTALLED' }));
+        write(root.p(`var/opt/public/oap/oap_${uid}/source/package.json`), JSON.stringify({ name: id, version }));
+        write(root.p(`var/opt/public/oap/oap_${uid}/data/made.json`), '{}');
+    };
+
+    const ok = updated('', { FAKE_MGR_SKIP_UIDS: '13001', FAKE_MGR_MAKES_DATA: '1' });
+    check('id8 rollback: an update in place keeps the version before, which status names while MainApp-21 changes apps in place',
+        ok.up.status === 0 && ok.up.out.includes('updated in place') && app(ok.root).version === '1.1.0' &&
+        app(ok.root).previous === '1.0.0', `${ok.up.out}\n${JSON.stringify(app(ok.root))}`);
+    // the new install's process runs: what it made is out of its reach, and goes once no process of it runs
+    const rb = ok.root.run(['rollback', 'live8', '--yes'], { FAKE_PS_EXTRA: ' 999 13002 1m S node /var/opt/public/oap/oap_13002/source/x.js' });
+    const now = readJsonOrNull(ok.root.entry('live8')) || {}, aside = discarded(ok.root);
+    check('id8 rollback: MainApp-21 uninstalls the app and installs the version before in place, its data carried over to its new uid, no restart',
+        rb.status === 0 && rb.out.includes('live8 uninstalled in place') && rb.out.includes('installed in place') &&
+        rb.out.includes('live8 rolled back to 1.0.0') && app(ok.root).version === '1.0.0' && ok.root.kills().length === 0 &&
+        now.userId !== ok.uid && dataOf(ok.root) === '{"kept":true}' && !fs.existsSync(path.join(homeOf(ok.root), 'data', 'made.json')) &&
+        fs.existsSync(ok.root.pre21('live8', '1.0.0')) && !fs.existsSync(ok.root.pre21('live8', '1.1.0')), rb.out);
+    check('id8 rollback: nothing of it is left recorded (no data set aside, no recovery for the next start)',
+        stashes(ok.root).length === 0 && !recoverOf(ok.root).length &&
+        noneAside(ok.root), JSON.stringify(recoverOf(ok.root)));
+    check('id8 rollback: what the new install had made is moved out of the app\'s reach', aside.length === 1, aside.join(' '));
+    {
+        // emptied by root: nothing through a link in it, whoever owns what and whatever the modes and groups
+        const entry = ok.root.p(`var/opt/public/oap/.mgu-deploy-discard/${aside[0]}`);
+        const outside = ok.root.p('var/opt/root-only');
+        write(path.join(outside, 'root.txt'), 'root\'s\n');
+        write(path.join(entry, 'sub', 'app.txt'), 'the app\'s\n');
+        write(path.join(entry, 'shut', 'f'), 'x');
+        cp.execFileSync('chown', ['-R', '13002:13002', entry]);
+        fs.symlinkSync(outside, path.join(entry, 'sub', 'out'));
+        fs.symlinkSync(path.join(outside, 'root.txt'), path.join(entry, 'sub', 'file-out'));
+        write(path.join(entry, 'roots', 'roots.txt'), 'root\'s\n');
+        fs.chmodSync(path.join(entry, 'shut'), 0);
+        const sw = ok.root.run(['status']);
+        check('id8 discard: emptied whole, nothing removed through a link in it', sw.status === 0 && !fs.existsSync(entry) &&
+            fs.readFileSync(path.join(outside, 'root.txt'), 'utf8') === 'root\'s\n', `${sw.out}\n${discarded(ok.root)}`);
+    }
+    {
+        // a process holding a folder in an entry swaps a folder for a link while it is emptied: nothing outside goes
+        const top = ok.root.p('var/opt/public/oap/.mgu-deploy-discard/race'), outside = ok.root.p('var/opt/outside-race');
+        const names = Array.from({ length: 3000 }, (_, i) => `f${i}`);
+        names.forEach((n) => { write(path.join(top, 'sub', n), 'x'); write(path.join(outside, n), 'root\'s'); });
+        fs.chmodSync(top, 0o770);
+        const ready = `/tmp/mgu-deploy-racer-${process.pid}`;
+        const racer = cp.spawn(process.execPath, ['-e', `const fs = require('fs'); let done = false;
+            const w = fs.watch('sub', () => { if (done) return; done = true; try { fs.renameSync('sub', 'sub.real'); fs.symlinkSync(${JSON.stringify(outside)}, 'sub'); fs.writeFileSync(${JSON.stringify(ready)} + '.swapped', ''); } catch (e) {} w.close(); });
+            fs.writeFileSync(${JSON.stringify(ready)}, ''); setTimeout(() => process.exit(0), 30000);`], { cwd: top, uid: 13003, gid: 0, stdio: 'ignore' });
+        racer.unref();
+        for (let i = 0; i < 500 && !fs.existsSync(ready); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        if (!fs.existsSync(ready)) throw new Error('the racer did not start');
+        const rs = ok.root.run(['status']);
+        racer.kill('SIGKILL');
+        const swapped = fs.existsSync(`${ready}.swapped`);
+        fs.rmSync(ready, { force: true });
+        fs.rmSync(`${ready}.swapped`, { force: true });
+        const left = names.filter((n) => fs.existsSync(path.join(outside, n))).length;
+        const rs2 = ok.root.run(['status']);
+        check('id8 discard: a folder swapped for a link while it is emptied leads nowhere outside (a folder of root\'s the app can change, as by an ACL or a group)',
+            swapped && rs.status === 0 && left === names.length && rs2.status === 0 && !fs.existsSync(top) && fs.readdirSync(outside).length === names.length,
+            `${left} of ${names.length} left outside\n${rs.out}`);
+    }
+    {
+        // the old uid's files and its own group go to the new app, wherever they are and whatever the folders' modes;
+        // another group stays
+        const g = updated('', { FAKE_MGR_SKIP_UIDS: '13001', FAKE_MGR_MAKES_DATA: '1' }), gd = g.root.p(`var/opt/public/oap/oap_${g.uid}/data`);
+        write(path.join(gd, 'shared.txt'), 'x');
+        write(path.join(gd, 'anyone', 'in.txt'), 'x');
+        write(path.join(gd, 'own', 'in.txt'), 'x');
+        cp.execFileSync('chown', ['-R', `${g.uid}:${g.uid}`, gd]);
+        cp.execFileSync('chown', [`${g.uid}:0`, path.join(gd, 'shared.txt')]);
+        cp.execFileSync('chown', ['0:0', gd]);
+        fs.chmodSync(path.join(gd, 'anyone'), 0o777);
+        fs.chmodSync(path.join(gd, 'own'), 0o770);
+        const gr = g.root.run(['rollback', 'live8', '--yes']);
+        const nu = (readJsonOrNull(g.root.entry('live8')) || {}).userId, nd = g.root.p(`var/opt/public/oap/oap_${nu}/data`);
+        const ow = (q) => { const t = fs.lstatSync(path.join(nd, q)); return `${t.uid}:${t.gid}`; };
+        check('id8 rollback: the old uid\'s files and its own group go to the new app, in any folder (the data folder\'s group root\'s); another group stays',
+            gr.status === 0 && nu !== g.uid && ow('settings.json') === `${nu}:${nu}` && ow('shared.txt') === `${nu}:0` &&
+            ow('anyone/in.txt') === `${nu}:${nu}` && ow('own/in.txt') === `${nu}:${nu}` && ow('.') === '0:0',
+        `${gr.out}\n${['settings.json', 'shared.txt', 'anyone/in.txt', 'own/in.txt', '.'].map((q) => `${q} ${fs.existsSync(path.join(nd, q)) ? ow(q) : '-'}`).join(', ')}`);
+    }
+    {
+        // data set aside where the app's processes can swap it for a link (an earlier tool's place beside the homes): nothing
+        // outside changes hands, and the app's data folder is never a link
+        const l = updated(''), outside = l.root.p('var/opt/outside-stash'), legacy = l.root.p('var/opt/public/oap/.mgu-deploy-data-live8-1');
+        const lh = homeOf(l.root);
+        fs.rmSync(path.join(lh, 'data'), { recursive: true });
+        fs.mkdirSync(path.join(lh, 'data'));
+        const many = Array.from({ length: 500 }, (_, i) => `f${i}`);
+        write(path.join(legacy, 'settings.json'), '{"kept":true}');
+        write(path.join(outside, 'settings.json'), 'outside');
+        many.forEach((n) => { write(path.join(legacy, n), 'x'); write(path.join(outside, n), 'outside'); });
+        cp.execFileSync('chown', ['-R', '13009:13009', legacy, outside]);
+        const ls = readJson(l.root.p('var/opt/mgu-deploy/state.json'));
+        ls.data_stash = { live8: [{ path: legacy, uid: 13009, gid: 13009 }] };
+        write(l.root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(ls));
+        // the app's uid, with write access to the folder beside the homes (as by a group it has)
+        fs.chmodSync(l.root.p('var/opt/public/oap'), 0o775);
+        const lready = `/tmp/mgu-deploy-racer-${process.pid}-l`;
+        const racer = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), p = ${JSON.stringify(path.basename(legacy))}; let n = 0;
+            for (;;) { try { fs.renameSync(p, p + '.real'); fs.symlinkSync(${JSON.stringify(outside)}, p); fs.unlinkSync(p); fs.renameSync(p + '.real', p); if (++n === 10) fs.writeFileSync(${JSON.stringify(lready)}, ''); } catch (e) {} }`],
+        { stdio: 'ignore', uid: 13009, gid: 0, cwd: path.dirname(legacy) });
+        racer.unref();
+        for (let i = 0; i < 500 && !fs.existsSync(lready); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        if (!fs.existsSync(lready)) { racer.kill('SIGKILL'); throw new Error('the racer did not start'); }
+        fs.rmSync(lready, { force: true });
+        const outs = [];
+        for (let i = 0; i < 6; i++) outs.push(l.root.run(['status']).out);
+        racer.kill('SIGKILL');
+        fs.chmodSync(l.root.p('var/opt/public/oap'), 0o755);
+        const moved = fs.readdirSync(outside).filter((n) => fs.lstatSync(path.join(outside, n)).uid !== 13009), d = fs.lstatSync(path.join(lh, 'data'));
+        check('id8 stash: data set aside swapped for a link meanwhile: nothing outside changes hands, the data folder is no link',
+            moved.length === 0 && d.isDirectory() && !d.isSymbolicLink(), `${moved.length} outside changed hands\n${outs.join('\n')}`);
+        // the racer stopped (its swap undone): the data goes in, the new app's
+        if (lstatOrNullT(`${legacy}.real`)) { fs.rmSync(legacy, { force: true }); fs.renameSync(`${legacy}.real`, legacy); }
+        // (a status that found it missing midway forgot it: recorded again)
+        const ls2 = readJson(l.root.p('var/opt/mgu-deploy/state.json'));
+        if (fs.existsSync(legacy)) write(l.root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(Object.assign(ls2, { data_stash: ls.data_stash })));
+        const lf = l.root.run(['status']), nu = readJson(l.root.entry('live8')).userId, kept = path.join(lh, 'data', 'settings.json');
+        check('id8 stash: then it goes in, handed to the new app', lf.status === 0 && fs.existsSync(kept) &&
+            fs.readFileSync(kept, 'utf8') === '{"kept":true}' && fs.lstatSync(kept).uid === nu && noneAside(l.root), `${lf.out}\n${outs.join('\n')}`);
+    }
+    {
+        // data set aside in root's own folder, for an app installed with an empty data folder; files(stash) adds to it
+        const ready = (n) => `/tmp/mgu-deploy-racer-${process.pid}-${n}`;
+        const waitFor = (f) => {
+            for (let i = 0; i < 500 && !fs.existsSync(f); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+            if (!fs.existsSync(f)) throw new Error(`${f}: the racer did not start`);
+        };
+        const asideRoot = id8AsideRoot;
+        const owner = (q) => { const t = fs.lstatSync(q); return `${t.uid}:${t.gid}`; };
+        const odd = Buffer.from([0x6f, 0xff, 0xfe]);
+        const oddPath = (dir) => Buffer.concat([Buffer.from(`${dir}/`), odd]);
+
+        // the app writes into its empty data folder while its data is handed over: not now, nothing lost, no error
+        const w2 = asideRoot((st) => Array.from({ length: 300 }, (_, i) => write(path.join(st, `f${i}`), 'x')));
+        fs.chmodSync(w2.stash, 0o755);
+        const w2fd = fs.openSync(w2.data, 'r');
+        const wr = cp.spawn(process.execPath, ['-e', `const fs = require('fs'); let done = false;
+            const w = fs.watch('.', () => { if (done) return; done = true; fs.writeFileSync('/proc/self/fd/3/mine.txt', 'x');
+                fs.writeFileSync(${JSON.stringify(ready('w2'))} + '.fired', ''); w.close(); });
+            fs.writeFileSync(${JSON.stringify(ready('w2'))}, ''); setTimeout(() => process.exit(0), 30000);`], { cwd: w2.stash, uid: w2.nu, gid: w2.nu, stdio: ['ignore', 'ignore', 'ignore', w2fd] });
+        wr.unref();
+        waitFor(ready('w2'));
+        const w2s = w2.root.run(['status']);
+        wr.kill('SIGKILL');
+        fs.closeSync(w2fd);
+        const fired = fs.existsSync(`${ready('w2')}.fired`);
+        fs.rmSync(ready('w2'), { force: true });
+        fs.rmSync(`${ready('w2')}.fired`, { force: true });
+        check('id8 stash: the app writing into its data folder meanwhile: not handed over now, its file kept, the data still set aside, no error',
+            fired && w2s.status === 0 && !/ENOTEMPTY|EEXIST/.test(w2s.out) && fs.existsSync(path.join(w2.data, 'mine.txt')) &&
+            fs.existsSync(path.join(w2.stash, 'settings.json')) && stashes(w2.root).length === 1, w2s.out);
+
+        // a device node in the data: never opened, left as it is; the rest is handed over
+        const d3 = asideRoot((st) => cp.execFileSync('mknod', [path.join(st, 'dev'), 'c', '1', '3']));
+        const d3s = d3.root.run(['status']);
+        check('id8 stash: a device node in the data is left as it is, never opened; the rest goes to the new app', d3s.status === 0 &&
+            owner(path.join(d3.data, 'dev')) === '13009:13009' && owner(path.join(d3.data, 'settings.json')) === `${d3.nu}:${d3.nu}`, d3s.out);
+
+        // names that are not UTF-8: emptied by a sweep, handed over
+        const o4 = updated('');
+        const oentry = o4.root.p('var/opt/public/oap/.mgu-deploy-discard/odd');
+        fs.mkdirSync(oentry, { recursive: true });
+        fs.chmodSync(o4.root.p('var/opt/public/oap/.mgu-deploy-discard'), 0o700);
+        fs.writeFileSync(oddPath(oentry), 'x');
+        const o4s = o4.root.run(['status']);
+        check('id8 discard: a name that is not UTF-8 goes too', o4s.status === 0 && !fs.existsSync(oentry), o4s.out);
+        const o4c = asideRoot((st) => fs.writeFileSync(oddPath(st), 'x'));
+        const o4cs = o4c.root.run(['status']);
+        check('id8 stash: a name that is not UTF-8 is handed over too', o4cs.status === 0 && fs.existsSync(oddPath(o4c.data)) &&
+            owner(oddPath(o4c.data)) === `${o4c.nu}:${o4c.nu}`, o4cs.out);
+
+        // folders nested deeper than a walk holds: a sweep takes them over passes; data that deep stays set aside, said once
+        const deep = (dir) => fs.mkdirSync(path.join(dir, ...Array.from({ length: 300 }, () => 'd')), { recursive: true });
+        const p5 = updated('');
+        deep(p5.root.p('var/opt/public/oap/.mgu-deploy-discard/deep'));
+        fs.chmodSync(p5.root.p('var/opt/public/oap/.mgu-deploy-discard'), 0o700);
+        let passes = 0;
+        for (; passes < 4 && discarded(p5.root).length; passes++) p5.root.run(['status']);
+        check('id8 discard: folders nested deeper than a walk holds go over passes', discarded(p5.root).length === 0, `${passes} passes`);
+        const c5 = asideRoot(deep);
+        const c5s = c5.root.run(['status']), c5t = c5.root.run(['status']);
+        check('id8 stash: data nested too deep stays set aside, recorded as such, said once, not tried again',
+            c5s.status === 0 && (stashes(c5.root)[0] || {}).deep === true && c5s.out.includes('nested deeper than') &&
+            !c5t.out.includes('nested deeper than') && fs.existsSync(c5.stash), `${c5s.out}\n${c5t.out}`);
+
+        // a handover out of time: not now, taken up by the next run
+        const t6 = asideRoot((st) => Array.from({ length: 50 }, (_, i) => write(path.join(st, `f${i}`), 'x')));
+        const t6a = t6.root.run(['status'], { MGU_DEPLOY_CARRY_BUDGET_MS: '-1' });
+        const t6notYet = !fs.existsSync(path.join(t6.data, 'settings.json')) && stashes(t6.root).length === 1;
+        const t6b = t6.root.run(['status']);
+        check('id8 stash: a handover out of time waits for the next run, which takes it up', t6a.status === 0 && t6notYet && t6b.status === 0 &&
+            owner(path.join(t6.data, 'f49')) === `${t6.nu}:${t6.nu}` && stashes(t6.root).length === 0, `${t6a.out}\n${t6b.out}`);
+
+        // a process of the old uid, in the data, makes a file during the handover: not now; the next run hands it over
+        const p7 = asideRoot((st) => Array.from({ length: 300 }, (_, i) => write(path.join(st, `f${i}`), 'x')));
+        const late = cp.spawn(process.execPath, ['-e', `const fs = require('fs'); let done = false;
+            const w = fs.watch('.', () => { if (done) return; done = true; fs.writeFileSync('late.txt', 'x'); fs.writeFileSync(${JSON.stringify(ready('p7'))} + '.fired', ''); w.close(); });
+            fs.writeFileSync(${JSON.stringify(ready('p7'))}, ''); setTimeout(() => process.exit(0), 30000);`], { cwd: p7.stash, uid: 13009, gid: 13009, stdio: 'ignore' });
+        late.unref();
+        waitFor(ready('p7'));
+        const p7a = p7.root.run(['status']);
+        late.kill('SIGKILL');
+        const p7fired = fs.existsSync(`${ready('p7')}.fired`);
+        fs.rmSync(ready('p7'), { force: true });
+        fs.rmSync(`${ready('p7')}.fired`, { force: true });
+        const p7old = fs.existsSync(path.join(p7.data, 'late.txt')) && owner(path.join(p7.data, 'late.txt')) === '13009:13009';
+        const p7b = p7.root.run(['status']);
+        check('id8 stash: a file the old uid makes during the handover leaves it to the next run, which hands it over too',
+            p7fired && !p7old && p7b.status === 0 && owner(path.join(p7.data, 'late.txt')) === `${p7.nu}:${p7.nu}`, `${p7a.out}\n${p7b.out}`);
+
+        // a folder set aside that is a dangling link: still recorded
+        const l9 = asideRoot();
+        fs.rmSync(l9.stash, { recursive: true });
+        fs.symlinkSync('/nonexistent-mgu', l9.stash);
+        const l9s = l9.root.run(['status']);
+        check('id8 stash: a folder set aside that is a dangling link stays recorded', l9s.status === 0 && stashes(l9.root).length === 1 &&
+            !!lstatOrNullT(l9.stash), l9s.out);
+
+        // the newest folder set aside nested too deep: no older one goes in instead
+        const n3 = asideRoot();
+        const older3 = path.join(path.dirname(n3.stash), 'live8-older');
+        write(path.join(older3, 'settings.json'), '{"older":true}');
+        const s3 = readJson(n3.root.p('var/opt/mgu-deploy/state.json'));
+        s3.data_stash.live8 = [{ path: older3, uid: 13009, gid: 13009 }, Object.assign(s3.data_stash.live8[0], { deep: true, held: true })];
+        write(n3.root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s3));
+        const n3s = n3.root.run(['status']);
+        check('id8 stash: with the newest folder set aside too deep, no older one goes in', n3s.status === 0 &&
+            !fs.existsSync(path.join(n3.data, 'settings.json')) && stashes(n3.root).length === 2, n3s.out);
+
+        // a rollback in place whose data is nested too deep: the data stays set aside, said, nothing left for the next start
+        const r2 = updated('', { FAKE_MGR_SKIP_UIDS: '13001', FAKE_MGR_MAKES_DATA: '1' });
+        deep(path.join(homeOf(r2.root), 'data'));
+        const r2r = r2.root.run(['rollback', 'live8', '--yes']);
+        const r2st = r2.root.status();
+        check('id8 rollback: data nested too deep stays set aside, said, with nothing left for the next start',
+            r2r.out.includes('nested deeper than') && !r2r.out.includes('back at the next start') && !recoverOf(r2.root).length &&
+            (stashes(r2.root)[0] || {}).deep === true && !(stashes(r2.root)[0] || {}).fresh &&
+            !(r2st.pending_reboot || []).some((x) => x.id === 'live8'), r2r.out);
+
+        // data set aside swapped for another folder during its handover: that one goes, the app keeps a data folder as it was
+        const i7 = asideRoot((st) => Array.from({ length: 300 }, (_, i) => write(path.join(st, `f${i}`), 'x')));
+        const oap7 = i7.root.p('var/opt/public/oap'), legacy7 = path.join(oap7, '.mgu-deploy-data-live8-7');
+        fs.renameSync(i7.stash, legacy7);
+        fs.chmodSync(legacy7, 0o755);
+        const s7 = readJson(i7.root.p('var/opt/mgu-deploy/state.json'));
+        s7.data_stash.live8[0].path = legacy7;
+        write(i7.root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s7));
+        fs.chmodSync(i7.data, 0o750);
+        const before7 = fs.lstatSync(i7.data);
+        fs.chmodSync(oap7, 0o775);
+        const imp = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), p = ${JSON.stringify(path.basename(legacy7))}; let done = false;
+            const w = fs.watch(p, () => { if (done) return; done = true; fs.renameSync(p, p + '.real'); fs.mkdirSync(p); fs.writeFileSync(p + '/impostor', 'x');
+                fs.writeFileSync(${JSON.stringify(ready('i7'))} + '.fired', ''); w.close(); });
+            fs.writeFileSync(${JSON.stringify(ready('i7'))}, ''); setTimeout(() => process.exit(0), 30000);`], { cwd: oap7, uid: 13009, gid: 0, stdio: 'ignore' });
+        imp.unref();
+        waitFor(ready('i7'));
+        const i7s = i7.root.run(['status']);
+        imp.kill('SIGKILL');
+        fs.chmodSync(oap7, 0o755);
+        const i7fired = fs.existsSync(`${ready('i7')}.fired`);
+        fs.rmSync(ready('i7'), { force: true });
+        fs.rmSync(`${ready('i7')}.fired`, { force: true });
+        const after7 = lstatOrNullT(i7.data);
+        check('id8 stash: data set aside swapped for another folder during its handover: that one goes, the app keeps an empty data folder as it was',
+            i7fired && i7s.status === 0 && !!after7 && after7.isDirectory() && fs.readdirSync(i7.data).length === 0 &&
+            after7.uid === before7.uid && after7.gid === before7.gid && (after7.mode & 0o7777) === 0o750 &&
+            fs.existsSync(path.join(`${legacy7}.real`, 'settings.json')), `${i7s.out}\n${after7 ? fs.readdirSync(i7.data) : 'no data folder'}`);
+
+        // the code cache cleared after a handover: a folder swapped for a link leads nowhere else
+        const c10 = updated(''), h10 = homeOf(c10.root), u10 = readJson(c10.root.entry('live8')).userId;
+        const pkg10 = readJson(path.join(h10, 'source', 'package.json'));
+        const main10 = path.join(h10, 'source', typeof pkg10.main === 'string' ? pkg10.main : 'javascript/runner.js');
+        write(path.join(path.dirname(main10), 'runnerConfig.json'), JSON.stringify({
+            DATA_RELATIVE_PATH: path.relative(path.dirname(main10), path.join(h10, 'data', 'sub')), JS_RELATIVE_PATH: './app.js' }));
+        const out10 = c10.root.p('var/opt/outside-cache');
+        write(path.join(out10, 'app.js.bytecode'), 'root\'s');
+        const aside10 = c10.root.p('var/opt/public/oap/.mgu-deploy-aside');
+        fs.mkdirSync(aside10, { recursive: true });
+        fs.chmodSync(aside10, 0o700);
+        // swapping by the clock, so each run below comes at a moment of its own: some meet the swapping, the others
+        // a folder left alone for 6 ms (longer than the clear takes), however fast the file system
+        const r10 = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), p = 'data/sub',
+                z = new Int32Array(new SharedArrayBuffer(4)), wait = (ms) => Atomics.wait(z, 0, 0, ms);
+            fs.writeFileSync(${JSON.stringify(ready('c10'))}, '');
+            for (;;) { try {
+                if (process.hrtime.bigint() % 11000000n < 5000000n) {
+                    fs.renameSync(p, p + '.r'); fs.symlinkSync(${JSON.stringify(out10)}, p);
+                    fs.unlinkSync(p); fs.renameSync(p + '.r', p);
+                } else wait(1);
+            } catch (e) {} }`],
+        { uid: u10, gid: u10, stdio: 'ignore', cwd: h10 });
+        r10.unref();
+        waitFor(ready('c10'));
+        fs.rmSync(ready('c10'), { force: true });
+        let cleared = 0;
+        for (let k = 0; k < 30; k++) {
+            if (fs.existsSync(path.join(h10, 'data'))) fs.renameSync(path.join(h10, 'data'), path.join(h10, `data.old${k}`));
+            fs.mkdirSync(path.join(h10, 'data'));
+            const st10 = path.join(aside10, `live8-${k}`);
+            write(path.join(st10, 'sub', 'app.js.bytecode'), 'x');
+            cp.execFileSync('chown', ['-R', `${u10}:${u10}`, st10]);
+            const s10 = readJson(c10.root.p('var/opt/mgu-deploy/state.json'));
+            s10.data_stash = { live8: [{ path: st10, uid: u10, gid: u10 }] };
+            write(c10.root.p('var/opt/mgu-deploy/state.json'), JSON.stringify(s10));
+            if (c10.root.run(['status']).out.includes('its code cache goes')) cleared++;
+        }
+        r10.kill('SIGKILL');
+        check('id8 stash: the code cache cleared after a handover is never one a link leads to', cleared > 0 &&
+            fs.existsSync(path.join(out10, 'app.js.bytecode')), `cleared in ${cleared} of 30`);
+
+        // root's own folders: one others can enter, or not root's, is not used
+        const g13 = updated('');
+        fs.mkdirSync(g13.root.p('var/opt/public/oap/.mgu-deploy-aside'), { recursive: true });
+        cp.execFileSync('chown', ['13002:13002', g13.root.p('var/opt/public/oap/.mgu-deploy-aside')]);
+        fs.chmodSync(g13.root.p('var/opt/public/oap/.mgu-deploy-aside'), 0o700);
+        const g13r = g13.root.run(['rollback', 'live8', '--yes']);
+        check('id8 rollback: an aside folder that is not root\'s is not used; the app stays as it was', g13r.status !== 0 &&
+            g13r.out.includes('is not root\'s own folder') && dataOf(g13.root) === '{"kept":true}' && stashes(g13.root).length === 0, g13r.out);
+        const g14 = updated('');
+        const d14 = g14.root.p('var/opt/public/oap/.mgu-deploy-discard');
+        write(path.join(d14, 'left', 'f'), 'x');
+        fs.chmodSync(d14, 0o755);
+        const g14s = g14.root.run(['status']);
+        check('id8 discard: a discard folder others can enter is neither swept nor used', g14s.status === 0 &&
+            fs.existsSync(path.join(d14, 'left', 'f')), g14s.out);
+    }
+    const un = ok.root.run(['uninstall', 'live8', '--yes']);
+    check('id8 uninstall: the app\'s kept packages and data set aside go with it', un.status === 0 &&
+        !fs.existsSync(ok.root.p('var/opt/mgu-deploy/kept/live8')) && stashes(ok.root).length === 0, un.out);
+
+    // the install step after a successful uninstall: refused, failed, not seen by the hook, or no manager any more;
+    // the uninstall before an install not seen is taken within 8 s: the hook takes a request as its folder changes,
+    // or, when it cannot watch the folder (no inotify instance left), at its poll every 5 s
+    [['refused', 'refuse', { FAKE_INPLACE_FOR: 'install' }, {}],
+        ['failed', 'fail', { FAKE_INPLACE_FOR: 'install', FAKE_INPLACE_REASON: 'APP_INSTALLATION_FAILED' }, {}],
+        ['not taken by the hook', '', { FAKE_INPLACE_DEAF_FOR: 'install' }, { MGU_DEPLOY_INPLACE_ACK_MS: '8000' }],
+        ['not taken (no manager)', '', { FAKE_INPLACE_GONE_AFTER: 'uninstall' }, {}]].forEach(([what, mode, env, run]) => {
+        const c = updated(mode, env);
+        const r = c.root.run(['rollback', 'live8', '--yes'], run);
+        const rec = recoverOf(c.root)[0] || {};
+        check(`id8 rollback: an install ${what} after the uninstall fails the rollback, nothing queued for an install, ` +
+            '1.1.0 and its data recorded to come back at the next start', r.status === 1 && r.out.includes('did not install either') &&
+            r.out.includes('1.1.0 comes back at the next start') && !fs.existsSync(c.root.entry('live8')) &&
+            !(pendingOf(c.root).changes || []).some((x) => x.id === 'live8') && rec.id === 'live8' && rec.version === '1.1.0' &&
+            fs.existsSync(rec.file) && stashes(c.root).length === 1 && stashes(c.root)[0].fresh === true &&
+            fs.existsSync(path.join(stashes(c.root)[0].path, 'settings.json')) &&
+            fs.existsSync(c.root.p('var/opt/mgu-deploy/kept/live8/live8@1.1.0.tgz')) &&
+            !Object.keys((readJsonOrNull(c.root.p('var/opt/mgu-deploy/state.json')) || {}).held || {}).length, r.out);
+        if (what === 'failed') {
+            const ra = c.root.run(['remove-all', '--yes']);
+            check('id8 remove-all: a reinstall cut short brings nothing back at the next start',
+                !fs.existsSync(c.root.p('var/opt/mgu-deploy/id8/recover.json')) && !fs.existsSync(rec.file), ra.out);
+        }
+        if (what !== 'refused') return;
+        const b1 = nextStart(c.root, c.mgr);
+        check('id8 rollback cut short: the next start places 1.1.0 for MainApp-21, its data still set aside', b1.status === 0 &&
+            fs.existsSync(c.root.pre21('live8', '1.1.0')) && id8Das(c.root).every((t) => t.includes(dasLine('live8'))) &&
+            recoverOf(c.root).length === 1 && stashes(c.root).length === 1, b1.out);
+        registers(c.root, 'live8', 13020, '1.1.0');
+        const between = c.root.status();
+        check('id8 rollback cut short: status before the start after leaves the data set aside', !!between &&
+            stashes(c.root).length === 1 && dataOf(c.root) === null && fs.existsSync(c.root.p('var/opt/public/oap/oap_13020/data/made.json')));
+        // a handover cut short (a folder already the new uid's, what is in it still the old uid's), and a folder of the
+        // old uid's that its group can change in data whose group is root's: all of it the new app's
+        const sp = stashes(c.root)[0].path;
+        write(path.join(sp, 'half', 'f'), 'x');
+        write(path.join(sp, 'own', 'f'), 'x');
+        cp.execFileSync('chown', ['-R', `${c.uid}:${c.uid}`, path.join(sp, 'half'), path.join(sp, 'own')]);
+        cp.execFileSync('chown', ['13020:13020', path.join(sp, 'half')]);
+        cp.execFileSync('chown', ['0:0', sp]);
+        fs.chmodSync(path.join(sp, 'own'), 0o770);
+        // a hostile app: its old data holds a link out, and its new install a file under that link
+        const outside = c.root.p('var/opt/outside');
+        write(path.join(outside, 'keep.txt'), 'root\'s\n');
+        fs.symlinkSync(outside, path.join(stashes(c.root)[0].path, 'p'));
+        write(c.root.p('var/opt/public/oap/oap_13020/data/p/keep.txt'), 'the app\'s\n');
+        const b2 = c.root.run(['apply-pending']);
+        check('id8 rollback cut short: the start after puts its data back into its new home, and nothing is left recorded', b2.status === 0 &&
+            dataOf(c.root) === '{"kept":true}' && !fs.existsSync(c.root.p('var/opt/public/oap/oap_13020/data/made.json')) &&
+            stashes(c.root).length === 0 && !fs.existsSync(c.root.p('var/opt/mgu-deploy/id8/recover.json')), b2.out);
+        const own13020 = (q) => { const t = fs.lstatSync(c.root.p(`var/opt/public/oap/oap_13020/data/${q}`)); return `${t.uid}:${t.gid}`; };
+        check('id8 rollback cut short: a handover cut short is taken up again, and every folder of the old uid\'s is handed over',
+            own13020('half/f') === '13020:13020' && own13020('own/f') === '13020:13020', `${own13020('half/f')} ${own13020('own/f')}`);
+        check('id8 rollback cut short: nothing is written through a link the app put in its folders',
+            fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8') === 'root\'s\n' && fs.readdirSync(outside).join() === 'keep.txt');
+    });
+
+    // the Store: the updater's secret put back from before goes, so the updater writes its own again; a link there is only unlinked
+    const st = updated('refuse', { FAKE_INPLACE_FOR: 'install' }, 'robertn_store');
+    const sr = st.root.run(['rollback', 'robertn_store', '--yes']);
+    const sstash = stashes(st.root, 'robertn_store')[0] || {};
+    const secretOut = st.root.p('var/opt/root-file');
+    write(secretOut, 'root\'s\n');
+    fs.symlinkSync(secretOut, path.join(sstash.path, 'updater-secret'));
+    nextStart(st.root, st.mgr);
+    registers(st.root, 'robertn_store', 13021, '1.1.0');
+    write(st.root.p('var/opt/public/oap/oap_13021/data/updater-secret'), 'this start\'s');
+    const sb = st.root.run(['apply-pending']);
+    check('id8 rollback cut short, the Store: its data back without an updater secret, nothing followed', sr.status === 1 && sb.status === 0 &&
+        dataOf(st.root, 'robertn_store') === '{"kept":true}' && !lstatOrNullT(st.root.p('var/opt/public/oap/oap_13021/data/updater-secret')) &&
+        fs.readFileSync(secretOut, 'utf8') === 'root\'s\n', `${sr.out}\n${sb.out}`);
+
+    // an uninstall MainApp-21 took and did not finish: failed, timed out, restarted, or done and then failed
+    [['failed', 'fail', { FAKE_INPLACE_FOR: 'uninstall', FAKE_INPLACE_REASON: 'APP_UNINSTALL_FAILED' }, {}, true],
+        ['timed out', 'hang', { FAKE_INPLACE_FOR: 'uninstall' }, { MGU_DEPLOY_WATCH_TIMEOUT_MS: '1500' }, true],
+        ['with MainApp-21 restarted', 'respawn', { FAKE_INPLACE_FOR: 'uninstall' }, {}, true],
+        ['made and then failed', 'failafter', { FAKE_INPLACE_FOR: 'uninstall', FAKE_INPLACE_REASON: 'APP_UNINSTALL_FAILED' }, {}, false]]
+        .forEach(([what, mode, env, run, stays]) => {
+            const t = updated(mode, env);
+            const tr = t.root.run(['rollback', 'live8', '--yes'], run);
+            const st0 = t.root.status();
+            check(`id8 rollback: an uninstall MainApp-21 took, ${what}, fails the rollback; the data stays set aside, ` +
+                'also through status, for the next start', !!st0 && tr.status === 1 && tr.out.includes('may still be uninstalling live8') &&
+                stashes(t.root).length === 1 && fs.existsSync(path.join(stashes(t.root)[0].path, 'settings.json')) &&
+                recoverOf(t.root).length === 1 && dataOf(t.root) === null &&
+                (stays ? fs.existsSync(t.root.entry('live8')) : !fs.existsSync(t.root.entry('live8'))), `${tr.out}\n${JSON.stringify(stashes(t.root))}`);
+            if (what !== 'failed' && what !== 'made and then failed') return;
+            const tb = nextStart(t.root, t.mgr);
+            check(stays ? 'id8 rollback cut short: with the app still there at the next start, its data goes back before MainApp-21 starts' :
+                'id8 rollback cut short: with the app gone at the next start (no registry entry put back), 1.1.0 is placed for MainApp-21',
+            tb.status === 0 && (stays ? dataOf(t.root) === '{"kept":true}' && stashes(t.root).length === 0 &&
+                !fs.existsSync(t.root.p('var/opt/mgu-deploy/id8/recover.json')) :
+                fs.existsSync(t.root.pre21('live8', '1.1.0')) && recoverOf(t.root).length === 1), tb.out);
+        });
+
+    // an uninstall MainApp-21 took and did not finish, its queueing failed: what MainApp-21 removed is not put back
+    const tk = updated('failafter', { FAKE_INPLACE_FOR: 'uninstall', FAKE_INPLACE_REASON: 'APP_UNINSTALL_FAILED' });
+    fs.rmSync(tk.root.p('var/opt/mgu-deploy/id8/pending.json'), { force: true });
+    fs.mkdirSync(tk.root.p('var/opt/mgu-deploy/id8/pending.json/x'), { recursive: true });
+    const tu = tk.root.run(['uninstall', 'live8', '--yes']);
+    check('id8 uninstall: one MainApp-21 took, then failing to queue, does not put the registry entry back',
+        tu.status === 1 && tu.out.includes('uninstall failed, rolling back') && !fs.existsSync(tk.root.entry('live8')), tu.out);
+
+    // an uninstall the hook does not take: refused cleanly, the data back where it was
+    const d = updated('deaf', { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
+    const dr = d.root.run(['rollback', 'live8', '--yes'], { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
+    check('id8 rollback: an uninstall MainApp-21 does not take fails the rollback, the app and its data as they were, nothing recorded',
+        dr.status === 1 && dr.out.includes('live8 is not uninstalled in place') && !dr.out.includes('removed at the next start') &&
+        readJson(d.root.entry('live8')).userId === d.uid && dataOf(d.root) === '{"kept":true}' && stashes(d.root).length === 0 &&
+        !recoverOf(d.root).length && !(pendingOf(d.root).changes || []).some((x) => x.id === 'live8'), dr.out);
+
+    // a data folder that is a link: refused, nothing followed or moved
+    const ln = updated();
+    const lhome = ln.root.p(`var/opt/public/oap/oap_${ln.uid}`);
+    fs.renameSync(path.join(lhome, 'data'), path.join(lhome, 'data.real'));
+    fs.symlinkSync(ln.root.p('etc'), path.join(lhome, 'data'));
+    const lr = ln.root.run(['rollback', 'live8', '--yes']);
+    check('id8 rollback: an app whose data folder is a link is refused, the link left alone',
+        lr.status === 2 && lr.out.includes('is not a folder') && fs.lstatSync(path.join(lhome, 'data')).isSymbolicLink() &&
+        readJson(ln.root.entry('live8')).userId === ln.uid && stashes(ln.root).length === 0, lr.out);
+
+    // no in-place changes: refused before anything changes, and status offers no rollback
+    const off = id8Root();
+    write(off.entry('live8'), JSON.stringify({ userId: 13006, installationSource: 'PREINSTALLED' }));
+    write(off.p('var/opt/public/oap/oap_13006/source/package.json'), JSON.stringify({ name: 'live8', version: '1.1.0' }));
+    write(off.p('var/opt/public/oap/oap_13006/data/settings.json'), '{"kept":true}');
+    write(off.p('var/opt/mgu-deploy/kept/live8/live8@1.0.0.tgz'), fs.readFileSync(pkg('live8', '1.0.0')));
+    const or = off.run(['rollback', 'live8', '--yes']);
+    check('id8 rollback: refused while the app manager makes no app changes in place, the app left as it was, no rollback offered',
+        or.status === 2 && or.out.includes('goes back to an earlier version once the app manager makes app changes in place (') &&
+        readJson(off.entry('live8')).userId === 13006 && fs.existsSync(off.p('var/opt/public/oap/oap_13006/data/settings.json')) &&
+        app(off).previous === null, or.out);
+
+    // a discarded entry left (out of time), a discard folder that is not root's own folder: callers go on
+    const stuck = updated('', { FAKE_MGR_SKIP_UIDS: '13001', FAKE_MGR_MAKES_DATA: '1' });
+    write(stuck.root.p('var/opt/public/oap/.mgu-deploy-discard/left/f'), 'x');
+    fs.chmodSync(stuck.root.p('var/opt/public/oap/.mgu-deploy-discard'), 0o700);
+    const none = { MGU_DEPLOY_DISCARD_BUDGET_MS: '-1' };
+    const sr1 = stuck.root.run(['rollback', 'live8', '--yes'], none);
+    const ss1 = stuck.root.run(['status'], none);
+    check('id8 discard: an entry left breaks neither the rollback (its carry, the uninstall) nor status',
+        sr1.status === 0 && sr1.out.includes('rolled back to 1.0.0') && dataOf(stuck.root) === '{"kept":true}' && ss1.status === 0 &&
+        fs.existsSync(stuck.root.p('var/opt/public/oap/.mgu-deploy-discard/left/f')), `${sr1.out}\n${ss1.out}`);
+    const ss3 = stuck.root.run(['status']);
+    check('id8 discard: what is left goes at a later status', ss3.status === 0 && discarded(stuck.root).length === 0, discarded(stuck.root).join(' '));
+    [['a link', (r, d) => { fs.mkdirSync(r.p('var/opt/elsewhere'), { recursive: true }); write(r.p('var/opt/elsewhere/keep.txt'), 'x'); fs.symlinkSync(r.p('var/opt/elsewhere'), d); }],
+        ['a file', (r, d) => write(d, 'x')]].forEach(([what, make]) => {
+        const bad = updated('', { FAKE_MGR_SKIP_UIDS: '13001', FAKE_MGR_MAKES_DATA: '1' });
+        const d = bad.root.p('var/opt/public/oap/.mgu-deploy-discard');
+        make(bad.root, d);
+        const br = bad.root.run(['rollback', 'live8', '--yes']);
+        const bs = bad.root.run(['status']);
+        check(`id8 discard: a discard folder that is ${what}: nothing goes into it or through it, status works, the data is kept set aside`,
+            bs.status === 0 && br.out.includes('is not root\'s own folder') && stashes(bad.root).length === 1 &&
+            fs.existsSync(path.join(stashes(bad.root)[0].path, 'settings.json')) &&
+            (what === 'a file' ? fs.readFileSync(d, 'utf8') === 'x' : fs.readdirSync(bad.root.p('var/opt/elsewhere')).join() === 'keep.txt'),
+            `${br.out}\n${bs.out}`);
+        if (what !== 'a file') return;
+        // the data set aside, with the app removed: kept recorded while it cannot go, never put back, and gone at a later status
+        const kept = stashes(bad.root)[0].path;
+        const bu = bad.root.run(['uninstall', 'live8', '--yes']);
+        check('id8 uninstall: data set aside that cannot go stays recorded, not said to go', bu.status === 0 && stashes(bad.root).length === 1 &&
+            stashes(bad.root)[0].drop === true && fs.existsSync(kept) && !bu.out.includes('set aside for it goes'), bu.out);
+        fs.unlinkSync(d);
+        const bs2 = bad.root.run(['status']);
+        check('id8 uninstall: data set aside that could not go goes at a later status', bs2.status === 0 && stashes(bad.root).length === 0 &&
+            !fs.existsSync(kept), bs2.out);
+    });
+
+    // remove-all takes the discard folder
+    const rmv = updated('', { FAKE_MGR_SKIP_UIDS: '13001' });
+    rmv.root.run(['rollback', 'live8', '--yes']);
+    const ra = rmv.root.run(['remove-all', '--yes']);
+    check('id8 remove-all: the discard folder goes', !fs.existsSync(rmv.root.p('var/opt/public/oap/.mgu-deploy-discard')), ra.out);
+
+    // recover waiting: status says a restart is pending, keeps the boot unit as this tool has it; an install of the app ends recover
+    const w = updated('fail', { FAKE_INPLACE_FOR: 'install', FAKE_INPLACE_REASON: 'APP_INSTALLATION_FAILED' });
+    w.root.run(['rollback', 'live8', '--yes']);
+    const unitFile = w.root.p('etc/systemd/system/mgu-deploy-apply.service');
+    write(unitFile, fs.readFileSync(unitFile, 'utf8').replace(/^ConditionPathExists=\|.*recover\.json\n/m, '').replace('=|', '='));
+    const ws = w.root.status();
+    check('id8: while recover has an app, status names a restart pending and puts back the boot unit that runs the start\'s recovery',
+        ws.pending_reboot.some((p) => p.id === 'live8' && /comes back, with its data, at the next start/.test(p.reason)) &&
+        fs.readFileSync(unitFile, 'utf8') === fs.readFileSync(path.join(HERE, '..', 'unit', 'mgu-deploy-apply.service'), 'utf8'),
+        JSON.stringify(ws.pending_reboot));
+    w.mgr.kill('SIGKILL');
+    newBootId8(w.root);
+    startInplace(w.root);
+    const recId = (/appletId (\d+) added/.exec(w.up.out) || [])[1];
+    const other = w.root.run(['install', '--artifact', pkg('other8', '1.0.0'), '--yes']);
+    const otherId = (/appletId (\d+) added/.exec(other.out) || [])[1];
+    check('id8: another app installed while recover waits gets another appletId than the app coming back',
+        other.status === 0 && !!recId && !!otherId && recId !== otherId, `${recId} ${otherId}\n${other.out}`);
+    const wi = w.root.run(['install', '--artifact', pkg('live8', '1.1.0'), '--yes']);
+    check('id8: an install of the app recover has ends recover, so the start brings nothing back over it',
+        wi.status === 0 && !fs.existsSync(w.root.p('var/opt/mgu-deploy/id8/recover.json')), wi.out);
+
+    // MainApp-21 did the uninstall and the run failed after it: no registry entry comes back
+    const g = updated();
+    const gstate = g.root.p('var/opt/mgu-deploy/state.json');
+    fs.rmSync(gstate, { force: true });
+    write(path.join(gstate, 'x'), 'a folder where the state file goes');
+    const gu = g.root.run(['uninstall', 'live8', '--yes']);
+    check('id8 uninstall: a failure after MainApp-21 uninstalled the app puts back no registry entry for it',
+        gu.status !== 0 && gu.out.includes('uninstalled in place') && !fs.existsSync(g.root.entry('live8')), gu.out);
+
+    // a queued update keeps the installed version's rollback target; once MainApp-21 installed it, the older ones go
+    const q = updated('deaf', { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
+    const qr = q.root.run(['install', '--artifact', pkg('live8', '1.2.0'), '--yes'], { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
+    const kept = () => fs.readdirSync(q.root.p('var/opt/mgu-deploy/kept/live8')).sort().join(' ');
+    check('id8: an update queued for the next start keeps the installed version and the one before it',
+        qr.status === 0 && qr.out.includes('next start') && kept() === 'live8@1.0.0.tgz live8@1.1.0.tgz', `${qr.out}\n${kept()}`);
+    nextStart(q.root, q.mgr);
+    registers(q.root, 'live8', 13030, '1.2.0');
+    const qc = q.root.run(['apply-pending']);
+    check('id8: once MainApp-21 installed the queued update, its package and the one before it are kept, no older',
+        qc.status === 0 && kept() === 'live8@1.1.0.tgz live8@1.2.0.tgz', `${qc.out}\n${kept()}`);
 }
 
 /* After a deploy tool update the updater's status check turns live app
@@ -8219,7 +12186,7 @@ function testId8Listing() {
         JSON.stringify(custom()['oap-cardash']) === JSON.stringify({ '-enabled': 'true', '-allowed': 'true', '-appStartType': 'autostart',
             '-userLoginRequired': 'false', '-updateMechanism': 'PLATFORM' }), a.out);
     // MainApp-21 installs it at its start
-    fs.writeFileSync(`${root.R}.mgr.pid`, '4000');
+    fs.writeFileSync(`${root.R}.mgr.pid`, String(FAKE_MGR_PID));
     write(root.entry('oap-cardash'), JSON.stringify({ userId: 13001, installationSource: 'PREINSTALLED',
         provisioningCache: { '-enabled': 'true', '-allowed': 'true', '-appStartType': 'autostart' } }));
     write(root.p('var/opt/public/oap/oap_13001/source/package.json'), JSON.stringify({ name: 'oap-cardash', version: '1.1.4' }));
@@ -8234,7 +12201,7 @@ function testId8Listing() {
     check('id8 listing: under backend provisioning without its section the tile is hidden until the running MainApp-21 fills it',
         !c.tile_visible && !c.tile_provisioned && !c.tile_fallback, JSON.stringify(c));
     const record = root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-listed.json`);
-    write(record, JSON.stringify({ pid: 4000, apps: ['oap-cardash'] }));
+    write(record, JSON.stringify({ pid: FAKE_MGR_PID, apps: ['oap-cardash'] }));
     c = root.status().components.find((x) => x.id === 'oap-cardash');
     check('id8 listing: a section the running MainApp-21 filled shows the tile via the fallback',
         c.tile_visible && c.tile_fallback && !c.tile_provisioned, JSON.stringify(c));
@@ -8258,6 +12225,32 @@ function testId8Listing() {
     check('id8 listing: relist (the boot unit) puts it back', rl.status === 0 && rl.out.includes('listed for the provisioning fallback: oap-cardash') &&
         !!custom()['oap-cardash'], rl.out);
     check('id8 listing: relist again lists nothing', root.run(['relist']).out.includes('every app of ours is listed'));
+    // the boot unit's relist: with its inputs as at its last full run no Node starts; any change runs it again
+    const relistLine = fs.readFileSync(path.join(HERE, '..', 'unit', 'mgu-app-fallback-id8.service'), 'utf8')
+        .match(/^ExecStartPre=-\/bin\/sh -c '(.*)'$/m)[1].split('/bin/sh /var/opt/mgu-deploy/mgu-deploy.sh relist').join('RELIST')
+        .split('/var/opt/').join(root.p('var/opt/')).split('/usr/share/').join(root.p('usr/share/'))
+        .split('/usr/lib/').join(root.p('usr/lib/')).split('/etc/systemd/').join(root.p('etc/systemd/'));
+    const bootRelist = (cmd) => cp.spawnSync('sh', ['-c', relistLine.split('RELIST').join(cmd || `${UNIT_NODE} ${UNIT_JS} relist`)],
+        { encoding: 'utf8', env: Object.assign({}, process.env, root.env) }).stdout;
+    const stampFile = root.p('var/opt/mgu-deploy/relist.stamp');
+    let br = bootRelist();
+    check('id8 listing: the boot unit\'s relist records its inputs after a full run', br.includes('every app of ours is listed') &&
+        fs.existsSync(stampFile), br);
+    br = bootRelist('echo NODE-RAN');
+    check('id8 listing: with them unchanged the boot unit runs no relist', br === 'our apps are listed as at the last start\n', br);
+    fs.unlinkSync(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`));
+    br = bootRelist('echo NODE-RAN');
+    check('id8 listing: a changed listing runs relist', br === 'NODE-RAN\n' && !fs.existsSync(stampFile), br);
+    br = bootRelist();
+    check('id8 listing: which lists the app again and records the inputs', br.includes('listed for the provisioning fallback: oap-cardash') &&
+        !!custom()['oap-cardash'] && bootRelist('echo NODE-RAN').includes('as at the last start'), br);
+    const das0 = root.p('usr/share/tm/prov/das_000.xml'), das0Text = fs.readFileSync(das0);
+    fs.appendFileSync(das0, '\n');
+    check('id8 listing: a changed das file runs relist', bootRelist('echo NODE-RAN') === 'NODE-RAN\n');
+    fs.writeFileSync(das0, das0Text);
+    br = bootRelist('echo another mgu-deploy run holds the lock; status lists them');
+    check('id8 listing: a relist that did not run records nothing', !fs.existsSync(stampFile) && bootRelist('echo NODE-RAN') === 'NODE-RAN\n', br);
+    bootRelist();
     fs.unlinkSync(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`));
     const again = root.run(['install', '--artifact', art, '--yes']);
     check('id8 listing: an install with the app current puts it back', again.status === 0 &&
@@ -8265,7 +12258,7 @@ function testId8Listing() {
         again.out.includes('listed for the provisioning fallback, from the next start of the head unit: oap-cardash') && !!custom()['oap-cardash'], again.out);
     const unit = fs.readFileSync(path.join(HERE, '..', 'unit', 'mgu-app-fallback-id8.service'), 'utf8');
     check('id8 listing: the fallback\'s boot unit relists before it builds the copy',
-        /\nExecStartPre=-\/bin\/sh \/var\/opt\/mgu-deploy\/mgu-deploy\.sh relist\n/.test(unit));
+        /\nExecStartPre=-\/bin\/sh -c '.*\/bin\/sh \/var\/opt\/mgu-deploy\/mgu-deploy\.sh relist.*'\nExecStart=/.test(unit));
     const unitPath = root.p('etc/systemd/system/mgu-app-fallback.service');
     write(unitPath, '[Unit]\nDescription=an older boot unit\n');
     const ur = root.status();
@@ -8285,46 +12278,433 @@ function testId8Listing() {
     check('id8 listing: relist does nothing on iDrive 7', seven.status === 0 && seven.out.includes('not iDrive 8'), seven.out);
 }
 
+/* iDrive 8 under backend provisioning: an app placed at the start that
+ * MainApp-21 did not install (its provisioning does not list it) is a lost
+ * app, for the updater to install in place once the hook is up. */
+function testId8Unprovisioned() {
+    const root = id8Root();
+    const art = rhmiApp('oap-cardash', '1.1.4', ['ID8'], { npm: true, acl: ACL, appletId: 20097 });
+    root.run(['install', '--artifact', art, '--yes']);
+    root.noManager();
+    root.run(['apply-pending']);
+    const placed = root.p('usr/lib/oap-mainapp21/preinstalled_apps/oap-cardash@1.1.4.tgz');
+    const hookFile = root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-inplace.json`);
+    const signed = root.p('var/opt/public/tm/tm_12000/data/prov/ProvSigned.xml');
+    const lost = () => JSON.stringify(root.status().lost_apps);
+    const start = Math.floor(Date.now() / 1000) + 1;
+    const hook = (o) => write(hookFile, JSON.stringify(Object.assign({ pid: FAKE_MGR_PID, start: start * 1000, at: start * 1000, state: 'ready' }, o)));
+    fs.writeFileSync(`${root.R}.mgr.pid`, String(FAKE_MGR_PID));
+    root.setManagerStart(start);
+    hook();
+    check('id8 unprovisioned: with the das files served MainApp-21 installs it; not lost', fs.existsSync(placed) && lost() === '[]', lost());
+    write(signed, '<bmwprovsigned><bmwprov><set><data><x_call enabled="true" allowed="true"/><main_app/></data></set></bmwprov></bmwprovsigned>\n');
+    check('id8 unprovisioned: under backend provisioning without it, a copy that lists it has MainApp-21 install it; not lost',
+        lost() === '[]', lost());
+    // a copy that lists nothing in installable_apps (one built before the copy did)
+    const copyFile = root.p('var/opt/mgu-deploy/main.js');
+    fs.writeFileSync(copyFile, fs.readFileSync(copyFile, 'utf8').split('/* mgu-deploy installable */').join(''));
+    fs.utimesSync(copyFile, start - 30, start - 30);
+    check('id8 unprovisioned: under backend provisioning without it, lost with its placed package',
+        lost() === JSON.stringify([{ id: 'oap-cardash', version: '1.1.4', package: placed }]), lost());
+    hook({ pid: 3999 });
+    check('id8 unprovisioned: not while the running manager has not announced its hook', lost() === '[]', lost());
+    hook({ start: (start - 60) * 1000 });
+    check('id8 unprovisioned: not on a hook announced by an earlier manager of that pid', lost() === '[]', lost());
+    hook({ state: 'off', why: 'x' });
+    check('id8 unprovisioned: not while the hook is off', lost() === '[]', lost());
+    hook({ state: 'done' });
+    write(signed, '<bmwprov><oap-cardash enabled="true" allowed="true"/></bmwprov>\n');
+    check('id8 unprovisioned: not when the backend\'s provisioning names it', lost() === '[]', lost());
+    write(signed, '<bmwprov><x_call/></bmwprov>\n');
+    const pending = root.p('var/opt/mgu-deploy/id8/pending.json');
+    write(pending, JSON.stringify({ changes: [], unconfirmed: [{ id: 'oap-cardash', version: '1.1.4', previous: '1.1.3' }] }));
+    check('id8 unprovisioned: not an update applied at the start, which goes back at the next one', lost() === '[]', lost());
+    fs.unlinkSync(pending);
+    const am = root.p('usr/lib/oap-mainapp21/preinstalled_apps/oap-appmanager@1.0.0.tgz');
+    fs.copyFileSync(placed, am);
+    [0, 1, 2, 3, 4, 5].forEach((i) => {
+        const f = root.p(`usr/share/tm/prov/das_00${i}.xml`);
+        fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('        </installable_apps>',
+            `            ${dasLine('oap-appmanager')}\n        </installable_apps>`)
+            .replace(/(<x_call [^\n]*\n)/, '$1        <oap-appmanager enabled="true" allowed="true" appStartType="autostart" userLoginRequired="false"/>\n'));
+    });
+    check('id8 unprovisioned: never IterioDev\'s App Manager', lost() === JSON.stringify([{ id: 'oap-cardash', version: '1.1.4', package: placed }]), lost());
+    write(root.entry('oap-cardash'), '{');
+    check('id8 unprovisioned: lost with a registry entry that does not parse, which MainApp-21 drops',
+        lost() === JSON.stringify([{ id: 'oap-cardash', version: '1.1.4', package: placed }]), lost());
+    write(root.entry('oap-cardash'), JSON.stringify({ userId: 13001, installationSource: 'PREINSTALLED' }));
+    check('id8 unprovisioned: not once registered', lost() === '[]', lost());
+    fs.unlinkSync(root.entry('oap-cardash'));
+    root.run(['uninstall', 'oap-cardash', '--yes']);
+    check('id8 unprovisioned: not with a removal queued', lost() === '[]', lost());
+}
+
+/* An app change never takes another app away, a package MainApp would
+ * reject is refused before anything changes, and the repair of a lost app
+ * stays within what the user and the failsafes decided: a removed app stays
+ * removed, a held one is not installed again, and a repair runs once. */
+function testKeepApps() {
+    // a SOME/IP manifest the unit's interface database cannot serve: refused, nothing changed
+    const MS = 'de.bmw.infotainment.hmi.hmimediastate.HmiMediaState', CERT = 'de.bmw.infotainment.certification.Certification';
+    const STATUS = 'de.bmw.infotainment.telematic.oap.AppStatus';
+    const db = { version: 1, interfaces: {
+        [MS]: { serviceId: 1, fields: { playerMetadata: { getter: { id: 1 }, notifier: { id: 32769 } }, coverArt: { getter: { id: 4 } } },
+            methods: { next: { methodId: 2 } }, events: {} },
+        [CERT]: { serviceId: 2 }, [STATUS]: { serviceId: 3 } },
+    instanceIDs: { [MS]: { HMI_CID: 1, HMI_FoMo_Left: 2 }, [CERT]: { Certification: 1 }, [STATUS]: { 13001: 13001, 13002: 13002 } } };
+    const pkgWith = (name, proxies) => {
+        const file = path.join(fs.mkdtempSync(path.join(T, 'app-')), `${name}@1.0.0.tgz`);
+        fs.writeFileSync(file, tgz([
+            { name: 'javascript/app.js', data: Buffer.from('console.log(1);\n'), mode: 0o644 },
+            { name: 'manifest.json', data: Buffer.from(JSON.stringify({ proxies: Object.assign({ [CERT]: '*' }, proxies),
+                services: { [STATUS]: { instances: ['${userId}'] } } })), mode: 0o644 },
+            { name: 'package.json', data: Buffer.from(JSON.stringify({ name, version: '1.0.0', description: 'deploy test app',
+                mguLocalOnly: true })), mode: 0o644 }], 1700000000));
+        return file;
+    };
+    const bad = [
+        ['an instance the unit does not have', { [MS]: { instances: '1', attributes: { playerMetadata: 'rs' } } }, 'instance "1" is not on this unit'],
+        ['a field it does not have', { [MS]: { instances: 'HMI_CID', attributes: { trackProgress: 'rs' } } }, 'field "trackProgress" is not on this unit'],
+        ['a subscription to a field without a notifier', { [MS]: { instances: 'HMI_CID', attributes: { coverArt: 's' } } },
+            'field "coverArt" cannot be subscribed to'],
+        ['a method it does not have', { [MS]: { instances: ['HMI_CID'], methods: ['play'] } }, 'method "play" is not on this unit']
+    ];
+    bad.forEach(([what, proxies, why]) => {
+        const root = fakeRoot();
+        write(root.p('etc/oap/someip/someip-interfaces.json'), JSON.stringify(db));
+        const before = root.hash();
+        const r = root.run(['install', '--artifact', pkgWith('media_app', proxies), '--yes']);
+        check(`keep apps: a manifest asking for ${what} is refused (exit 2) and nothing changes`,
+            r.status === 2 && r.out.includes(why) && root.hash().hash === before.hash, `${r.out}\n${treeDiff(before, root.hash())}`);
+    });
+    const okRoot = fakeRoot();
+    write(okRoot.p('etc/oap/someip/someip-interfaces.json'), JSON.stringify(db));
+    const ok = okRoot.run(['install', '--artifact', pkgWith('media_app', { [MS]: { instances: ['HMI_CID', 'HMI_FoMo_Left'],
+        attributes: { playerMetadata: 'rs', coverArt: 'r' }, methods: ['next'] } }), '--yes']);
+    check('keep apps: a manifest the unit can serve installs (${userId} instances included)', ok.status === 0, ok.out);
+    // a rollback to a package the unit cannot serve is refused before its removal: the installed version stays
+    const pkgV = (version, proxies) => {
+        const f = pkgWith('media_app', proxies), out = path.join(path.dirname(f), `media_app@${version}.tgz`);
+        const m = untar(f), entries = Object.keys(m).sort().map((name) => ({ name, mode: m[name].mode,
+            data: name === 'package.json' ? Buffer.from(JSON.stringify(Object.assign(JSON.parse(m[name].data), { version }))) : m[name].data }));
+        fs.writeFileSync(out, tgz(entries, 1700000000));
+        return out;
+    };
+    const up = okRoot.run(['install', '--artifact', pkgV('1.1.0', { [MS]: { instances: ['HMI_CID'] } }), '--yes']);
+    const lessDb = JSON.parse(JSON.stringify(db));
+    delete lessDb.interfaces[MS].methods.next;
+    write(okRoot.p('etc/oap/someip/someip-interfaces.json'), JSON.stringify(lessDb));
+    const rb = okRoot.run(['rollback', 'media_app', '--yes']);
+    check('keep apps: a rollback to a package the unit cannot serve is refused before anything changes, the app stays',
+        up.status === 0 && rb.status === 2 && rb.out.includes('method "next" is not on this unit') &&
+        readJson(path.join(okRoot.home(readJson(okRoot.entry('media_app')).userId), 'source', 'package.json')).version === '1.1.0', `${up.out}\n${rb.out}`);
+
+    // the app manager drops another app's entry during an update: it is put back, and the manager restarted to load it
+    const { root, mgr } = inplaceRoot(undefined, undefined, { FAKE_MGR_DROP: 'fixture_app' });
+    root.run(['install', '--artifact', appArtifact('second_app', '1.0.0', true), '--yes']);
+    const fixtureEntry = fs.readFileSync(root.entry('fixture_app'));
+    const kills = root.kills().length;
+    const r = root.run(['install', '--artifact', appArtifact('second_app', '1.1.0', true), '--yes']);
+    check('keep apps: another app\'s registry entry dropped during an update is put back, the manager restarted once',
+        r.status === 0 && root.managerLog().includes('dropped fixture_app') && fs.existsSync(root.entry('fixture_app')) &&
+        fs.readFileSync(root.entry('fixture_app')).equals(fixtureEntry) && fs.existsSync(root.entry('second_app')) &&
+        root.kills().length === kills + 1 && r.out.includes('the app manager dropped fixture_app during the install of second_app'),
+    `${r.out}\n${root.managerLog().join('\n')}`);
+    mgr.kill('SIGKILL');
+
+    // a user's removal: no record from its start, so a removal cut short is not a lost app
+    const rm = fakeRoot();
+    rm.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    const f = rm.run(['uninstall', 'fixture_app', '--yes'], { FAKE_MGR_STAY_DOWN_AT: String(rm.kills().length + 1) });
+    if (fs.existsSync(rm.entry('fixture_app'))) fs.unlinkSync(rm.entry('fixture_app'));
+    const rs = rm.status();
+    check('keep apps: an app the user removed stays removed: a removal cut short leaves no record and no lost app',
+        f.status === 1 && !('fixture_app' in rm.state().apps) && !rs.lost_apps.length && !rs.lost_held.length, `${f.out}\n${JSON.stringify(rs.lost_apps)}`);
+
+    // a lost app: installed again once (--repair), then held; a failing repair is not tried again
+    const lostRoot = () => {
+        const x = fakeRoot();
+        x.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        fs.unlinkSync(x.entry('fixture_app'));
+        x.copy = path.join(fs.mkdtempSync(path.join(T, 'lost-')), 'fixture_app@1.0.0.tgz');
+        fs.copyFileSync(x.status().lost_apps[0].package, x.copy);
+        return x;
+    };
+    const short = lostRoot();
+    const repair = ['install', '--artifact', short.copy, '--yes', '--repair'];
+    const bin = installBin(short).bin;
+    const space = (data, system) => write(path.join(bin, 'stat'),
+        `#!/bin/sh\nif [ "$4" = "$MGU_DEPLOY_ROOTFS" ]; then echo '${system}'; else echo '${data}'; fi\n`, 0o755);
+    const scarce = { PATH: `${bin}:${short.env.PATH}` };
+    for (const [data, system, part] of [['4096 4096 6000', '300000 4096 6000', 'Data partition'], ['300000 4096 6000', '256 4096 6000', 'System partition']]) {
+        space(data, system);
+        const low = short.run(repair, scarce);
+        const waiting = short.status();
+        check(`keep apps: no room for a repair on the ${part} leaves it eligible for another start, status says why`,
+            low.status === 1 && low.out.includes(part) && waiting.lost_apps.length === 1 && !waiting.lost_held.length &&
+            waiting.lost_apps[0].short.includes(part) &&
+            short.run(['status']).stdout.includes(`not installed again at this start: ${part}`), `${low.out}\n${JSON.stringify(waiting.lost_apps)}`);
+    }
+    space('12800 4096 1500', '768 4096 60');
+    const text = short.run(['status'], scarce).stdout;
+    check('status: the space on both partitions', text.includes('/: 3 MiB and 60 inodes available') && text.includes('/var/opt: 50 MiB and 1500 inodes available'), text);
+    const plain = short.run(['install', '--artifact', short.copy, '--yes'], scarce);
+    check('keep apps: an install keeps its reserve there', plain.status === 1 && plain.out.includes('MiB') && !fs.existsSync(short.entry('fixture_app')), plain.out);
+    write(short.p('proc/boot_id'), 'boot-2\n');
+    const retried = short.run(repair, scarce);
+    check('keep apps: the repair installs with less room than an install leaves', retried.status === 0 && fs.existsSync(short.entry('fixture_app')), retried.out);
+    const noUid = lostRoot();
+    for (let uid = 13001; uid <= 13010; uid++) fs.mkdirSync(noUid.home(uid), { recursive: true });
+    const denied = noUid.run(['install', '--artifact', noUid.copy, '--yes', '--repair'],
+        { MGU_DEPLOY_REPQUOTA: path.join(HERE, 'fake_repquota.sh') });
+    const laterBoot = noUid.status();
+    check('keep apps: no uid for a repair leaves it eligible after rollback',
+        denied.status === 1 && denied.out.includes('no free app uid') && laterBoot.lost_apps.length === 1 && !laterBoot.lost_held.length, denied.out);
+    const safe = lostRoot();
+    write(safe.p('var/opt/mgu-deploy/safe-mode'), JSON.stringify({ at: 'now', reason: 'test' }));
+    const ss = safe.status();
+    const sr = safe.run(['install', '--artifact', safe.copy, '--yes', '--repair']);
+    check('keep apps: in safe mode a lost app is held, not repaired',
+        !ss.lost_apps.length && ss.lost_held.length === 1 && ss.lost_held[0].why === 'safe mode is on' && sr.status === 2 &&
+        !fs.existsSync(safe.entry('fixture_app')), `${JSON.stringify(ss.lost_held)}\n${sr.out}`);
+    // the Store, where safe mode is left: repaired once in safe mode, which stays on; the other app stays held
+    const safeStore = lostRoot();
+    safeStore.run(['install', '--artifact', appArtifact('robertn_store', '1.0.0', true), '--yes']);
+    fs.unlinkSync(safeStore.entry('robertn_store'));
+    const storeCopy = path.join(path.dirname(safeStore.copy), 'robertn_store@1.0.0.tgz');
+    fs.copyFileSync(safeStore.status().lost_apps.find((a) => a.id === 'robertn_store').package, storeCopy);
+    write(safeStore.p('var/opt/mgu-deploy/safe-mode'), JSON.stringify({ at: 'now', reason: 'test' }));
+    const st0 = safeStore.status();
+    // an updater that repairs with --repair --keep-safe-mode
+    write(safeStore.p('var/opt/mgu-updater/current/component.json'), JSON.stringify({ id: 'mgu-updater', version: '0.8.47' }));
+    const st1 = safeStore.status();
+    const str = safeStore.run(['install', '--artifact', storeCopy, '--yes', '--repair', '--keep-safe-mode']);
+    const st2 = safeStore.status();
+    fs.unlinkSync(safeStore.entry('robertn_store'));
+    const st3 = safeStore.status();
+    check('keep apps: in safe mode a lost Store is repaired once and safe mode stays on (held under an older updater); another lost app stays held',
+        !st0.lost_apps.length && st0.lost_held.length === 2 && st1.lost_apps.map((a) => a.id).join() === 'robertn_store' && st1.lost_held.map((a) => a.why).join() === 'safe mode is on' &&
+        str.status === 0 && st2.safe_mode && !st2.lost_apps.length && st2.lost_held.map((a) => a.id).join() === 'fixture_app' &&
+        !st3.lost_apps.length && st3.lost_held.length === 2 && /installed again automatically once/.test(st3.lost_held.find((a) => a.id === 'robertn_store').why),
+        `${str.out}\n${JSON.stringify([st0, st1, st2, st3].map((s) => [s.lost_apps, s.lost_held]))}`);
+    check('keep apps: the Store\'s hold says it is tried again at the next start',
+        /again at the next start of the head unit$/.test(st3.lost_held.find((a) => a.id === 'robertn_store').why), JSON.stringify(st3.lost_held));
+    write(safeStore.p('proc/boot_id'), 'boot-2\n');
+    const st4 = safeStore.status();
+    const str2 = safeStore.run(['install', '--artifact', storeCopy, '--yes', '--repair', '--keep-safe-mode']);
+    check('keep apps: at the next start the lost Store is repaired again; the other app stays held',
+        st4.lost_apps.map((a) => a.id).join() === 'robertn_store' && st4.lost_held.map((a) => a.id).join() === 'fixture_app' &&
+        str2.status === 0 && fs.existsSync(safeStore.entry('robertn_store')), `${str2.out}\n${JSON.stringify([st4.lost_apps, st4.lost_held])}`);
+    const fl = lostRoot();
+    const f1 = fl.run(['install', '--artifact', fl.copy, '--yes', '--repair'], { FAKE_MGR_REJECT: 'fixture_app' });
+    const fs1 = fl.status();
+    const f2 = fl.run(['install', '--artifact', fl.copy, '--yes', '--repair']);
+    check('keep apps: a failing repair is recorded, and the app is held: not lost, a second repair refused',
+        f1.status !== 0 && !fs1.lost_apps.length && fs1.lost_held.length === 1 && /installing it again automatically failed/.test(fs1.lost_held[0].why) &&
+        f2.status === 2 && !fs.existsSync(fl.entry('fixture_app')), `${f1.out}\n${JSON.stringify(fs1)}\n${f2.out}`);
+    fl.reboot(Math.floor(Date.now() / 1000) - 100);
+    fl.setManagerStart(Date.now() / 1000 - 90);
+    check('keep apps: the hold outlasts a restart', !fl.status().lost_apps.length && fl.status().lost_held.length === 1);
+    const user = fl.run(['install', '--artifact', fl.copy, '--yes']);
+    check('keep apps: the user\'s own install ends the hold', user.status === 0 && fs.existsSync(fl.entry('fixture_app')) &&
+        !(fl.state().held || {}).fixture_app, user.out);
+    const corrupt = lostRoot();
+    fs.writeFileSync(corrupt.copy, 'not a package');
+    const c1 = corrupt.run(['install', '--artifact', corrupt.copy, '--yes', '--repair']);
+    const cs = corrupt.status();
+    check('keep apps: a repair whose package does not read is held too', c1.status !== 0 && !cs.lost_apps.length &&
+        cs.lost_held.length === 1 && /installing it again automatically failed/.test(cs.lost_held[0].why), `${c1.out}\n${JSON.stringify(cs)}`);
+    const once = lostRoot();
+    const o1 = once.run(['install', '--artifact', once.copy, '--yes', '--repair']);
+    fs.unlinkSync(once.entry('fixture_app'));
+    const os1 = once.status();
+    check('keep apps: a repaired app lost again in the same start is held, not repaired again',
+        o1.status === 0 && !os1.lost_apps.length && os1.lost_held.length === 1, `${o1.out}\n${JSON.stringify(os1)}`);
+    const later = lostRoot();
+    later.run(['install', '--artifact', later.copy, '--yes', '--repair']);
+    later.reboot(Math.floor(Date.now() / 1000) - 100);
+    later.setManagerStart(Date.now() / 1000 - 90);
+    later.status();
+    check('keep apps: a repair whose app is registered at the next start is no longer held', !(later.state().held || {}).fixture_app,
+        JSON.stringify(later.state().held));
+    const notLost = fakeRoot();
+    notLost.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    const nl = notLost.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes', '--repair']);
+    check('keep apps: --repair of an app that is not lost is refused', nl.status === 2 && nl.out.includes('nothing to repair'), nl.out);
+}
+
+/* After a factory reset the app manager's home is gone until its first
+ * start creates it: nothing of this tool creates it, no app counts as lost
+ * and no app installs meanwhile. A home owned by root is given back to
+ * the manager, and the manager started again. */
+function testFactoryReset() {
+    const art = appArtifact('fixture_app', '1.0.0', true);
+    const root = fakeRoot();
+    const ins = root.run(['install', '--artifact', art, '--yes']);
+    if (ins.status !== 0) throw new Error(ins.out);
+    const home = root.home(MGR);
+    fs.rmSync(home, { recursive: true });
+    const sr = root.run(['status', '--json']);
+    check('factory reset: status reports no lost app and creates nothing while the app manager\'s home is missing',
+        sr.status === 0 && JSON.parse(sr.stdout).lost_apps.length === 0 && !fs.existsSync(home), sr.out);
+    const again = root.run(['install', '--artifact', art, '--yes']);
+    check('factory reset: an app install is refused and creates nothing', again.status === 2 &&
+        again.out.includes('the app manager has not created its data folder yet') && !fs.existsSync(home), again.out);
+    fs.mkdirSync(path.join(home, 'data', 'apps'), { recursive: true });
+    const lost = root.status().lost_apps;
+    check('factory reset: once the app manager has created its home the app counts as lost', lost.length === 1 && lost[0].id === 'fixture_app',
+        JSON.stringify(lost));
+
+    // a home made as root: the test's own uid stands for root
+    const asRoot = { MGU_DEPLOY_FAKE_ROOT_UID: String(process.getuid()) };
+    const broken = fakeRoot();
+    const bh = broken.home(MGR);
+    fs.chmodSync(bh, 0o755);
+    fs.chmodSync(path.join(bh, 'data'), 0o755);
+    const before = broken.hash();
+    const ro = broken.run(['status', '--read-only'], asRoot);
+    check('factory reset: status --read-only reports and leaves the root-owned home, the manager and every file as they are',
+        ro.status === 0 && ro.stdout.includes('app stock_app') && mode(bh) === 0o755 && !broken.kills().length &&
+        broken.hash().hash === before.hash, ro.out + treeDiff(before, broken.hash()));
+    const rr = broken.run(['status', '--json'], asRoot);
+    check('factory reset: status gives a root-owned home back with the manager\'s modes and restarts the manager that started before',
+        rr.status === 0 && mode(bh) === 0o3770 && mode(path.join(bh, 'data')) === 0o750 && broken.kills().length === 1 &&
+        rr.stderr.includes('and its data folder were owned by root: given back to uid 12201') &&
+        !JSON.parse(rr.stdout).pending_reboot.length, rr.out);
+    check('factory reset: the repair touches nothing inside the data folder', mode(broken.entry('stock_app')) === 0o660);
+    const idle = fakeRoot({ noManager: true });
+    fs.chmodSync(idle.home(MGR), 0o755);
+    const ir = idle.run(['status', '--json'], asRoot);
+    check('factory reset: with no app manager coming up the restart is pending', mode(idle.home(MGR)) === 0o3770 &&
+        JSON.parse(ir.stdout).pending_reboot.some((x) => x.id === 'mgu-deploy' && /folders were repaired/.test(x.reason)), ir.out);
+    check('factory reset: a home not owned by root is left as it is', (() => {
+        const ok = fakeRoot();
+        fs.chmodSync(ok.home(MGR), 0o755);
+        ok.run(['status', '--json']);
+        return mode(ok.home(MGR)) === 0o755 && !ok.kills().length;
+    })());
+
+    // iDrive 8: the boot unit's relist, before MainApp-21
+    const id8 = id8Root();
+    const custom = id8.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`);
+    const cardash = rhmiApp('oap-cardash', '1.1.4', ['ID8'], { npm: true, acl: ACL, appletId: 20097 });
+    id8.run(['install', '--artifact', cardash, '--yes']);
+    id8.noManager();
+    id8.run(['apply-pending']);
+    const h8 = id8.home(MGR);
+    fs.rmSync(h8, { recursive: true });
+    const rl = id8.run(['relist']);
+    check('factory reset: iDrive 8 relist creates nothing while the app manager\'s home is missing', rl.status === 0 &&
+        rl.out.includes('has not created its data folder yet') && !fs.existsSync(h8), rl.out);
+    const s8 = id8.status();
+    check('factory reset: iDrive 8 status lists nothing meanwhile', s8.listing.state === 'pending' && !fs.existsSync(h8), JSON.stringify(s8.listing));
+    fs.mkdirSync(path.join(h8, 'data'), { recursive: true, mode: 0o755 });
+    fs.chmodSync(h8, 0o755);
+    const fixed = id8.run(['relist'], asRoot);
+    check('factory reset: iDrive 8 relist gives a root-owned home back before it lists', fixed.status === 0 && mode(h8) === 0o3770 &&
+        mode(path.join(h8, 'data')) === 0o750 && fixed.out.includes('listed for the provisioning fallback: oap-cardash') &&
+        !!(readJsonOrNull(custom) || {})['oap-cardash'], fixed.out);
+    fs.chmodSync(h8, 0o755);
+    const p8 = JSON.parse(id8.run(['status', '--json'], asRoot).stdout);
+    check('factory reset: iDrive 8 status repairs it with the restart pending', mode(h8) === 0o3770 && !id8.kills().length &&
+        p8.pending_reboot.some((x) => x.id === 'mgu-deploy' && /folders were repaired/.test(x.reason)), JSON.stringify(p8.pending_reboot));
+}
+
 /* The guard in a copy of the MainApp-21 fixture, loaded as MainApp-21
- * loads it, one process per start. */
+ * loads it, one process per start, and the listing of our apps in
+ * main_app's installable_apps, which does not wait on it. */
 function testId8Guard() {
     const dir = fs.mkdtempSync(path.join(T, 'guard-'));
-    const list = path.join(dir, 'custom_apps.json');
-    write(list, JSON.stringify({ our_app: { '-appStartType': 'autostart' } }));
-    const r = cp.spawnSync(UNIT_NODE, [path.join(DEPLOY, 'unit', 'fallback_build.js'), path.join(HERE, 'fixtures', 'main21.js'),
+    const lib = path.join(dir, 'oap-mainapp21');
+    const data = path.join(dir, 'data');
+    const list = path.join(data, 'custom_apps.json');
+    write(path.join(lib, 'src', 'main.js'), fs.readFileSync(path.join(HERE, 'fixtures', 'main21.js')));
+    write(path.join(lib, 'preinstalled_apps', 'our_app@1.2.0.tgz'), 'x');
+    write(path.join(lib, 'preinstalled_apps', 'our_appx@1.0.0.tgz'), 'x');
+    write(list, JSON.stringify({ our_app: { '-appStartType': 'autostart' }, unplaced: {} }));
+    const r = cp.spawnSync(UNIT_NODE, [path.join(DEPLOY, 'unit', 'fallback_build.js'), path.join(lib, 'src', 'main.js'),
         path.join(dir, 'built.js'), list], { encoding: 'utf8' });
     check('id8 guard: builds from the MainApp-21 fixture', r.status === 0, r.stderr);
     const load = () => JSON.parse(cp.spawnSync(UNIT_NODE, ['-e', `const P=require(${JSON.stringify(path.join(dir, 'built.js'))});` +
         'console.log(JSON.stringify({on:global.__mguDeployGuard.on,why:global.__mguDeployGuard.why,' +
-        'section:new P().handle("our_app",undefined)||null,other:new P().handle("x",undefined)||null}))'], { encoding: 'utf8' }).stdout);
-    const guard = path.join(dir, 'mgu-deploy-guard.json');
+        'section:new P().handle("our_app",undefined)||null,other:new P().handle("x",undefined)||null,' +
+        'main:new P().handle("main_app",{installable_apps:{app:{"#text":"x_call","-supportedECUs":"HU"}}}),' +
+        'provisioned:new P().handle("main_app",{installable_apps:{app:[{"#text":"our_app","-supportedECUs":"HU"}]}})}))'],
+    { encoding: 'utf8' }).stdout);
+    const guard = path.join(data, 'mgu-deploy-guard.json');
+    const status = path.join(data, 'mgu-deploy-inplace.json');
     const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    const ours = { '#text': 'our_app', '-supportedECUs': 'HU', '-initialPreferPreinstalled': 'true' };
     let l = load();
     check('id8 guard: the first load of a boot is on and gives a listed app with no section its flags',
         l.on && l.section && l.section['-enabled'] === 'true' && l.section['-appStartType'] === 'autostart' && l.other === null &&
-        JSON.stringify(readJson(guard)) === JSON.stringify({ boot, loads: 1, ready: 0 }), JSON.stringify(l));
+        !fs.existsSync(guard), JSON.stringify(l));
+    check('id8 guard: main_app lists our app with its package placed, as its das line does, and no other',
+        JSON.stringify(l.main.installable_apps.app) === JSON.stringify([{ '#text': 'x_call', '-supportedECUs': 'HU' }, ours]), JSON.stringify(l.main));
+    check('id8 guard: an app provisioning already lists keeps its own entry',
+        JSON.stringify(l.provisioned.installable_apps.app) === JSON.stringify([{ '#text': 'our_app', '-supportedECUs': 'HU' }]), JSON.stringify(l.provisioned));
     l = load();
-    check('id8 guard: a load after one that ended within a minute is off for the boot, the fallback with it',
-        !l.on && l.why === 'MainApp-21 restarted within a minute of its start' && l.section === null && readJson(guard).off === l.why, JSON.stringify(l));
+    check('id8 guard: a load after another one in the boot, with no in-place change, is on', l.on && !fs.existsSync(guard), JSON.stringify(l));
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now(), state: 'running', request: 'r', app: 'our_app', action: 'install' }));
+    l = load();
+    check('id8 guard: a load after a MainApp-21 that ended during an in-place change is off for the boot',
+        !l.on && l.why === 'MainApp-21 restarted during the in-place install of our_app' && readJson(guard).off === l.why &&
+        readJson(guard).boot === boot, JSON.stringify(l));
+    check('id8 guard: off, the listing and the sections stay', l.section && l.section['-appStartType'] === 'autostart' &&
+        JSON.stringify(l.main.installable_apps.app[1]) === JSON.stringify(ours), JSON.stringify(l));
     const traced = JSON.parse(cp.spawnSync(UNIT_NODE, ['-e', `const P=require(${JSON.stringify(path.join(dir, 'built.js'))});` +
         'const cm=function(){},stub={callMethod:cm,install(){}};' +
         'P.start({appManager:stub},{getById:()=>null},{info(){}}).then(()=>{console.log(JSON.stringify(' +
         '{callMethod:stub.callMethod===cm,status:JSON.parse(require("fs").readFileSync(' +
-        JSON.stringify(path.join(dir, 'mgu-deploy-inplace.json')) + ',"utf8")).state}));process.exit(0)})'], { encoding: 'utf8' }).stdout || 'null');
+        JSON.stringify(status) + ',"utf8")).state}));process.exit(0)})'], { encoding: 'utf8' }).stdout || 'null');
     check('id8 guard: off, the hook leaves MainApp-21\'s installer as it is and says so', traced && traced.callMethod === true &&
         traced.status === 'off', JSON.stringify(traced));
-    write(guard, JSON.stringify({ boot, loads: 2, ready: 2 }));
     l = load();
-    check('id8 guard: after loads that were up a minute it is on', l.on && readJson(guard).loads === 3, JSON.stringify(l));
-    write(guard, JSON.stringify({ boot, loads: 3, ready: 3 }));
-    write(path.join(dir, 'mgu-deploy-inplace.json'), JSON.stringify({ pid: 1, start: 0, at: Date.now(), state: 'running', app: 'our_app', action: 'install' }));
+    check('id8 guard: it stays off for the boot once the status file no longer shows the change', !l.on &&
+        l.why === 'MainApp-21 restarted during the in-place install of our_app', JSON.stringify(l));
+    fs.rmSync(status);
     l = load();
-    check('id8 guard: a load after a MainApp-21 that ended during an in-place change is off',
-        !l.on && l.why === 'MainApp-21 restarted during the in-place install of our_app', JSON.stringify(l));
-    write(guard, JSON.stringify({ boot: 'an-earlier-boot', loads: 5, ready: 0, off: 'x' }));
-    write(path.join(dir, 'mgu-deploy-inplace.json'), JSON.stringify({ pid: 1, start: 0, at: 0, state: 'running', app: 'our_app', action: 'install' }));
+    check('id8 guard: it stays off for the boot with no status file at all', !l.on &&
+        l.why === 'MainApp-21 restarted during the in-place install of our_app', JSON.stringify(l));
+    fs.rmSync(guard);
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now() - 5000, state: 'done', request: 'r', app: 'our_app', action: 'update' }));
     l = load();
-    check('id8 guard: a new boot starts it over', l.on && readJson(guard).loads === 1 && readJson(guard).boot === boot, JSON.stringify(l));
+    check('id8 guard: a load within a minute after an in-place change ended is off', !l.on &&
+        /^MainApp-21 restarted \d+s after the in-place update of our_app$/.test(l.why), JSON.stringify(l));
+    fs.rmSync(guard);
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now() - 65000, state: 'failed', request: 'r', app: 'our_app', action: 'update' }));
+    l = load();
+    check('id8 guard: a load more than a minute after an in-place change ended is on', l.on && !fs.existsSync(guard), JSON.stringify(l));
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now(), state: 'refused', request: 'r', app: 'our_app', action: 'update' }));
+    l = load();
+    check('id8 guard: a refused request is no change', l.on, JSON.stringify(l));
+    const up = () => Number(fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0]);
+    write(status, JSON.stringify({ pid: 1, start: 0, at: 0, up: up() - 5, boot, state: 'done', request: 'r', app: 'our_app', action: 'update' }));
+    l = load();
+    check('id8 guard: by the boot id and uptime the status file carries, whatever the clock says', !l.on &&
+        /^MainApp-21 restarted \d+s after the in-place update of our_app$/.test(l.why), JSON.stringify(l));
+    fs.rmSync(guard);
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now(), up: up() - 5, boot: 'an-earlier-boot', state: 'running', app: 'our_app', action: 'install' }));
+    l = load();
+    check('id8 guard: a change written in another boot by its boot id is none', l.on, JSON.stringify(l));
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now(), up: up() - 65, boot, state: 'done', app: 'our_app', action: 'install' }));
+    l = load();
+    check('id8 guard: more than a minute of uptime after the change is on', l.on, JSON.stringify(l));
+    const stamped = JSON.parse(cp.spawnSync(UNIT_NODE, ['-e', `const P=require(${JSON.stringify(path.join(dir, 'built.js'))});` +
+        'P.start({appManager:{install(){}}},{getById:()=>null},{info(){}}).then(()=>{console.log(require("fs").readFileSync(' +
+        JSON.stringify(status) + ',"utf8"));process.exit(0)})'], { encoding: 'utf8' }).stdout || 'null');
+    check('id8 guard: the hook\'s status file carries the boot id and uptime', stamped && stamped.state === 'ready' &&
+        stamped.boot === boot && typeof stamped.up === 'number', JSON.stringify(stamped));
+    write(guard, JSON.stringify({ boot: 'an-earlier-boot', off: 'x' }));
+    write(status, JSON.stringify({ pid: 1, start: 0, at: 0, state: 'running', app: 'our_app', action: 'install' }));
+    l = load();
+    check('id8 guard: a new boot starts it over', l.on, JSON.stringify(l));
+    write(guard, '{');
+    fs.chmodSync(data, 0o555);
+    write(status, JSON.stringify({ pid: 1, start: 0, at: Date.now(), state: 'running', app: 'our_app', action: 'install' }));
+    l = load();
+    fs.chmodSync(data, 0o755);
+    check('id8 guard: one that cannot write its file is still off for its own load', !l.on, JSON.stringify(l));
 }
 
 function testId8Apps() {
@@ -8477,6 +12857,99 @@ function testId8RejectedUpdate() {
         JSON.stringify(root.status().last_apply.results.map((r) => r.action)) === '["restore","remove"]', e.out);
 }
 
+/* Under the backend's provisioning, with a builder of the next start's
+ * copy that lists nothing in installable_apps (a deploy tool's before the
+ * copy did), MainApp-21 installs
+ * no placed package at its start: an update queued while the in-place hook
+ * did not run leaves the installed version as it is at the start, and is
+ * the updater's to install in place (lost_apps) once the hook runs, with
+ * the app's uid and data kept. A copy that lists our apps has the start
+ * apply it, as the das files do. */
+function testId8UpdateWaitsForHook() {
+    const { root, mgr } = id8LiveRoot();
+    // a copy, and the builder of the next start's, that list nothing (a deploy tool before the copy did)
+    const unlist = (r) => ['var/opt/mgu-deploy/main.js', 'var/opt/mgu-deploy/current/fallback_build.js'].forEach((rel) => {
+        const f = r.p(rel);
+        fs.writeFileSync(f, fs.readFileSync(f, 'utf8').split('/* mgu-deploy installable */').join(''));
+    });
+    const art = (v) => rhmiApp('live8', v, ['ID8'], { npm: true, acl: ACL, marked: true });
+    const queued = root.p('var/opt/mgu-deploy/id8/queue/live8@1.1.0.tgz');
+    const pending = () => readJsonOrNull(root.p('var/opt/mgu-deploy/id8/pending.json')) || {};
+    const lost = () => root.status().lost_apps.filter((l) => l.id === 'live8');
+    root.run(['install', '--artifact', art('1.0.0'), '--yes']);
+    const uid = readJson(root.entry('live8')).userId;
+    write(path.join(root.home(uid), 'data/x'), 'data\n');
+    write(root.p('var/opt/public/tm/tm_12000/data/prov/ProvSigned.xml'), '<bmwprov><x_call enabled="true" allowed="true"/></bmwprov>\n');
+    mgr.kill('SIGKILL');
+    root.noManager();
+    const q = root.run(['install', '--artifact', art('1.1.0'), '--yes']);
+    check('id8 waits for hook: an update not made in place is queued', q.status === 0 &&
+        fs.existsSync(queued) && root.status().pending_reboot.some((p) => p.id === 'live8'), q.out);
+    unlist(root);
+    const a = root.run(['apply-pending']);
+    check('id8 waits for hook: the start leaves the installed version, its data and package as they are; the update stays queued',
+        a.status === 0 && a.out.includes('live8 1.1.0: waits for MainApp-21 to update it in place; 1.0.0 stays until then') &&
+        readJson(root.entry('live8')).userId === uid && fs.existsSync(path.join(root.home(uid), 'data/x')) &&
+        fs.existsSync(root.pre21('live8', '1.0.0')) && !fs.existsSync(root.pre21('live8', '1.1.0')) && fs.existsSync(queued) &&
+        JSON.stringify((pending().changes || []).filter((c) => c.id === 'live8').map((c) => c.version)) === '["1.1.0"]' &&
+        !(pending().unconfirmed || []).some((u) => u.id === 'live8') &&
+        !((root.status().last_apply || {}).results || []).some((r) => r.id === 'live8'), a.out);
+    const b = root.run(['apply-pending']);
+    check('id8 waits for hook: so does every later start, nothing put back', b.status === 0 && readJson(root.entry('live8')).userId === uid &&
+        fs.existsSync(queued) && !b.out.includes('is back'), b.out);
+    check('id8 waits for hook: not the updater\'s while no manager runs the hook', lost().length === 0, JSON.stringify(lost()));
+    // the next start
+    newBootId8(root);
+    startInplace(root);
+    check('id8 waits for hook: the updater\'s once the hook runs, with its queued package',
+        JSON.stringify(lost()) === JSON.stringify([{ id: 'live8', version: '1.1.0', package: queued }]), JSON.stringify(lost()));
+    const copy = path.join(fs.mkdtempSync(path.join(T, 'wait-')), 'live8@1.1.0.tgz');
+    fs.copyFileSync(queued, copy);
+    const r = root.run(['install', '--artifact', copy, '--yes', '--repair', '--keep-safe-mode']);
+    check('id8 waits for hook: the repair updates it in place, uid and data kept, the queued update gone', r.status === 0 &&
+        r.out.includes('updated in place') && readJson(root.entry('live8')).userId === uid &&
+        root.managerLog().includes(`update live8 1.1.0 uid ${uid} in place`) && fs.existsSync(path.join(root.home(uid), 'data/x')) &&
+        fs.existsSync(root.pre21('live8', '1.1.0')) && !fs.existsSync(root.pre21('live8', '1.0.0')) && !fs.existsSync(queued) &&
+        !(pending().changes || []).some((c) => c.id === 'live8') && lost().length === 0 &&
+        !root.status().pending_reboot.some((p) => p.id === 'live8'), `${r.out}\n${root.managerLog().join('\n')}`);
+    // a waiting update whose queued package is gone fails at the start, and is dropped
+    write(root.p('var/opt/mgu-deploy/id8/pending.json'), JSON.stringify({ changes: [{ action: 'install', id: 'live8', version: '1.2.0',
+        file: root.p('var/opt/mgu-deploy/id8/queue/live8@1.2.0.tgz'), sha256: 'x' }] }));
+    root.noManager();
+    const g = root.run(['apply-pending']);
+    check('id8 waits for hook: one whose queued package is gone fails at the start and is dropped, the app left as it is', g.status === 1 &&
+        g.out.includes('the queued package is missing or changed') && !(pending().changes || []).some((c) => c.id === 'live8') &&
+        readJson(root.entry('live8')).userId === uid && fs.existsSync(root.pre21('live8', '1.1.0')), g.out);
+    // with the das files served, MainApp-21 installs the placed package at its start: the update goes in there
+    const das = id8LiveRoot();
+    das.root.run(['install', '--artifact', art('1.0.0'), '--yes']);
+    das.mgr.kill('SIGKILL');
+    das.root.noManager();
+    const dq = das.root.run(['install', '--artifact', art('1.1.0'), '--yes']);
+    const da = das.root.run(['apply-pending']);
+    check('id8 waits for hook: with the das files served the start applies the update', dq.status === 0 &&
+        dq.out.includes('live8 1.1.0 installs at the next start') && da.status === 0 && fs.existsSync(das.root.pre21('live8', '1.1.0')) &&
+        !fs.existsSync(das.root.entry('live8')) &&
+        !((readJsonOrNull(das.root.p('var/opt/mgu-deploy/id8/pending.json')) || {}).changes || []).some((c) => c.id === 'live8'),
+    `${dq.out}\n${da.out}`);
+    // under the backend's provisioning, a copy that lists our apps: so does the start, as with the das files
+    const be = id8LiveRoot();
+    be.root.run(['install', '--artifact', art('1.0.0'), '--yes']);
+    write(be.root.p('var/opt/public/tm/tm_12000/data/prov/ProvSigned.xml'), '<bmwprov><x_call enabled="true" allowed="true"/></bmwprov>\n');
+    be.mgr.kill('SIGKILL');
+    be.root.noManager();
+    const bq = be.root.run(['install', '--artifact', art('1.1.0'), '--yes']);
+    // at boot the queue applies before the boot unit has built and bound this start's copy
+    const beCopy = be.root.p('var/opt/mgu-deploy/main.js');
+    fs.writeFileSync(beCopy, fs.readFileSync(beCopy, 'utf8').split('/* mgu-deploy installable */').join(''));
+    const ba = be.root.run(['apply-pending']);
+    check('id8 waits for hook: under the backend\'s provisioning a builder whose copies list our apps has the start apply the update', bq.status === 0 &&
+        bq.out.includes('live8 1.1.0 installs at the next start') && ba.status === 0 && !ba.out.includes('waits for MainApp-21') &&
+        fs.existsSync(be.root.pre21('live8', '1.1.0')) && !fs.existsSync(be.root.entry('live8')) &&
+        !((readJsonOrNull(be.root.p('var/opt/mgu-deploy/id8/pending.json')) || {}).changes || []).some((c) => c.id === 'live8'),
+    `${bq.out}\n${ba.out}`);
+}
+
 /* IterioDev's App Manager as his install.sh and his service leave it on an
  * iDrive 8 (appmanager-service: install.sh, oap.js, services.js, store.js):
  * the service in /var/opt/appmanager/code/<v>/ with its links, state.json,
@@ -8619,10 +13092,10 @@ function testAppManager() {
     root.noManager();
     const boot = root.run(['apply-pending']);
     const das = dasNow();
-    check('appmanager: at the start his app goes; Car Data, Drag Timer, ours and the queued Drive Recorder are there',
-        boot.status === 0 && !fs.existsSync(root.entry('oap-appmanager')) && !fs.existsSync(root.pre21('oap-appmanager', '2.0.3')) &&
+    check('appmanager: at the start his app goes and the queued recorder requires an explicit Store install',
+        boot.status === 1 && boot.out.includes('select Install on IterioDev Drive Recorder') && !fs.existsSync(root.entry('oap-appmanager')) && !fs.existsSync(root.pre21('oap-appmanager', '2.0.3')) &&
         !das.includes('>oap-appmanager<') && das.includes('>oap-cardash<') && das.includes('>oap-draggy<') && das.includes('>robertn_ours<') &&
-        das.includes('>oap-driverecorder-next<') && fs.existsSync(root.entry('oap-cardash')) &&
+        !das.includes('>oap-driverecorder-next<') && fs.existsSync(root.entry('oap-cardash')) &&
         fs.readFileSync(root.p('var/opt/public/oap/oap_13002/data/kept'), 'utf8') === 'oap-cardash data\n', boot.out);
     check('appmanager: once removed it is not on the unit, and adopt is refused',
         root.run(['appmanager', 'adopt', '--yes']).status === 2 && root.status().appmanager.present === false);
@@ -8704,7 +13177,8 @@ function testAppManager() {
     const realPack = fs.readFileSync(path.join(HERE, '..', '..', 'tools', 'oap_pack.js'), 'utf8');
     {
         const env8 = amRoot();
-        write(env8.p('var/opt/public/oap/oap_13099/rhmiData/application.json'), '{ not json');
+        fs.rmSync(env8.p('usr/lib/hmi8/applet'), { recursive: true });
+        write(env8.p('usr/lib/hmi8/applet'), 'not a folder\n');
         const r = env8.run(['appmanager', 'adopt', '--yes']);
         check('appmanager: an appletId source that cannot be read while his queued install moves: adopt rolled back, his queue kept',
             r.status !== 0 && r.out.includes('rolling back') && !r.out.includes('is dropped') && fs.existsSync(env8.H('pending.json')) &&
@@ -8795,12 +13269,21 @@ function testId8Complete() {
     const nn = install(none, 'nonative');
     check('id8: a unit without the native applets\' folder has no ids there', nn.status === 0 && appletId(queuedIn(none)('nonative')) === 20001, nn.out);
 
-    // what cannot be read refuses the install, nothing queued: an app's application.json that does not parse, an applets
-    // folder that is no folder, a manifest whose appletId is no number
+    // another app's application.json that is empty declares no applet; one that does not parse keeps clear of the
+    // "appletId": <n> in its text
+    const broken = id8Root();
+    write(broken.p('var/opt/public/oap/oap_13008/rhmiData/application.json'), '');
+    const e1 = install(broken, 'e1');
+    write(broken.p('var/opt/public/oap/oap_13009/rhmiData/application.json'), '{ "application": { "appletId": 20002,');
+    const e2 = install(broken, 'e2');
+    check('id8: another app\'s application.json that is empty is passed over, one that does not parse keeps its appletId clear, warning',
+        e1.status === 0 && appletId(queuedIn(broken)('e1')) === 20001 && e1.out.includes('oap_13008/rhmiData/application.json is empty') &&
+        e2.status === 0 && appletId(queuedIn(broken)('e2')) === 20003 && e2.out.includes('appletId 20002 in its text kept clear'),
+        `${e1.out}\n${e2.out}`);
+
+    // what cannot be read refuses the install, nothing queued: an applets folder that is no folder, a manifest whose
+    // appletId is no number, the HMI's data folder missing
     const bad = id8Root();
-    write(bad.p('var/opt/public/oap/oap_13009/rhmiData/application.json'), '{ not json');
-    const b1 = install(bad, 'b1');
-    fs.rmSync(bad.p('var/opt/public/oap/oap_13009'), { recursive: true });
     fs.rmSync(bad.p('usr/lib/hmi8/applet'), { recursive: true });
     write(bad.p('usr/lib/hmi8/applet'), 'not a folder\n');
     const b2 = install(bad, 'b2');
@@ -8810,16 +13293,17 @@ function testId8Complete() {
     fs.rmSync(bad.p('mnt/dataro/data/hmi8/applet/rhmi9'), { recursive: true });
     fs.rmSync(bad.p('mnt/dataro/data/hmi8'), { recursive: true });
     const b4 = install(bad, 'b4');
-    check('id8: an id source that cannot be read fails the install (the unit\'s failure): an app\'s application.json, an applets folder that ' +
-        'is no folder, a manifest id that is no number, the HMI\'s data folder missing', b1.status === 1 &&
-        b1.out.includes('rhmiData/application.json for the appletIds in use') && b2.status === 1 && b2.out.includes('cannot read the HMI\'s applets') &&
+    check('id8: an id source that cannot be read fails the install (the unit\'s failure): an applets folder that ' +
+        'is no folder, a manifest id that is no number, the HMI\'s data folder missing',
+        b2.status === 1 && b2.out.includes('cannot read the HMI\'s applets') &&
         b3.status === 1 && b3.out.includes('appletId twenty is not a number') && b4.status === 1 && b4.out.includes('mnt/dataro/data/hmi8 is missing') &&
-        ['b1', 'b2', 'b3', 'b4'].every((id) => !fs.existsSync(bad.p(`var/opt/mgu-deploy/id8/queue/${id}@1.0.0.tgz`))),
-    `${b1.out}\n${b2.out}\n${b3.out}\n${b4.out}`);
+        ['b2', 'b3', 'b4'].every((id) => !fs.existsSync(bad.p(`var/opt/mgu-deploy/id8/queue/${id}@1.0.0.tgz`))),
+    `${b2.out}\n${b3.out}\n${b4.out}`);
     const noHomes = id8Root();
     fs.rmSync(noHomes.p('var/opt/public/oap'), { recursive: true });
     const nh = install(noHomes, 'nh');
-    check('id8: the apps\' homes folder missing fails the install', nh.status === 1 && nh.out.includes('var/opt/public/oap is missing'), nh.out);
+    check('id8: the apps\' homes folder missing refuses the install', nh.status === 2 &&
+        nh.out.includes('the app manager has not created its data folder yet'), nh.out);
 
     // a unit whose RHMI applets folder is missing under the HMI's data has none there
     const noRhmi = id8Root({ builtin: [] });
@@ -8927,6 +13411,30 @@ function testRelist() {
         !fs.existsSync(root.p('etc/systemd/system/mgu-app-fallback.service')) && fb.unit_present === false &&
         typeof fb.refused === 'string' && fb.refused.includes('anchor'), `${r.out}\n${JSON.stringify(fb)}`);
 
+    // fallback relist, the updater's: the same without an install
+    root = fakeRoot({ active: PLATFORM });
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    const k8 = root.kills().length;
+    r = root.run(['fallback', 'relist']);
+    check('fallback relist: with the fallback on, nothing changes', r.status === 0 && root.kills().length === k8 &&
+        r.out.includes('nothing to change') && root.status().fallback.lost === false, r.out);
+    lose(root);
+    const entry = fs.readFileSync(root.entry('fixture_app'));
+    fs.unlinkSync(root.entry('fixture_app'));
+    check('fallback relist: with no app of ours registered, the fallback is not reported lost', root.status().fallback.lost === false);
+    fs.writeFileSync(root.entry('fixture_app'), entry);
+    const lost = root.status().fallback.lost;
+    r = root.run(['fallback', 'relist']);
+    check('fallback relist: status says the fallback is lost; it goes on again, with one restart of the manager',
+        lost === true && r.status === 0 && root.kills().length === k8 + 1 && root.status().fallback.lost === false &&
+        fs.existsSync(root.p('etc/systemd/system/mgu-app-fallback.service')), r.out);
+    lose(root);
+    write(root.p('usr/lib/oap-mainapp/src/main.js'), stockMain().replace(HOOK_ANCHOR, 'isMainapp&&(newProvisioning.'));
+    r = root.run(['fallback', 'relist']);
+    check('fallback relist: a copy that does not build fails with the reason, no restart',
+        r.status === 1 && r.out.includes('our apps\' tiles stay hidden: ') && root.kills().length === k8 + 1 &&
+        root.status().fallback.refused.includes('anchor'), r.out);
+
     // the fallback unit gone while the running manager still runs the bound copy: listed again, no restart
     root = fakeRoot({ active: PLATFORM });
     root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
@@ -8937,15 +13445,46 @@ function testRelist() {
     check('relist: a manager whose hook announced itself on the copy is not restarted',
         r.status === 0 && root.kills().length === k3 && fs.existsSync(root.p('etc/systemd/system/mgu-app-fallback.service')), r.out);
 
-    // our app registered but listed nowhere: the fallback would list nothing, so nothing happens
+    // our app registered (the manager put it back from preinstalled_apps) but not listed, the fallback
+    // on and run by the manager: status lists it, from the manager's next start; an install lists it
+    // and restarts the manager once
+    const custom = (root) => readJson(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`));
+    const unlist = (root) => write(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`), '{}\n');
+    root = fakeRoot({ active: PLATFORM });
+    root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    startInplace(root);
+    unlist(root);
+    st = root.status();
+    check('relist: status lists an app of ours registered without a listing, from the next start',
+        st.listing && st.listing.state === 'changed' && custom(root).fixture_app &&
+        custom(root).fixture_app['-enabled'] === 'true' && custom(root).fixture_app['-allowed'] === 'true',
+        JSON.stringify(st.listing));
+    check('relist: and the next status has nothing to do', root.status().listing.state === 'ok');
+    const k7 = root.kills().length;
+    r = again(root);
+    check('relist: an install after the status that listed it restarts the manager that has not taken it, once',
+        r.status === 0 && root.kills().length === k7 + 1 &&
+        r.out.includes('our apps are listed again: restarting the app manager so their tiles show'), r.out);
+    startInplace(root);
+    unlist(root);
+    const k4 = root.kills().length;
+    r = again(root);
+    check('relist: an install with every app current lists an unlisted app of ours and restarts the manager once',
+        r.status === 0 && custom(root).fixture_app && root.kills().length === k4 + 1 &&
+        r.out.includes('our apps are listed again: restarting the app manager so their tiles show'), r.out);
+    r = again(root);
+    check('relist: the next install leaves it', r.status === 0 && root.kills().length === k4 + 1 && !r.out.includes('listed again'), r.out);
+
+    // the same with the fallback unit gone: the fallback goes on again with the app listed
     root = fakeRoot({ active: PLATFORM });
     root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
     lose(root);
-    write(root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`), '{}\n');
-    const k4 = root.kills().length;
+    unlist(root);
+    const k6 = root.kills().length;
     r = again(root);
-    check('relist: an app of ours registered but not in custom_apps.json brings no fallback and no restart',
-        r.status === 0 && root.kills().length === k4 && !fs.existsSync(root.p('etc/systemd/system/mgu-app-fallback.service')), r.out);
+    check('relist: an unlisted app of ours with the fallback unit gone: listed, the fallback on, one restart',
+        r.status === 0 && custom(root).fixture_app && root.kills().length === k6 + 1 &&
+        fs.existsSync(root.p('etc/systemd/system/mgu-app-fallback.service')), r.out);
 
     // app-privacy applied during a relist waits for the relist's restart, said as such
     root = fakeRoot({ active: PLATFORM, privacy: false });
@@ -9018,7 +13557,7 @@ function testMguInstallTiles() {
         check('mgu-install tiles: the manager on the fallback copy: setup is done',
             r.status === 0 && r.stdout.endsWith('Setup is done: the Store installs and updates everything from here on.\n'), r.out.slice(-1500));
         mgr.kill('SIGKILL');
-        fs.writeFileSync(`${root.R}.mgr.pid`, '4000');
+        fs.writeFileSync(`${root.R}.mgr.pid`, String(FAKE_MGR_PID));
         fs.unlinkSync(root.p('etc/systemd/system/mgu-app-fallback.service'));
         fs.unlinkSync(root.p('etc/systemd/system/multi-user.target.wants/mgu-app-fallback.service'));
         write(root.p('usr/lib/oap-mainapp/src/main.js'), stockMain().replace(HOOK_ANCHOR, 'isMainapp&&(newProvisioning.'));
@@ -9036,15 +13575,208 @@ function testMguInstallTiles() {
     }
 }
 
+/* --read-only belongs to status: any other command given it is refused
+ * before it takes the lock or changes anything. */
+function testReadOnlyOnlyStatus() {
+    const root = fakeRoot();
+    const ins = root.run(['install', '--artifact', toolArtifact('0.1.0'), '--yes']);
+    if (ins.status !== 0) throw new Error(ins.out);
+    const before = root.hash();
+    [['relay', '--read-only', '--yes'], ['install', '--artifact', toolArtifact('0.2.0'), '--read-only', '--yes'],
+        ['uninstall', 'fixture-tool', '--read-only', '--yes'], ['verify', '--read-only'], ['check', '--read-only']].forEach((a) => {
+        const r = root.run(a);
+        check(`read-only: ${a[0]} --read-only is refused (exit 2) and changes nothing`,
+            r.status === 2 && r.stderr.includes('--read-only is only for status') && root.hash().hash === before.hash,
+            r.out + treeDiff(before, root.hash()));
+    });
+}
+
 // MGU_TEST_ONLY=<name>,...: only those test functions
+/* remove-all resets the per-uninstall deactivated tracker between tools, so a
+ * later tool's failed removal never reactivates an earlier tool's folder. */
+function testDeactivatedReset() {
+    const root = fakeRoot();
+    const hookLog = `${root.R}.hooks.log`;
+    const env = { FAKE_HOOK_LOG: hookLog };
+    const first = hookArtifact('0.2.0', (c) => { delete c.requires; });
+    const second = namedTool('zzz-tool', '0.1.0', (c) => {
+        c.units = [{ name: 'zzz-tool.service', from: 'systemd/fixture-tool.service' }];
+        c.recmgr = ['zzz-tool'];
+    });
+    const i1 = root.run(['install', '--artifact', first, '--yes'], env);
+    const i2 = root.run(['install', '--artifact', second, '--yes'], env);
+    // zzz-tool is active and loaded by recmgr so stopUnits attempts systemctl stop zzz-tool.service
+    write(root.unitFile('zzz-tool.service.active'), 'active\n');
+    root.reboot(Math.floor(Date.now() / 1000) + 10);
+    fs.writeFileSync(hookLog, '');
+    const r = root.run(['remove-all', '--yes'], Object.assign({ FAKE_FAIL: 'stop zzz-tool.service' }, env));
+    const hooks = fs.readFileSync(hookLog, 'utf8').trim().split('\n').filter(Boolean);
+    const res = JSON.parse(r.stdout.trim().split('\n').pop());
+    check('remove-all: a failed removal after a deactivated tool does not leak its deactivated path',
+        i1.status === 0 && i2.status === 0 && r.status === 1 &&
+        !fs.existsSync(root.tool('fixture-tool')) && fs.existsSync(root.tool('zzz-tool')) &&
+        res.left.includes('zzz-tool') && hooks.length === 1 && hooks[0].startsWith('deactivate 0.2.0') &&
+        !r.out.includes('activating it again failed'), `${r.out}\nhooks: ${JSON.stringify(hooks)}`);
+}
+
+/* Streaming sha256/copy across multi-chunk (>64 KiB) payloads and single-pass
+ * tar -tvzf validation (paths with spaces, symlinks, unsafe paths, hardlinks). */
+function testStreamingAndValidate() {
+    const root = fakeRoot();
+    const big = crypto.randomBytes(150 * 1024 + 137);
+    const dir = fixtureCopy('0.2.0', (c) => {
+        c.files.push({ path: 'data file.bin', from: 'data file.bin', mode: '0644' });
+    });
+    fs.writeFileSync(path.join(dir, 'data file.bin'), big);
+    const out = fs.mkdtempSync(path.join(T, 'big-'));
+    const built = hu(['artifact', dir, '--out', out]);
+    if (built.status !== 0) throw new Error(built.stderr);
+    const art = path.join(out, 'fixture-tool@0.2.0.tgz');
+    const r = root.run(['install', '--artifact', art, '--yes']);
+    const dest = path.join(root.tool('fixture-tool'), 'versions/0.2.0/data file.bin');
+    check('streaming & tar -tvzf: multi-chunk (>64 KiB) file with space in name installs with exact bytes and mode',
+        r.status === 0 && fs.existsSync(dest) && fs.readFileSync(dest).equals(big) && mode(dest) === 0o644, r.out);
+    // update and restore: exercises snapshot copy + restore streaming on a multi-chunk file
+    const big2 = crypto.randomBytes(150 * 1024 + 55);
+    const dir2 = fixtureCopy('0.3.0', (c) => {
+        c.files.push({ path: 'data file.bin', from: 'data file.bin', mode: '0644' });
+    });
+    fs.writeFileSync(path.join(dir2, 'data file.bin'), big2);
+    const built2 = hu(['artifact', dir2, '--out', out]);
+    if (built2.status !== 0) throw new Error(built2.stderr);
+    const u = root.run(['install', '--artifact', path.join(out, 'fixture-tool@0.3.0.tgz'), '--yes']);
+    const dest2 = path.join(root.tool('fixture-tool'), 'versions/0.3.0/data file.bin');
+    check('streaming: update installs second multi-chunk file with exact bytes',
+        u.status === 0 && fs.readFileSync(dest2).equals(big2), u.out);
+    // unsafe symlink path reports unsafe path before symlink check
+    const badLink = rebuild(art, (entries) => rawTgz(entries.concat([{ name: '../escape', link: '/etc/passwd' }])));
+    const bl = root.run(['check', '--artifact', badLink]);
+    check('tar -tvzf: symlink with .. reports unsafe path', bl.status === 2 && bl.out.includes('unsafe path'), bl.out);
+    // hardlink entry is refused
+    const hdir = fs.mkdtempSync(path.join(T, 'hl-'));
+    fs.writeFileSync(path.join(hdir, 'a'), 'hello');
+    fs.linkSync(path.join(hdir, 'a'), path.join(hdir, 'b'));
+    const htgz = path.join(out, 'hardlink.tgz');
+    cp.execFileSync('tar', ['-czf', htgz, '-C', hdir, 'a', 'b']);
+    const hr = root.run(['check', '--artifact', htgz]);
+    check('tar -tvzf: hardlink entry is refused', hr.status === 2 && hr.out.includes('hardlink in artifact'), hr.out);
+}
+
+/* Status rootfs coalescing, stale temp cleanup, LOCK_BREAK bootId
+ * recovery, safe_mode.sh short-circuiting and fallback_build.js caching. */
+function testUpkeepAndSafety() {
+    // 1. Coalesced status rootfs upkeep: 1 remount + 1 snapshot for 3 rootfs steps
+    const root = fakeRoot();
+    Object.assign(root.env, { MGU_DEPLOY_FAKE_SH_WINDOW: '1', MGU_DEPLOY_MOUNT: path.join(HERE, 'fake_mount.sh'),
+        FAKE_MOUNT_LOG: `${root.R}.mount.log` });
+    write(root.p('etc/crashhandler-restartlist.conf'), CRASH_LIST, 0o640);
+    root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    root.run(['fallback', 'on', '--yes']);
+    // Perturb crash list, service limits drop-in and fallback unit
+    const compPath = root.p('var/opt/fixture-tool/versions/0.2.0/component.json');
+    write(compPath, JSON.stringify(Object.assign(readJson(compPath), { crashNames: ['fixture-tool'] }), null, 2) + '\n');
+    write(root.p('etc/crashhandler-restartlist.conf'), CRASH_LIST, 0o640);
+    fs.unlinkSync(root.p('etc/systemd/system/fixture-tool.service.d/zz-mgu-deploy-limits.conf'));
+    write(root.p('etc/systemd/system/mgu-app-fallback.service'), '[Unit]\nDescription=old\n');
+    write(`${root.R}.mount.log`, '');
+    const snapsBefore = fs.readdirSync(root.p('var/opt/mgu-deploy/backups')).length;
+    const sr = root.run(['status', '--json']);
+    const st = sr.status === 0 ? JSON.parse(sr.stdout) : {};
+    const mounts = fs.readFileSync(`${root.R}.mount.log`, 'utf8').trim().split('\n').filter(Boolean);
+    const snapsAfter = fs.readdirSync(root.p('var/opt/mgu-deploy/backups')).length;
+    check('status coalesce: crash list, service limits and fallback unit all update in one status run',
+        sr.status === 0 && st.crash_list && st.crash_list.state === 'changed' &&
+        st.service_limits && st.service_limits.state === 'changed' &&
+        st.listing && st.listing.state === 'changed', sr.out);
+    check('status coalesce: all three rootfs steps share one remount rw/ro and one snapshot',
+        JSON.stringify(mounts) === '["remount,rw","remount,ro"]' && snapsAfter - snapsBefore === 1,
+        `mounts=${JSON.stringify(mounts)} snaps=${snapsAfter - snapsBefore}`);
+
+    // 2. Stale temp cleanup and LOCK_BREAK bootId recovery
+    const root2 = fakeRoot();
+    root2.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    const gone = Number(cp.spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim());
+    const dd = root2.p('var/opt/mgu-deploy');
+    [`safe-mode-count.tmp.${gone}`, `.crash-key.${gone}`, `edit-record.json.${gone}.tmp`].forEach((n) => write(path.join(dd, n), 'x'));
+    write(path.join(dd, `safe-mode-count.tmp.${process.pid}`), 'live');
+    write(path.join(dd, 'lock'), `${gone} earlier-boot\n`);
+    write(path.join(dd, 'lock.break'), `${process.pid} earlier-boot\n`);
+    const t0 = Date.now();
+    const r2 = root2.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+    check('stale + lock.break: stale temp files removed, live kept, and earlier-boot lock.break cleared immediately',
+        r2.status === 0 && Date.now() - t0 < 15000 &&
+        !fs.existsSync(path.join(dd, `safe-mode-count.tmp.${gone}`)) &&
+        !fs.existsSync(path.join(dd, `.crash-key.${gone}`)) &&
+        !fs.existsSync(path.join(dd, `edit-record.json.${gone}.tmp`)) &&
+        fs.existsSync(path.join(dd, `safe-mode-count.tmp.${process.pid}`)) &&
+        !fs.existsSync(path.join(dd, 'lock.break')), r2.out);
+
+    // 3. safe_mode.sh: short-circuit sqlite3 when up >= UP_S and skip rewriting unchanged count
+    const G = fs.mkdtempSync(path.join(T, 'sm-perf-'));
+    const gp = (rel) => path.join(G, rel);
+    fs.mkdirSync(gp('var/opt/mgu-deploy'), { recursive: true });
+    fs.mkdirSync(gp('run/mgu-deploy'), { recursive: true });
+    const sqlLog = gp('sql.log');
+    write(gp('bin/sqlite3'), `#!/bin/sh\necho called >> '${sqlLog}'\necho 5\n`, 0o755);
+    write(gp('var/opt/public/sin/recmgr/recmgr_stats.db'), 'db\n');
+    write(gp('proc/boot_id'), '00000001-aaaa-4bbb-8ccc-dddddddddddd\n');
+    write(gp('proc/stat'), `cpu 0 0 0 0\nbtime ${Math.floor(Date.now() / 1000) - 400}\n`);
+    write(gp('proc/uptime'), '400.00 10.00\n');
+    const smEnv = { PATH: `${gp('bin')}:${process.env.PATH}`, MGU_DEPLOY_VAR_OPT: gp('var/opt'),
+        MGU_DEPLOY_RUN: gp('run/mgu-deploy'), MGU_DEPLOY_BOOT_ID: gp('proc/boot_id'),
+        MGU_DEPLOY_PROC: gp('proc'), MGU_DEPLOY_PROC_STAT: gp('proc/stat') };
+    const sm = (cmd) => cp.spawnSync('sh', [path.join(DEPLOY, 'unit', 'safe_mode.sh'), cmd], { encoding: 'utf8', env: smEnv });
+    sm('boot');
+    fs.rmSync(sqlLog, { force: true });
+    sm('mark');
+    const ino1 = fs.statSync(gp('var/opt/mgu-deploy/safe-mode-count')).ino;
+    sm('mark');
+    const ino2 = fs.statSync(gp('var/opt/mgu-deploy/safe-mode-count')).ino;
+    check('safe mode perf: mark skips sqlite3 when up >= UP_S and skips rewriting unchanged count',
+        !fs.existsSync(sqlLog) && ino1 === ino2 &&
+        fs.readdirSync(gp('run/mgu-deploy')).length === 0,
+        `sql=${fs.existsSync(sqlLog)} ino=${ino1}/${ino2}`);
+
+    // 4. fallback_build.js: custom_apps.json stat-keyed cache
+    const fdir = fs.mkdtempSync(path.join(T, 'fb-cache-'));
+    const list = path.join(fdir, 'custom_apps.json');
+    write(list, JSON.stringify({ our_app: { '-appStartType': 'manually' } }));
+    const built = path.join(fdir, 'built.js');
+    const br = cp.spawnSync(UNIT_NODE, [path.join(DEPLOY, 'unit', 'fallback_build.js'),
+        path.join(HERE, 'fixtures', 'main.js'), built, list], { encoding: 'utf8' });
+    const cacheRes = br.status === 0 ? JSON.parse(cp.spawnSync(UNIT_NODE, ['-e',
+        `const fs=require('fs'),F=${JSON.stringify(list)};let reads=0;const orig=fs.readFileSync;` +
+        'fs.readFileSync=function(p){if(p===F)reads++;return orig.apply(fs,arguments)};' +
+        `const P=require(${JSON.stringify(built)}),p=new P();` +
+        'const a=p.handle("our_app",undefined),b=p.handle("our_app",undefined),r1=reads;' +
+        'fs.writeFileSync(F,JSON.stringify({our_app:{"-appStartType":"autostart"}}));' +
+        'const c=p.handle("our_app",undefined),r2=reads;' +
+        'console.log(JSON.stringify({a:a&&a["-appStartType"],b:b&&b["-appStartType"],c:c&&c["-appStartType"],r1,r2}))'],
+    { encoding: 'utf8' }).stdout || 'null') : null;
+    check('fallback cache: custom_apps.json is read once while stat is unchanged and invalidated on update',
+        br.status === 0 && cacheRes && cacheRes.a === 'manually' && cacheRes.b === 'manually' &&
+        cacheRes.c === 'autostart' && cacheRes.r1 === 1 && cacheRes.r2 === 2, JSON.stringify(cacheRes) + br.stderr);
+}
+
 const SUITES = [
     testArtifact,
     testSelf,
     testRefusals,
     testToolInstall,
     testPendingReboot,
+    testStatusInputs,
     testApps,
+    testStorage,
+    testScratch,
+    testAppUids,
+    testAppHomes,
+    testRecoverUpdate,
+    testAppDataRaces,
+    testRecoverEntryWrite,
+    testUninstallUidReused,
+    testReleaseUids,
     testBounceGuard,
+    testIdleWait,
     testMainAppGuard,
     testGuardStops,
     testGuardNested,
@@ -9059,9 +13791,11 @@ const SUITES = [
     testPrivacyRevert,
     testPrivacySkipped,
     testStatusJson,
+    testStatusJsonLong,
     testFallback,
     testRelist,
     testInplace,
+    testCodeCache,
     testCertCopy,
     testMainApp811,
     testMainApp655,
@@ -9076,17 +13810,21 @@ const SUITES = [
     testLocalOnlyListed,
     testHealth,
     testCheck,
+    testUninstallRequired,
     testAppRollback,
+    testAppOlder,
     testRollback,
     testPrivacyTool,
     testPrivacyOneBounce,
     testHooks,
+    testRestoreDeactivate,
     testStockFiles,
     testRollbackRemoves,
     testUninstallAfterOldRollback,
     testRemoveWhenUnused,
     testPrivacyId8,
     testRestoreRefusals,
+    testRootTemps,
     testStaleFiles,
     testProvisioningSection,
     testDisabledCache,
@@ -9095,7 +13833,6 @@ const SUITES = [
     testLock,
     testFallbackOffPrivacy,
     testTransactions,
-    testTodoLines,
     testToken,
     testHuToken,
     testSourcePackages,
@@ -9104,12 +13841,18 @@ const SUITES = [
     testInternet,
     testCrashList,
     testServiceLimits,
+    testSafeMode,
+    testSafeModeAfresh,
+    testWipeGuard,
     testBootLists,
     testListSafety,
+    testDurableSwitch,
+    testRecmgrOwned,
     testSourcesAndDonor,
     testMguInstall,
     testMguInstallTiles,
     testMguInstallCoding,
+    testMguInstallRobust,
     testMguInstallUsb,
     testMguInstallFrom,
     testConnect,
@@ -9128,6 +13871,7 @@ const SUITES = [
     testRetiredAppManagementOnly,
     testUnitDetect,
     testCompat,
+    testHmiParts,
     testServices,
     testProvides,
     testDropins,
@@ -9135,12 +13879,18 @@ const SUITES = [
     testToolsAfterFirmwareSetup,
     testI7Takeover,
     testKeepRunning,
+    testForeignStore,
     testPostInstall,
     testId8Apps,
     testId8RejectedUpdate,
+    testId8UpdateWaitsForHook,
+    testId8Recorder,
     testId8Inplace,
+    testId8Rollback,
     testId8Guard,
     testId8Listing,
+    testId8Unprovisioned,
+    testFactoryReset,
     testId8LiveOn,
     testAppManager,
     testId8Complete,
@@ -9152,16 +13902,36 @@ const SUITES = [
     testRemoveAllId8Failed,
     testRemoveAllId8Kept,
     testRemoveAllRunning,
-    testMguInstallUninstall
+    testMguInstallUninstall,
+    testMguInstallStatus,
+    testReadOnlyOnlyStatus,
+    testMguInstallStop,
+    testMguInstallClosed,
+    testMguInstallKey,
+    testMguInstallUsbIcons,
+    testKeepApps,
+    testDeactivatedReset,
+    testStreamingAndValidate,
+    testUpkeepAndSafety
 ];
-const ONLY = (process.env.MGU_TEST_ONLY || '').split(',').filter(Boolean);
+if (process.getuid() !== 0) {
+    console.log('not ok 1 - the deploy tests run as root, as deploy/test/run.sh runs them in Docker');
+    process.exit(1);
+}
+const MOUNTS = process.env.MGU_TEST_MOUNTS === '1';
+if (MOUNTS) SUITES.push(testId8Mounts);
+const ONLY = MOUNTS ? ['testId8Mounts'] : (process.env.MGU_TEST_ONLY || '').split(',').filter(Boolean);
 let crashed = null;
 try {
-    SUITES.filter((f) => !ONLY.length || ONLY.indexOf(f.name) >= 0).forEach((f) => f());
+    // what a suite started ends with it: a fake manager holds one of the user's inotify instances (128 by default,
+    // shared by every process of the user on the host), and a hook without one takes requests only at its 5 s poll
+    SUITES.filter((f) => !ONLY.length || ONLY.indexOf(f.name) >= 0).forEach((f) => {
+        const from = inplaceChildren.length;
+        try { f(); } finally { inplaceChildren.splice(from).forEach((child) => child.kill('SIGKILL')); }
+    });
 } catch (e) {
     crashed = e;
 }
-inplaceChildren.forEach((child) => child.kill('SIGKILL'));
 if (crashed) {
     failed += 1;
     console.log(`not ok ${n + 1} - the suite ran to the end\n  # ${crashed.stack}`);

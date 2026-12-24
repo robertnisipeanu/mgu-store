@@ -1,10 +1,11 @@
 package main
 
 // The Wi-Fi provider's wpa_supplicant (wifi.go): upstream 2.10 with
-// wpa/wpa-mgu-sme-connect.patch, built by `make target` and installed next
-// to mgu-uplink as wpaBin, a name of our own that the crash handler's
-// restart whitelist can list (crashNames). It runs on the Wi-Fi interface
-// only, with the saved networks in wpa.conf (update_config: SAVE_CONFIG writes them), and all
+// wpa/wpa-mgu-sme-connect.patch and wpa/wpa-mgu-save-freq-list.patch,
+// built by `make target` and installed next to mgu-uplink as wpaBin, a
+// name of our own that the crash handler's restart whitelist can list
+// (crashNames). It runs on the Wi-Fi interface only, with the saved
+// networks in wpa.conf (update_config: SAVE_CONFIG writes them), and all
 // talk goes over its control socket. Any other wpa_supplicant on the unit
 // (the stock one CarPlay uses) is never touched.
 
@@ -36,17 +37,23 @@ type supplicant struct {
 	ctrl  string // its control socket folder (ctrl_interface)
 	local string // our end of the control socket
 
-	mu        sync.Mutex
-	cmd       *exec.Cmd
-	run       *supplicantRun
-	startedAt time.Time
-	conn      *net.UnixConn
-	setAside  bool      // wpa.conf was moved to wpa.conf.bad (takeSetAside)
-	held      bool      // DISCONNECT sent by hold
-	heldRun   time.Time // to the supplicant started then
-	inSession bool      // hold's last call had a session
-	joinID    int       // the network a join set up
-	noLimit   bool      // it refused a freq_list: networks on every band
+	mu         sync.Mutex
+	cmd        *exec.Cmd
+	run        *supplicantRun
+	startedAt  time.Time
+	conn       *net.UnixConn
+	buf        []byte // reusable reply buffer for request()
+	confCache  wpaConfCache
+	inTick     bool
+	tickStatus map[string]string
+	setAside   bool      // wpa.conf was moved to wpa.conf.bad (takeSetAside)
+	held       bool      // DISCONNECT sent by hold
+	heldRun    time.Time // to the supplicant started then
+	inSession  bool      // hold's last call had the car's Wi-Fi in use
+	joinID     int       // the network a join set up
+	noAnswer   int       // STATUS requests in a row its control socket did not answer
+	killed     bool      // unanswered killed it: its end is no failure
+	noLimit    bool      // it refused a freq_list: networks on every band
 }
 
 // What wpa_supplicant 2.10 prints when it can't read wpa.conf at the start.
@@ -57,6 +64,7 @@ func (s *supplicant) setAsideConf() bool {
 	if err := os.Rename(s.conf, s.conf+".bad"); err != nil {
 		return false
 	}
+	s.confCache.invalidate()
 	logf("wifi: wpa_supplicant could not read %s; moved to %s.bad", s.conf, s.conf)
 	s.setAside = true
 	return true
@@ -72,11 +80,74 @@ func (s *supplicant) takeSetAside() bool {
 }
 
 // supplicantRun is one started supplicant: err is set before exited closes,
-// out holds the end of what it printed.
+// out holds the end of what it printed, fail why the join under way failed.
 type supplicantRun struct {
 	exited chan struct{}
 	err    error
 	out    tail
+	fail   failWatch
+}
+
+// failWatch reads the supplicant's printed events for why a join failed:
+// the 4-way handshake failing (its reason WRONG_KEY) or the network
+// rejecting the authentication or the association, with the status code.
+// A wrong password stays the reason over a later rejection.
+type failWatch struct {
+	mu      sync.Mutex
+	line    []byte // the line not ended yet
+	why     string
+	wrongPW bool
+}
+
+const wrongPassword = "wrong password"
+
+func (w *failWatch) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.line = append(w.line, p...)
+	for {
+		i := bytes.IndexByte(w.line, '\n')
+		if i < 0 {
+			break
+		}
+		w.event(string(w.line[:i]))
+		w.line = w.line[i+1:]
+	}
+	if len(w.line) > 4096 {
+		w.line = w.line[:0]
+	}
+	return len(p), nil
+}
+
+// event takes one printed line, "<interface>: <event> ...", with w.mu held.
+func (w *failWatch) event(l string) {
+	_, ev, _ := strings.Cut(strings.TrimSpace(l), ": ")
+	_, v, _ := strings.Cut(ev, " status_code=")
+	code, _, _ := strings.Cut(v, " ")
+	switch {
+	case w.wrongPW:
+	case strings.HasPrefix(ev, "CTRL-EVENT-SSID-TEMP-DISABLED ") && strings.HasSuffix(ev, " reason=WRONG_KEY"):
+		w.why, w.wrongPW = wrongPassword, true
+	case strings.HasPrefix(ev, "CTRL-EVENT-ASSOC-REJECT ") && strings.Contains(ev, " timeout"):
+		w.why = "association timed out"
+	case code == "":
+	case strings.HasPrefix(ev, "CTRL-EVENT-ASSOC-REJECT "):
+		w.why = "association rejected, status " + code
+	case strings.HasPrefix(ev, "CTRL-EVENT-AUTH-REJECT "):
+		w.why = "authentication rejected, status " + code
+	}
+}
+
+func (w *failWatch) reset() {
+	w.mu.Lock()
+	w.why, w.wrongPW = "", false
+	w.mu.Unlock()
+}
+
+func (w *failWatch) get() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.why
 }
 
 // tail keeps the last 4 KiB written to it.
@@ -103,9 +174,26 @@ func (t *tail) String() string {
 
 func (s *supplicant) name() string { return backendMGU }
 
-// ready: running, with its control socket there.
+func (s *supplicant) beginTick() func() {
+	s.mu.Lock()
+	s.inTick = true
+	s.tickStatus = nil
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		s.inTick = false
+		s.tickStatus = nil
+		s.mu.Unlock()
+	}
+}
+
+// ready: running, with its control socket there, and not being ended by
+// unanswered.
 func (s *supplicant) ready() bool {
-	return s.isRunning() && exists(filepath.Join(s.ctrl, s.iface))
+	s.mu.Lock()
+	killed := s.killed
+	s.mu.Unlock()
+	return !killed && s.isRunning() && exists(filepath.Join(s.ctrl, s.iface))
 }
 
 func (s *supplicant) isRunning() bool {
@@ -147,7 +235,9 @@ func (s *supplicant) ensure(proc string) error {
 		return nil
 	}
 	s.closeConn()
-	if s.cmd != nil {
+	if s.cmd != nil && s.killed {
+		s.cmd, s.killed = nil, false
+	} else if s.cmd != nil {
 		s.cmd = nil
 		if strings.Contains(s.run.out.String(), confUnreadable) && s.setAsideConf() {
 			return fmt.Errorf("the saved networks could not be read and were set aside (%s.bad)", filepath.Base(s.conf))
@@ -176,13 +266,13 @@ func (s *supplicant) ensure(proc string) error {
 	os.RemoveAll(s.ctrl) // a killed run's socket would block the start
 	cmd := exec.Command(s.bin, "-i", s.iface, "-D", "nl80211", "-c", s.conf)
 	run := &supplicantRun{exited: make(chan struct{})}
-	cmd.Stdout = io.MultiWriter(os.Stdout, &run.out)
+	cmd.Stdout = io.MultiWriter(os.Stdout, &run.out, &run.fail)
 	cmd.Stderr = cmd.Stdout
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start wpa_supplicant: %v", err)
 	}
-	s.cmd, s.run, s.startedAt = cmd, run, time.Now()
+	s.cmd, s.run, s.startedAt, s.noAnswer = cmd, run, time.Now(), 0
 	go func() {
 		run.err = cmd.Wait()
 		logf("wpa_supplicant on %s ended: %v", s.iface, run.err)
@@ -207,6 +297,8 @@ func (s *supplicant) stop() {
 		}
 	}
 	s.cmd = nil
+	s.tickStatus = nil
+	s.noAnswer, s.killed = 0, false
 }
 
 func (s *supplicant) closeConn() {
@@ -225,6 +317,9 @@ func (s *supplicant) request(cmd string) (string, error) {
 	if !s.running() {
 		return "", fmt.Errorf("wpa_supplicant is not running")
 	}
+	if s.killed {
+		return "", fmt.Errorf("wpa_supplicant is being started again")
+	}
 	if s.conn == nil {
 		os.Remove(s.local)
 		c, err := net.DialUnix("unixgram", &net.UnixAddr{Name: s.local, Net: "unixgram"},
@@ -234,22 +329,27 @@ func (s *supplicant) request(cmd string) (string, error) {
 		}
 		s.conn = c
 	}
-	s.conn.SetDeadline(time.Now().Add(3 * time.Second))
+	s.conn.SetDeadline(time.Now().Add(wpaRequestTimeout))
 	if _, err := s.conn.Write([]byte(cmd)); err != nil {
 		s.closeConn()
 		return "", err
 	}
-	buf := make([]byte, 16384)
+	if cmd == "SAVE_CONFIG" {
+		s.confCache.invalidate()
+	}
+	if len(s.buf) == 0 {
+		s.buf = make([]byte, 16384)
+	}
 	for {
-		n, err := s.conn.Read(buf)
+		n, err := s.conn.Read(s.buf)
 		if err != nil {
 			s.closeConn()
 			return "", err
 		}
-		if n > 0 && buf[0] == '<' { // an event; we never ATTACH
+		if n > 0 && s.buf[0] == '<' { // an event; we never ATTACH
 			continue
 		}
-		return string(buf[:n]), nil
+		return string(s.buf[:n]), nil
 	}
 }
 
@@ -267,11 +367,60 @@ func (s *supplicant) ok(cmd string) error {
 }
 
 func (s *supplicant) status() map[string]string {
+	s.mu.Lock()
+	if s.inTick && s.tickStatus != nil {
+		st := s.tickStatus
+		s.mu.Unlock()
+		return st
+	}
+	s.mu.Unlock()
 	r, err := s.request("STATUS")
 	if err != nil {
+		s.unanswered()
 		return map[string]string{}
 	}
-	return parseKV(r)
+	st := parseKV(r)
+	s.mu.Lock()
+	s.noAnswer = 0
+	if s.inTick {
+		s.tickStatus = st
+	}
+	s.mu.Unlock()
+	return st
+}
+
+// wpaRequestTimeout is how long a request waits for its reply (replaced by
+// tests).
+var wpaRequestTimeout = 3 * time.Second
+
+// wpaNoAnswer STATUS requests in a row that its control socket, there,
+// leaves unanswered end the supplicant; the provider's next ensure after it
+// has ended starts it again (replaced by tests).
+var wpaNoAnswer = 5
+
+// unanswered counts a STATUS that failed while the supplicant runs with
+// its control socket there, and ends a supplicant that no longer answers.
+func (s *supplicant) unanswered() {
+	if !s.ready() {
+		return
+	}
+	s.mu.Lock()
+	s.noAnswer++
+	n := s.noAnswer
+	s.mu.Unlock()
+	if n < wpaNoAnswer {
+		return
+	}
+	logf("wpa_supplicant on %s does not answer (%d requests in a row): starting it again", s.iface, n)
+	// killed without waiting: one stuck in the driver ends only when the
+	// driver lets it, and the next ensure starts the new one once it has
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running() {
+		s.closeConn()
+		s.cmd.Process.Kill()
+		s.killed, s.noAnswer, s.tickStatus = true, 0, nil
+	}
 }
 
 // freq is the frequency (MHz) of the access point it is on (STATUS freq=),
@@ -282,6 +431,12 @@ func (s *supplicant) freq() int {
 }
 
 func (s *supplicant) signal() (int, bool) {
+	s.mu.Lock()
+	st := s.tickStatus
+	s.mu.Unlock()
+	if st != nil && st["wpa_state"] != "COMPLETED" {
+		return 0, false
+	}
 	r, err := s.request("SIGNAL_POLL")
 	if err != nil {
 		return 0, false
@@ -321,22 +476,23 @@ func (s *supplicant) networks() ([]wifiNetwork, []string, map[string]int) {
 	if r, err := s.request("SCAN_RESULTS"); err == nil {
 		rows = parseScanRows(r)
 	}
-	nets := bestNetworks(rows)
+	nets, bands := bestNetworksWithBands(rows)
 	for i := range nets {
 		_, nets[i].Saved = saved[nets[i].SSID]
 	}
-	return nets, names, bandsOf(rows)
+	return nets, names, bands
 }
 
-// limited is the saved networks on 2.4 GHz only (wpa.conf's freq_list, as
-// SAVE_CONFIG wrote it).
+// limited is the saved networks on 2.4 GHz only, as wpa.conf has them
+// (savedFrom: its freq_list or scan_freq line).
 func (s *supplicant) limited() map[string]bool {
 	out := map[string]bool{}
-	b, err := os.ReadFile(s.conf)
+	s.mu.Lock()
+	nets, err := s.confCache.read(s.conf)
+	s.mu.Unlock()
 	if err != nil {
 		return out
 	}
-	nets, _ := parseWPAConf(b)
 	for _, n := range nets {
 		out[n.ssid] = n.band24
 	}
@@ -344,35 +500,37 @@ func (s *supplicant) limited() map[string]bool {
 }
 
 // setLimit puts network id on 2.4 GHz only (freq_list and scan_freq) or on
-// every band, when it is not so already: a SET_NETWORK flushes the
-// network's PMKSA, which would end a WPA3 (SAE) association on it. A
-// supplicant that refuses the freq_list keeps networks on every band.
-// Reports whether it is on 2.4 GHz only now and whether that changed.
+// every band, setting each only when it is not so already: a SET_NETWORK
+// flushes the network's PMKSA, which would end a WPA3 (SAE) association on
+// it. A supplicant that refuses the freq_list keeps networks on every band.
+// Reports whether it is on 2.4 GHz only now and whether it changed.
 func (s *supplicant) setLimit(id int, on bool) (bool, bool, error) {
 	on = on && !s.noLimit
 	list := `""`
 	if on {
 		list = freqList(freqs24)
 	}
-	r, err := s.request(fmt.Sprintf("GET_NETWORK %d freq_list", id))
-	if err != nil {
-		return false, false, err
-	}
-	if cur := strings.TrimSpace(r); only24(cur) == on && (on || cur == "FAIL" || cur == "") {
-		return on, false, nil
-	}
+	changed := false
 	for _, key := range []string{"freq_list", "scan_freq"} {
+		r, err := s.request(fmt.Sprintf("GET_NETWORK %d %s", id, key))
+		if err != nil {
+			return false, changed, err
+		}
+		if cur := strings.TrimSpace(r); only24(cur) == on && (on || cur == "FAIL" || cur == "") {
+			continue
+		}
 		if err := s.ok(fmt.Sprintf("SET_NETWORK %d %s %s", id, key, list)); err != nil {
 			if !on {
-				return true, true, err
+				return true, changed, err
 			}
 			logf("wifi: %v; networks on every band", err)
 			s.noLimit = true
-			now, _, err := s.setLimit(id, false)
-			return now, true, err
+			now, cleared, err := s.setLimit(id, false)
+			return now, changed || cleared, err
 		}
+		changed = true
 	}
-	return on, true, nil
+	return on, changed, nil
 }
 
 // limit puts a saved network on 2.4 GHz only, or on every band, and saves
@@ -407,6 +565,7 @@ func (s *supplicant) selectNetwork(id int) error {
 	}
 	s.mu.Lock()
 	s.held = false
+	s.tickStatus = nil
 	s.mu.Unlock()
 	return nil
 }
@@ -464,8 +623,21 @@ func (s *supplicant) join(ssid, psk string, open, limit24 bool) error {
 	}
 	s.mu.Lock()
 	s.joinID = id
+	if s.run != nil {
+		s.run.fail.reset()
+	}
 	s.mu.Unlock()
 	return s.selectNetwork(id)
+}
+
+// failure is why the join under way failed, from the supplicant's events.
+func (s *supplicant) failure() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run == nil {
+		return ""
+	}
+	return s.run.fail.get()
 }
 
 // joined keeps what join set up: every saved network on again, all saved.
@@ -482,28 +654,31 @@ func (s *supplicant) joined() error {
 // it really can't read is set aside there.
 func (s *supplicant) reload() error {
 	err := s.ok("RECONFIGURE")
+	s.mu.Lock()
+	s.tickStatus = nil
+	s.mu.Unlock()
 	if err != nil && s.isRunning() {
 		s.stop()
 	}
 	return err
 }
 
-// hold stops the supplicant's own scans while a wireless CarPlay or
-// Android Auto session is up and it only searches (wifi.go, scanHold):
+// hold stops the supplicant's own scans while the car's Wi-Fi on the radio
+// is in use and it only searches (wifi.go, scanHold):
 // DISCONNECT, which keeps it from scanning or joining until RECONNECT (or a
 // join the owner asks for), and touches neither an association nor
 // wpa.conf. On these units every interface may share the one radio, so
 // the phone's band does not narrow anything. The uplink online on another
 // device changes nothing here (DISABLE_NETWORK would reach wpa.conf on the
-// next SAVE_CONFIG). A session's end always sends RECONNECT, which does
+// next SAVE_CONFIG). Its end always sends RECONNECT, which does
 // nothing to a supplicant that is not disconnected, so a DISCONNECT is
 // never left behind. Reports whether its scans are off.
 func (s *supplicant) hold(h scanHold) bool {
-	off := h.idle && h.session != ""
+	off := h.idle && h.inUse
 	s.mu.Lock()
 	held, started := s.held && s.heldRun == s.startedAt, s.startedAt
-	ended := s.inSession && h.session == ""
-	s.inSession = h.session != ""
+	ended := s.inSession && !h.inUse
+	s.inSession = h.inUse
 	s.mu.Unlock()
 	if held == off && !(ended && !off) {
 		return off
@@ -520,7 +695,7 @@ func (s *supplicant) hold(h scanHold) bool {
 	s.held, s.heldRun = off, started
 	s.mu.Unlock()
 	if off {
-		logf("wifi: no automatic scans on %s during wireless %s", s.iface, projectionName(h.session))
+		logf("wifi: no automatic scans on %s %s", s.iface, during(h.session))
 	} else {
 		logf("wifi: automatic scans on %s again", s.iface)
 	}
@@ -592,13 +767,19 @@ func parseScanRows(r string) []wifiNetwork {
 // bestNetworks is one row per name, the strongest; hidden ones left out;
 // strongest first; at most maxNetworks.
 func bestNetworks(rows []wifiNetwork) []wifiNetwork {
+	out, _ := bestNetworksWithBands(rows)
+	return out
+}
+
+func bestNetworksWithBands(rows []wifiNetwork) ([]wifiNetwork, map[string]int) {
 	best := map[string]wifiNetwork{}
 	for _, n := range rows {
 		if old, ok := best[n.SSID]; n.SSID != "" && (!ok || old.Signal < n.Signal) {
 			best[n.SSID] = n
 		}
 	}
-	for name, b := range bandsOf(rows) {
+	bands := bandsOf(rows)
+	for name, b := range bands {
 		if n, ok := best[name]; ok {
 			n.bands = b
 			best[name] = n
@@ -617,7 +798,7 @@ func bestNetworks(rows []wifiNetwork) []wifiNetwork {
 	if len(out) > maxNetworks {
 		out = out[:maxNetworks]
 	}
-	return out
+	return out, bands
 }
 
 // unescape undoes wpa_supplicant's printf_encode of names (\xNN, \\, \",

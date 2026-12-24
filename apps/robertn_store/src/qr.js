@@ -11,7 +11,8 @@
 'use strict';
 
 const zlib = require('zlib');
-const qrcodegen = require('./qrcodegen.js');
+// loaded with the first code (mgu-app.json onDemand)
+let qrcodegen = null;
 
 const QUIET = 4;
 const MAX_PX = 320;
@@ -62,6 +63,7 @@ function chunk(type, data) {
 
 /** { size, dark(x, y) } for text. */
 function qrModules(text) {
+    qrcodegen = qrcodegen || require('./qrcodegen.js');
     const code = qrcodegen.QrCode.encodeText(text, qrcodegen.QrCode.Ecc.MEDIUM);
     return { size: code.size, version: code.version, dark: (x, y) => code.getModule(x, y) };
 }

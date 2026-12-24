@@ -2,6 +2,152 @@
 
 ## Unreleased
 
+## 0.9.64
+
+- Other Stores can no longer take over the updater and leave this Store failing with `forbidden`: the Store guard puts it back at the next start of the head unit.
+
+## 0.9.63
+
+- Language fonts install separately on the data partition to save system space. All languages remain available offline.
+- Settings → Storage shows System and Data side by side. Low system space or file slots trigger a warning on the Store home page and in Settings.
+
+## 0.9.62
+
+- Restart head unit, Remove and Undo update say why when they fail, instead of closing with nothing done.
+
+## 0.9.61
+
+- Settings → Save logs keeps the Store's logs on the head unit, so they survive a restart. Download them later from the phone page's Logs.
+
+## 0.9.60
+
+- Names with accented, Cyrillic or Greek letters, like a Slovak Wi-Fi network, are drawn whole when the display language doesn't use those letters. They no longer show "?".
+
+## 0.9.59
+
+- Settings has larger touch targets. Wi-Fi controls sit above the network list. Preferred connection, DNS and Proxy are under Network options.
+- Sources brings repositories, web catalogs and USB together. The USB card stays visible between drives. Browse and install apps and tools in Store.
+- Add source shows the channels available for a GitHub repository. Choose Branch to browse or search its branches.
+
+## 0.9.58
+
+- Check now in Settings and Check for updates on the widget screen are disabled while the Store checks for updates.
+
+## 0.9.57
+
+- Settings → DNS lets you test your connection, choose a provider or enter an IPv4 address with a compatible Internet uplink. Network (recommended) restores the network’s own servers even while offline.
+
+## 0.9.56
+
+- The funnel beside Tools filters All, Apps and Tools by one or more sources. Update counts and Update all cover every source.
+
+## 0.9.55
+
+- The Store clears the error from a refused Wi-Fi request when the Wi-Fi link changes.
+
+## 0.9.54
+
+- Settings shows storage use, remaining file slots and app ID counts with a compatible updater. The Store warns when storage or file slots run low or no app IDs are free.
+
+## 0.9.53
+
+- Cancel on the page of an app or tool whose install, update, removal, Undo update or Set up waits; while any wait, Installed offers Cancel all in Update all's place. The one that runs goes on.
+
+## 0.9.52
+
+- iDrive 8: on the screens the Store shows without the renderer, every row shows its whole state after its name (`Apps · 1 update`), in lists too.
+- iDrive 8: Add source, Add token, Enter licence code, the proxy and a Wi-Fi password open the head unit's own speller on the screens the Store shows without the renderer.
+
+## 0.9.51
+
+- Wi-Fi and Preferred connection on the screens the Store shows without the renderer: join a network (on iDrive 7 a secured one's password in the head unit's speller), Use Wi-Fi, Allow 5 GHz, Scan, the preferred connection and Phone over USB, so the head unit can get online to install or repair the renderer.
+
+## 0.9.50
+
+- Opens on a tap even when the head unit starts it slowly: it tells the head unit it has started sooner, and opens its first screen itself once "Loading app..." has gone.
+- With a renderer that decodes pictures, the first screen shows the apps' icons at once.
+- Opens faster: the first screen comes before anything else the Store sends the head unit, each of its other screens gets ready when it first opens, and the check for updates it starts on opening stays light.
+- Opens sooner and uses less memory: a smaller bundle, the QR code, speller and iDrive 8 screen code loaded when first used, and its first steps run side by side.
+
+## 0.9.49
+
+- Lists apps a source offers without a download as Not owned, each with its page, a QR code to buy it and Enter licence code, or as Pending with the source's status; an https source's page lists its licence codes, with Add licence code and Remove.
+
+## 0.9.48
+
+- Opens faster, uses less memory (including smaller app icon caches on iDrive 7 and on-demand base fonts), and scrolls and navigates more smoothly with dial or touch.
+
+## 0.9.47
+
+- Smaller app package with lower memory use and smoother scrolling: translations load only for the active language, font data is more compact, and app icons decode as they scroll into view.
+
+## 0.9.46
+
+- Add source takes a catalog address without `https://`.
+
+## 0.9.45
+
+- While the updater is installing or has installs waiting, the list stays on screen when it restarts.
+
+## 0.9.44
+
+- A page that stays as it is is not drawn again while it is shown.
+- The Store asks the updater for the catalog texts of its display language only and for download progress on its own, which keeps its memory use lower during installs.
+
+## 0.9.43
+
+- An app whose source was removed names that source's repo.
+
+## 0.9.42
+
+- Settings → Share usage statistics turns the daily anonymous usage statistics on or off.
+
+## 0.9.41
+
+No change on screen: the renderer client it carries is updated.
+
+Restart now, Restart head unit and the confirm step's Restart are greyed
+out while an install, update or removal runs or waits, and can be pressed
+again once nothing is left.
+
+## 0.9.40
+
+On the drawn screens, Store has Leave safe mode in the deploy tool's
+safe mode, as the widget screens do.
+
+## 0.9.39
+
+In the deploy tool's safe mode the status line says Safe mode, and Leave
+safe mode under it leaves it.
+
+## 0.9.38
+
+Settings shows every Access row at once: when they do not all fit at full
+height, each row shows its state on the same line as its name.
+
+## 0.9.37
+
+Tilting the controller right or down moves the focus to the nearest item that way: across the app grid, from the side menu to the grid, to a row's button. With idrive7-apps' controller gate loaded, tilting up and left moves it too, and tilting left with nothing further left goes back a page.
+
+## 0.9.36
+
+The Store page opens with the Apps filter selected.
+
+## 0.9.35
+
+No changes.
+
+## 0.9.34
+
+A Remove the updater refuses says why on the component's page, such as
+*Needed by Waze on cluster* when another installed app needs it.
+
+## 0.9.33
+
+Text with ‘ ’ “ ” or a no-break space, such as an iPhone hotspot named
+Alex’s iPhone, shows them as plain quotes and a space where the font has
+no glyph for them, not as "?".
+
 ## 0.9.32
 
 The time after *checked* in the status line is in the head unit's time

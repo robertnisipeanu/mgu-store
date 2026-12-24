@@ -15,7 +15,6 @@ node release/release.js check [<id>...]         # build twice, compare the artif
 node release/release.js versions <base>         # a pull request's version checks against its base
 node release/release.js stamp [<id>...]         # (the Release workflow) next versions, the release commit
 node release/release.js publish --stamped [--dry-run]  # (the Release workflow) upload the new versions, then the catalog
-tools/emu-gate <id>...                          # (this Mac) the emulator gate for mgu-render / robertn_store
 ```
 
 Contributors: [`CONTRIBUTING.md`](../CONTRIBUTING.md).
@@ -54,43 +53,44 @@ The store shows the app under the en_GB text of its first entry point.
 **Adding a tool** is its `native/<id>/component.json`: `id`, `kind: "tool"`,
 `version`, `title`, `description`, `files[{path, from, mode}]`, `units`,
 `enable`, `recmgr`, `restart`, `dropins` (the deploy tool's format; see
-`native/mgu-updater/component.json`), and optionally `internet` with
+`native/mgu-updater/component.json`; a unit's `runsInSafeMode`,
+deploy/README.md, "Safe mode"), and optionally `internet` with
 `uids` (deploy/README.md, "Internet for selected components") and the
 catalog fields `requires`, `optional`, `uninstallable`, `mguHmi`, `mguProvides`.
 
-## The emulator gate
+## Gated components
 
-A new version of `mgu-render` or `robertn_store` is published to GitHub only
-after it passed in the head-unit emulator, which runs on the owner's Mac:
+`mgu-render`, `robertn_store`, `mgu-updater` and `mgu-deploy` publish a new
+version to GitHub only when
+the component's source commit has a successful commit status
+`release-check/<id>`. `release.js publish` reads it through the GitHub API
+and refuses the version without it. `mgu-store-guard` carries the updater
+and the deploy tool, and publishes only with both of theirs successful.
 
-```sh
-tools/emu-gate mgu-render          # 4 to 8 min a component
-git add release/gate/mgu-render.json && git commit -m "mgu-render: emulator gate"
-```
-
-It installs this commit's build on its own over the published release (built
-at the version the release would give it, a patch) and
-checks that the Store's picture stays on the screen when other programs
-change the screen's layers and when the renderer and head unit restart
-(the cases: `tools/emu-gate`). Passing, it writes `release/gate/<id>.json`
-for that source; `release.js publish` refuses a new version without one, so
-any later change to what the component ships needs the gate again. The
-record holds for the version the release gives that source: the release
-commit, which only writes the version, resolves `"next"` and moves a shipped
-CHANGELOG's Unreleased lines, leaves the source as it was (`release.js`
-`sourceCommit`). The gate needs Docker, `gh` signed in and the mgu-emulator
-checkout (`MGU_EMULATOR`, default `~/workspaces/personal/mgu-emulator`).
+The source commit is the last commit that changed what the component ships
+(`release.js` `sourceCommit`); the release commit, which only writes the
+version, resolves `"next"` and moves a shipped CHANGELOG's Unreleased lines,
+leaves it as it was. Any later change to what the component ships needs the
+check again.
 
 An app's release build may not write a file the app ships (a copy from
 another folder, a generated file) other than as it is committed: commit what
-its build writes, so the source the record names is what ships.
+its build writes, so the source the check names is what ships.
 
 ## Versions
 
 `x.y.z`, compared numerically. A changed component needs a higher version
 before it can be published again: publishing refuses a version that is
-already published with other bytes, and a version older than the published
-one.
+already published with other bytes, and any version not above the highest
+of its component ever published. That highest is the greatest of the
+published catalog's `version` and `highest` of the component, its tags
+`<id>@x.y.z` in the repository and the target's releases (drafts too): a
+deleted release or tag leaves the catalog's `highest`, and a lost catalog
+leaves the tags. That highest version itself publishes only while its
+release is there to complete (a publish that stopped part-way; not a
+draft) and no tag of it is here, or while its component is as its tag
+left it (a new folder or
+repository: the same source gives the same bytes).
 
 Every component's version is set at release time. Pull requests leave it
 alone, and `versions` (the Versions workflow, on every pull request) fails
@@ -99,11 +99,18 @@ lines under `## Unreleased`, or whose app's staged tree has a version in its
 folder name. The Release workflow's `stamp`:
 
 - takes each one changed since its last release (its `<id>@<version>` tag;
-  a change is a file it ships), or named in the workflow's input;
+  a change is a file it ships), of those named in the workflow's input when
+  it names any; a named component with no change is skipped;
 - gives it the next version: a patch, or minor/major when a merged pull
   request that changed it carries the label `release:minor` or
-  `release:major`; a named component with no change gets a patch, with
-  "No changes." in its CHANGELOG;
+  `release:major`; the step is taken from the highest
+  version of the component ever published (above) when that is above the
+  version in the tree, and a version in the tree at or below it without its
+  tag here gets the patch after it ("No changes." where its CHANGELOG has
+  nothing new), unless its release is there to complete (one the published
+  catalog does not list). `stamp` reads the
+  published catalog and releases only with `MGU_PUBLISH` set (the Release
+  workflow); without it, the repository's tags;
 - writes it into a tool's `component.json` and its `versionFiles`
   (`VERSION = 'x.y.z'`, relative to the tool's folder; the deploy tool's
   `unit/mgu-deploy.js`), or an app's `mgu-app.json` and its `package/`'s
@@ -134,9 +141,10 @@ gzip header. The same tree gives the same bytes on any machine, so a
 version has exactly one artifact and a rebuild can be checked against the
 published sha256; `check` proves it for every component. Node's bundled
 zlib is one outside input: a Node release with another zlib can
-compress differently, which publishing reports as other content. The
-other is the host Python 3.12 that compiles mgu-python's `.pyc`: another
-3.12.x release can write different bytecode.
+compress differently, which publishing reports as other content.
+mgu-python's `.pyc` are the other, on a machine other than x86-64 Linux: a
+Python 3.12 there compiles them, and another 3.12.x can write other bytes
+(native/mgu-python/README.md).
 
 ## The catalog
 
@@ -151,23 +159,31 @@ other is the host Python 3.12 that compiles mgu-python's `.pyc`: another
       "title": "Store",
       "description": "Lists our published apps and head-unit tools …",
       "version": "0.4.0",
+      "highest": "0.4.0",
       "artifact": { "name": "robertn_store@0.4.0.tgz", "size": 41210, "sha256": "…", "url": "…" },
       "build": "unit",
       "requires": { "mgu-deploy": "0.2.0" },
-      "texts": { "de": { "title": "Store", "description": "…" } }
+      "texts": { "de": { "title": "Store", "description": "…" } },
+      "icon": "robertn_store.png",
+      "iconSha256": "…"
     },
     {
       "id": "mgu-uplink",
       "kind": "tool",
       "…": "…",
-      "optional": true,
-      "uninstallable": true
+      "optional": true
     }
   ]
 }
 ```
 
-It lists the newest published version of every component. `texts` is
+It lists the newest published version of every component, and as
+`highest` the highest version of it ever published (Versions, above),
+which `publish` writes on every entry and never lowers; the updater
+offers a unit with a higher version that it did not install from this
+source (a build someone else published under the same id, or a local
+build) the catalog's version (native/mgu-updater/README.md, "Versions").
+`texts` is
 each component's title and description in other languages, from
 `release/texts/<code>.json` (`{ "<id>": { "title", "description" } }`,
 one file per language of the Store's `locales/`); the Store shows the head
@@ -178,25 +194,18 @@ is where the unit downloads it: the GitHub asset's release download
 public repository, its API URL in a private one, or a path relative to the
 catalog on a static host or a folder. `publish` lists every entry it
 carries over that way too, and publishes the catalog when only that
-changed. The updater checks
+changed. `icon` is an app's icon, the PNG its first entry point names in
+its staged tree's `rhmiData/application.json` (what the car's app list
+shows), published beside `catalog.json` as `<id>.png` with its
+`iconSha256`, by the publish of that version; the Store shows it while
+the app is not installed. The updater checks
 `size` and `sha256` before anything is installed. The catalog is not
 signed: the unit trusts a source over HTTPS.
 
-Schema 2 adds, per entry:
-
-- `build: "unit"`: the artifact is a source package (`mgu-app.json` at its
-  root), which the deploy tool builds on the unit (deploy/README.md,
-  "Source packages"). Absent: a ready OAP tgz or tool kit.
-- `requires: { "<id>": "<min version>" }`: installed (or updated) first.
-  The Store requires the deploy tool that builds source packages.
-- `optional: true`: listed, never offered as an update unless installed
-  (`mgu-uplink`).
-- `uninstallable: true`: the Store may offer Remove (`mgu-uplink`).
-- `mguHmi: ["ID7"|"ID8", ...]`: the head units it is for; the Store
-  refuses it on another (docs/PUBLISHING.md). `robertn_store`: `["ID7"]`.
-- `mguProvides: "<capability>"`: the capability a tool provides
-  (`renderer`); a requirement on such a tool is also met by another
-  installed provider, and providers install side by side.
+The other fields (`build`, `requires`, `optional`, `uninstallable`,
+`mguHmi`, `mguProvides`) are described in docs/PUBLISHING.md, "2. Catalog".
+The Store's own tools are not `uninstallable`: the updater never removes
+them.
 
 ## Publishing
 
@@ -229,8 +238,8 @@ the car reads like any public repository.
 
 | Target (`MGU_PUBLISH`) | Layout | The unit reads it with |
 |---|---|---|
-| `github:<owner>/<repo>` (the workflow's repository) | release `<id>@<version>` per version, its artifact the one asset; release `catalog` holding `catalog.json` | a `github` source |
-| `dir:<path>` (relative paths: to the repository) | `catalog.json` and the artifacts side by side in a local folder, for the emulator or a USB stick | a `file` source, a USB stick, or the folder served over HTTPS (`https` source) |
+| `github:<owner>/<repo>` (the workflow's repository) | release `<id>@<version>` per version, its artifact the one asset; release `catalog` holding `catalog.json` and the icons it names | a `github` source |
+| `dir:<path>` (relative paths: to the repository) | `catalog.json`, its icons and the artifacts side by side in a local folder, for a USB stick or a static host | a `file` source, a USB stick, or the folder served over HTTPS (`https` source) |
 
 `publish` requires a clean working tree, builds HEAD, uploads each new
 artifact, and uploads `catalog.json` last, so the published catalog never
@@ -241,7 +250,7 @@ rest is published. Nothing is published when the resulting catalog would list a 
 whose requirements it doesn't hold at that version or newer, so a car can
 always install a component's requirements first.
 An interrupted run can be run again: a release left behind is completed,
-its asset checked against the new artifact's sha256. For the emulator,
+its asset checked against the new artifact's sha256.
 `MGU_PUBLISH=dir:release/published` (git-ignored) writes a local catalog.
 
 The entries of the published catalog carry over into the next one;

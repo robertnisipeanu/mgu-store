@@ -8,7 +8,7 @@
 const assert = require('assert');
 const { listed, sourceAuthor, sourceNames, withSources, rowState, rowAction, removable, undoable, groupState, statusLine, sourceLabel, sourceState, sourcesState, sourceActions,
     sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode, phoneState, phoneAddress,
-    parseSource, pickOptions, probeStatus, sourcesMessage, tokenMessage, proxyUrlError, setClusterTime, clock } = require('../src/store_view.js');
+    parseSource, pickOptions, probeStatus, neededBy, actionRefusal, sourcesMessage, proxyUrlError, setClusterTime, clock } = require('../src/store_view.js');
 
 const row = (o) => Object.assign({ id: 'doom', kind: 'app', title: 'DOOM', version: '1.0.1', installed: '1.0.0',
     status: 'update', queued: false, error: null, pendingReboot: false }, o);
@@ -61,12 +61,24 @@ const cases = [
     [parsed('https://github.com'), 'null'],
     [parsed('https://raw.githubusercontent.com/owner/repo/main/catalog.json'),
         '{"type":"https","url":"https://raw.githubusercontent.com/owner/repo/main/catalog.json"}'],
-    [sourcesMessage({ kind: 'invalid-source', text: 'foo' }), 'Not owner/repo or https://host/path: foo'],
-    [tokenMessage({ kind: 'checking' }), 'Checking token'],
-    [tokenMessage({ kind: 'added', label: 'robertn' }), 'Added robertn'],
-    [tokenMessage({ kind: 'refused', error: 'GitHub does not accept this token' }), 'Add token failed: GitHub does not accept this token'],
-    [tokenMessage({ kind: 'speller', error: 'use case factory timed out' }), 'Text entry failed: use case factory timed out'],
-    [sourcesMessage({ kind: 'speller', error: 'use case factory timed out' }), 'Text entry failed: use case factory timed out'],
+    // host/path without https://: a host name first, which no GitHub owner is
+    [parsed('example.org/k7q2m9'), '{"type":"https","url":"https://example.org/k7q2m9"}'],
+    [parsed(' apps.example.org:8443/c.json '), '{"type":"https","url":"https://apps.example.org:8443/c.json"}'],
+    [parsed('example.org/'), '{"type":"https","url":"https://example.org/"}'],
+    [parsed('example.org'), 'null'],
+    [parsed('www.github.com/owner/repo'), '{"type":"github","repo":"owner/repo"}'],
+    [parsed('github.com/owner'), 'null'],
+    // a refused Remove: the updater's keptBy names the component that needs it, shown with its title in the rows
+    [neededBy('Waze on cluster needs cluster-render'), 'Waze on cluster'],
+    [neededBy('Waze on cluster needs a renderer: remove it first, or install another renderer'), 'Waze on cluster'],
+    [neededBy('cluster-render cannot be removed'), null],
+    [actionRefusal({ op: 'uninstall', error: 'Waze on cluster needs cluster-render', by: 'waze-on-cluster' },
+        [{ id: 'waze-on-cluster', title: 'Waze im Kombiinstrument' }]), 'Needed by Waze im Kombiinstrument'],
+    [actionRefusal({ op: 'uninstall', error: 'Waze on cluster needs cluster-render', by: null }, []), 'Needed by Waze on cluster'],
+    [actionRefusal({ op: 'uninstall', error: 'cluster-render cannot be removed', by: null }, []), 'Remove failed: cluster-render cannot be removed'],
+    [actionRefusal({ op: 'rollback', error: 'forbidden', by: null }, []), 'Undo update failed: forbidden'],
+    [actionRefusal({ op: 'rollback', error: 'Waze on cluster needs cluster-render', by: null }, []),
+        'Undo update failed: Waze on cluster needs cluster-render'],
     [sourcesMessage({ kind: 'refused', op: 'source-add', error: 'owner/repo is already a source' }),
         'Add source failed: owner/repo is already a source'],
     [sourcesMessage({ kind: 'refused', op: 'source-remove', error: 'forbidden' }), 'Remove failed: forbidden'],
@@ -74,6 +86,9 @@ const cases = [
     [rowState(row({ status: 'available', installed: null }), null), 'Install 1.0.1'],
     [rowState(row({ status: 'installed', installed: '1.0.1' }), null), 'Installed 1.0.1'],
     [rowState(row({ status: 'newer', installed: '1.2.0' }), null), 'Installed 1.2.0'],
+    // a version the source never published or withdrew: the updater offers its listing as an update, a lower version
+    [rowState(row({ status: 'update', installed: '1.2.0' }), null), 'Update 1.0.1'],
+    [rowAction(row({ status: 'update', installed: '1.2.0' }), null), 'install'],
     [rowState(row({}), { id: 'doom', phase: 'download', progress: 512, total: 1024 }), '50%'],
     [rowState(row({}), { id: 'doom', phase: 'verify' }), 'Verifying'],
     [rowState(row({}), { id: 'doom', phase: 'install' }), 'Installing'],
@@ -291,6 +306,10 @@ const cases = [
     [statusLine(st({ privacy: 'restart-needed', components: [row({})] }), true), 'App privacy patch not in effect'],
     [statusLine(st({ privacy: 'unknown', components: [row({})] }), true), 'App privacy patch not in effect'],
     [statusLine(st({ privacy: 'patched', components: [row({})] }), true), '1 update, checked 14:02'],
+    // the deploy tool's safe mode, before everything but a restart under way
+    [statusLine(st({ safeMode: { at: null, reason: null }, privacy: 'mismatch', components: [row({ error: 'failed' })] }), true), 'Safe mode'],
+    [statusLine(st({ safeMode: { at: null, reason: null }, rebooting: true }), true), 'Restarting'],
+    [statusLine(st({ safeMode: null, components: [row({})] }), true), '1 update, checked 14:02'],
     // the deploy tool's MainApp guard holds app changes until the next start
     [statusLine(st({ mainappGuard: 'the app manager stopped 12s after mgu-deploy restarted it', components: [row({ tileHidden: true })] }), true),
         'Restart head unit to install apps'],
@@ -302,11 +321,20 @@ const cases = [
     [statusLine(st({ rebooting: true, components: [row({ error: 'x' })] }), true), 'Restarting'],
     [statusLine(st({ rebootError: 'the head unit did not restart', components: [row({})] }), true),
         'Restart failed: the head unit did not restart'],
+    // the Store's own: a restart not sent or refused, where rebootError shows, which goes first
+    [statusLine(st({ components: [row({})] }), true, true, 'forbidden'), 'Restart failed: forbidden'],
+    [statusLine(st({ rebootError: 'the head unit did not restart', components: [row({})] }), true, true, 'forbidden'),
+        'Restart failed: the head unit did not restart'],
+    [statusLine(st({ components: [row({ error: 'install failed' })] }), true, true, 'forbidden'), 'DOOM: install failed'],
+    [statusLine(null, false, true, 'updater not running'), 'Updater not running'],
     // a repo being added: only what it has, in the updater's branch order
     [pickOptions({ status: 'ok', releases: true, tags: true, defaultBranch: 'dev', branches: ['main', 'master', 'dev', 'x'] })
         .map((o) => `${o.label}|${o.sub}|${o.channel}`).join(' '),
-        'Releases||releases Tags||tags main|Branch|branch:main master|Branch|branch:master dev|Default branch|branch:dev x|Branch|branch:x'],
-    [pickOptions({ status: 'ok', releases: false, tags: false, defaultBranch: 'main', branches: ['main', 'bad name'] })
+        'Releases||releases Tags||tags Branch||branch'],
+    [pickOptions({ status: 'ok', releases: true, tags: true, defaultBranch: 'dev', branches: ['main', 'master', 'dev', 'x'] }, true)
+        .map((o) => `${o.label}|${o.sub}|${o.channel}`).join(' '),
+        'main|Branch|branch:main master|Branch|branch:master dev|Default branch|branch:dev x|Branch|branch:x'],
+    [pickOptions({ status: 'ok', releases: false, tags: false, defaultBranch: 'main', branches: ['main', 'bad name'] }, true)
         .map((o) => o.channel).join(' '), 'branch:main'],
     [pickOptions({ status: 'auth-needed' }).length, 0],
     [probeStatus(null), 'Checking'],
@@ -316,7 +344,6 @@ const cases = [
     [probeStatus({ status: 'offline' }), 'Offline'],
     [probeStatus({ status: 'rate-limited' }), 'GitHub limit reached. Try later or sign in.'],
     [probeStatus({ status: 'error', error: 'HTTP 500 from api.github.com' }), 'HTTP 500 from api.github.com'],
-    [sourcesMessage({ kind: 'checking', repo: 'o/r' }), 'Checking o/r'],
     // a proxy address: what the updater takes
     [['http://192.168.8.1:7890', 'socks5://192.168.8.1:7891', 'socks5h://u:p@proxy.lan', 'http://[fd00::1]:3128/', ' http://h:1 ', 'SOCKS5://u:p%40ss@h:1']
         .map(proxyUrlError).join(','), ',,,,,'],

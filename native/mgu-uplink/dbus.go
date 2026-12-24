@@ -26,6 +26,7 @@ const (
 	dbusNoAutoStart  = 0x2
 	dbusMethodReturn = 2
 	dbusError        = 3
+	dbusSignal       = 4
 
 	dbusFieldPath        = 1
 	dbusFieldInterface   = 2
@@ -57,8 +58,8 @@ func dbusErrorName(err error) string {
 	return ""
 }
 
-// Values: string, objPath, uint32, int32, bool, []byte (ay), dbusVariant,
-// dbusProps (a{sv}) to send; replies also decode to the other basic types,
+// Values: string, objPath, uint32, int32, bool, []byte (ay), [][]byte (aay),
+// [][2]uint32 (a(uu)), dbusVariant, dbusProps (a{sv}) to send; replies also decode to the other basic types,
 // []any for arrays, []any for structs and map[string]any for dictionaries.
 type objPath string
 
@@ -94,11 +95,14 @@ func dbusCall(timeout time.Duration, dest, path, iface, member string, args ...s
 
 // dbusConn is one connection to the system bus. Each call has the
 // connection's timeout; any error but an error reply leaves it unusable.
+// signal, when set, gets the signals that arrive while a call waits for
+// its reply.
 type dbusConn struct {
 	c       net.Conn
 	r       *bufio.Reader
 	timeout time.Duration
 	serial  uint32
+	signal  func(dbusMsg)
 }
 
 func dialBus(timeout time.Duration) (*dbusConn, error) {
@@ -145,7 +149,7 @@ func (b *dbusConn) hello() error {
 }
 
 // call sends a method call with args encoded as sig and returns the reply's
-// values. Signals and replies to other calls are skipped.
+// values. Signals go to signal; replies to other calls are skipped.
 func (b *dbusConn) call(dest string, path objPath, iface, member, sig string, args ...any) ([]any, error) {
 	b.serial++
 	m, err := dbusMessage(b.serial, dest, path, iface, member, sig, args)
@@ -160,6 +164,9 @@ func (b *dbusConn) call(dest string, path objPath, iface, member, sig string, ar
 		msg, err := dbusRead(b.r)
 		if err != nil {
 			return nil, b.wrap(err)
+		}
+		if msg.typ == dbusSignal && b.signal != nil {
+			b.signal(msg)
 		}
 		if msg.replyTo != b.serial || msg.typ != dbusMethodReturn && msg.typ != dbusError {
 			continue
@@ -210,9 +217,10 @@ func dbusMessage(serial uint32, dest string, path objPath, iface, member, sig st
 	}
 	m := h.b
 	var flags byte
-	if dest == wpaDBus {
+	if dest == wpaDBus || dest == connmanDBus || strings.HasPrefix(dest, ":") {
 		// a call must never start the car's wpa_supplicant (the firmware
-		// has a D-Bus activation file for it)
+		// has a D-Bus activation file for it) or connman; a unique name
+		// starts nothing
 		flags = dbusNoAutoStart
 	}
 	copy(m, []byte{'l', dbusMethodCall, flags, 1})
@@ -292,6 +300,13 @@ func (e *dbusEnc) value(sig string, v any) error {
 		}
 		e.pad(2)
 		e.b = binary.LittleEndian.AppendUint16(e.b, x)
+	case "t":
+		x, ok := v.(uint64)
+		if !ok {
+			return bad
+		}
+		e.pad(8)
+		e.b = binary.LittleEndian.AppendUint64(e.b, x)
 	case "b":
 		x, ok := v.(bool)
 		if !ok {
@@ -324,6 +339,34 @@ func (e *dbusEnc) value(sig string, v any) error {
 		start := len(e.b)
 		for _, p := range x {
 			e.str(string(p))
+		}
+		binary.LittleEndian.PutUint32(e.b[at:], uint32(len(e.b)-start))
+	case "aay":
+		x, ok := v.([][]byte)
+		if !ok {
+			return bad
+		}
+		e.u32(0)
+		at := len(e.b) - 4
+		start := len(e.b)
+		for _, s := range x {
+			e.u32(uint32(len(s)))
+			e.b = append(e.b, s...)
+		}
+		binary.LittleEndian.PutUint32(e.b[at:], uint32(len(e.b)-start))
+	case "a(uu)":
+		x, ok := v.([][2]uint32)
+		if !ok {
+			return bad
+		}
+		e.u32(0)
+		at := len(e.b) - 4
+		e.pad(8) // the first entry's alignment is not part of the length
+		start := len(e.b)
+		for _, s := range x {
+			e.pad(8)
+			e.u32(s[0])
+			e.u32(s[1])
 		}
 		binary.LittleEndian.PutUint32(e.b[at:], uint32(len(e.b)-start))
 	case "a{sv}":

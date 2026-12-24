@@ -2,12 +2,13 @@
 'use strict';
 /**
  * Stand-in for the deploy tool's on-unit script in the updater tests:
- *   fake_deploy.js install --artifact <file> --yes
+ *   fake_deploy.js install --artifact <file> --yes [--older]
  *   fake_deploy.js uninstall <id> --yes
  *   fake_deploy.js rollback <id> --yes
  *   fake_deploy.js status --json
  *   fake_deploy.js sdk-donor --json       { path: $FAKE_DONOR, module: $FAKE_SDK_MODULE }
  *   fake_deploy.js appmanager adopt --yes
+ *   fake_deploy.js fallback relist        removes $FAKE_DEPLOY_LOG.fallbacklost (status --json's fallback.lost while it exists)
  * $FAKE_DEPLOY_LOG.appmanager holds what status --json says of IterioDev's
  * App Manager (appmanager), and $FAKE_DEPLOY_LOG.idrive7 the apps
  * idrive7-apps' own installer put there (idrive7.apps); adopt sets its
@@ -19,7 +20,8 @@
  * an app (package.json at the root or under package/, a source package's
  * mgu-app.json, an .mgu's meta.json) is recorded the way MainApp records
  * one: an $OAP_ROOT/oap_12201 registry entry naming its uid (one per app)
- * and that uid's source/package.json. Every call is logged
+ * and that uid's source/package.json; an app older than the one installed
+ * only with --older. Every call is logged
  * to $FAKE_DEPLOY_LOG; while $FAKE_DEPLOY_LOG.fail exists, install exits
  * with the status it holds, giving "test failure <status>" as its reason;
  * while $FAKE_DEPLOY_LOG.failafter exists, a tool install exits 1 once the
@@ -49,6 +51,7 @@
  * $FAKE_DEPLOY_LOG.tiles ({ <app id>: false | "withheld" }) names the apps
  * whose tile does not show (tile_visible), "withheld" by provisioning's own
  * section (tile_withheld).
+ * $FAKE_DEPLOY_LOG.appuids holds status --json's app_uids (left out without it).
  * $FAKE_DEPLOY_LOG.setup holds { <id>: why }: status --json's needs_setup
  * of that tool; relay <id> --yes moves a kept stale tool there, and setup
  * <id> --yes and an install of it clear it; while $FAKE_DEPLOY_LOG.setupfail
@@ -143,6 +146,10 @@ if (cmd === 'rollback') {
 }
 const AM_FILE = `${process.env.FAKE_DEPLOY_LOG}.appmanager`;
 const readAm = () => (fs.existsSync(AM_FILE) ? JSON.parse(fs.readFileSync(AM_FILE, 'utf8')) : null);
+if (cmd === 'fallback') {
+    fs.unlinkSync(`${process.env.FAKE_DEPLOY_LOG}.fallbacklost`);
+    process.exit(0);
+}
 if (cmd === 'appmanager') {
     const am = readAm();
     if (process.argv[3] !== 'adopt' || !am || !am.present) {
@@ -265,9 +272,10 @@ if (cmd === 'status') {
         last_apply: process.env.FAKE_LAST_APPLY ? JSON.parse(process.env.FAKE_LAST_APPLY) : null,
         last_verify: process.env.FAKE_LAST_VERIFY ? JSON.parse(process.env.FAKE_LAST_VERIFY) : null,
         idrive7: { apps: fs.existsSync(`${process.env.FAKE_DEPLOY_LOG}.idrive7`) ? JSON.parse(fs.readFileSync(`${process.env.FAKE_DEPLOY_LOG}.idrive7`, 'utf8')) : [] },
+        fallback: { lost: fs.existsSync(`${process.env.FAKE_DEPLOY_LOG}.fallbacklost`) },
         lost_apps: readOr('lost', []).filter((a) => !apps().some((x) => x.id === a.id)),
         mainapp_guard: fs.existsSync(`${process.env.FAKE_DEPLOY_LOG}.guard`) ? fs.readFileSync(`${process.env.FAKE_DEPLOY_LOG}.guard`, 'utf8').trim() : null,
-        last_bounce_at: readOr('bounce-at', null) }));
+        last_bounce_at: readOr('bounce-at', null), app_uids: readOr('appuids', undefined) }));
     process.exit(0);
 }
 if (fs.existsSync(`${process.env.FAKE_DEPLOY_LOG}.fail`)) {
@@ -322,6 +330,13 @@ if (fs.existsSync(path.join(tmp, 'component.json'))) {
     mkdirp(apps);
     const reg = path.join(apps, `${pkg.name}.json`);
     const uid = fs.existsSync(reg) ? JSON.parse(fs.readFileSync(reg, 'utf8')).userId : 13000 + fs.readdirSync(apps).length;
+    // an older version only with --older, as the deploy tool
+    const had = fs.existsSync(reg) && JSON.parse(fs.readFileSync(path.join(oap, `oap_${uid}`, 'source', 'package.json'), 'utf8')).version;
+    const num = (v) => v.split('.').reduce((n, x) => n * 1000 + Number(x), 0);
+    if (had && num(pkg.version) < num(had) && process.argv.indexOf('--older') < 0) {
+        process.stderr.write(`mgu-deploy: ${pkg.name} ${had} is installed; ${pkg.version} is a downgrade, uninstall first\n`);
+        process.exit(2);
+    }
     mkdirp(path.join(oap, `oap_${uid}`, 'source'));
     fs.writeFileSync(reg, JSON.stringify({ userId: uid }));
     fs.writeFileSync(path.join(oap, `oap_${uid}`, 'source', 'package.json'), JSON.stringify(pkg));

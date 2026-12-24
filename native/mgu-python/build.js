@@ -21,13 +21,13 @@
  *   ssl/cacert.pem                       certifi's CA bundle, for builds that
  *                                        download (SSL_CERT_FILE)
  *   LICENSES.txt                         the licences of CPython, of every
- *                                        library built into it (from the same
- *                                        release's full distribution, whose
- *                                        python/licenses/ the install_only one
- *                                        lacks) and of certifi
- * The downloads are kept in build/download/ and reused while their sha256
- * matches. Node 10 or newer, the system's tar (with zstd) and a Python 3.12
- * (PY312, uv or PATH) to precompile the .pyc.
+ *                                        library built into it (vendored in
+ *                                        licenses/ for this release) and of
+ *                                        certifi
+ * The download is kept in MGU_PYTHON_CACHE (default build/download/) and
+ * reused while its sha256 matches. Node 10 or newer and tar; on a machine
+ * other than x86-64 Linux also a Python 3.12, which compiles the .pyc
+ * (compilerPython).
  */
 const fs = require('fs');
 const path = require('path');
@@ -39,16 +39,15 @@ const cp = require('child_process');
 const RELEASE = '20261003';
 const NAME = 'cpython-3.12.15+20261003-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz';
 const SHA256 = '731af898886c5f821890dc901eca3c651cca8e51fa7308c159d12a1194aeac91';
-const FULL = 'cpython-3.12.15+20261003-x86_64-unknown-linux-gnu-pgo+lto-full.tar.zst';
-const FULL_SHA256 = 'aaeeeeea4f98a41c7acd7379229a374c201aee45c1954be5788c18af83733d2b';
 const url = (name) => `https://github.com/astral-sh/python-build-standalone/releases/download/${RELEASE}/${encodeURIComponent(name)}`;
+const HTTP_TIMEOUT_MS = 60000;
 const STDLIB = 'python3.12';
 const ZIP = 'python312.zip';
 const LOADER = '/lib/ld-linux-x86-64.so.2';
+const ZIP_ON_UNIT = `/var/opt/mgu-python/current/lib/${ZIP}`;
 
 /* Left out of the zip: the standard library's top-level entries a build
- * script has no use for (GUI, IDE, tests, pip, 2to3, docs), and every test
- * folder. */
+ * script has no use for (GUI, IDE, tests, pip, 2to3), and every test folder. */
 const DROP = ['site-packages', 'idlelib', 'tkinter', 'turtledemo', 'turtle.py', 'ensurepip', 'lib2to3', 'pydoc_data',
     `config-3.12-x86_64-linux-gnu`, 'venv', 'lib-dynload', 'test', '__phello__', 'antigravity.py', 'this.py', 'LICENSE.txt'];
 const DROP_DIRS = ['test', 'tests', 'idle_test'];
@@ -56,9 +55,16 @@ const DROP_DIRS = ['test', 'tests', 'idle_test'];
 const HERE = __dirname;
 const BUILD = path.join(HERE, 'build');
 const OUT = path.join(BUILD, 'python');
+const LICENSES_DIR = path.join(HERE, 'licenses');
 
 function sha256(file) {
-    return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    return new Promise((resolve, reject) => {
+        const hash = crypto.createHash('sha256');
+        const stream = fs.createReadStream(file);
+        stream.on('data', (chunk) => hash.update(chunk));
+        stream.on('end', () => resolve(hash.digest('hex')));
+        stream.on('error', reject);
+    });
 }
 
 function rmrf(p) {
@@ -83,42 +89,77 @@ function mkdirp(dir) {
     }
 }
 
-function get(url, file, redirects) {
+function get(reqUrl, file, redirects) {
     return new Promise((resolve, reject) => {
-        https.get(url, { headers: { 'User-Agent': 'mgu-python-build' } }, (res) => {
+        let done = false;
+        const fail = (err) => {
+            if (done) {
+                return;
+            }
+            done = true;
+            reject(err);
+        };
+        const req = https.get(reqUrl, { headers: { 'User-Agent': 'mgu-python-build' }, timeout: HTTP_TIMEOUT_MS }, (res) => {
             if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects < 5) {
                 res.resume();
-                resolve(get(new (require('url').URL)(res.headers.location, url).toString(), file, redirects + 1));
+                done = true;
+                resolve(get(new (require('url').URL)(res.headers.location, reqUrl).toString(), file, redirects + 1));
                 return;
             }
             if (res.statusCode !== 200) {
                 res.resume();
-                reject(new Error(`${url}: HTTP ${res.statusCode}`));
+                fail(new Error(`${reqUrl}: HTTP ${res.statusCode}`));
                 return;
             }
             const out = fs.createWriteStream(file);
+            res.on('error', (err) => {
+                out.destroy();
+                fail(err);
+            });
+            out.on('error', (err) => {
+                res.destroy();
+                fail(err);
+            });
+            out.on('finish', () => {
+                if (!done) {
+                    done = true;
+                    resolve();
+                }
+            });
             res.pipe(out);
-            out.on('finish', () => resolve());
-            out.on('error', reject);
-        }).on('error', reject);
+        });
+        req.on('timeout', () => {
+            req.destroy(new Error(`${reqUrl}: timed out after ${HTTP_TIMEOUT_MS} ms`));
+        });
+        req.on('error', fail);
     });
 }
 
 function download(name, want) {
-    const dir = path.join(BUILD, 'download');
+    const dir = process.env.MGU_PYTHON_CACHE ? path.resolve(process.env.MGU_PYTHON_CACHE) : path.join(BUILD, 'download');
     const file = path.join(dir, name);
-    if (fs.existsSync(file) && sha256(file) === want) {
-        return Promise.resolve(file);
-    }
-    mkdirp(dir);
-    process.stderr.write(`mgu-python: downloading ${url(name)}\n`);
-    return get(url(name), `${file}.part`, 0).then(() => {
-        const got = sha256(`${file}.part`);
-        if (got !== want) {
-            throw new Error(`${name}: sha256 ${got}, expected ${want}`);
+    const part = `${file}.part`;
+    const check = fs.existsSync(file) ? sha256(file).then((got) => got === want) : Promise.resolve(false);
+    return check.then((ok) => {
+        if (ok) {
+            return file;
         }
-        fs.renameSync(`${file}.part`, file);
-        return file;
+        mkdirp(dir);
+        rmrf(part);
+        process.stderr.write(`mgu-python: downloading ${url(name)}\n`);
+        return get(url(name), part, 0)
+            .then(() => sha256(part))
+            .then((got) => {
+                if (got !== want) {
+                    throw new Error(`${name}: sha256 ${got}, expected ${want}`);
+                }
+                fs.renameSync(part, file);
+                return file;
+            })
+            .catch((err) => {
+                rmrf(part);
+                throw err;
+            });
     });
 }
 
@@ -240,27 +281,39 @@ function stdlibFiles(dir) {
     return out;
 }
 
-/* A Python 3.12 on the build machine for compileall: $PY312, else uv's, else python3.12 on PATH. */
-function hostPython() {
-    const cands = [process.env.PY312];
-    try { cands.push(cp.execFileSync('uv', ['python', 'find', '3.12'], { encoding: 'utf8' }).trim()); } catch (e) { /* no uv */ }
-    cands.push('python3.12');
-    for (const c of cands.filter(Boolean)) {
-        try {
-            if (cp.execFileSync(c, ['-c', 'import sys; print(sys.version_info[:2] == (3, 12))'], { encoding: 'utf8' }).trim() === 'True') return c;
-        } catch (e) { /* next */ }
+/* The Python that compiles the .pyc: the downloaded release's own (in py), so
+ * every x86-64 Linux machine writes the same bytes; where that cannot run, a
+ * Python 3.12 of the machine's ($PY312, else uv's, else python3.12 on PATH),
+ * whose bytecode the unit runs as well but whose bytes can differ. */
+function compilerPython(py) {
+    if (process.platform === 'linux' && process.arch === 'x64') {
+        return path.join(py, 'bin', STDLIB);
     }
-    throw new Error('a host Python 3.12 is needed to precompile the standard library (set PY312)');
+    const cands = [process.env.PY312];
+    try {
+        cands.push(cp.execFileSync('uv', ['python', 'find', '3.12'], { encoding: 'utf8' }).trim());
+    } catch (e) { /* no uv */ }
+    cands.push(STDLIB);
+    const found = cands.filter(Boolean).find((c) => {
+        try {
+            return cp.execFileSync(c, ['-c', 'import sys; print(sys.version_info[:2] == (3, 12))'], { encoding: 'utf8' }).trim() === 'True';
+        } catch (e) {
+            return false;
+        }
+    });
+    if (!found) {
+        throw new Error('a Python 3.12 is needed to compile the standard library (set PY312)');
+    }
+    return found;
 }
 
 function main() {
-    return Promise.all([download(NAME, SHA256), download(FULL, FULL_SHA256)]).then(([tgz, full]) => {
+    return download(NAME, SHA256).then((tgz) => {
         const stage = path.join(BUILD, 'stage');
         rmrf(stage);
         rmrf(OUT);
         mkdirp(stage);
         cp.execFileSync('tar', ['-xzf', tgz, '-C', stage]);
-        cp.execFileSync('tar', ['-xf', full, '-C', stage, 'python/licenses']);
         const py = path.join(stage, 'python');
         const lib = path.join(py, 'lib', STDLIB);
         const copy = (from, to, mode) => {
@@ -270,25 +323,21 @@ function main() {
         mkdirp(path.join(OUT, 'bin'));
         fs.writeFileSync(path.join(OUT, 'bin', 'python3'), setLoader(fs.readFileSync(path.join(py, 'bin', STDLIB)), LOADER), { mode: 0o755 });
         const files = stdlibFiles(lib);
-        // .pyc beside each .py (legacy layout, the one zipimport reads; unchecked hash: no mtime to match), so
-        // the unit doesn't compile ~250 stdlib modules at every start (~4 s on its Atom). Needs a host 3.12.
-        const host = hostPython();
-        cp.execFileSync(host, ['-I', '-m', 'compileall', '-q', '-b', '--invalidation-mode', 'unchecked-hash', '-d', '',
-            ...files.map((f) => path.join(lib, f))], { stdio: ['ignore', 'ignore', 'inherit'] });
-        const entries = [];
-        files.forEach((name) => {
-            entries.push({ name, data: fs.readFileSync(path.join(lib, name)) });
-            const pyc = path.join(lib, name + 'c');
-            if (fs.existsSync(pyc)) entries.push({ name: name + 'c', data: fs.readFileSync(pyc) });
-        });
+        /* A .pyc beside each .py, where zipimport looks for it: without them the
+         * unit compiles every module it imports at each start. Unchecked hash:
+         * the zip's fixed times match no source. The names in tracebacks are the
+         * modules' paths on the unit. */
+        cp.execFileSync(compilerPython(py), ['-I', '-m', 'compileall', '-q', '-b', '--invalidation-mode', 'unchecked-hash',
+            '-s', lib, '-p', ZIP_ON_UNIT].concat(files.map((f) => path.join(lib, f))), { stdio: ['ignore', 'ignore', 'inherit'] });
+        const entries = files.reduce((all, f) => all.concat([f, `${f}c`]), [])
+            .map((name) => ({ name, data: fs.readFileSync(path.join(lib, name)) }));
         mkdirp(path.join(OUT, 'lib'));
         fs.writeFileSync(path.join(OUT, 'lib', ZIP), zip(entries));
         mkdirp(path.join(OUT, 'lib', STDLIB, 'lib-dynload'));
         fs.writeFileSync(path.join(OUT, 'lib', STDLIB, 'lib-dynload', '.empty'), '');
         const certifi = `lib/${STDLIB}/site-packages/pip/_vendor/certifi`;
         copy(`${certifi}/cacert.pem`, 'ssl/cacert.pem', 0o644);
-        const licences = path.join(py, 'licenses');
-        const texts = fs.readdirSync(licences).sort().map((n) => [n, fs.readFileSync(path.join(licences, n))])
+        const texts = fs.readdirSync(LICENSES_DIR).sort().map((n) => [n, fs.readFileSync(path.join(LICENSES_DIR, n))])
             .concat([['LICENSE.certifi.txt (ssl/cacert.pem)', fs.readFileSync(path.join(py, certifi, 'LICENSE'))]]);
         fs.writeFileSync(path.join(OUT, 'LICENSES.txt'), Buffer.concat(texts.map(([n, t]) =>
             Buffer.concat([Buffer.from(`==== ${n} ====\n\n`), t, Buffer.from('\n\n')]))));

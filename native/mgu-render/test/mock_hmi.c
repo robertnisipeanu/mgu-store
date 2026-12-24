@@ -1,11 +1,13 @@
 /*
  * A stand-in for the HMI's embedded compositor (wayland-1), for test/test_embed.c: wl_compositor, wl_shm,
  * ivi_application and, with --drm, wl_drm v2 (PRIME, XRGB8888) as Mesa's offers it.
- *   mock_hmi SOCKET [--drm] [--no-prime] [--refuse]
- * Prints one line per commit: "commit shm|drm W H CRC" (CRC-32 of each pixel's B G R bytes, rows top-down), and
- * "VIOLATION <what>" when a client attaches a buffer the compositor still holds or wraps a dmabuf that does not fit
- * its size. A buffer is held from its commit until the next commit (then released). --refuse answers
- * create_prime_buffer with wl_drm's invalid_name error, as Mesa does for a dmabuf it cannot import, once.
+ *   mock_hmi SOCKET [--drm] [--no-prime] [--refuse] [--refuse-w W]
+ * Prints one line per commit: "commit shm|drm W H CRC" (CRC-32 of each pixel's B G R bytes, rows top-down), one per
+ * connection ("client"), per ivi surface made ("surface ID buffers N": N the wl_buffers its client has then) and per
+ * dmabuf wrapped ("prime W H"), and "VIOLATION <what>" when a client attaches a buffer the compositor still holds,
+ * destroys a dmabuf it still holds, or wraps a dmabuf that does not fit its size. A buffer is held from its commit
+ * until the next commit or until its surface goes (then released). --refuse answers create_prime_buffer with wl_drm's
+ * invalid_name error, as Mesa does for a dmabuf it cannot import, once; --refuse-w W every time for a dmabuf W wide.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -23,10 +25,11 @@
 #include "ivi-application-server-protocol.h"
 #include "wayland-drm-server-protocol.h"
 
-static int opt_drm, opt_prime = 1, opt_refuse;
+static int opt_drm, opt_prime = 1, opt_refuse, opt_refuse_w;
 
 struct dbuf { struct wl_resource *res; int fd; int w, h; uint32_t stride, format; int held; };
-struct surf { struct wl_resource *res, *pending, *current; struct wl_list frames; };
+/* current_gone: the shown buffer destroyed (a client that goes away destroys its buffers before its surface) */
+struct surf { struct wl_resource *res, *pending, *current; struct wl_list frames; struct wl_listener current_gone; int watching; };
 
 static uint32_t crc_table[256];
 static uint32_t crc32_rgb(const uint8_t *p, int w, int h, uint32_t stride)
@@ -42,7 +45,14 @@ static uint32_t crc32_rgb(const uint8_t *p, int w, int h, uint32_t stride)
 static void destroy_res(struct wl_client *c, struct wl_resource *r) { (void)c; wl_resource_destroy(r); }
 
 /* ---- wl_buffer (dmabuf) ---- */
-static const struct wl_buffer_interface dbuf_impl = { destroy_res };
+static int held(struct wl_resource *r);
+static void dbuf_destroy(struct wl_client *c, struct wl_resource *r)
+{
+    (void)c;
+    if (held(r)) { printf("VIOLATION destroy of a held buffer\n"); fflush(stdout); }
+    wl_resource_destroy(r);
+}
+static const struct wl_buffer_interface dbuf_impl = { dbuf_destroy };
 static void dbuf_free(struct wl_resource *r)
 {
     struct dbuf *b = wl_resource_get_user_data(r);
@@ -69,6 +79,21 @@ static void set_held(struct wl_resource *r, int on)
 }
 
 /* ---- wl_surface ---- */
+static void current_gone(struct wl_listener *l, void *data)
+{
+    (void)data;
+    struct surf *s = wl_container_of(l, s, current_gone);
+    set_held(s->current, 0);
+    s->current = NULL;
+    s->watching = 0;
+}
+static void watch_current(struct surf *s, struct wl_resource *b)
+{
+    if (s->watching) wl_list_remove(&s->current_gone.link);
+    s->current = b;
+    s->watching = b != NULL;
+    if (b) { s->current_gone.notify = current_gone; wl_resource_add_destroy_listener(b, &s->current_gone); }
+}
 static void s_attach(struct wl_client *c, struct wl_resource *r, struct wl_resource *buf, int32_t x, int32_t y)
 {
     (void)c, (void)x, (void)y;
@@ -109,7 +134,7 @@ static void s_commit(struct wl_client *c, struct wl_resource *r)
         fflush(stdout);
         if (s->current && s->current != b) { set_held(s->current, 0); wl_buffer_send_release(s->current); }
         set_held(b, 1);
-        s->current = b;
+        watch_current(s, b);
         s->pending = NULL;
     }
     struct wl_resource *cb, *tmp;
@@ -129,7 +154,12 @@ static void surf_free(struct wl_resource *r)
     struct surf *s = wl_resource_get_user_data(r);
     struct wl_resource *cb, *tmp;
     wl_resource_for_each_safe(cb, tmp, &s->frames) wl_resource_destroy(cb);
-    if (s->current) { set_held(s->current, 0); wl_buffer_send_release(s->current); }
+    if (s->current) {
+        struct wl_resource *b = s->current;
+        watch_current(s, NULL);
+        set_held(b, 0);
+        wl_buffer_send_release(b);
+    }
     free(s);
 }
 
@@ -153,15 +183,47 @@ static const struct wl_compositor_interface comp_impl = { c_surface, c_region };
 static void bind_comp(struct wl_client *c, void *d, uint32_t ver, uint32_t id)
 {
     (void)d;
+    printf("client\n");
+    fflush(stdout);
     struct wl_resource *r = wl_resource_create(c, &wl_compositor_interface, (int)ver, id);
     wl_resource_set_implementation(r, &comp_impl, NULL, NULL);
 }
 
 /* ---- ivi_application ---- */
 static const struct ivi_surface_interface isurf_impl = { destroy_res };
+/* the wl_buffers of the connected clients (shm and dmabuf) */
+static int live_buffers;
+static void buffer_gone(struct wl_listener *l, void *data)
+{
+    (void)data;
+    live_buffers--;
+    wl_list_remove(&l->link);
+    free(l);
+}
+static void resource_made(struct wl_listener *l, void *data)
+{
+    (void)l;
+    struct wl_resource *r = data;
+    if (strcmp(wl_resource_get_class(r), wl_buffer_interface.name)) return;
+    live_buffers++;
+    struct wl_listener *g = calloc(1, sizeof *g);
+    g->notify = buffer_gone;
+    wl_resource_add_destroy_listener(r, g);
+}
+static void client_made(struct wl_listener *l, void *data)
+{
+    (void)l;
+    struct wl_listener *m = calloc(1, sizeof *m);       /* one for each client: freed with the test */
+    m->notify = resource_made;
+    wl_client_add_resource_created_listener(data, m);
+}
+static struct wl_listener client_made_listener = { .notify = client_made };
+
 static void ia_create(struct wl_client *c, struct wl_resource *r, uint32_t ivi_id, struct wl_resource *s, uint32_t id)
 {
-    (void)r, (void)ivi_id, (void)s;
+    (void)r, (void)s;
+    printf("surface %#x buffers %d\n", ivi_id, live_buffers);
+    fflush(stdout);
     struct wl_resource *i = wl_resource_create(c, &ivi_surface_interface, 1, id);
     wl_resource_set_implementation(i, &isurf_impl, NULL, NULL);
 }
@@ -190,7 +252,7 @@ static void d_prime(struct wl_client *c, struct wl_resource *r, uint32_t id, int
                     int32_t o0, int32_t s0, int32_t o1, int32_t s1, int32_t o2, int32_t s2)
 {
     (void)o1, (void)s1, (void)o2, (void)s2;
-    if (opt_refuse) {
+    if (opt_refuse || w == opt_refuse_w) {
         opt_refuse = 0;
         close(fd);
         wl_resource_post_error(r, WL_DRM_ERROR_INVALID_NAME, "invalid name");
@@ -201,6 +263,8 @@ static void d_prime(struct wl_client *c, struct wl_resource *r, uint32_t id, int
         printf("VIOLATION prime buffer %dx%d format %#x offset %d stride %d\n", w, h, format, o0, s0);
         fflush(stdout);
     }
+    printf("prime %d %d\n", w, h);
+    fflush(stdout);
     struct dbuf *b = calloc(1, sizeof *b);
     b->fd = fd; b->w = w; b->h = h; b->stride = (uint32_t)s0; b->format = format;
     b->res = wl_resource_create(c, &wl_buffer_interface, 1, id);
@@ -232,10 +296,12 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--drm")) opt_drm = 1;
         else if (!strcmp(argv[i], "--no-prime")) opt_prime = 0;
         else if (!strcmp(argv[i], "--refuse")) opt_refuse = 1;
+        else if (!strcmp(argv[i], "--refuse-w") && i + 1 < argc) opt_refuse_w = atoi(argv[++i]);
     }
     signal(SIGTERM, on_term);
     struct wl_display *d = wl_display_create();
     if (wl_display_add_socket(d, argv[1]) < 0) { perror("socket"); return 1; }
+    wl_display_add_client_created_listener(d, &client_made_listener);
     wl_display_init_shm(d);
     wl_global_create(d, &wl_compositor_interface, 4, NULL, bind_comp);
     wl_global_create(d, &ivi_application_interface, 1, NULL, bind_iapp);

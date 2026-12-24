@@ -1,10 +1,11 @@
 #!/bin/sh
 # Main process of mgu-updater.service: runs the updater from
-# /var/opt/mgu-updater/current and keeps the service up across its updates,
-# so recmgr never sees the service stop.
+# /var/opt/mgu-updater/current (its mgu-updaterd, or a version's updater.js
+# under Node when it has no mgu-updaterd) and keeps the service up across its
+# updates, so recmgr never sees the service stop.
 #  - exit 75: a new version is in place (current points at it); start it.
 #  - While $D/trial exists the running version is on trial. The updater
-#    deletes trial once it works (updater.js commitTrial: its network
+#    deletes trial once it works (commitTrial in go/serve.go: its network
 #    path and the deploy tool; only the deploy tool for a local install). If it exits first, or has not
 #    deleted it within TRIAL_S seconds, current goes back to the version
 #    trial names (if that version is still on disk) and that one starts;
@@ -26,7 +27,7 @@ TRIAL_S=${TRIAL_S:-360}
 rollback() {
     prev=$(cat "$TRIAL")
     failed=$(readlink "$D/current")
-    if [ -z "$prev" ] || ! (cd "$D" && [ -f "$prev/updater.js" ]); then
+    if [ -z "$prev" ] || ! (cd "$D" && { [ -f "$prev/mgu-updaterd" ] || [ -f "$prev/updater.js" ]; }); then
         rm -f "$TRIAL"
         echo "mgu-updater: the new version did not come up and '$prev' is not on disk; keeping $failed"
         return 1
@@ -44,7 +45,11 @@ rollback() {
 child= watcher=
 trap '[ -n "$child" ] && kill $child; exit 0' TERM INT
 while :; do
-    "$NODE" "$D/current/updater.js" daemon &
+    if [ -x "$D/current/mgu-updaterd" ]; then
+        "$D/current/mgu-updaterd" daemon &
+    else
+        "$NODE" "$D/current/updater.js" daemon &
+    fi
     child=$!
     if [ -f "$TRIAL" ]; then
         ( i=0

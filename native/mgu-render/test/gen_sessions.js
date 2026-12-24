@@ -20,12 +20,21 @@
  *   refused-owner.bin       as those, naming /dev/shm/mgu-video-replay-owner: replay.sh replays it as an app whose
  *                           uid does not own the file (refused, drawn as iterio-refused-path) and as the owner
  *   native-video.bin / native-video-ref.bin   a video through js/mgu_render_client.js, and as iterio messages
+ *   native-packed.bin       mgu-render/1 through js/mgu_render_client.js (as to a renderer with caps 512): pictures as
+ *                           PNG files (X_PNG: RGBA, a palette at 4 bits, grey read from its file, one that is no PNG)
+ *                           and a glyph atlas as a zlib stream (X_ATLAS_Z), drawn
+ *   native-packed-ref.bin   the same pixels as iterio pictures and a plain ATLAS, for comparison
+ *   native-unpacked.bin     a kit like it through js/mgu_render_client.js to a renderer without caps 512: a picture the
+ *                           app decoded as IMAGE, one that is only a file not sent, the atlas as a plain ATLAS
+ *   native-unpacked-ref.bin the same as iterio messages, for comparison
  *
  *   node test/gen_sessions.js DIR
  *   node test/gen_sessions.js --check-video FILE.pam   iterio-video's last frame shows the videos' colours (exit 1 if not)
+ *   node test/gen_sessions.js --types FILE.bin         the session's message types, in hex
  */
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const { RenderClient, imageOp, videoOp } = require('../js/mgu_render_client');
 
 /* videos: four quadrants of (Y, U, V) each, and the colour the renderer must show for each */
@@ -72,6 +81,12 @@ function checkVideo(file) {
     return !bad;
 }
 if (process.argv[2] === '--check-video') process.exit(checkVideo(process.argv[3]) ? 0 : 1);
+/* a session's message types, in hex, one a line */
+if (process.argv[2] === '--types') {
+    const b = fs.readFileSync(process.argv[3]);
+    for (let o = 0; o + 8 <= b.length; o += 8 + b.readUInt32LE(o + 4)) console.log(b.readUInt32LE(o).toString(16));
+    process.exit(0);
+}
 
 const dir = process.argv[2];
 fs.mkdirSync(dir, { recursive: true });
@@ -216,5 +231,77 @@ native('rgba', 'rgba');
     gpu.close();
     fs.writeFileSync(path.join(dir, 'native-video-ref.bin'), Buffer.concat([msg(1, Buffer.from('native-video-ref')),
         place(0, 0, 640, 400, 1), video(1, VIDEO_A.file), msg(7, Buffer.from(u.buffer))]));
+}
+/* compressed pictures and atlases, and the same pixels sent plain */
+function pngFile(w, h, type, depth, rows, plte) {
+    const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+    const crc = (b) => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+    const chunk = (type, d) => { const t = Buffer.concat([Buffer.from(type), d]), b = Buffer.alloc(t.length + 8);
+        b.writeUInt32BE(d.length, 0); t.copy(b, 4); b.writeUInt32BE(crc(t), t.length + 4); return b; };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = depth; ihdr[9] = type;
+    const stride = rows.length / h, raw = Buffer.alloc(h * (stride + 1));
+    for (let y = 0; y < h; y++) {                       /* filter 2 (up) on every other row */
+        raw[y * (stride + 1)] = y & 1 ? 2 : 0;
+        for (let i = 0; i < stride; i++) raw[y * (stride + 1) + 1 + i] = (rows[y * stride + i] - (y & 1 ? rows[(y - 1) * stride + i] : 0)) & 255;
+    }
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr)].concat(plte ? [chunk('PLTE', plte)] : [],
+        [chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
+}
+{
+    const premul = (d) => { const b = Buffer.alloc(d.length); for (let i = 0; i < d.length; i += 4) {
+        const a = d[i + 3]; for (let c = 0; c < 3; c++) b[i + c] = a === 255 ? d[i + c] : ((d[i + c] * a + 127) / 255) | 0; b[i + 3] = a; } return b; };
+    const pics = [];
+    const rgba = Buffer.alloc(90 * 60 * 4);
+    for (let i = 0; i < 90 * 60; i++) { const x = i % 90, y = (i / 90) | 0; rgba[i * 4] = x * 2; rgba[i * 4 + 1] = y * 4; rgba[i * 4 + 2] = 160; rgba[i * 4 + 3] = (x * 255 / 89) | 0; }
+    pics.push({ id: 1, w: 90, h: 60, file: pngFile(90, 60, 6, 8, rgba), px: rgba });
+    const plte = Buffer.from(Array.from({ length: 48 }, (_, i) => (i * 37) & 255)), idx = Buffer.alloc(16 * 40), pal = Buffer.alloc(32 * 40 * 4);
+    for (let y = 0; y < 40; y++) for (let x = 0; x < 32; x++) {
+        const v = (x + y) & 15, o = (y * 32 + x) * 4;
+        idx[y * 16 + (x >> 1)] |= x & 1 ? v : v << 4;
+        plte.copy(pal, o, v * 3, v * 3 + 3); pal[o + 3] = 255;
+    }
+    pics.push({ id: 2, w: 32, h: 40, file: pngFile(32, 40, 3, 4, idx, plte), px: pal });
+    const grey = Buffer.alloc(20 * 20), greyPx = Buffer.alloc(20 * 20 * 4);
+    for (let i = 0; i < 400; i++) { grey[i] = i & 255; greyPx.fill(grey[i], i * 4, i * 4 + 3); greyPx[i * 4 + 3] = 255; }
+    pics.push({ id: 3, w: 20, h: 20, file: pngFile(20, 20, 0, 8, grey), px: greyPx });
+    const alpha = Buffer.alloc(200 * 50);
+    for (let i = 0; i < alpha.length; i++) alpha[i] = ((i % 200) * 3 + ((i / 200) | 0) * 5) & 255;
+    const draw = [OP.CLEAR, 0x203040ff];
+    pics.forEach((p, k) => draw.push(OP.IMAGE, fbits(20 + k * 130), fbits(20), fbits(p.w), fbits(p.h), fbits(k * 6), p.id));
+    draw.push(OP.IMAGE, fbits(420), fbits(20), fbits(50), fbits(50), fbits(0), 4);
+    draw.push(11, 7, 0xffffffff, 2, fbits(20), fbits(120), fbits(200), fbits(50), fbits(0), fbits(0), fbits(200), fbits(50),
+        fbits(240), fbits(120), fbits(100), fbits(25), fbits(50), fbits(10), fbits(150), fbits(35));
+    fs.writeFileSync(path.join(dir, 'packed-grey.png'), pics[2].file);
+    const images = new Map([[1, { w: 90, h: 60, png: pics[0].file, max: 1024 }], [2, { w: 32, h: 40, png: pics[1].file, max: 1024 }],
+        [3, { w: 20, h: 20, file: path.join(dir, 'packed-grey.png'), max: 1024 }], [4, { w: 50, h: 50, png: Buffer.from('not a picture at all'), max: 1024 }]]);
+    const kit = { imageById: images, rampList: [], layerById: new Map(),
+        atlasById: () => ({ atlasW: 200, atlasH: 50, packed: () => zlib.deflateSync(alpha), get alpha() { throw new Error('inflated'); } }) };
+    const gpu = new RenderClient('packed', { info() {}, warn() {} }, { file: path.join(dir, 'native-packed.bin'), kit });
+    gpu.connect();
+    gpu.info = { packed: true };
+    gpu.place({ x: 0, y: 0, w: 560, h: 200, scale: 1, ox: 0, oy: 0 });
+    gpu.frame({ atlases: new Set([7]), images: new Set([1, 2, 3, 4]), words: () => new Uint32Array(draw) });
+    gpu.close();
+    const ref = [msg(1, Buffer.from('packed-ref')), place(0, 0, 560, 200, 1)];
+    pics.forEach((p) => ref.push(msg(10, Buffer.concat([u32([p.id, p.w, p.h]), premul(p.px)]))));
+    ref.push(msg(4, Buffer.concat([u32([7, 200, 50]), alpha])), ops(draw));
+    fs.writeFileSync(path.join(dir, 'native-packed-ref.bin'), Buffer.concat(ref));
+
+    /* the same to a renderer without caps 512: picture 1 decoded by the app, picture 2 only a file (not sent), the
+       atlas able to go compressed (sent plain) */
+    const drawPlain = [OP.CLEAR, 0x203040ff, OP.IMAGE, fbits(20), fbits(20), fbits(90), fbits(60), fbits(0), 1,
+        OP.IMAGE, fbits(150), fbits(20), fbits(32), fbits(40), fbits(6), 2].concat(draw.slice(2 + 7 * 4));
+    const plainKit = { imageById: new Map([[1, { w: 90, h: 60, data: pics[0].px, png: pics[0].file, max: 1024 }],
+        [2, { w: 32, h: 40, png: pics[1].file, max: 1024 }]]), rampList: [], layerById: new Map(),
+    atlasById: () => ({ atlasW: 200, atlasH: 50, alpha, packed: () => zlib.deflateSync(alpha) }) };
+    const older = new RenderClient('unpacked', { info() {}, warn() {} }, { file: path.join(dir, 'native-unpacked.bin'), kit: plainKit });
+    older.connect();
+    older.info = { packed: false };
+    older.place({ x: 0, y: 0, w: 560, h: 200, scale: 1, ox: 0, oy: 0 });
+    older.frame({ atlases: new Set([7]), images: new Set([1, 2]), words: () => new Uint32Array(drawPlain) });
+    older.close();
+    fs.writeFileSync(path.join(dir, 'native-unpacked-ref.bin'), Buffer.concat([msg(1, Buffer.from('unpacked-ref')), place(0, 0, 560, 200, 1),
+        msg(10, Buffer.concat([u32([1, 90, 60]), premul(pics[0].px)])), msg(4, Buffer.concat([u32([7, 200, 50]), alpha])), ops(drawPlain)]));
 }
 console.log('sessions in ' + dir);

@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       components:
-        description: Component ids to release, space-separated (empty releases every changed component)
+        description: Component ids to release, space-separated, each only when changed since its last release (empty releases every changed component)
         required: false
         default: ''
       dry_run:
@@ -22,6 +22,8 @@ on:
 permissions:
   contents: write
   pull-requests: read
+  # release-check/<id> on a gated component's source commit (release/README.md)
+  statuses: read
 
 concurrency:
   group: release
@@ -36,12 +38,33 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # main as it is when the job starts, not the commit the run was
+          # started on: a run queued behind another builds on that run's
+          # release commit and the catalog it published
+          ref: main
           # SOURCE_DATE_EPOCH comes from each component's last commit, and
           # each component's last release from its <id>@<version> tag
           fetch-depth: 0
           # publishing talks to the API through GH_TOKEN; the push below
           # passes the token itself
           persist-credentials: false
+
+      # Releases only what was on main when the run was started, plus the
+      # release commits of runs before it. These steps also come from that
+      # commit, so this keeps them matching the scripts checked out.
+      - name: Only release commits since the run was started
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" HEAD; then
+            echo "::error::main no longer contains $GITHUB_SHA: run the release again"
+            exit 1
+          fi
+          other=$(git log --format='%h%x09%ae%x09%s' "$GITHUB_SHA..HEAD" |
+            awk -F'\t' '$2 != "41898282+github-actions[bot]@users.noreply.github.com" || $3 !~ /^release: /')
+          if [ -n "$other" ]; then
+            echo "$other"
+            echo '::error::main has commits since this run was started: run the release again'
+            exit 1
+          fi
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -53,10 +76,12 @@ jobs:
         with:
           go-version: 1.27.2
 
-      # the next versions, from the labels of the merged pull requests
+      # the next versions, from the labels of the merged pull requests, each
+      # above the highest of its component ever published
       - name: Stamp
         env:
           GH_TOKEN: ${{ github.token }}
+          MGU_PUBLISH: github:${{ github.repository }}
           COMPONENTS: ${{ inputs.components }}
           GIT_AUTHOR_NAME: github-actions[bot]
           GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
@@ -73,7 +98,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]; then
+          if [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
             echo 'no release commit'
             exit 0
           fi

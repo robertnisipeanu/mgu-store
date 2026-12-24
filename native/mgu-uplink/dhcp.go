@@ -58,7 +58,7 @@ func eventFromEnv(event string, getenv func(string) string) hookEvent {
 }
 
 // lease turns a bound/renew event into a lease, or explains why it can't.
-func (e hookEvent) lease(ifname string) (*Lease, error) {
+func (e hookEvent) lease(ifname string, dnsRules bool) (*Lease, error) {
 	ip := net.ParseIP(e.IP).To4()
 	if ip == nil || e.Prefix < 1 || e.Prefix > 30 {
 		return nil, fmt.Errorf("lease without a usable address (%q/%d)", e.IP, e.Prefix)
@@ -73,8 +73,12 @@ func (e hookEvent) lease(ifname string) (*Lease, error) {
 			dns = append(dns, d)
 		}
 	}
-	return &Lease{Interface: ifname, IP: ip.String(), Prefix: e.Prefix, Router: gw.String(),
-		DNS: dns, LeaseSec: e.Lease, Updated: time.Now().UTC().Format(time.RFC3339)}, nil
+	l := &Lease{Interface: ifname, IP: ip.String(), Prefix: e.Prefix, Router: gw.String(),
+		DNS: dns, LeaseSec: e.Lease, Updated: time.Now().UTC().Format(time.RFC3339Nano)}
+	if !dnsRules {
+		l.DNSSource = l.IP
+	}
+	return l, nil
 }
 
 // hookPath is the binary udhcpc runs as its hook: the path the service was
@@ -143,9 +147,10 @@ type dhcpClient struct {
 }
 
 func startDHCP(c config, self, ifname string) (*dhcpClient, error) {
-	// -f foreground, -R release the lease on exit, -t/-T discover 5 times 3 s
-	// apart, -A wait 5 s after a failed round before the next.
-	cmd := exec.Command(udhcpcPath, "-f", "-R", "-i", ifname, "-s", self, "-t", "5", "-T", "3", "-A", "5")
+	// -f foreground, -R release the lease on exit, -t/-T discover 5 times 2 s
+	// apart, -A wait 2 s after a failed round before the next: a device whose
+	// DHCP server is still starting gets a discover at least every 4 s.
+	cmd := exec.Command(udhcpcPath, "-f", "-R", "-i", ifname, "-s", self, "-t", "5", "-T", "2", "-A", "2")
 	cmd.Env = append(os.Environ(), hookEnv+"="+c.hookSocket())
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stdout

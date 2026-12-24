@@ -23,11 +23,12 @@
  *              sha256}]}, has each package downloaded once (kept by its
  *              sha256) and read like a loose one.
  *
- * Network reads go through `net` (the updater's Fetcher: fetch.js as the
+ * Network reads go through `net` (the updater's Fetcher: go/fetch.go as the
  * fetch uid). A GitHub source is read with the token the updater picked for
- * it (ctx.tokenFor; tokens.js), which goes to the API host (api.github.com)
- * only, and fetch.js drops on a redirect; an https source is read without
- * one. Folders (a `file` source, a USB stick) are read without
+ * it (ctx.tokenFor; the updater's tokens), which goes to the API host (api.github.com)
+ * only, and the fetch child drops on a redirect; an https source is read without
+ * one, with its codes (ctx.codesFor; the updater's codes) in an MGU-Codes header to
+ * its catalog's own host only, which the fetch child drops on a redirect too. Folders (a `file` source, a USB stick) are read without
  * following links, regular files only, every size bounded, never written.
  */
 const fs = require('fs');
@@ -43,6 +44,16 @@ const PACKAGE = /^([a-z0-9][a-z0-9_-]{0,63})@((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?
 const CHANNEL = /^(releases|tags|branch|branch:[A-Za-z0-9._][A-Za-z0-9._\/-]{0,199})$/;
 const SMALL = 1 << 20; // a JSON file of a source: catalog part, mgu-repo.json, component.json
 const ICON_BYTES = 128 << 10; // a component's icon (PNG)
+// a GitHub component read file by file (githubReader partFiles): at most this many files, this many at a time (go/fetch.go)
+const PART_FILES = 400;
+const PART_PARALLEL = 6;
+const MANIFEST_PARALLEL = 6;
+const COPY_CHUNK = 256 << 10;
+// what one queue's installs keep (batchCache): repo files by git id, and the last whole repo read
+const BATCH_BYTES = 16 << 20;
+const WHOLE_BYTES = 32 << 20;
+const DISK_BLOB_BYTES = 160 << 20;
+const GIT_ID = /^[0-9a-f]{40}$/;
 // a root-service package's mguService: the capability the tool made of it provides
 const SERVICE_KINDS = ['renderer', 'tether'];
 // Packed components carry one fixed mtime: the same tree gives the same bytes.
@@ -59,8 +70,14 @@ function readJsonFile(file) {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
-/* Writes a root-only file by rename: no reader sees it half written. */
-function writePrivate(file, text) {
+/* Writes a root-only file by rename: no reader sees it half written.
+ * sync: false skips fsync for content-addressed cache entries verified on read. */
+function writePrivate(file, text, sync) {
+    try {
+        if (fs.readFileSync(file).equals(Buffer.isBuffer(text) ? text : Buffer.from(text))) {
+            return;
+        }
+    } catch (e) { /* not there yet */ }
     const tmp = `${file}.tmp`;
     try {
         fs.unlinkSync(tmp);
@@ -68,12 +85,119 @@ function writePrivate(file, text) {
     const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
     try {
         fs.writeSync(fd, text);
-        fs.fsyncSync(fd);
+        if (sync !== false) {
+            fs.fsyncSync(fd);
+        }
     } finally {
         fs.closeSync(fd);
     }
     fs.chmodSync(tmp, 0o600);
     fs.renameSync(tmp, file);
+}
+
+/* Maps items with at most limit concurrent calls to fn(item, index), preserving order. */
+function mapLimit(items, limit, fn) {
+    const out = new Array(items.length);
+    let next = 0;
+    let failed = false;
+    const worker = () => {
+        if (failed || next >= items.length) {
+            return Promise.resolve();
+        }
+        const i = next++;
+        return Promise.resolve().then(() => fn(items[i], i)).then((v) => {
+            out[i] = v;
+            return worker();
+        }, (err) => {
+            failed = true;
+            throw err;
+        });
+    };
+    const n = Math.max(0, Math.min(limit, items.length));
+    return Promise.all(Array.from({ length: n }, worker)).then(() => out);
+}
+
+/* Streams regular file src (opened with O_NOFOLLOW|O_NONBLOCK) to dst (string or
+ * function(size) -> path, mode 0600) in COPY_CHUNK pieces, hashing with sha256.
+ * Resolves with { file, size, sha256 }. */
+function copyFileHashed(src, to, maxBytes, opts) {
+    const nonEmpty = !!(opts && opts.nonEmpty);
+    const sizeErr = (opts && opts.sizeError) || 'download is not a file of the expected size';
+    return new Promise((resolve, reject) => {
+        let inFd = null;
+        let outFd = null;
+        let dst = null;
+        let closed = false;
+        const finish = (err, res) => {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (inFd !== null) {
+                try { fs.closeSync(inFd); } catch (e) { /* closed */ }
+            }
+            if (outFd !== null) {
+                try { fs.closeSync(outFd); } catch (e) { /* closed */ }
+            }
+            if (err) {
+                if (dst) {
+                    rmQuiet(dst);
+                }
+                reject(err);
+            } else {
+                resolve(res);
+            }
+        };
+        try {
+            inFd = fs.openSync(src, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+            const st = fs.fstatSync(inFd);
+            if (!st.isFile() || (maxBytes && st.size > maxBytes) || (nonEmpty && st.size === 0)) {
+                throw new Error(sizeErr);
+            }
+            dst = typeof to === 'function' ? to(st.size) : to;
+            mkdirPrivate(path.dirname(dst));
+            outFd = fs.openSync(dst, 'w', (opts && opts.mode) || 0o600);
+        } catch (e) {
+            finish(e);
+            return;
+        }
+        const buf = Buffer.allocUnsafe(COPY_CHUNK);
+        const hash = crypto.createHash('sha256');
+        let total = 0;
+        const writeAll = (len, off) => {
+            fs.write(outFd, buf, off, len - off, null, (err, w) => {
+                if (err) {
+                    finish(err);
+                } else if (off + w < len) {
+                    writeAll(len, off + w);
+                } else {
+                    step();
+                }
+            });
+        };
+        const step = () => {
+            fs.read(inFd, buf, 0, buf.length, null, (err, n) => {
+                if (err) {
+                    finish(err);
+                } else if (!n) {
+                    if (nonEmpty && total === 0) {
+                        finish(new Error(sizeErr));
+                    } else {
+                        finish(null, { file: dst, size: total, sha256: hash.digest('hex') });
+                    }
+                } else {
+                    total += n;
+                    if (maxBytes && total > maxBytes) {
+                        finish(new Error(sizeErr));
+                        return;
+                    }
+                    hash.update(n === buf.length ? buf : buf.slice(0, n));
+                    writeAll(n, 0);
+                }
+            });
+        };
+        step();
+    });
 }
 
 function mkdirPrivate(dir) {
@@ -187,8 +311,10 @@ function isFileInside(root, rel) {
 
 const SKIP = (name) => name === '.git' || name === '.DS_Store' || name.indexOf('._') === 0;
 
+const WALK_FILES = 20000;
+
 /* The regular files under root/rel, { name (relative to rel), data, mode };
- * links are left out, at most maxBytes in all. */
+ * links are left out, at most maxBytes and WALK_FILES files in all. */
 function walkInside(root, rel, maxBytes) {
     const out = [];
     let total = 0;
@@ -207,8 +333,10 @@ function walkInside(root, rel, maxBytes) {
                 walk(path.join(dir, name), relName);
             } else if (st.isFile()) {
                 total += st.size;
-                if (total > maxBytes || out.length >= 20000) {
-                    throw new Error(`${rel}: more than ${maxBytes} bytes`);
+                if (total > maxBytes || out.length >= WALK_FILES) {
+                    const files = total <= maxBytes;
+                    const what = files ? `${WALK_FILES} files` : `${maxBytes} bytes`;
+                    throw Object.assign(new Error(`${rel ? `the folder ${rel}` : 'the source folder'} holds more than ${what}`), { tooBig: true, files });
                 }
                 out.push({ name: relName, data: readInside(root, path.posix.join(rel, relName), st.size), mode: st.mode & 0o777 });
             }
@@ -438,12 +566,16 @@ function repoCatalog(readFile, commit, revision, listDir, treeOf) {
             }
             return readFile(n).then((b) => ({ name: n, data: b }));
         }), Promise.reject(Object.assign(new Error('none'), { missing: true })));
-        return entries.reduce((p, rc) => p.then((list) => {
+        const slots = entries.map((rc) => {
             if (!rc || !ID.test(rc.id) || ['app', 'tool'].indexOf(rc.kind) < 0 || !safeRel(rc.path) || seen.has(rc.id)) {
-                skipped.push(`${rc && rc.id}: needs a unique id, kind app or tool and a path`);
-                return list;
+                return { skip: `${rc && rc.id}: needs a unique id, kind app or tool and a path` };
             }
             seen.add(rc.id);
+            return { rc };
+        });
+        const work = slots.filter((s) => s.rc);
+        return mapLimit(work, MANIFEST_PARALLEL, (slot) => {
+            const rc = slot.rc;
             const scripted = rc.kind === 'app' && rc.build !== undefined && rc.build !== 'unit';
             const manifest = typeof rc.manifest === 'string' && /^[A-Za-z0-9._-]+$/.test(rc.manifest) ? [rc.manifest] : null;
             const names = rc.kind === 'tool' ? ['component.json'] : manifest || (scripted ? ['app.json', 'package.json'] : ['mgu-app.json']);
@@ -493,7 +625,7 @@ function repoCatalog(readFile, commit, revision, listDir, treeOf) {
                     const rhmi = !scripted && rc.kind === 'app' && safeRel(c.tree || '') ? `${rc.path}/${c.tree}/rhmiData/` : null;
                     const iconRef = rc.kind !== 'app' ? null : scripted ? `${rc.path}/${safeRel(rc.icon) ? rc.icon : 'icon.png'}`
                         : rhmi ? `${rhmi}application.json` : null;
-                    return list.concat([Object.assign(catalogLib.checkExtras({
+                    slot.comp = Object.assign(catalogLib.checkExtras({
                         id: rc.id, kind: rc.kind, version: c.version, title: pick('title'), description: pick('description'),
                         texts: pick('texts'),
                         build: rc.kind === 'app' ? 'unit' : null, requires: Object.keys(requires).length ? requires : undefined,
@@ -509,7 +641,7 @@ function repoCatalog(readFile, commit, revision, listDir, treeOf) {
                         icon: iconRef || undefined,
                         commit: commit || null, revision: revision || null,
                         contentSpec: revision ? contentSpec(rc, script) : null
-                    }), rhmi ? { icon: { ref: iconRef, sha256: null, entryPoint: true } } : {})]);
+                    }), rhmi ? { icon: { ref: iconRef, sha256: null, entryPoint: true } } : {});
                 })
                 .catch((err) => {
                     if (err.rateLimited) {
@@ -517,11 +649,20 @@ function repoCatalog(readFile, commit, revision, listDir, treeOf) {
                     }
                     // a folder a pattern matched that is not an app (no manifest) is no component
                     if (!(rc.pattern && err.missing)) {
-                        skipped.push(`${rc.id}: ${err.missing ? `${names.map((n) => `${rc.path}/${n}`).join(' or ')} is missing` : err.message}`);
+                        slot.skip = `${rc.id}: ${err.missing ? `${names.map((n) => `${rc.path}/${n}`).join(' or ')} is missing` : err.message}`;
                     }
-                    return list;
                 });
-        }), Promise.resolve([])).then((components) => {
+        }).then(() => {
+            const components = [];
+            slots.forEach((s) => {
+                if (s.comp) {
+                    components.push(s.comp);
+                } else if (s.skip) {
+                    skipped.push(s.skip);
+                }
+            });
+            return components;
+        }).then((components) => {
             // a folder leaves out what other components inside it are made of; a build script that names
             // no shared files reads the whole repo but the other apps' folders
             const specs = components.filter((c) => c.contentSpec);
@@ -575,7 +716,12 @@ function contentOf(tree, spec) {
         const children = new Map();
         tree.entries.forEach((e) => {
             const parent = e.path.indexOf('/') < 0 ? '' : e.path.slice(0, e.path.lastIndexOf('/'));
-            children.set(parent, (children.get(parent) || []).concat([e.path]));
+            let list = children.get(parent);
+            if (!list) {
+                list = [];
+                children.set(parent, list);
+            }
+            list.push(e.path);
         });
         Object.defineProperty(tree, 'index', { value: { sha: new Map(tree.entries.map((e) => [e.path, e.sha])), children } });
     }
@@ -631,7 +777,7 @@ function packComponent(entry, files) {
         if (!c || c.id !== entry.id || c.version !== entry.version) {
             throw new Error(`${entry.path}/mgu-app.json does not name ${entry.id}@${entry.version}`);
         }
-        return tar.tgz(files.map((f) => ({ name: f.name, data: f.data, mode: f.mode & 0o111 ? 0o755 : 0o644 })).sort(byName), MTIME);
+        return tar.tgzAsync(files.map((f) => ({ name: f.name, data: f.data, mode: f.mode & 0o111 ? 0o755 : 0o644 })).sort(byName), MTIME);
     }
     if (entry.daemon) {
         return packService(entry, byPath);
@@ -666,7 +812,7 @@ function packComponent(entry, files) {
                 throw new Error(`${entry.id}: bad unit name ${u.name}`);
             }
             entries.push({ name: `units/${u.name}`, data: take(u.from || u.name, 'unit'), mode: 0o644 });
-            return { name: u.name };
+            return u.runsInSafeMode === true ? { name: u.name, runsInSafeMode: true } : { name: u.name };
         })
     });
     if (c.dropins !== undefined) {
@@ -680,7 +826,7 @@ function packComponent(entry, files) {
     }
     delete manifest.build;
     entries.push({ name: 'component.json', data: Buffer.from(JSON.stringify(manifest, null, 2) + '\n'), mode: 0o644 });
-    return tar.tgz(entries.sort(byName), MTIME);
+    return tar.tgzAsync(entries.sort(byName), MTIME);
 }
 
 /* The systemd unit of a service tool (checkService), running its program
@@ -725,7 +871,7 @@ function packService(entry, byPath) {
     if (entry.mguHmi) {
         manifest.mguHmi = entry.mguHmi;
     }
-    return tar.tgz([
+    return tar.tgzAsync([
         { name: 'component.json', data: Buffer.from(JSON.stringify(manifest, null, 2) + '\n'), mode: 0o644 },
         { name: `files/${sv.exec}`, data: bin.data, mode: 0o755 },
         { name: `units/${unit}`, data: Buffer.from(serviceUnit(entry)), mode: 0o644 }
@@ -851,7 +997,7 @@ function packPreload(entry, byPath) {
     if (entry.mguNeeds) {
         manifest.mguNeeds = entry.mguNeeds;
     }
-    return tar.tgz([
+    return tar.tgzAsync([
         { name: 'component.json', data: Buffer.from(JSON.stringify(manifest, null, 2) + '\n'), mode: 0o644 },
         { name: `files/${pl.library}`, data: lib.data, mode: 0o755 },
         { name: 'files/guard.sh', data: guardSh, mode: 0o755 },
@@ -968,7 +1114,8 @@ function renameApp(entry, files, unitId) {
  * OAP package's package.json name (flat, under package/, an .mgu's
  * source/); null for a tool kit or anything else. */
 function packageId(bytes, maxBytes) {
-    return tar.untgz(bytes, maxBytes).then((members) => {
+    const input = typeof bytes === 'string' ? fs.createReadStream(bytes) : bytes;
+    return tar.untgz(input, maxBytes).then((members) => {
         const byName = new Map(members.map((m) => [m.name.replace(/^\.\//, ''), m.data]));
         if (byName.has('component.json')) {
             return null;
@@ -994,6 +1141,14 @@ function ua(version) {
     return { 'User-Agent': `mgu-updater/${version}` };
 }
 
+function gzipHeaders(h) {
+    return Object.assign({ 'Accept-Encoding': 'gzip' }, h);
+}
+
+function fetchCached(net, url, headers, name, maxBytes, opts) {
+    return net.cached ? net.cached(url, headers, name, maxBytes, opts) : net.get(url, headers, name, maxBytes, null, null, opts);
+}
+
 /* GitHub refusing a token: 401, or a 403 that is no rate limit (an
  * organisation's SSO, a permission, a GitHub App not installed there). */
 function tokenRefused(err) {
@@ -1013,9 +1168,168 @@ function missing(err) {
 /* Every reader has: network (it needs the internet); catalog() -> { mode,
  * channel, commit, components, skipped }; artifact(entry, onProgress) -> a
  * catalog or releases entry's bytes; icon(entry) -> its icon's bytes (at most
- * ICON_BYTES; readers whose entries can name one); files(commit, onProgress, under) -> the
+ * ICON_BYTES; readers whose entries can name one); files(commit, onProgress, under, paths) -> the
  * repo's files ({ name relative to the repo root, data, mode }) for a
- * repo-tree entry, those under the folder `under` when it is given. */
+ * repo-tree entry, those under the folder `under` when it is given; paths
+ * (partPaths), when given, lets a reader read only the files under them
+ * (a GitHub reader marks them `partial`: a build that fails with only
+ * those runs again with the whole repo). */
+
+/* The paths a repo-tree entry is made from, for a reader to read only
+ * those: a component's folder (a service or preload tool: the one file of
+ * it that it packs), or for an app a build script makes, its folder, the
+ * files its build.shared names and the script. null when the build names
+ * no shared files (it reads the whole repo). */
+function partPaths(entry) {
+    if (!entry.path) {
+        return null;
+    }
+    const one = (entry.daemon && entry.daemon.exec) || (entry.preload && entry.preload.library);
+    if (one) {
+        return [`${entry.path}/${one}`];
+    }
+    if (!entry.script) {
+        return [entry.path];
+    }
+    const spec = contentSpec({ kind: 'app', path: entry.path, build: entry.buildSpec }, entry.script);
+    return spec.paths[0] === '' ? null : spec.paths;
+}
+
+/* The paths an app a build script makes is built from when its repo is
+ * too big to hand the build whole: its folder, the files its build.shared
+ * names and the script. */
+function buildPaths(entry) {
+    const b = entry.buildSpec || {};
+    return [entry.path].concat(Array.isArray(b.shared) ? b.shared : [], [b.python, b.node])
+        .filter((p) => typeof p === 'string' && safeRel(p));
+}
+
+/* What the installs of one run of the updater's queue keep for each other
+ * (Updater.next clears it when the queue is empty): commits' trees (by
+ * repo and commit), repo files by their git id, at most BATCH_BYTES, and
+ * the last whole repo read, when it unpacked to at most WHOLE_BYTES. With
+ * dir, the repo files also stay there by their git id for the next runs (a
+ * repo's shared build files are not read again for each app installed on
+ * its own), at most maxDisk bytes: before a file is written, the least
+ * recently used ones the current install does not use go first, and a file
+ * that still does not fit is kept for this run only. drop() empties dir. */
+function batchCache(dir, maxDisk) {
+    const cap = maxDisk || DISK_BLOB_BYTES;
+    const file = (id) => (dir && GIT_ID.test(id) ? path.join(dir, id) : null);
+    // dir as this run sees it: name -> { size, t } (last used), and their bytes
+    let disk = null;
+    let diskBytes = 0;
+    const onDisk = () => {
+        if (!disk) {
+            disk = new Map();
+            diskBytes = 0;
+            try {
+                fs.readdirSync(dir).forEach((n) => {
+                    const st = fs.statSync(path.join(dir, n));
+                    disk.set(n, { size: st.size, t: st.mtime.getTime() });
+                    diskBytes += st.size;
+                });
+            } catch (e) { /* none kept */ }
+        }
+        return disk;
+    };
+    const forget = (n) => {
+        rmQuiet(path.join(dir, n));
+        diskBytes -= disk.get(n).size;
+        disk.delete(n);
+    };
+    // makes room for n more bytes, sparing the files in inUse; whether they fit
+    const room = (n, inUse) => {
+        const kept = onDisk();
+        if (diskBytes + n <= cap) {
+            return true;
+        }
+        const spare = Array.from(kept.keys()).filter((k) => !inUse.has(k)).sort((a, b) => kept.get(a).t - kept.get(b).t);
+        if (diskBytes - spare.reduce((b, k) => b + kept.get(k).size, 0) + n > cap) {
+            return false;
+        }
+        while (diskBytes + n > cap) {
+            forget(spare.shift());
+        }
+        return true;
+    };
+    return {
+        trees: new Map(),
+        blobs: new Map(),
+        bytes: 0,
+        whole: null,
+        // inUse: the git ids of the files the current install reads
+        keep(id, data, inUse) {
+            if (!this.blobs.has(id) && this.bytes + data.length <= BATCH_BYTES) {
+                this.blobs.set(id, data);
+                this.bytes += data.length;
+            }
+            const f = file(id);
+            if (f && !onDisk().has(id) && room(data.length, inUse)) {
+                try {
+                    mkdirPrivate(dir);
+                    writePrivate(f, data, false);
+                    disk.set(id, { size: data.length, t: Date.now() });
+                    diskBytes += data.length;
+                } catch (e) { /* kept for this run only */ }
+            }
+        },
+        // a file by its git id: this run's, else the one kept in dir when it still is that file
+        blob(id) {
+            if (this.blobs.has(id)) {
+                return this.blobs.get(id);
+            }
+            const f = file(id);
+            let data = null;
+            try {
+                data = f ? fs.readFileSync(f) : null;
+            } catch (e) { /* not kept */ }
+            if (!data) {
+                return null;
+            }
+            const kept = onDisk().get(id);
+            if (gitBlobId(data) !== id) {
+                if (kept) {
+                    forget(id);
+                } else {
+                    rmQuiet(f);
+                }
+                return null;
+            }
+            if (kept) {
+                kept.t = Date.now();
+            }
+            return data;
+        },
+        releaseMem() {
+            this.blobs.clear();
+            this.bytes = 0;
+            this.whole = null;
+        },
+        clear() {
+            this.trees.clear();
+            this.releaseMem();
+            disk = null;
+        },
+        drop() {
+            try {
+                fs.readdirSync(dir).forEach((n) => rmQuiet(path.join(dir, n)));
+            } catch (e) { /* none kept */ }
+            disk = null;
+        }
+    };
+}
+
+function rmQuiet(file) {
+    try {
+        fs.unlinkSync(file);
+    } catch (e) { /* gone */ }
+}
+
+/* A file's git id (a tree entry's sha). */
+function gitBlobId(data) {
+    return crypto.createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex');
+}
 
 /* A folder source: catalog.json or mgu-repo.json at root. */
 function folderReader(root, ctx) {
@@ -1051,15 +1365,49 @@ function folderReader(root, ctx) {
             }
             throw new Error('no catalog.json or mgu-repo.json');
         }),
-        artifact: (entry, onProgress) => {
+        artifact: (entry, onProgress, opts) => {
             const url = entry.artifact.url || entry.artifact.name;
             if (/^https:\/\//.test(url)) {
-                return ctx.net.get(url, ua(ctx.version), entry.artifact.name, entry.artifact.size, onProgress);
+                return ctx.net.get(url, ua(ctx.version), entry.artifact.name, entry.artifact.size, onProgress, null, opts);
             }
-            return Promise.resolve().then(() => readInside(root, url.replace(/^\.\//, ''), entry.artifact.size));
+            const rel = url.replace(/^\.\//, '');
+            if (opts && opts.to) {
+                return Promise.resolve().then(() => safePath(root, rel))
+                    .then((src) => copyFileHashed(src, opts.to, entry.artifact.size));
+            }
+            return Promise.resolve().then(() => readInside(root, rel, entry.artifact.size));
         },
-        files: (commit, onProgress, under) => Promise.resolve().then(() => walkInside(root, under || '', ctx.maxBuildBytes)
-            .map((f) => (under ? Object.assign(f, { name: `${under}/${f.name}` }) : f))),
+        // with paths, the files under each (one not there left out, but the first), at most maxBuildBytes in all
+        files: (commit, onProgress, under, paths) => Promise.resolve().then(() => {
+            if (!paths) {
+                return walkInside(root, under || '', ctx.maxBuildBytes).map((f) => (under ? Object.assign(f, { name: `${under}/${f.name}` }) : f));
+            }
+            const max = ctx.maxBuildBytes;
+            const seen = new Set();
+            let total = 0;
+            return paths.reduce((out, p, i) => {
+                let st;
+                try {
+                    st = fs.lstatSync(safePath(root, p));
+                } catch (e) {
+                    if (i && e.code === 'ENOENT') {
+                        return out;
+                    }
+                    throw e;
+                }
+                let got;
+                try {
+                    got = (st.isDirectory() ? walkInside(root, p, max - total).map((f) => Object.assign(f, { name: `${p}/${f.name}` }))
+                        : st.isFile() ? [{ name: p, data: readInside(root, p, max - total), mode: st.mode & 0o777 }] : [])
+                        .filter((f) => !seen.has(f.name) && seen.add(f.name));
+                } catch (e) {
+                    // past the first path, the limit is what is left of it
+                    throw i && e.tooBig && !e.files ? Object.assign(new Error(`${paths.join(', ')} hold more than ${max} bytes`), { tooBig: true }) : e;
+                }
+                total += got.reduce((n, f) => n + f.data.length, 0);
+                return out.concat(got);
+            }, []);
+        }),
         icon: (entry) => (/^https:\/\//.test(entry.icon.ref) ? ctx.net.get(entry.icon.ref, ua(ctx.version), 'icon.png', ICON_BYTES)
             : iconOf(entry, (rel, max) => Promise.resolve().then(() => {
                 if (!safeRel(rel)) {
@@ -1129,6 +1477,28 @@ function keptBytes(dir) {
  * id>/index.json keeps by its sha256. */
 function httpsReader(s, ctx) {
     const cache = ctx.cacheDir ? path.join(ctx.cacheDir, s.id) : null;
+    // ref against the catalog's address; null when it is no address Node can parse
+    const resolve = (ref) => {
+        try {
+            return new URL(ref, s.url).toString();
+        } catch (e) {
+            return null;
+        }
+    };
+    // the host a URL names, or null when it names none (a URL Node does not take: its request fails as a source error)
+    const hostOf = (url) => {
+        try {
+            return new URL(url).host;
+        } catch (e) {
+            return null;
+        }
+    };
+    // the request headers for url: the source's codes (or, while one is being added, those) on the catalog's own host
+    const headersFor = (url, codes) => {
+        const list = codes || (ctx.codesFor ? ctx.codesFor(s.id) : []);
+        const host = list.length && /^https:\/\//.test(url) ? hostOf(url) : null;
+        return host && host === hostOf(s.url) ? Object.assign(ua(ctx.version), { 'MGU-Codes': list.join(', ') }) : ua(ctx.version);
+    };
     const cached = (sha) => (cache ? path.join(cache, `${sha}.tgz`) : null);
     const memoFile = cache ? path.join(cache, 'index.json') : null;
     const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -1207,7 +1577,7 @@ function httpsReader(s, ctx) {
                     }
                     // fresh: the bytes downloaded now, kept only while the newest of their id
                     const got = kept ? Promise.resolve({ data: fs.readFileSync(cached(sha)) }) :
-                        ctx.net.get(url, ua(ctx.version), name, INDEX_PACKAGE_BYTES).then((b) => {
+                        ctx.net.get(url, headersFor(url), name, INDEX_PACKAGE_BYTES).then((b) => {
                             if (sha256(b) !== sha) {
                                 throw new Error('does not match the sha256 in the index');
                             }
@@ -1254,8 +1624,9 @@ function httpsReader(s, ctx) {
             return { mode: 'index', commit: null, skipped, components: Array.from(newest.values()).sort((a, b) => (a.id < b.id ? -1 : 1)) };
         });
     };
-    /* An artifact's bytes; an index's package is checked against its sha256 and kept (keep). */
-    const artifact = (entry, onProgress) => {
+    /* An artifact's bytes (or streamed { file, size, sha256 } when opts.to is given
+     * for a plain catalog); an index's package is checked against its sha256 and kept (keep). */
+    const artifact = (entry, onProgress, opts) => {
         const index = entry.artifact.index;
         const file = index && cached(entry.artifact.sha256);
         // what a version 2 index says of a package is the package's own word
@@ -1272,8 +1643,12 @@ function httpsReader(s, ctx) {
                 return own(b);
             }
         }
-        const url = new URL(entry.artifact.url || entry.artifact.name, s.url).toString();
-        const got = ctx.net.get(url, ua(ctx.version), entry.artifact.name, entry.artifact.size, onProgress);
+        const url = resolve(entry.artifact.url || entry.artifact.name);
+        if (!url) {
+            return Promise.reject(new Error(`${entry.artifact.name}: not a usable address`));
+        }
+        const reqOpts = !index ? opts : opts && opts.fresh ? { fresh: true } : undefined;
+        const got = ctx.net.get(url, headersFor(url), entry.artifact.name, entry.artifact.size, onProgress, null, reqOpts);
         if (!index) {
             return got;
         }
@@ -1289,7 +1664,14 @@ function httpsReader(s, ctx) {
     };
     return {
         network: true,
-        catalog: () => ctx.net.get(s.url, ua(ctx.version), 'catalog.json', 4 << 20).then((b) => {
+        /* opts.codes: the codes to send instead of the stored ones (one being
+         * added). With codes the answer is never taken from the ETag cache,
+         * which keeps one answer per URL. */
+        catalog: (opts) => {
+            const headers = gzipHeaders(headersFor(s.url, opts && opts.codes));
+            const read = headers['MGU-Codes'] ? ctx.net.get(s.url, headers, 'catalog.json', 4 << 20, null, null, { gunzip: true })
+                : fetchCached(ctx.net, s.url, headers, 'catalog.json', 4 << 20, { gunzip: true });
+            return read.then((b) => {
             const text = b.toString('utf8');
             let doc = null;
             try {
@@ -1299,18 +1681,19 @@ function httpsReader(s, ctx) {
                 return doc.version === 2 ? fromIndex2(doc) : fromIndex(doc);
             }
             return Object.assign({ mode: 'catalog' }, catalogLib.parse(text));
-        }),
+            });
+        },
         artifact,
         icon: (entry) => {
             if (entry.icon.packaged) {
                 // a version 1 index's package
                 return artifact(entry).then((b) => packagedIcon(b, entry, ctx.maxBuildBytes));
             }
-            const url = new URL(entry.icon.ref, s.url).toString();
-            if (!/^https:\/\//.test(url)) {
+            const url = resolve(entry.icon.ref);
+            if (!url || !/^https:\/\//.test(url)) {
                 return Promise.reject(new Error('an icon needs an https url'));
             }
-            return ctx.net.get(url, ua(ctx.version), 'icon.png', ICON_BYTES);
+            return ctx.net.get(url, headersFor(url), 'icon.png', ICON_BYTES);
         },
         files: () => Promise.reject(new Error('an https source has no repo tree'))
     };
@@ -1413,12 +1796,14 @@ function githubReader(s, ctx) {
         });
     };
     // asked for again with their ETag: an unchanged answer is a 304 and the body kept from before
-    const json = (url, name) => counted(url, () => ctx.net.cached(url, headers(url, 'application/vnd.github+json'), name, 4 << 20))
+    const json = (url, name) => counted(url, () => ctx.net.cached(url, gzipHeaders(headers(url, 'application/vnd.github+json')), name, 4 << 20, { gunzip: true }))
         .then((b) => parseJson(b, url));
     // a listing read before from the same commit or the same catalog.json (its memoKey): the updater's copy
     const reuse = (key) => (ctx.reuse ? ctx.reuse(key) : null);
-    const raw = (url, name, max, onProgress, anon) => counted(url, () => ctx.net.get(url, headers(url, 'application/octet-stream', anon),
-        name, max, onProgress));
+    const raw = (url, name, max, onProgress, anon, opts) => {
+        const h = headers(url, 'application/octet-stream', anon);
+        return counted(url, () => ctx.net.get(url, opts && opts.gunzip ? gzipHeaders(h) : h, name, max, onProgress, null, opts));
+    };
     // the tarball endpoint redirects to codeload for its JSON media type; octet-stream is refused (415).
     // Without a token, codeload itself.
     const tarball = (commit, onProgress, anon) => {
@@ -1439,17 +1824,17 @@ function githubReader(s, ctx) {
         });
     });
     // a file's own bytes from the contents API (else it answers with JSON around them)
-    const content = (url, name, max) => counted(url, () => ctx.net.get(url, headers(url, 'application/vnd.github.raw+json'), name, max));
+    const content = (url, name, max) => counted(url, () => ctx.net.get(url, gzipHeaders(headers(url, 'application/vnd.github.raw+json')), name, max, null, null, { gunzip: true }));
     const encode = (rel) => rel.split('/').map(encodeURIComponent).join('/');
     // a file of the repo at a commit: raw.githubusercontent.com without a token, else the contents API
-    const fileAt = (sha, rel, max, anon) => (anon || anonymous() ? raw(`${rawHost}/${s.repo}/${sha}/${encode(rel)}`, path.posix.basename(rel), max)
+    const fileAt = (sha, rel, max, anon) => (anon || anonymous() ? raw(`${rawHost}/${s.repo}/${sha}/${encode(rel)}`, path.posix.basename(rel), max, null, anon, { gunzip: true })
         : content(`${repoUrl}/contents/${encode(rel)}?ref=${sha}`, path.posix.basename(rel), max));
     // a release asset's download from github.com, which redirects to its storage
     const download = (tag, name) => `${web}/${s.repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
     // the refs github.com advertises to git (parseRefs)
     const refs = () => {
         const url = `${web}/${s.repo}.git/info/refs?service=git-upload-pack`;
-        return counted(url, () => ctx.net.get(url, ua(ctx.version), 'refs', 4 << 20)).then(parseRefs);
+        return counted(url, () => fetchCached(ctx.net, url, gzipHeaders(ua(ctx.version)), 'refs', 4 << 20, { gunzip: true })).then(parseRefs);
     };
     // an icon named by a release asset's name is that asset; an https URL stays
     const assetIcon = (c, assets) => {
@@ -1473,9 +1858,9 @@ function githubReader(s, ctx) {
         if (known) {
             return Promise.resolve(known);
         }
-        return raw(asset.url, 'catalog.json', 4 << 20).then((b) => {
+        return raw(asset.url, 'catalog.json', 4 << 20, null, undefined, { gunzip: true }).then((b) => {
             const cat = Object.assign({ mode: 'catalog', memoKey: key }, catalogLib.parse(b.toString('utf8')));
-            cat.components.forEach((c) => assetIcon(c, release.assets || []));
+            cat.components.concat(cat.offers).forEach((c) => assetIcon(c, release.assets || []));
             return cat;
         });
     };
@@ -1486,14 +1871,14 @@ function githubReader(s, ctx) {
      * null when it is not there or no catalog. */
     const webCatalog = () => {
         const url = download('catalog', 'catalog.json');
-        return counted(url, () => ctx.net.cached(url, headers(url, 'application/octet-stream'), 'catalog.json', 4 << 20)).then((b) => {
+        return counted(url, () => ctx.net.cached(url, gzipHeaders(headers(url, 'application/octet-stream')), 'catalog.json', 4 << 20, { gunzip: true })).then((b) => {
             let cat;
             try {
                 cat = Object.assign({ mode: 'catalog' }, catalogLib.parse(b.toString('utf8')));
             } catch (e) {
                 return null;
             }
-            cat.components.forEach((c) => {
+            cat.components.concat(cat.offers).forEach((c) => {
                 if (c.icon && !/^https:\/\//.test(c.icon.ref)) {
                     c.icon.ref = download('catalog', c.icon.ref);
                 }
@@ -1542,7 +1927,7 @@ function githubReader(s, ctx) {
         if (known) {
             return Promise.resolve(known);
         }
-        const titles = meta ? raw(meta.url, 'mgu-store.json', SMALL)
+        const titles = meta ? raw(meta.url, 'mgu-store.json', SMALL, null, undefined, { gunzip: true })
             .then((b) => (parseJson(b, 'mgu-store.json') || {}).apps || {}, () => null) : Promise.resolve({});
         return titles.then((apps) => ({
             mode: 'releases',
@@ -1573,7 +1958,8 @@ function githubReader(s, ctx) {
             // asked again it is the same
             throw Object.assign(new Error(t && t.truncated ? 'the tree is too large to list' : 'not a tree'), { permanent: true });
         }
-        return { sha: t.sha, entries: t.tree.filter((e) => e && typeof e.path === 'string' && typeof e.sha === 'string').map((e) => ({ path: e.path, sha: e.sha })) };
+        return { sha: t.sha, entries: t.tree.filter((e) => e && typeof e.path === 'string' && typeof e.sha === 'string')
+            .map((e) => ({ path: e.path, sha: e.sha, type: e.type, mode: e.mode, size: e.size })) };
     });
 
     const atCommit = (sha, revision) => {
@@ -1667,7 +2053,7 @@ function githubReader(s, ctx) {
         const branch = channel.slice('branch:'.length);
         // the head commit's sha alone (its media type): the commit's files are read only when it moved
         const url = `${repoUrl}/commits/${encodeURIComponent(branch)}`;
-        return counted(url, () => ctx.net.cached(url, headers(url, 'application/vnd.github.sha'), 'commit.sha', 1024))
+        return counted(url, () => ctx.net.cached(url, gzipHeaders(headers(url, 'application/vnd.github.sha')), 'commit.sha', 1024, { gunzip: true }))
             .then((b) => atCommit(b.toString('utf8').trim(), true), (err) => {
                 throw err.status === 404 || err.status === 422 ? new Error(`no branch ${branch}`) : err;
             });
@@ -1678,6 +2064,106 @@ function githubReader(s, ctx) {
         const all = names.concat(got.map((b) => b && b.name).filter((n) => typeof n === 'string' && CHANNEL.test(`branch:${n}`)));
         return got.length === 100 && page < PROBE_PAGES ? branchList(page + 1, all) : { names: all, more: got.length === 100 };
     });
+
+    /* The repo's files at commit from its tarball, the top folder
+     * (<owner>-<repo>-<sha>/) left off; the batch keeps the last one. */
+    const wholeRepo = (commit, onProgress) => {
+        const batch = ctx.batch;
+        const key = `${s.repo} ${commit}`;
+        if (batch && batch.whole && batch.whole.key === key) {
+            return Promise.resolve(batch.whole.files);
+        }
+        return tokenOrNone((anon) => tarball(commit, onProgress, anon))
+            .then((buf) => tar.untgz(buf, ctx.maxBuildBytes))
+            .then((members) => {
+                const files = members.map((m) => ({ name: m.name.slice(m.name.indexOf('/') + 1), data: m.data, mode: m.mode }))
+                    .filter((m) => m.name && !m.name.split('/').some(SKIP));
+                if (batch && files.reduce((n, f) => n + f.data.length, 0) <= WHOLE_BYTES) {
+                    batch.whole = { key, files };
+                }
+                return files;
+            });
+    };
+
+    /* The files under paths at commit, by the commit's tree (one API
+     * request, kept for the batch), from raw.githubusercontent.com without
+     * a token in one download child (PART_PARALLEL at a time, the largest
+     * first, over connections it keeps open), gzipped on the way, and
+     * checked against their git ids; a file the batch holds by that id is
+     * not read again. onProgress(bytes, total) in the files' own sizes, each
+     * file's share growing as its gzipped bytes come. Links and submodules
+     * are left out, as a tarball leaves them. Rejects when the first path is
+     * not there, or for more than PART_FILES files. */
+    const partFiles = (commit, paths, onProgress) => {
+        const batch = ctx.batch;
+        const key = `${s.repo} ${commit}`;
+        const tree = batch && batch.trees.has(key) ? batch.trees.get(key) : treeAt(commit);
+        if (batch) {
+            batch.trees.set(key, tree);
+        }
+        const inside = (rel, p) => rel === p || rel.indexOf(`${p}/`) === 0;
+        const sizeOf = (e) => Number(e.size) || 0;
+        return tree.then((t) => {
+            const want = t.entries.filter((e) => e.type === 'blob' && e.mode !== '120000' && !e.path.split('/').some(SKIP) &&
+                paths.some((p) => inside(e.path, p)));
+            if (!want.some((e) => inside(e.path, paths[0]))) {
+                throw new Error(`no ${paths[0]}`);
+            }
+            if (want.length > PART_FILES) {
+                throw new Error(`${want.length} files`);
+            }
+            const total = want.reduce((n, e) => n + sizeOf(e), 0);
+            const got = new Map(want.map((e) => [e, batch ? batch.blob(e.sha) : null]).filter((x) => x[1]));
+            const share = new Map(Array.from(got.keys()).map((e) => [e, sizeOf(e)]));
+            const show = () => {
+                if (onProgress) {
+                    onProgress(Array.from(share.values()).reduce((n, b) => n + b, 0), total);
+                }
+            };
+            show();
+            // a file at a commit never changes, and is checked: a cut download goes on from where it
+            // stopped; one pieced together from cut tries that is not the file is read once more, whole
+            const read = (list, fresh) => {
+                const urls = list.map((e) => `${rawHost}/${s.repo}/${commit}/${encode(e.path)}`);
+                return counted(urls[0], () => ctx.net.getAll(urls.map((url, k) => ({ url, name: path.posix.basename(list[k].path),
+                    maxBytes: sizeOf(list[k]) + 65536 + (sizeOf(list[k]) >> 3) })),
+                Object.assign({ Accept: 'application/octet-stream', 'Accept-Encoding': 'gzip' }, ua(ctx.version)),
+                { immutable: true, fresh, parallel: PART_PARALLEL }, (k, bytes, wire) => {
+                    if (wire) {
+                        share.set(list[k], Math.max(share.get(list[k]) || 0, Math.floor(sizeOf(list[k]) * Math.min(1, bytes / wire))));
+                        show();
+                    }
+                }, ['content-encoding']))
+                    .then((bufs) => Promise.all(bufs.map((b, k) => (/^gzip$/i.test(b.headers['content-encoding'] || '')
+                        ? tar.gunzipBounded(b, sizeOf(list[k])) : Promise.resolve(b))
+                        .then((data) => (gitBlobId(data) === list[k].sha ? data : null), () => null)
+                        .then((data) => {
+                            if (data) {
+                                got.set(list[k], data);
+                                share.set(list[k], sizeOf(list[k]));
+                                return null;
+                            }
+                            if (b.resumed && !fresh) {
+                                return list[k];
+                            }
+                            throw new Error(`${list[k].path} is not the file the tree lists`);
+                        }))))
+                    .then((again) => {
+                        show();
+                        again = again.filter(Boolean);
+                        return again.length ? read(again, true) : null;
+                    });
+            };
+            const missing = want.filter((e) => !got.has(e)).sort((a, b) => sizeOf(b) - sizeOf(a));
+            const inUse = new Set(want.map((e) => e.sha));
+            return (missing.length ? read(missing, false) : Promise.resolve()).then(() => want.map((e) => {
+                if (batch) {
+                    batch.keep(e.sha, got.get(e), inUse);
+                }
+                return { name: e.path, data: got.get(e), mode: e.mode === '100755' ? 0o755 : 0o644 };
+            }));
+        });
+    };
 
     return {
         network: true,
@@ -1742,7 +2228,7 @@ function githubReader(s, ctx) {
                 throw err;
             });
         },
-        artifact: (entry, onProgress) => tokenOrNone((anon) => raw(entry.artifact.url, entry.artifact.name, entry.artifact.size, onProgress, anon)),
+        artifact: (entry, onProgress, opts) => tokenOrNone((anon) => raw(entry.artifact.url, entry.artifact.name, entry.artifact.size, onProgress, anon, opts)),
         // a repo tree's icon is its file at the listed commit
         icon: (entry) => (/^https:\/\//.test(entry.icon.ref) ? tokenOrNone((anon) => raw(entry.icon.ref, 'icon.png', ICON_BYTES, null, anon))
             : entry.commit && safeRel(entry.icon.ref) ? iconOf(entry, (rel, max) => (safeRel(rel)
@@ -1750,11 +2236,16 @@ function githubReader(s, ctx) {
                 : Promise.reject(new Error('an icon path stays inside the repo'))))
                 : Promise.reject(new Error('an icon is a release asset, an https url or a file of the repo tree'))),
         treeAt,
-        files: (commit, onProgress, under) => tokenOrNone((anon) => tarball(commit, onProgress, anon))
-            .then((buf) => tar.untgz(buf, ctx.maxBuildBytes))
-            // the tarball's one top folder (<owner>-<repo>-<sha>/) is left off
-            .then((members) => members.map((m) => ({ name: m.name.slice(m.name.indexOf('/') + 1), data: m.data, mode: m.mode }))
-                .filter((m) => m.name && !m.name.split('/').some(SKIP) && (!under || m.name.indexOf(`${under}/`) === 0)))
+        files: (commit, onProgress, under, paths) => {
+            const whole = () => wholeRepo(commit, onProgress).then((files) => files.filter((m) => !under || m.name.indexOf(`${under}/`) === 0));
+            if (!paths) {
+                return whole();
+            }
+            return partFiles(commit, paths, onProgress).then((files) => Object.assign(files, { partial: true }), (err) => {
+                console.log(`source ${s.id}: ${paths[0]} at ${commit.slice(0, 7)}: the whole repo (${err.message})`);
+                return whole();
+            });
+        }
     };
 }
 
@@ -1844,16 +2335,20 @@ function packageInfo(members) {
     const pkg = parseJson(byName.get(`${base}package.json`), 'package.json');
     let title = null;
     const rhmi = base === 'source/' ? 'rhmiData/' : `${base}rhmiData/`;
+    let app = null;
+    try {
+        const doc = parseJson(byName.get(`${rhmi}application.json`), 'application.json');
+        app = doc && doc.application ? doc.application : null;
+    } catch (e) { /* no application.json */ }
     // the HMIs its rhmiData has a UI for: application.json's uiDescriptions[].hmi, else its uiDescriptions/<hmi>/ folders
     const hmi = [];
-    try {
-        const uis = parseJson(byName.get(`${rhmi}application.json`), 'application.json').application.uiDescriptions || [];
-        uis.forEach((u) => (u && Array.isArray(u.hmi) ? u.hmi : []).forEach((h) => {
+    if (app && Array.isArray(app.uiDescriptions)) {
+        app.uiDescriptions.forEach((u) => (u && Array.isArray(u.hmi) ? u.hmi : []).forEach((h) => {
             if (catalogLib.HMIS.indexOf(h) >= 0 && hmi.indexOf(h) < 0) {
                 hmi.push(h);
             }
         }));
-    } catch (e) { /* no application.json */ }
+    }
     if (!hmi.length) {
         byName.forEach((data, name) => {
             const m = name.slice(0, rhmi.length) === rhmi && /^uiDescriptions\/([^/]+)\//.exec(name.slice(rhmi.length));
@@ -1862,26 +2357,23 @@ function packageInfo(members) {
             }
         });
     }
-    try {
-        const app = parseJson(byName.get(`${rhmi}application.json`), 'application.json').application;
-        const textId = app.entryPoints && app.entryPoints[0] && app.entryPoints[0].textId;
-        const groups = (app.variantGroups || []).map((g) => String(g.stringsPath || '').replace(/^\.\//, ''));
-        ['variantGroups/Common/texts'].concat(groups).some((dir) => {
-            const t = byName.get(`${rhmi}${dir}/en_GB.json`);
-            const text = t && textId && parseJson(t, 'en_GB.json')[textId];
-            title = typeof text === 'string' && text ? text : null;
-            return !!title;
-        });
-    } catch (e) { /* no entry-point text */ }
+    if (app) {
+        try {
+            const textId = app.entryPoints && app.entryPoints[0] && app.entryPoints[0].textId;
+            const groups = (app.variantGroups || []).map((g) => String(g.stringsPath || '').replace(/^\.\//, ''));
+            ['variantGroups/Common/texts'].concat(groups).some((dir) => {
+                const t = byName.get(`${rhmi}${dir}/en_GB.json`);
+                const text = t && textId && parseJson(t, 'en_GB.json')[textId];
+                title = typeof text === 'string' && text ? text : null;
+                return !!title;
+            });
+        } catch (e) { /* no entry-point text */ }
+    }
     // the store's picture (App Manager 2): icon.png beside package.json, else the entry point's icon;
     // a PNG of at most ICON_BYTES
     let ref = `${base}icon.png`;
     if (!byName.has(ref)) {
-        try {
-            ref = entryIcons(parseJson(byName.get(`${rhmi}application.json`), 'application.json').application, rhmi).find((r) => byName.has(r)) || null;
-        } catch (e) {
-            ref = null;
-        }
+        ref = app ? entryIcons(app, rhmi).find((r) => byName.has(r)) || null : null;
     }
     const ib = ref && byName.get(ref);
     const icon = ib && isIcon(ib)
@@ -1991,8 +2483,8 @@ function label(s) {
 }
 
 module.exports = {
-    load, save, checkStored, writePrivate, mkdirPrivate, reader, label, usbSources, mountPoints,
-    repoCatalog, contentSpec, contentOf, contentThen, packComponent, serviceUnit, preloadFiles, subtree, packageInfo, packageEntry, readInside, walkInside, authError,
+    load, save, checkStored, writePrivate, mkdirPrivate, copyFileHashed, mapLimit, reader, label, usbSources, mountPoints,
+    repoCatalog, contentSpec, contentOf, partPaths, buildPaths, batchCache, contentThen, packComponent, serviceUnit, preloadFiles, subtree, packageInfo, packageEntry, readInside, walkInside, authError,
     renameable, renameApp, packageId, uuid5, orderBranches, entryIcons, isIcon, safePath, parseRefs, REPO, CHANNEL, PACKAGE, ICON_BYTES,
     RATE_LIMIT
 };
