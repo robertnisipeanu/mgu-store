@@ -11090,91 +11090,91 @@ function installRun(args, afresh) {
         };
         /* Apps go to MainApp here, one at a time: state.inflight and the app's saved folders name one. */
         var change = function (t) {
-                var a = t.a, tx = t.tx, backup = t.backup, others = t.others;
-                if (a.kind === 'tool') installTool(a, state, tx);
-                else if (id8) {
-                    keepInstalledPackage(a.id);
-                    /* a queued update keeps the installed version's rollback target */
-                    if (installAppId8(a, state, decisions[a.id], backup)) keepPackage(a);
-                    /* an install of an app recover has, but the reinstall's own: the start brings nothing back over it */
-                    if (!reinstalling[a.id]) recoverId8Drop(a.id);
-                }
-                else {
-                    keepInstalledPackage(a.id);
-                    /* a trip once its package is placed records this version: listed, the
-                     * next start installs it, and a later loss installs it again */
-                    onGuardStop(function () {
-                        /* it stands: no interrupted install for the next run to clean up;
-                         * an update whose entry MainApp has not written again is the next
-                         * start's to put back (recover-update); one that does not read
-                         * whole counts as not written again */
-                        var back = readJsonOrNull(appEntryFile(a.id));
-                        if (!(tx.saved && !(back && back.userId))) endAppRecord(state, a.id);
-                        saveState(state);
-                        if (fs.existsSync(path.join(preinstalledDir(), a.id + '@' + a.version + '.tgz'))) recordApp(a.id, a.version, a.file);
-                    }, function () { installApp(a, state, decisions[a.id]); });
-                    keepPackage(a);
-                    takeNewestStash(state, a.id);
-                    onGuardStop(function () { endAppRecord(state, a.id); saveState(state); },
-                        function () { keepOthers(others, 'the install of ' + a.id); });
-                }
+            var a = t.a, tx = t.tx, backup = t.backup, others = t.others;
+            if (a.kind === 'tool') installTool(a, state, tx);
+            else if (id8) {
+                keepInstalledPackage(a.id);
+                /* a queued update keeps the installed version's rollback target */
+                if (installAppId8(a, state, decisions[a.id], backup)) keepPackage(a);
+                /* an install of an app recover has, but the reinstall's own: the start brings nothing back over it */
+                if (!reinstalling[a.id]) recoverId8Drop(a.id);
+            }
+            else {
+                keepInstalledPackage(a.id);
+                /* a trip once its package is placed records this version: listed, the
+                 * next start installs it, and a later loss installs it again */
+                onGuardStop(function () {
+                    /* it stands: no interrupted install for the next run to clean up;
+                     * an update whose entry MainApp has not written again is the next
+                     * start's to put back (recover-update); one that does not read
+                     * whole counts as not written again */
+                    var back = readJsonOrNull(appEntryFile(a.id));
+                    if (!(tx.saved && !(back && back.userId))) endAppRecord(state, a.id);
+                    saveState(state);
+                    if (fs.existsSync(path.join(preinstalledDir(), a.id + '@' + a.version + '.tgz'))) recordApp(a.id, a.version, a.file);
+                }, function () { installApp(a, state, decisions[a.id]); });
+                keepPackage(a);
+                takeNewestStash(state, a.id);
+                onGuardStop(function () { endAppRecord(state, a.id); saveState(state); },
+                    function () { keepOthers(others, 'the install of ' + a.id); });
+            }
         };
         /* its install stands */
         var stands = function (t) {
-                var a = t.a, tx = t.tx;
-                syncDropIns();
-                /* a tool's earlier current folder stays until here, for a rollback */
-                if (tx.legacy) rmrf(tx.legacy);
+            var a = t.a, tx = t.tx;
+            syncDropIns();
+            /* a tool's earlier current folder stays until here, for a rollback */
+            if (tx.legacy) rmrf(tx.legacy);
+            if (tx.saved) {
+                rmrf(tx.saved.dir);
+                settleMove(state, a.id, tx.saved.uid, true);
+            }
+            endAppRecord(state, a.id);
+            done.push(a.id + ' ' + a.version);
+            if (batch) { saveState(state); batchEnd(a, 'done'); }
+        };
+        /* it failed with e, and goes back alone; quiet: what became of it is not known yet */
+        var undo = function (t, e, quiet) {
+            var a = t.a, tx = t.tx, backup = t.backup, others = t.others;
+            process.stderr.write(a.id + ' ' + a.version + ' failed: ' + e.message + '\n');
+            if (args.repair && e.noCapacity && a.kind === 'app') delete state.held[a.id];
+            try {
+                if (a.kind === 'tool') rollbackTool(a, tx, backup, e, state);
+                else if (id8 && a.id === RECORDER && lstatOrNull(appEntryFile(a.id)) &&
+                    (recorderOwner() !== 'local' || !tx.saved || installedApp(a.id).uid !== tx.saved.uid)) {
+                    // A registration which appeared while MainApp was working wins over our snapshot.
+                    restoreSnapshot(backup, id8LiveTouched(a.id, a.version).filter(function (p) { return p !== appEntryFile(a.id); }));
+                } else if (id8) rollbackAppId8(backup, state, tx);
+                else rollbackApp(a, tx, backup, state);
+                endAppRecord(state, a.id);
+                if (a.kind === 'app' && !id8) {
+                    onGuardStop(function () { saveState(state); }, function () { keepOthers(others, 'the failed install of ' + a.id); });
+                }
+                if (a.kind === 'app' && !id8 && decisions[a.id].existing && !installedApp(a.id)) {
+                    warn(a.id + ' ' + decisions[a.id].existing.version + ' is not registered after the rollback; ' +
+                        'the updater installs it again from its kept package');
+                }
                 if (tx.saved) {
                     rmrf(tx.saved.dir);
                     settleMove(state, a.id, tx.saved.uid, true);
                 }
-                endAppRecord(state, a.id);
-                done.push(a.id + ' ' + a.version);
-                if (batch) { saveState(state); batchEnd(a, 'done'); }
-        };
-        /* it failed with e, and goes back alone; quiet: what became of it is not known yet */
-        var undo = function (t, e, quiet) {
-                var a = t.a, tx = t.tx, backup = t.backup, others = t.others;
-                process.stderr.write(a.id + ' ' + a.version + ' failed: ' + e.message + '\n');
-                if (args.repair && e.noCapacity && a.kind === 'app') delete state.held[a.id];
-                try {
-                    if (a.kind === 'tool') rollbackTool(a, tx, backup, e, state);
-                    else if (id8 && a.id === RECORDER && lstatOrNull(appEntryFile(a.id)) &&
-                        (recorderOwner() !== 'local' || !tx.saved || installedApp(a.id).uid !== tx.saved.uid)) {
-                        // A registration which appeared while MainApp was working wins over our snapshot.
-                        restoreSnapshot(backup, id8LiveTouched(a.id, a.version).filter(function (p) { return p !== appEntryFile(a.id); }));
-                    } else if (id8) rollbackAppId8(backup, state, tx);
-                    else rollbackApp(a, tx, backup, state);
-                    endAppRecord(state, a.id);
-                    if (a.kind === 'app' && !id8) {
-                        onGuardStop(function () { saveState(state); }, function () { keepOthers(others, 'the failed install of ' + a.id); });
-                    }
-                    if (a.kind === 'app' && !id8 && decisions[a.id].existing && !installedApp(a.id)) {
-                        warn(a.id + ' ' + decisions[a.id].existing.version + ' is not registered after the rollback; ' +
-                            'the updater installs it again from its kept package');
-                    }
-                    if (tx.saved) {
-                        rmrf(tx.saved.dir);
-                        settleMove(state, a.id, tx.saved.uid, true);
-                    }
-                    clearUnfinished(state, a.id);
-                } catch (e2) { process.stderr.write('rollback failed: ' + e2.message + '\n'); }
-                /* a tool laid again from its copy: the rest goes on */
-                if (a.repair && (args.setup || []).indexOf(a.id) < 0) {
-                    outerInstall.short = true;
-                    warn(a.id + ' ' + a.version + ' is not laid again: ' + e.message);
-                    return;
-                }
-                if (batch) {
-                    saveState(state);
-                    if (!quiet) batchFailed(a, e);
-                    return;
-                }
-                if (done.length) say('installed before this failure, and kept: ' + done.join(', '));
-                if (relaid.length) say('laid again before this failure, files only, and kept: ' + relaid.join(', '));
-                if ((done.length || relaid.length) && e.code === 2) e.code = 1;
-                throw e;
+                clearUnfinished(state, a.id);
+            } catch (e2) { process.stderr.write('rollback failed: ' + e2.message + '\n'); }
+            /* a tool laid again from its copy: the rest goes on */
+            if (a.repair && (args.setup || []).indexOf(a.id) < 0) {
+                outerInstall.short = true;
+                warn(a.id + ' ' + a.version + ' is not laid again: ' + e.message);
+                return;
+            }
+            if (batch) {
+                saveState(state);
+                if (!quiet) batchFailed(a, e);
+                return;
+            }
+            if (done.length) say('installed before this failure, and kept: ' + done.join(', '));
+            if (relaid.length) say('laid again before this failure, files only, and kept: ' + relaid.join(', '));
+            if ((done.length || relaid.length) && e.code === 2) e.code = 1;
+            throw e;
         };
         var alone = function (a) {
             var t;

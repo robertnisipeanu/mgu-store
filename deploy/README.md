@@ -396,7 +396,7 @@ artifact by its path:
 |---|---|
 | `{"at": <file>, "phase": "install"\|"check"}` | it is under way |
 | `{"done": <file>}` | it is installed, on disk with its records |
-| `{"failed": <file>, "why": <reason>, "refused": <bool>}` | it is as before; `refused`: nothing of it was changed |
+| `{"failed": <file>, "why": <reason>, "refused": <bool>}` | it is as before (a first install whose service is not healthy stays, as in `install`); `refused`: nothing of it was changed |
 | `{"cancelled": <file>}` | not begun: its `.queued` file was gone |
 | `{"later": <file>}` | not begun: what it needs failed, or it found no room in RAM beside the others; for another run |
 
