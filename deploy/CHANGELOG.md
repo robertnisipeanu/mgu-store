@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.53
+
 - Several components install in one run (`install-batch`): tools share one write to the system partition and one 10 s check of their services. One that fails is put back alone and the others stay installed. A run cut short by a power cut leaves every component installed or put back.
 - `status --json --no-journal` leaves out the units' journals, which take most of its time.
 - The head unit shuts down cleanly after Undo update of an app: the folder the running app still works in is not deleted under it.
