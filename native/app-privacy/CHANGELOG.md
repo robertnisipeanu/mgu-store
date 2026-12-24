@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With a deploy tool that has "Restart pending" for it, an update on iDrive 7 takes effect at the next start of the head unit, with no restart of the apps; `check` reports `nextStart` until then.
+- The deploy tool checks the patch at the start an update takes effect, and goes back to the version before when it is not in place.
+- When one of MainApp's two bundles cannot be written, the other one is put back.
+
 ## 1.8.1
 
 - On iDrive 7 MainApp 8.3.2, 8.2.10 and 8.2.0, a BMW app update interrupted while its registration is missing can resume under its original UID with its data intact. If the home cannot be reused, MainApp can install in a free slot with default settings and leave the old data in place. A staging failure leaves an installed app in place. A fresh install over its disk limit releases its UID after cleanup.

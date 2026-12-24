@@ -9472,7 +9472,7 @@ function pairMake(f) {
         r = withStockMain(function (stock) {
             return run(CFG.node, [f.pair && fs.existsSync(f.pair) ? f.pair : selfFile('fallback_pair.js'), 'build', JSON.stringify({
                 mainIn: stock, appIn: app, out: out, build: f.build, privacy: f.privacy,
-                patcher: lib.patcherOf(L, rec, shaOrNull(app)), buildArgs: [customAppsFile(), INPLACE_REQUEST, CFG.run]
+                patcher: f.alone ? null : lib.patcherOf(L, rec, shaOrNull(app)), buildArgs: [customAppsFile(), INPLACE_REQUEST, CFG.run]
             })], { allowFail: true, timeout: 300000 });
         });
     } finally { rmrf(out); }
@@ -9497,8 +9497,22 @@ function pairStage(c, dir, had) {
     if (had && pairLib().sameKey(had.key, key)) return had;
     held = pairRecord().held;
     if (held && pairLib().sameKey(held, key)) throw refuse(c.id + ' ' + c.version + ' was tried at a start of this head unit: ' + held.why + '; it takes a newer version');
+    /* a deploy tool without fallback_pair.js builds the pair itself at the next start, from the files in place and
+     * with no way back: only once the installed app-privacy is the one MainApp runs with */
+    if (c.id === 'mgu-deploy' && !fs.existsSync(f.pair)) {
+        f.alone = true;
+        pairReady();
+        var rec = pairRecord();
+        if (rec.trial || (rec.applied && shaOrNull(pairLayout().patcher) !== key.privacy)) {
+            throw refuse(c.id + ' ' + c.version + ' cannot be installed while app-privacy ' + currentTarget(path.join(CFG.varOpt, 'app-privacy')) +
+                ' is not in effect: ' + (rec.held ? rec.held.why : 'restart the head unit first'));
+        }
+    }
     try { return { id: c.id, key: key, made: pairMake(f) }; }
-    catch (e) { e.message = c.id + ' ' + c.version + ' does not fit this head unit\'s app manager: ' + e.message + '; nothing was installed'; throw e; }
+    catch (e) {
+        e.message = c.id + ' ' + c.version + ' does not fit this head unit\'s app manager: ' + e.message + '; nothing was installed';
+        throw e;
+    }
 }
 /* The version pairStage checked is current: pending when its pair is not the one in place. */
 function pairWaits(state, pair) {
@@ -9620,7 +9634,7 @@ function pairFail(why) {
     if (!pairApplies()) return;
     var rec = pairRecord();
     if (!rec.trial || rec.trial.failed || !rec.trial.next || !readGuard().bounce) return;
-    pairLib().fail(pairLayout(), rec, why, false);
+    pairLib().fail(pairLayout(), rec, why);
 }
 /* AppManagement.js itself as it reads now, where a failed first start left the one before bound over it. */
 function pairUnwindApp() {

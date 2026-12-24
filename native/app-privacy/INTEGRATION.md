@@ -49,7 +49,8 @@ on the unit, it is made installable, or any MainApp bounce):
   `changed` is `true` when this call wrote the bundles, and
   `restartNeeded` is `true` while a running MainApp started before the
   bundles were last written (by this call or an earlier one). If either
-  is true and MainApp is running, bounce MainApp's node child (kill it;
+  is true and MainApp is running (and the update does not wait for the next
+  start, §3), bounce MainApp's node child (kill it;
   `oapcontroller` respawns it) before placing the app. Never stop or
   restart `oapcontroller`. When the running MainApp can list no app of
   ours (no provisioning fallback is installed or bound, and none lists
@@ -115,7 +116,13 @@ release's, so an update needs no `revert` first. After installing or
 updating the component, the installer runs `apply --json` and bounces
 MainApp's node child when `changed` or `restartNeeded` is true (§2); on
 iDrive 8 it bounces nothing and, when `nextStart` is true, reports the component pending until the
-next start. Removing the component is refused while any of our apps is
+next start. On iDrive 7, over bundles that carry another release's patch
+and that the running MainApp loaded, an update or rollback can wait for the
+next start instead: the installer checks the new release on copies of both
+bundles (`apply --main <copy> --appmanagement <copy>`), makes it current,
+reports it pending, and neither runs `apply` on the unit's own bundles nor
+bounces MainApp; the boot run applies it (deploy/README.md, "Restart
+pending"). Removing the component is refused while any of our apps is
 installed; otherwise it runs `revert` first, which also removes an
 earlier release's edits, then bounces MainApp the same way.
 
@@ -149,7 +156,11 @@ and names the anchor or the stray occurrence otherwise).
 and exits 0 / 1 / 2 for the three states. `edits` and `record` are
 described in README.md ("Record"); the deploy tool's `status --json`
 carries the record as `app_privacy_record`. The patch is in effect when
-`state` is `patched` and `restartNeeded` is false. A file's `patchedBy`
+`state` is `patched` and `restartNeeded` is false. While this release waits
+for the next start (the deploy tool has `app-privacy` pending in this boot,
+and both bundles have the sha256 its `pair/pair.json` gives), iDrive 7's
+`check` reports `patched`, exits 0, and `nextStart` is true: MainApp runs
+with the patch of the release before. A file's `patchedBy`
 names the earlier release whose edits it carries (`state` `unpatched`
 until `apply` replaces them). `--version` prints `app-privacy <version>`.
 

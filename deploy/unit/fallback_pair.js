@@ -290,17 +290,19 @@ function commit(L, rec) {
     rec.applied = rec.trial.next;
     rec.written = rec.trial.written;
     rec.trial = rec.held = rec.error = null;
-    if (fs.existsSync(L.nextPatcher)) fs.renameSync(L.nextPatcher, L.patcher);
     writeRecord(L, rec);
+    takePatcher(L);
     dropPrevious(L);
 }
+/* The script of a trial that worked is the one that made the pair in place. */
+function takePatcher(L) { if (fs.existsSync(L.nextPatcher)) fs.renameSync(L.nextPatcher, L.patcher); }
 /* The trial's pair does not: recorded, and not tried again while it is made
  * from the same scripts. Without a pair before there is nothing to keep
- * instead, so the next start tries again, unless pin. */
-function fail(L, rec, why, pin) {
+ * instead, so the next start tries again. */
+function fail(L, rec, why) {
     var t = rec.trial, at = new Date().toISOString();
     t.failed = { why: why, at: at };
-    rec.held = t.prev.main || pin ? { build: t.build || null, privacy: t.privacy || null, why: why, at: at } : null;
+    rec.held = t.prev.main ? { build: t.build || null, privacy: t.privacy || null, why: why, at: at } : null;
     rec.base = t.base;
     rec.applied = t.prev.main ? t.prev : null;
     writeRecord(L, rec);
@@ -329,6 +331,7 @@ function boot(o) {
     try { stampWas = fs.readFileSync(o.stamp, 'utf8').split('  ')[0]; } catch (e) { /* none */ }
     rmTree(L.trial);
     rm(L.back);
+    if (!t) takePatcher(L); // a commit the power cut short
     if (t && (t.base !== base || shaOf(L.app) !== t.prev.app || (t.prev.main && [shaOf(L.main), shaOf(o.copy)].indexOf(t.prev.main) < 0))) {
         t = rec.trial = null;
     }
@@ -338,7 +341,7 @@ function boot(o) {
         ((!!rec.applied && shaOf(o.copy) === rec.applied.main) || wholeCopy(o.copy));
     var key = keyOf(o.build, o.privacy);
     if (t && !t.failed && t.starts >= MAX_STARTS) {
-        fail(L, rec, 'the head unit started ' + t.starts + ' times on it without the app manager staying up ' + WATCH_S + 's', true);
+        fail(L, rec, 'the head unit started ' + t.starts + ' times on it without the app manager staying up ' + WATCH_S + 's');
     }
     if (t && t.failed) {
         say('the pair before is back: ' + t.failed.why);
@@ -351,7 +354,7 @@ function boot(o) {
     /* the pair to keep when the new one is not used: the copy bound with
      * app-privacy's boot unit off, or, without one that fits, main.js as it is */
     var keep = function (stamp) {
-        mark(L, fits || !!rec.held);
+        mark(L, fits);
         if (!fits) return 4;
         if (stamp) writeStamp(o, inputs(o)); else rm(o.stamp);
         return 0;
@@ -365,7 +368,7 @@ function boot(o) {
             patcher: t ? L.patcher : patcherOf(L, rec, prev.app), buildArgs: o.buildArgs });
         stage = 'place';
         if (samePair(next, prev)) {
-            if (t) putPrevious(L, t, o);
+            if (t && !putPrevious(L, t, o)) throw new Error('AppManagement.js could not be put back');
             /* the same bytes: nothing to try */
             rec.trial = rec.held = rec.error = null;
             rec.base = base;
@@ -454,7 +457,7 @@ function back(o, rec) {
     say('the new pair failed, ' + (t.prev.main ? 'the one before' : 'the stock files') + ' again: ' + why);
     /* the MainApp that asked runs the pair before from its start */
     try { rec.written = writtenAt(JSON.parse(fs.readFileSync(path.join(L.trial, 'again'), 'utf8')).up - 1); } catch (e) { rec.written = null; }
-    var tries = [function () { fail(L, rec, why, false); }, function () { mark(L, true); }, function () { putPreviousCopy(L, t, o); },
+    var tries = [function () { fail(L, rec, why); }, function () { mark(L, true); }, function () { putPreviousCopy(L, t, o); },
         function () { runOk(MOUNT, ['--bind', L.app, o.app]); }, function () { run(UMOUNT, [o.main]); }];
     if (t.prev.main) tries.push(function () { runOk(MOUNT, ['--bind', o.copy, o.main]); });
     else tries.push(function () { guardOff(why); });

@@ -862,6 +862,46 @@ own (`activate`, `postInstall`) gets its files only and is listed as
 an update after a firmware update; an install of such an app, already
 current, installs it afresh with its data kept.
 
+### Restart pending: changes to the app manager's files (iDrive 7)
+
+The app manager (MainApp) runs from two files that belong together: the
+fallback copy of `main.js`, bound over it, and `AppManagement.js`, both
+with app-privacy's edits. They change together, at a start of the head
+unit, before MainApp runs (`deploy/unit/fallback_pair.js`, run by
+`mgu-app-fallback.service`). An update or rollback of app-privacy, or of
+the deploy tool when its copy differs, is built and checked on temporary
+copies (refused when that fails), becomes the current version, and is
+listed in `pending_reboot`, which the Store shows as "Restart pending".
+Until that start neither file is written, the app manager is not
+restarted, and apps are installed, updated and removed in place.
+
+- **At the start** both files are built and checked in RAM and then put in
+  place. When a step fails, the start keeps the pair before.
+- **The first start on a new pair is a trial.** When MainApp dies within
+  180 s of its start, the MainApp that follows runs the pair before, in the
+  same process, so the supervisor counts one death. The pair that failed is
+  not tried again until app-privacy or the deploy tool has another version.
+  Without a pair before (the first start after a firmware update), the
+  stock files run for the rest of the start and the next start tries again.
+  A trial that four starts in a row do not finish ends the same way.
+- **A power cut** at any moment leaves a start that finishes or undoes the
+  change before MainApp runs (`/var/opt/mgu-deploy/pair/`).
+- `status --json` has it as `fallback.pair`: `{"state", "why", "at"}`,
+  `state` being `applied`, `trial` (the first start), `kept` (the pair
+  before is in use, `why`) or `retry` (this start could not change the
+  files, `why`; the next tries again). `verify` rolls app-privacy back when
+  its pair failed.
+- The files are known by their checksums, recorded when they were put in
+  place, and the app manager's age by the boot id and the uptime: a head
+  unit's clock is years behind until it is set during the start.
+
+These still restart the app manager at once: the first app on a stock
+unit; an app change it cannot make in place; the provisioning fallback or
+an app's registration lost; the removal of app-privacy; an app-privacy
+update while the files in place are not the ones recorded, or without the
+fallback. A deploy tool from before `fallback_pair.js` is refused as an
+update or rollback while the installed app-privacy is not in effect.
+
 ### Bouncing the app manager
 
 On iDrive 7, an app install the running app manager cannot make in place

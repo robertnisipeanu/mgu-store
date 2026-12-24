@@ -2913,7 +2913,7 @@ function testPairWaits() {
     // a pair that is not the one recorded takes the full path
     root.run(['install', '--artifact', pairPrivacy('1.1.0'), '--yes']);
     fs.appendFileSync(root.app, '// changed\n');
-    r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.3.0', true), '--yes'], { FAKE_MGR_HOOK: '1' });
+    r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.3.0', true), '--yes'], { FAKE_MGR_HOOK: '1', FAKE_MGR_PASS_MS: '60000' });
     check('pair: a file that is not as recorded takes the full path: applied, the manager restarted, nothing left pending', r.status === 0 &&
         root.kills().length === kills + 1 && root.versions() === '1.1.0 1.1.0' && root.pending() === '' && !root.record().trial, `${r.out}\n${root.versions()} ${root.pending()}`);
     stopHooked(root);
@@ -3110,7 +3110,7 @@ if (process.argv[1] && /fallback_pair\\.js$/.test(process.argv[1]) && process.ar
     const node = `${UNIT_NODE} -r ${cut}`, root = pairRoot();
     root.run(['install', '--artifact', pairPrivacy('1.1.0'), '--yes']);
     stopHooked(root);
-    const files = ['var/opt/mgu-deploy', 'usr/lib/oap-mainapp/src'].map((d) => root.p(d)), saved = path.join(T, 'cut-saved');
+    const files = ['var/opt/mgu-deploy', 'usr/lib/oap-mainapp/src', 'var/opt/app-privacy'].map((d) => root.p(d)), saved = path.join(T, 'cut-saved');
     const save = (as) => files.forEach((d, i) => { fs.rmSync(`${as}-${i}`, { recursive: true, force: true }); cp.execFileSync('cp', ['-a', d, `${as}-${i}`]); });
     const load = (as) => files.forEach((d, i) => { fs.rmSync(d, { recursive: true, force: true }); cp.execFileSync('cp', ['-a', `${as}-${i}`, d]); });
     const whole = () => root.binds().length === 1 && root.bindSound() && /^(1\.0\.0 1\.0\.0|1\.1\.0 1\.1\.0)$/.test(root.versions());
@@ -3143,6 +3143,17 @@ if (process.argv[1] && /fallback_pair\\.js$/.test(process.argv[1]) && process.ar
     };
     c = cuts(`${saved}-trial`, settled(true), () => root.versions() === '1.1.0 1.1.0');
     check(`pair power cut: at each of ${c.n} steps of a trial's end, the next start has the new pair`, c.n > 5 && !c.bad.length, c.bad.join('\n'));
+    // the same for a pair of an older app-privacy, which does not know the edits it replaced
+    load(`${saved}-trial`);
+    root.reboots();
+    settled(true)(0);
+    root.manager();
+    root.run(['rollback', 'app-privacy', '--yes']);
+    stopHooked(root);
+    root.reboots();
+    save(`${saved}-older`);
+    c = cuts(`${saved}-older`, settled(true), () => root.versions() === '1.0.0 1.0.0' && !root.record().held);
+    check(`pair power cut: and at each of ${c.n} steps of the end of a rollback's trial`, c.n > 5 && !c.bad.length, c.bad.join('\n'));
     // recorded as failed: the pair before; cut before the record: the pair is tried once more
     c = cuts(`${saved}-trial`, settled(false), () => (root.versions() === '1.0.0 1.0.0') === !root.record().trial);
     check(`pair power cut: at each of ${c.n} steps of the way back, the next start has one whole pair, the failed one only as a trial`, c.n > 5 && !c.bad.length, c.bad.join('\n'));
@@ -3270,6 +3281,17 @@ function testPairDeployTool() {
     const target = root.p(`var/opt/mgu-deploy/versions/${VERSION}`);
     fs.unlinkSync(path.join(target, 'fallback_pair.js'));
     fs.writeFileSync(path.join(target, 'mgu-app-fallback.service'), '[Unit]\nDescription=the unit of before\n');
+    next(['install', '--artifact', pairPrivacy('1.2.0'), '--yes']);
+    r = next(['rollback', 'mgu-deploy', '--yes']);
+    check('pair deploy tool: and while an app-privacy update waits, which it would start on with no way back', r.status === 2 && r.out.includes('restart the head unit first'), r.out);
+    r = next(['rollback', 'app-privacy', '--yes']);
+    const both = next(['rollback', 'mgu-deploy', '--yes']);
+    check('pair deploy tool: a rollback to one without fallback_pair.js is refused while an app-privacy rollback waits, which it could not finish', r.status === 0 &&
+        both.status === 2 && both.out.includes('restart the head unit first') && fs.readlinkSync(root.p('var/opt/mgu-deploy/current')) === `versions/${NEXT}` &&
+        !fs.readFileSync(root.unit, 'utf8').includes('the unit of before'), `${r.out}${both.out}`);
+    b = root.reboots();
+    root.proves();
+    root.manager();
     r = next(['rollback', 'mgu-deploy', '--yes']);
     check('pair deploy tool: a rollback to one without fallback_pair.js has that version\'s boot unit, and waits', r.status === 0 && root.kills().length === kills &&
         fs.readFileSync(root.unit, 'utf8').includes('the unit of before') && fs.readlinkSync(root.p('var/opt/mgu-deploy/current')) === `versions/${VERSION}`, r.out);
