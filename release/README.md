@@ -140,8 +140,11 @@ packer in `tools/`) and a private `TMPDIR`. The app builds take their `build.jso
 gzip header. The same tree gives the same bytes on any machine, so a
 version has exactly one artifact and a rebuild can be checked against the
 published sha256; `check` proves it for every component. Node's bundled
-zlib is the one outside input: a Node release with another zlib can
+zlib is one outside input: a Node release with another zlib can
 compress differently, which publishing reports as other content.
+mgu-python's `.pyc` are the other, on a machine other than x86-64 Linux: a
+Python 3.12 there compiles them, and another 3.12.x can write other bytes
+(native/mgu-python/README.md).
 
 ## The catalog
 

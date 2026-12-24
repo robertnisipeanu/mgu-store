@@ -915,7 +915,7 @@ go/                      mgu-updaterd (make target), a static linux/amd64 progra
 js/shim.js               installed as updater.js: runs mgu-updaterd beside it
 js/catalog.js, js/sources.js, js/tar.js
                          the catalog and stick layouts for release/ and deploy/'s tools
-js/py/sitecustomize.py   a Python build's TLS: certificates checked without their dates
+js/py/sitecustomize.py   a Python build's TLS (certificates checked without their dates) and gzip level
 js/client.js             socket client (Store app)
 go/webserve.go, go/web/  the phone page: its server (mgu-updaterd web-serve), page and script
 go/sysreport.go          the phone page's system snapshot (go/wifipower.go: its Wi-Fi power part)

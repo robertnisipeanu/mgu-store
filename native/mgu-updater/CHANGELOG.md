@@ -6,6 +6,7 @@
 - Up to three builds run at once, each as a uid of its own; only one beside a running install, and always at the lowest CPU and I/O priority, after the HMI.
 - Files several apps of a repository share are downloaded once for all the queued installs.
 - The uplink's update runs after the installs that do not need it, once the queued downloads are done.
+- Apps that build with Python build faster on the head unit: their packages are compressed lightly.
 
 ## 0.8.96
 
