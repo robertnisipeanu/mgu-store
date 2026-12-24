@@ -6392,20 +6392,20 @@ function putBackUpdates(state, list, failed) {
         if (!failed) run(CFG.logger, ['-t', 'mgu-deploy', x.fl.id + ': its update to ' + x.fl.version + ' was cut short; put back as it was before'], { allowFail: true });
     });
     light.forEach(function (x) { end(x.fl); });
-    if (out.back.length) uidLinesBack();
+    /* not over one that waits: its line, or another app's, says who has its uid (uidTakenBy) */
+    if ((out.back.length || !failed) && !list.some(function (fl) { return inflights(state).indexOf(fl) >= 0; })) syncUidLines();
     return out;
 }
-/* uids.txt with a line for every registered app: MainApp writes it without
- * an app it unregisters, a power cut can leave it cut short, and MainApp
- * writes it again only at its next change of an app. Written in place, so
- * it keeps its owner, mode and ACLs. */
-function uidLinesBack() {
-    var f = uidsFile(), lines, missing;
-    if (!fs.existsSync(f)) return;
-    lines = fs.readFileSync(f, 'utf8').split('\n').filter(Boolean);
-    missing = registryEntries().filter(function (r) { return r.entry && r.entry.userId; })
-        .map(function (r) { return r.entry.userId + '=' + r.id; }).filter(function (l) { return lines.indexOf(l) < 0; });
-    if (missing.length) fs.writeFileSync(f, lines.concat(missing).join('\n'));
+/* uids.txt as MainApp writes it, a line for each registered app: MainApp
+ * writes it without an app it unregisters, a power cut can leave it cut
+ * short, and MainApp writes it again only at its next change of an app.
+ * Written in place, so it keeps its owner, mode and ACLs. */
+function syncUidLines() {
+    var f = uidsFile(), entries = registryEntries(), all = registryUids(entries), lines;
+    /* not while an entry does not read or two apps claim one uid */
+    if (!all.valid || !fs.existsSync(f)) return;
+    lines = entries.map(function (r) { return r.entry.userId + '=' + r.id; });
+    if (fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).sort().join('\n') !== lines.slice().sort().join('\n')) fs.writeFileSync(f, lines.join('\n'));
 }
 /* state[key] (homes_moving or homes_kept): {<uid>: <app id>}. */
 function markHome(state, key, uid, id) {

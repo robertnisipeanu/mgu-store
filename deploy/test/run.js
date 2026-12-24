@@ -5603,7 +5603,7 @@ function groupWrong(root, versions) {
         if (fs.readFileSync(path.join(h, 'data/note.txt'), 'utf8') !== id) return `${id}: data`;
         if (!(id in listed)) return `${id}: not listed`;
         return lines.includes(`${uid}=${id}`) ? '' : `${id}: no line in uids.txt`;
-    }).concat(['inflight', 'homes_moving', 'homes_kept', 'placed'].filter((k) => k in st).map((k) => `state ${k}: ${JSON.stringify(st[k])}`),
+    }).concat(lines.some((l) => !/^\d+=[\w.-]+$/.test(l)) ? 'a torn line in uids.txt' : '').concat(['inflight', 'homes_moving', 'homes_kept', 'placed'].filter((k) => k in st).map((k) => `state ${k}: ${JSON.stringify(st[k])}`),
         fs.readdirSync(root.p('var/opt/mgu-deploy')).filter((n) => n.startsWith('app-home-')),
         fs.existsSync(root.p('var/opt/mgu-deploy/inplace/request.json')) ? 'the request is left' : '').filter(Boolean).join('; ');
 }
@@ -5767,7 +5767,7 @@ function testGroupRecoverCut() {
         root.group();
         root.reboot(Math.floor(Date.now() / 1000) + 5);
         // the write of uids.txt cut short
-        fs.writeFileSync(root.p(`var/opt/public/oap/oap_${MGR}/security/uids.txt`), '');
+        fs.writeFileSync(root.p(`var/opt/public/oap/oap_${MGR}/security/uids.txt`), `${root.uids[0]}=g_a\n${root.uids[2]}=g\0\0\0`);
         fs.writeFileSync(root.env.FAKE_SYNC_LOG, '');
         const r = root.run(['recover-update'], { FAKE_SYNC_KILL_AT: String(at) });
         if (r.signal === 'SIGKILL') {
@@ -5816,6 +5816,12 @@ function testGroupEarlierHook() {
     check('group: a hook without batches gets one request for each app', r.status === 0 && mostAtOnce(r.log) === 1 &&
         (r.out.match(/^asking the running app manager/gm) || []).length === 5 && !groupWrong(root, ['1.1.0']), r.out);
     stopHooked(root);
+    // the hook says it takes batches and does not take this one: nothing of it stays, and each goes by itself
+    const deaf = groupRoot({ FAKE_INPLACE_DEAF_FOR: 'batch' });
+    const d = deaf.group([], { MGU_DEPLOY_INPLACE_ACK_MS: '500' });
+    check('group: a request not taken is taken back, and each app is updated by itself', d.status === 0 && !d.twice && /one at a time: the app manager did not take the request/.test(d.out) &&
+        mostAtOnce(d.log) === 1 && !groupWrong(deaf, ['1.1.0']) && deaf.bounces() === 0, `${groupWrong(deaf, ['1.1.0'])}\n${d.out}`);
+    stopHooked(deaf);
 }
 
 /* An app begins only when there is room, else after a time one at a time. */
