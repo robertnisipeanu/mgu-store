@@ -5039,6 +5039,244 @@ function checkArtifact(version, keepRunning) {
     return checkCache[k];
 }
 
+/* ---- several components in one run (install-batch) ----------------------------------- */
+
+/* A tool of one service whose unit names its version; its check fails while
+ * $FAKE_CHECK_DIR/fail-<id>-<version> exists. key names edit's change. */
+const batchCache = {};
+function batchTool(id, version, edit, key) {
+    const k = `${id}@${version}:${key || ''}`;
+    if (!batchCache[k]) {
+        const out = fs.mkdtempSync(path.join(T, 'batch-'));
+        const src = fixtureCopy(version, (c) => {
+            c.id = id;
+            c.units = [{ name: `${id}.service`, from: `systemd/${id}.service` }];
+            c.enable = [{ unit: `${id}.service`, target: 'multi-user.target' }];
+            c.recmgr = [id];
+            c.restart = [`${id}.service`];
+            c.files.push({ path: 'check.sh', from: 'check.sh', mode: '0755' });
+            c.check = ['check.sh'];
+            if (edit) edit(c);
+        });
+        fs.writeFileSync(path.join(src, 'check.sh'), `if [ -e "$FAKE_CHECK_DIR/fail-${id}-${version}" ]; then echo "it does not answer" >&2; exit 1; fi\n`);
+        fs.writeFileSync(path.join(src, `systemd/${id}.service`), `[Service]\n# ${version}\nExecStart=/var/opt/${id}/current/bin/fixture-tool\n`);
+        const r = hu(['artifact', src, '--out', out]);
+        if (r.status !== 0) throw new Error(`deploy/hu artifact failed: ${r.stderr}`);
+        batchCache[k] = path.join(out, `${id}@${version}.tgz`);
+    }
+    return batchCache[k];
+}
+const BATCH_IDS = ['b-one', 'b-two', 'b-three'];
+function runBatch(root, files, more, env) {
+    const args = files.reduce((all, f) => all.concat('--artifact', f), ['install-batch']);
+    const r = root.run(args.concat(more || [], '--yes'), env);
+    r.lines = r.stdout.split('\n').filter((l) => l.startsWith('@batch ')).map((l) => JSON.parse(l.slice(7)));
+    /* { <file name>: 'done' | 'failed' | 'cancelled' | 'later' }, each named once */
+    r.ends = {};
+    r.twice = false;
+    r.lines.forEach((l) => ['done', 'failed', 'cancelled', 'later'].forEach((how) => {
+        if (!l[how]) return;
+        r.twice = r.twice || path.basename(l[how]) in r.ends;
+        r.ends[path.basename(l[how])] = how;
+    }));
+    return r;
+}
+const curOf = (root, id) => { try { return fs.readlinkSync(path.join(root.tool(id), 'current')).slice('versions/'.length); } catch (e) { return null; } };
+/* Why tool id is neither version of versions (null: not installed) whole, or ''. */
+function notWhole(root, id, versions) {
+    const cur = curOf(root, id), unit = root.p(`etc/systemd/system/${id}.service`);
+    const rec = fs.readFileSync(root.p('etc/recmgr-restartlist.conf'), 'utf8').split('\n').includes(id);
+    if (!versions.includes(cur)) return `${id}: current ${cur}`;
+    if (cur === null) return lstatOrNullT(unit) || lstatOrNullT(root.tool(id)) ? `${id}: left something` : '';
+    if (!lstatOrNullT(unit) || !fs.readFileSync(unit, 'utf8').includes(`# ${cur}\n`)) return `${id}: ${cur} without its unit`;
+    if (!lstatOrNullT(root.p(`etc/systemd/system/multi-user.target.wants/${id}.service`))) return `${id}: not enabled`;
+    if (!fs.existsSync(path.join(root.tool(id), 'versions', cur, 'component.json'))) return `${id}: ${cur} without its files`;
+    return rec ? '' : `${id}: not in recmgr's list`;
+}
+function batchRoot(opts) {
+    const root = fakeRoot(Object.assign({ recmgr: BATCH_IDS.concat('b-new') }, opts));
+    root.checks = fs.mkdtempSync(path.join(T, 'checks-'));
+    root.env.FAKE_CHECK_DIR = root.checks;
+    const r = root.run(BATCH_IDS.reduce((all, id) => all.concat('--artifact', batchTool(id, '1.0.0')), ['install']).concat('--yes'));
+    if (r.status !== 0) throw new Error(r.out);
+    return root;
+}
+
+function testBatchTools() {
+    const root = batchRoot();
+    const files = BATCH_IDS.map((id) => batchTool(id, '1.1.0')).concat(batchTool('b-new', '1.0.0'));
+    const mountLog = `${root.R}.mount.log`;
+    const env = { MGU_DEPLOY_FAKE_SH_WINDOW: '1', MGU_DEPLOY_MOUNT: path.join(HERE, 'fake_mount.sh'), FAKE_MOUNT_LOG: mountLog };
+    // the check at the next start, laid once per head unit, has a window of its own
+    root.run(['install', '--artifact', batchTool('b-one', '1.0.1'), '--yes']);
+    runBatch(root, [batchTool('b-one', '1.0.2')]);
+    const at = root.systemctlCalls().length;
+    const r = runBatch(root, files, [], env);
+    const calls = root.systemctlCalls().slice(at);
+    check('batch: four tools in one run, each reported done once', r.status === 0 && !r.twice &&
+        JSON.stringify(Object.keys(r.ends).map((k) => r.ends[k])) === '["done","done","done","done"]', r.out);
+    check('batch: each whole at its new version', BATCH_IDS.every((id) => !notWhole(root, id, ['1.1.0'])) && !notWhole(root, 'b-new', ['1.0.0']),
+        BATCH_IDS.map((id) => notWhole(root, id, ['1.1.0'])).join('\n'));
+    check('batch: one window of /, one daemon-reload, one health check of them all',
+        fs.readFileSync(mountLog, 'utf8').split('\n').filter((l) => l === 'remount,rw').length === 1 &&
+        calls.filter((c) => c === 'daemon-reload').length === 1 && (r.out.match(/health check: watching/g) || []).length === 1,
+        `${fs.readFileSync(mountLog, 'utf8')}\n${calls.join('\n')}\n${r.out}`);
+    check('batch: a snapshot for each', (r.out.match(/^backup: /gm) || []).length === 4, r.out);
+    check('batch: each begins before it ends, in the report', files.every((f) => r.lines.findIndex((l) => l.at === f) >= 0 &&
+        r.lines.findIndex((l) => l.at === f) < r.lines.findIndex((l) => l.done === f)), JSON.stringify(r.lines));
+    check('batch: nothing is left for the next start', !fs.existsSync(root.p('var/opt/mgu-deploy/verify.json')) &&
+        !JSON.stringify(root.state()).includes('unfinished'), JSON.stringify(root.state()));
+    const st = JSON.parse(root.run(['status', '--json', '--no-journal']).stdout);
+    check('batch: status says the tool can, and leaves the journals out when asked', st.can.includes('install-batch') &&
+        st.components.filter((c) => c.kind === 'tool').every((c) => c.units.every((u) => !('journal' in u) && u.active)) &&
+        root.status().components.some((c) => (c.units || []).some((u) => Array.isArray(u.journal))), JSON.stringify(st.components));
+}
+
+/* One of three fails, at each place and in each way: it alone is put back. */
+function testBatchFailures() {
+    const ways = {
+        'does not run': (root, id) => fs.writeFileSync(root.unitFile(`${id}.service.crash`), `${path.join(root.tool(id), 'current')} versions/1.1.0\n`),
+        'fails its check': (root, id) => fs.writeFileSync(path.join(root.checks, `fail-${id}-1.1.0`), ''),
+        'is no package': (root, id, files) => { files[BATCH_IDS.indexOf(id)] = path.join(root.checks, `${id}@1.1.0.tgz`); write(files[BATCH_IDS.indexOf(id)], 'torn'); }
+    };
+    Object.keys(ways).forEach((way) => BATCH_IDS.forEach((bad, place) => {
+        const root = batchRoot(), files = BATCH_IDS.map((id) => batchTool(id, '1.1.0'));
+        ways[way](root, bad, files);
+        const r = runBatch(root, files);
+        const whole = BATCH_IDS.map((id) => notWhole(root, id, [id === bad ? '1.0.0' : '1.1.0'])).filter(Boolean);
+        const why = r.lines.filter((l) => l.failed)[0] || {};
+        check(`batch: one that ${way}, in place ${place + 1}: it alone is put back, reported with its reason`, r.status === 1 && !r.twice &&
+            whole.length === 0 && BATCH_IDS.every((id) => r.ends[`${id}@1.1.0.tgz`] === (id === bad ? 'failed' : 'done')) &&
+            !!why.why && why.refused === (way === 'is no package'), `${whole.join('\n')}\n${r.out}`);
+        check(`batch: one that ${way}, in place ${place + 1}: its version is gone, nothing is left unfinished`,
+            !fs.existsSync(path.join(root.tool(bad), 'versions/1.1.0')) && !JSON.stringify(root.state()).includes('unfinished') &&
+            !fs.existsSync(root.p('var/opt/mgu-deploy/verify.json')), JSON.stringify(root.state().tools));
+    }));
+
+    // a window that cannot be told apart: each again on its own
+    const root = batchRoot(), files = BATCH_IDS.map((id) => batchTool(id, '1.1.0'));
+    let r = runBatch(root, files, [], { FAKE_FAIL: 'daemon-reload' });
+    check('batch: a reload that fails leaves every tool whole at the version before', r.status === 1 && !r.twice &&
+        BATCH_IDS.every((id) => !notWhole(root, id, ['1.0.0']) && r.ends[`${id}@1.1.0.tgz`] === 'failed'), r.out);
+    r = runBatch(root, files);
+    check('batch: and the same batch goes through after it', r.status === 0 && BATCH_IDS.every((id) => !notWhole(root, id, ['1.1.0'])), r.out);
+
+    // a fresh one that fails takes only its own names and unit out
+    const fresh = batchRoot();
+    fs.writeFileSync(path.join(fresh.checks, 'fail-b-new-1.0.0'), '');
+    const edit = (c) => { c.activate = ['bin/fixture-tool', 'on']; };
+    r = runBatch(fresh, [batchTool('b-one', '1.1.0'), batchTool('b-new', '1.0.0', edit, 'activate'), batchTool('b-two', '1.1.0')],
+        [], { MGU_DEPLOY_HOOK_TIMEOUT_MS: '1' });
+    check('batch: a new tool whose activate fails is taken out alone', r.ends['b-new@1.0.0.tgz'] === 'failed' && !notWhole(fresh, 'b-new', [null]) &&
+        !notWhole(fresh, 'b-one', ['1.1.0']) && !notWhole(fresh, 'b-two', ['1.1.0']), r.out);
+}
+
+function testBatchOrder() {
+    // what needs one that failed is not begun
+    let root = batchRoot();
+    fs.writeFileSync(path.join(root.checks, 'fail-b-one-1.1.0'), '');
+    const files = BATCH_IDS.map((id) => batchTool(id, '1.1.0'));
+    let r = runBatch(root, files, ['--needs', 'b-two=b-one']);
+    check('batch: one that needs a failed one is left for later, unchanged', r.ends['b-one@1.1.0.tgz'] === 'failed' && r.ends['b-two@1.1.0.tgz'] === 'later' &&
+        r.ends['b-three@1.1.0.tgz'] === 'done' && !notWhole(root, 'b-two', ['1.0.0']) &&
+        !r.lines.some((l) => l.at === files[1]), r.out);
+    root = batchRoot();
+    r = runBatch(root, files, ['--needs', 'b-two=b-one']);
+    check('batch: one that needs another begins once that one is done', r.status === 0 &&
+        r.lines.findIndex((l) => l.done === files[0]) < r.lines.findIndex((l) => l.at === files[1]), r.out);
+
+    // cancelled by taking its mark away
+    root = batchRoot();
+    const own = files.map((f) => { const to = path.join(root.checks, path.basename(f)); fs.copyFileSync(f, to); return to; });
+    [own[0], own[2]].forEach((f) => fs.writeFileSync(`${f}.queued`, ''));
+    r = runBatch(root, own, ['--cancellable']);
+    check('batch: one whose mark is gone is not begun, and the run succeeds', r.status === 0 && r.ends['b-two@1.1.0.tgz'] === 'cancelled' &&
+        !notWhole(root, 'b-two', ['1.0.0']) && !notWhole(root, 'b-one', ['1.1.0']) && !notWhole(root, 'b-three', ['1.1.0']), r.out);
+    check('batch: the run takes the marks of those it begins', !own.some((f) => fs.existsSync(`${f}.queued`)));
+
+    // no room in RAM beside those before it
+    root = batchRoot();
+    r = runBatch(root, files, [], { MGU_DEPLOY_RAM_STAGE_MAX: '130000' });
+    check('batch: what finds no room beside the packages before it is left for later', r.status === 0 && r.ends['b-one@1.1.0.tgz'] === 'done' &&
+        Object.keys(r.ends).length === 3 && r.ends['b-three@1.1.0.tgz'] === 'later' && !notWhole(root, 'b-three', ['1.0.0']), r.out);
+
+    const before = root.hash();
+    ['--older', '--other-source', '--repair', '--skip-older'].forEach((o) => {
+        r = runBatch(root, files, [o]);
+        check(`batch: ${o} is refused, nothing changed`, r.status === 2 && !r.lines.length && root.hash().hash === before.hash, r.out);
+    });
+}
+
+/* A batch cut at each sync (by) or after each systemctl call, then what after
+ * does: every tool is whole, at the version before or the new one, what the run
+ * reported done stays, and the same batch goes through again. from, step: the
+ * places a suite of its own takes, so they run side by side. */
+function batchCuts(name, by, least, after, from, step) {
+    const files = BATCH_IDS.map((id) => batchTool(id, '1.1.0')).concat(batchTool('b-new', '1.0.0'));
+    const cut = (at) => {
+        const root = batchRoot();
+        Object.assign(root.env, { MGU_DEPLOY_FAKE_SH_WINDOW: '1', MGU_DEPLOY_MOUNT: path.join(HERE, 'fake_mount.sh'), MGU_DEPLOY_VERIFY_AFTER_S: '0' });
+        runBatch(root, [batchTool('b-one', '1.0.1')]);
+        fs.writeFileSync(root.env.FAKE_SYNC_LOG, '');
+        const r = runBatch(root, files, [], by === 'sync' ? { FAKE_SYNC_KILL_AT: String(at) }
+            : { FAKE_SYSTEMCTL_KILL_AT: String(at), FAKE_SYSTEMCTL_KILL_FROM: String(root.systemctlCalls().length) });
+        if (r.signal !== 'SIGKILL') return null;
+        // / is read-only at a start, and once the cut window's own trap has run
+        fs.writeFileSync(root.p('proc/mounts'), 'rootfs / ext4 ro,relatime 0 0\n');
+        const o = after(root);
+        const bad = BATCH_IDS.map((id) => notWhole(root, id, ['1.1.0', id === 'b-one' ? '1.0.1' : '1.0.0'])).concat(notWhole(root, 'b-new', [null, '1.0.0']))
+            .concat(files.map((f) => path.basename(f, '.tgz').split('@')).map(([id, v]) => (r.ends[`${id}@${v}.tgz`] === 'done' && curOf(root, id) !== v ? `${id}: done, then put back` : '')))
+            .concat(JSON.stringify(root.state()).includes('unfinished') ? 'a mark is left' : '').filter(Boolean);
+        const again = runBatch(root, files);
+        if (again.status !== 0) bad.push(`the batch again: ${again.out}`);
+        return bad.length ? `cut at ${at}: ${bad.join('; ')}\n${r.out}\n${o}` : '';
+    };
+    const bad = [];
+    let cuts = 0;
+    for (let x = cut(from); x !== null && cuts < 200; x = cut(from + cuts * step)) {
+        cuts += 1;
+        if (x) bad.push(x);
+    }
+    check(`batch cut: ${name} (${cuts} places)`, cuts >= least && cuts < 200 && !bad.length, bad.join('\n') || `${cuts} places`);
+}
+const atNextStart = (root) => {
+    root.reboot(Math.floor(Date.now() / 1000) + 5);
+    return root.run(['verify']).out;
+};
+const byRepair = (root) => root.status().components.filter((c) => c.stale).map((c) => root.run(['relay', c.id, '--yes']).out).join('\n') +
+    root.run(['relay', '--yes']).out;
+function testBatchPowerCutSync() { batchCuts('a power cut at any sync leaves each tool done, or put back by the next start', 'sync', 5, atNextStart, 1, 1); }
+function testBatchKilledSync() { batchCuts('a run killed at any sync leaves each tool done, or put back by the updater\'s repair', 'sync', 5, byRepair, 1, 1); }
+const POWER_UNITS = 'a power cut after any systemctl call leaves the same', KILLED_UNITS = 'a run killed after any systemctl call leaves the same';
+function testBatchPowerCutUnits() { batchCuts(POWER_UNITS, 'systemctl', 6, atNextStart, 1, 2); }
+function testBatchPowerCutUnits2() { batchCuts(POWER_UNITS, 'systemctl', 6, atNextStart, 2, 2); }
+function testBatchKilledUnits() { batchCuts(KILLED_UNITS, 'systemctl', 6, byRepair, 1, 2); }
+function testBatchKilledUnits2() { batchCuts(KILLED_UNITS, 'systemctl', 6, byRepair, 2, 2); }
+
+/* Apps in a batch: one at a time, after the tools, in place. */
+function testBatchApps() {
+    const { root, mgr } = inplaceRoot();
+    const apps = ['app_a', 'app_b', 'app_c'].map((id) => appArtifact(id, '1.0.0', true));
+    let r = runBatch(root, [apps[0], batchTool('b-new', '1.0.0', (c) => { delete c.check; }, 'nocheck'), apps[1], apps[2]]);
+    check('batch apps: three apps and a tool in one run, no restart of the app manager', r.status === 0 && root.kills().length === 1 &&
+        root.managerPid() === mgr.pid && ['app_a', 'app_b', 'app_c'].every((id) => fs.existsSync(root.entry(id))) && curOf(root, 'b-new') === '1.0.0', r.out);
+    check('batch apps: one after the other', apps.every((f, i) => !i || r.lines.findIndex((l) => l.done === apps[i - 1]) < r.lines.findIndex((l) => l.at === f)),
+        JSON.stringify(r.lines));
+    ['app_a', 'app_b', 'app_c'].forEach((bad, place) => {
+        const v = `1.${place + 1}.0`, files = ['app_a', 'app_b', 'app_c'].map((id) => appArtifact(id, v, true));
+        write(files[place], 'torn');
+        const was = readJson(path.join(root.home(readJson(root.entry(bad)).userId), 'source/package.json')).version;
+        r = runBatch(root, files);
+        check(`batch apps: a bad package in place ${place + 1} leaves the others installed`, r.status === 1 && !r.twice &&
+            ['app_a', 'app_b', 'app_c'].every((id) => readJson(path.join(root.home(readJson(root.entry(id)).userId), 'source/package.json')).version === (id === bad ? was : v)),
+            r.out);
+    });
+    const same = runBatch(root, [appArtifact('app_c', '1.2.0', true), appArtifact('app_a', '1.4.0', true), appArtifact('app_b', '1.0.0', true)]);
+    check('batch apps: the same version is done, an older one refused alone', same.ends['app_c@1.2.0.tgz'] === 'done' && same.ends['app_a@1.4.0.tgz'] === 'done' &&
+        same.ends['app_b@1.0.0.tgz'] === 'failed' && same.lines.find((l) => l.failed).refused === true, same.out);
+    stopHooked(root);
+}
+
 function testCheck() {
     const dir = fs.mkdtempSync(path.join(T, 'checks-'));
     const env = { FAKE_CHECK_DIR: dir, MGU_DEPLOY_VERIFY_AFTER_S: '0' };
@@ -14729,7 +14967,17 @@ const SUITES = [
     testKeepApps,
     testDeactivatedReset,
     testStreamingAndValidate,
-    testUpkeepAndSafety
+    testUpkeepAndSafety,
+    testBatchTools,
+    testBatchFailures,
+    testBatchOrder,
+    testBatchPowerCutSync,
+    testBatchPowerCutUnits,
+    testBatchPowerCutUnits2,
+    testBatchKilledSync,
+    testBatchKilledUnits,
+    testBatchKilledUnits2,
+    testBatchApps
 ];
 if (process.getuid() !== 0) {
     console.log('not ok 1 - the deploy tests run as root, as deploy/test/run.sh runs them in Docker');
