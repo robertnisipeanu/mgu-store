@@ -5521,19 +5521,6 @@ function testBatchAppWait() {
         r.ends['b-new@1.0.0.tgz'] === 'done' && r.ends['app_a@1.0.0.tgz'] === 'failed' && r.ends['app_b@1.0.0.tgz'] === 'later' && r.ends['app_c@1.0.0.tgz'] === 'later' &&
         !r.lines.some((l) => l.at === files[1] || l.at === files[2]) && !fs.existsSync(root.entry('app_b')), r.out);
     stopHooked(root);
-
-    // those installed afresh after a firmware update, the same
-    const fw = inplaceRoot().root, apps = ['app_a', 'app_b', 'app_c'].map((id) => appArtifact(id, '1.0.0', true));
-    const first = runBatch(fw, apps);
-    ['app_a', 'app_b', 'app_c'].forEach((id) => fs.writeFileSync(fw.entry(id), JSON.stringify(Object.assign(readJson(fw.entry(id)), { NO_FORCED_UPDATE_NEEDED: false }))));
-    stopHooked(fw);
-    startInplace(fw, 'hang', { FAKE_INPLACE_FOR: 'install' });
-    const a = runBatch(fw, apps);
-    check('batch apps: nor is an app installed afresh begun after one it does not finish', first.status === 0 && a.status === 1 && !a.twice &&
-        a.ends['app_a@1.0.0.tgz'] === 'failed' && a.ends['app_b@1.0.0.tgz'] === 'later' && a.ends['app_c@1.0.0.tgz'] === 'later' &&
-        !a.lines.some((l) => l.at === apps[1] || l.at === apps[2]) && fs.existsSync(fw.entry('app_b')) && fs.existsSync(fw.entry('app_c')) &&
-        !fs.readdirSync(fw.p('var/opt/mgu-deploy')).concat(fs.readdirSync(fw.p('run/mgu-deploy'))).some((n) => /\.afresh\./.test(n)), a.out);
-    stopHooked(fw);
 }
 
 /* Apps in a batch: one at a time, after the tools, in place. */

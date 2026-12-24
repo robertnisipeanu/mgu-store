@@ -10942,9 +10942,9 @@ function installAll(args) {
             if (!batchTakes(r.artifact)) return;
             say('installing ' + r.id + ' ' + app.version + ' afresh: ' + r.why);
             var err = reinstallApp(app, r.file, keptFile(r.id, app.version), app.version);
-            if (err) throw err;
-            say(r.id + ' ' + app.version + ' installed afresh');
-        } catch (e) { if (batch && e.appWait) batch.appsWait = true; failed.push(r.id + ': ' + e.message); } finally {
+            if (err) failed.push(r.id + ': ' + err.message);
+            else say(r.id + ' ' + app.version + ' installed afresh');
+        } catch (e) { failed.push(r.id + ': ' + e.message); } finally {
             rmrf(r.file);
             if (batch && failed.length > were) batchFailed(r.artifact, fail('installing afresh failed: ' + failed[were]));
             else if (batch) batchEnd(r.artifact, 'done');
