@@ -5736,6 +5736,8 @@ function testGroupManagerDiesUnseen() {
     const root = groupRoot({ FAKE_INPLACE_CUT: 'manager:g_b:gone', FAKE_INPLACE_STEP_MS: '50' });
     write(root.entry('g_b'), JSON.stringify(Object.assign(readJson(root.entry('g_b')), { installationSource: 'OTHER' }))); // which the next one's start-up pass leaves
     const r = root.group([], { FAKE_MGR_HOOK: '1', MGU_DEPLOY_WATCH_POLL_MS: '500' });
+    // one it had unregistered comes back under another uid, with its data
+    root.uids = root.uids.map((uid, i) => (r.ends[`${GROUP[i]}@1.1.0.tgz`] === 'done' ? uidOf(root, GROUP[i]) : uid));
     const without = GROUP.filter((id) => !fs.existsSync(`${root.R}.mgr.pid.permissions/${id}`));
     check('group: the app manager dies right after it began one: that one has its permissions again', r.log.includes('begin g_b') && !without.length &&
         r.ends['g_b@1.1.0.tgz'] === 'later' && !groupWrong(root, ['1.0.0', '1.1.0']), `${without}\n${groupWrong(root, ['1.0.0', '1.1.0'])}\n${r.out}\n${r.log.join('\n')}`);

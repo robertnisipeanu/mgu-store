@@ -192,7 +192,8 @@ function cutAt(id, step) {
     } else if (what === 'manager') {
         require('child_process').spawn(process.execPath, [path.join(__dirname, 'fake_manager.js'), String(process.pid)],
             { detached: true, stdio: 'ignore', env: Object.assign({}, env, { FAKE_MGR_HOOK: '1', FAKE_MGR_HOMES_HELD: '1', FAKE_INPLACE_CUT: '' }) }).unref();
-        return new Promise(() => {});
+        // dead from here on: nothing goes on until fake_manager.js has killed it
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     } else if (what === 'child') {
         stub._childProcess = null;
         stub._ipc = null;

@@ -249,7 +249,10 @@ function startupPass() {
     log('start-up pass');
     const custom = customApps();
     entries().forEach(({ id, entry }) => {
-        if (entry && entry.installationSource === 'PREINSTALLED' && id in custom) update(id, ' at start');
+        // as MainApp's: each app it registers writes the lines of all
+        if (entry && entry.installationSource === 'PREINSTALLED' && id in custom && update(id, ' at start')) {
+            fs.writeFileSync(path.join(mgr, 'security', 'uids.txt'), uidLines().join('\n'));
+        }
     });
 }
 
