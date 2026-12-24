@@ -233,8 +233,8 @@ source lists something else by then.
 - The uplink's update restarts the internet, so it waits for the queued
   downloads and the builds that use the internet, as far as they fit.
 - The files several apps of a repository share are read once for the queue.
-  A repository that is only read whole and unpacks to more than 32 MiB is
-  read at each of its installs.
+  A repository that is only read whole and unpacks to more than 64 MiB, or
+  an eighth of the memory available, is read at each of its installs.
 
 ### Versions
 

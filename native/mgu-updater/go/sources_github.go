@@ -735,7 +735,7 @@ func (r *githubReader) wholeRepo(commit string, onProgress progressFn, wk work) 
 	}
 	limit := r.ctx.maxBuildBytes
 	if wk.kind == aheadWork {
-		limit = wholeBytes
+		limit = wholeRoom()
 	}
 	members, err := untgz(bytes.NewReader(g.data), limit)
 	if errors.Is(err, errUnpacksOver) && limit < r.ctx.maxBuildBytes {
@@ -762,7 +762,7 @@ func (r *githubReader) wholeRepo(commit string, onProgress progressFn, wk work) 
 		}
 	}
 	if w != nil {
-		w.tooBig = total > wholeBytes
+		w.tooBig = total > wholeRoom()
 		if !w.tooBig {
 			// kept on their own: the whole unpacked tarball goes once this read is done
 			kept := make([]tarFile, len(files))

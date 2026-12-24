@@ -711,8 +711,8 @@ func (u *updater) mayBuild(p *prep) bool {
 	limit := len(buildRoles)
 	if t := u.atTurn; t == nil || t.ended() {
 		limit = buildsBesideAnItem
-	} else if t.waiting {
-		return false
+	} else if t.scripted() && t.slot == "" {
+		return false // its build comes first, and finds its room free
 	}
 	for _, q := range u.runOrder {
 		if q["id"] == p.id {
@@ -730,7 +730,10 @@ func (u *updater) mayBuild(p *prep) bool {
 // build role it runs as. Locked.
 func (u *updater) takeSlot(p *prep, takeRoom func() error) error {
 	p.waiting = true
-	defer func() { p.waiting, p.starved = false, false }()
+	defer func() {
+		p.waiting, p.starved = false, false
+		u.wake.Broadcast() // those behind it look again
+	}()
 	u.wake.Broadcast()
 	for {
 		if p.stopped() {
@@ -825,8 +828,8 @@ func roomOf(made *madeOver, limit int64) buildRoom {
 	for _, f := range made.files {
 		repo += int64(len(f.data))
 	}
-	most := min(3*repo, limit)
-	return buildRoom{usual: min(repo+buildExtra, most), most: most, files: int64(len(made.files)) + 8}
+	usual := min(repo+buildExtra, limit)
+	return buildRoom{usual: usual, most: max(usual, min(3*repo, limit)), files: int64(len(made.files)) + 8}
 }
 
 // buildIn: a build in rm, the RAM taken for it ahead. At its turn it gets

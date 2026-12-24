@@ -2836,8 +2836,8 @@ function testSources(certs) {
         .then(() => {
             const reg = JSON.parse(fs.readFileSync(path.join(oap, 'oap_12201', 'data', 'apps', 'b_big.json')));
             const pkg = JSON.parse(fs.readFileSync(path.join(oap, `oap_${reg.userId}`, 'source', 'package.json')));
-            ok('build: a build that outgrows its room in RAM runs again in state_dir and installs', comp('b_big').status === 'installed' &&
-                /\/state\/build-[0-9a-f]+\/repo$/.test(pkg.cwd), JSON.stringify([comp('b_big').error, pkg.cwd]));
+            ok('build: a build that writes many times its small repo stays in RAM', comp('b_big').status === 'installed' &&
+                /\/scratch\/build-[0-9a-f]+\/repo$/.test(pkg.cwd), JSON.stringify([comp('b_big').error, pkg.cwd]));
             return ask(sock, { op: 'install', id: 'b_fail' });
         })
         .then(() => until(st, () => !st().busy && comp('b_fail').error, 30000, 'b_fail'))

@@ -1124,7 +1124,7 @@ func (r *looseReader) icon(entry O) ([]byte, error) {
 
 // batchCache: what the installs of one run of the updater's queue keep for
 // each other: commits' trees (by repo and commit), repo files by their git
-// id, at most batchBytes, and the whole repos read, at most wholeBytes
+// id, at most batchBytes, and the whole repos read, at most wholeRoom
 // unpacked in all. A file or repo several installs want at the same time is
 // read once. With dir, the repo files also stay there by their git
 // id for the next runs, at most diskBlobBytes: before a file is written,
@@ -1155,7 +1155,7 @@ type blobFuture struct {
 }
 
 // wholeRepo: a repo's files at a commit, read by whoever holds mu; files
-// stays nil when they are more than wholeBytes (tooBig).
+// stays nil when they are more than wholeRoom (tooBig).
 type wholeRepo struct {
 	mu     sync.Mutex
 	files  []tarFile
@@ -1317,6 +1317,9 @@ func (b *batchCache) wholeOf(key string) *wholeRepo {
 	return w
 }
 
+// wholeRoom: what the whole repos kept may take: wholeBytes, or an eighth of the memory available.
+func wholeRoom() int64 { return min(wholeBytes, memAvailable()/8) }
+
 // keepWhole: files kept in w while all the whole repos kept fit. With w.mu.
 func (b *batchCache) keepWhole(w *wholeRepo, files []tarFile, total int64) {
 	b.mu.Lock()
@@ -1325,7 +1328,7 @@ func (b *batchCache) keepWhole(w *wholeRepo, files []tarFile, total int64) {
 	for _, x := range b.whole {
 		kept += x.bytes
 	}
-	if kept+total <= wholeBytes {
+	if kept+total <= wholeRoom() {
 		w.files, w.bytes = files, total
 	}
 }

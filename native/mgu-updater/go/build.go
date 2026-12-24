@@ -25,8 +25,9 @@ package main
 // Every process of the build uid is killed before a build starts and after
 // it ends. Builds side by side each have a uid of their own (buildRoles), so
 // one that is stopped touches no other. They run at the lowest priority
-// (buildNice), after the HMI and the running install. Root reads the result only as a regular file inside MGU_OUT,
-// bounded, and removes the folder (removeBuild).
+// (buildNice), after the HMI and the running install. Root reads the result
+// only as a regular file inside MGU_OUT, bounded, and removes the folder
+// (removeBuild).
 // At most buildLogLines lines and buildLogBytes of a build's output and its
 // proxy's requests go to the log.
 

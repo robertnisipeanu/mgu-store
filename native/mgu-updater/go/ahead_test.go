@@ -87,7 +87,12 @@ func (a *aheadUnit) until(t *testing.T, what string, cond func() bool) {
 			return
 		}
 		if time.Now().After(end) {
-			t.Fatalf("never: %s", what)
+			a.locked(func() {
+				for id, p := range a.ahead {
+					t.Logf("%s: slot %q, waiting %v, starved %v, ended %v, %v", id, p.slot, p.waiting, p.starved, p.ended(), p.err)
+				}
+				t.Fatalf("never: %s; busy %v, building %v, errors %v", what, a.busy, a.building, a.errors)
+			})
 		}
 	}
 }
@@ -443,10 +448,15 @@ func TestAheadBuilds(t *testing.T) {
 	on := func(id string) bool { return exists(filepath.Join(dir, "on-"+id)) }
 	finish := func(id string) { os.WriteFile(filepath.Join(dir, "go-"+id), nil, 0o644) }
 	uids := map[string]string{"node": node, "build_uid": "12995", "build2_uid": "12997", "build3_uid": "12998", "fetch_uid": "12990", "web_uid": "12996",
-		"build_timeout_s": "20", "build_max_bytes": strconv.Itoa(8 << 20)}
+		"build_timeout_s": "20"}
 	a := newAheadUnit(t, &buildReader{script: script}, uids, builtApp("one"), builtApp("two"), builtApp("three"), listedApp("mgu-deploy", "1.0.0"))
 	a.gate["one"] = make(chan struct{})
 	a.start("one", "two", "three")
+	a.locked(func() {
+		if a.atTurn != nil && a.atTurn.slot == "" && a.atTurn.scripted() && !a.atTurn.ended() && a.mayBuild(&prep{id: "two", entry: builtApp("two")}) {
+			t.Error("a build ahead before that of the item at its turn")
+		}
+	})
 	a.until(t, "all three build while nothing installs", func() bool { return on("one") && on("two") && on("three") })
 	a.locked(func() {
 		roles := map[string]bool{a.atTurn.slot: true, a.ahead["two"].slot: true, a.ahead["three"].slot: true}
@@ -533,6 +543,44 @@ func TestUplinkPastFullRAM(t *testing.T) {
 	full.release()
 	close(a.gate["first"])
 	a.idle(t)
+}
+
+// TestBuildOutgrowsRAM: a build that writes more than its room in RAM is left
+// for its turn, and runs again in state_dir there.
+func TestBuildOutgrowsRAM(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node to build with")
+	}
+	dir := t.TempDir()
+	script := "const fs = require('fs'); fs.appendFileSync(" + strconv.Quote(dir+"/ran") + ", process.cwd() + '\\n');\n" +
+		"fs.writeFileSync(process.env.TMPDIR + '/big', Buffer.alloc(18 << 20));\n" +
+		"setTimeout(() => fs.writeFileSync(process.env.MGU_OUT + '/big@1.0.0.tgz', 'built'), 2500);\n"
+	a := newAheadUnit(t, &buildReader{script: script}, map[string]string{"node": node, "build_uid": "12995", "fetch_uid": "12990", "web_uid": "12996",
+		"build_timeout_s": "20", "build_max_bytes": strconv.Itoa(32 << 20)}, builtApp("big"), listedApp("one", "1.0.0"))
+	a.locked(func() {
+		a.src["t"] = &runtime{def: O{"id": "t", "type": "file", "path": "/y"}, reader: &stepReader{}, status: "ok", components: []O{listedApp("one", "1.0.0")}}
+	})
+	a.gate["one"] = make(chan struct{})
+	a.locked(func() {
+		a.queue = []O{{"op": "install", "id": "one", "source": "t"}, {"op": "install", "id": "big", "source": "s"}}
+		a.next()
+	})
+	<-a.began
+	a.until(t, "the build ahead gives up", func() bool { return a.ahead["big"].ended() })
+	a.locked(func() {
+		if err := a.ahead["big"].err; !errors.Is(err, errAtTurn) {
+			t.Errorf("ahead: %v", err)
+		}
+	})
+	close(a.gate["one"])
+	ran := a.idle(t)
+	b, _ := os.ReadFile(filepath.Join(dir, "ran"))
+	where := strings.Fields(string(b))
+	if ran != "one@1.0.0=one-1.0.0 big@1.0.0=built" || len(where) != 3 || !strings.HasPrefix(where[0], a.scratch.dir()) ||
+		!strings.HasPrefix(where[1], a.scratch.dir()) || !strings.HasPrefix(where[2], a.conf["state_dir"]) {
+		t.Errorf("installed %s, built in %v, errors %v", ran, where, a.errors)
+	}
 }
 
 // TestBuildStopped: a build told to stop ends at once, with its folder.
