@@ -488,9 +488,9 @@ func builtApp(id string) O {
 	return e
 }
 
-// TestAheadBuilds: builds run side by side, each as a uid of its own: one
-// beside an install, all of them while none runs; a cancelled one ends alone,
-// and the deploy tool's own install waits for those that use it.
+// TestAheadBuilds: builds run side by side, each as a uid of its own; beside
+// an install a new one starts only when no other is under way. A cancelled one
+// ends alone, and the deploy tool's own install waits for those that use it.
 func TestAheadBuilds(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
