@@ -304,6 +304,10 @@ function fakeRoot(opts) {
     write(p('usr/lib/oap-mainapp/src/scripts/aclManager.js'), `#!${process.execPath}
 const fs = require('fs'), path = require('path'), env = process.env, a = process.argv.slice(2);
 fs.appendFileSync(env.FAKE_MGR_LOG, 'aclManager ' + a.join(' ') + '\\n');
+if (a[0] === 'uninstall') { // fake_inplace.js's late one
+    setTimeout(() => fs.rmSync(path.join(env.FAKE_MGR_PIDFILE + '.permissions', a[1]), { force: true }), parseInt(env.FAKE_ACL_LATE, 10));
+    return;
+}
 fs.writeFileSync(env.FAKE_MGR_PIDFILE + '.acl', JSON.stringify({ cwd: process.cwd(), env: Object.keys(env).filter((k) => !/^FAKE_/.test(k)).sort() }));
 if (env.FAKE_ACL_CUT && fs.existsSync(env.FAKE_ACL_CUT)) {
     const up = (pid) => Number(/^PPid:\\s*(\\d+)/m.exec(fs.readFileSync('/proc/' + pid + '/status', 'utf8'))[1]);
@@ -5909,6 +5913,31 @@ function testGroupPermissionsLater() {
     stopHooked(root);
 }
 
+/* BMW's script of the update cut short is still taking an app's permissions away: they are given only once it is over. */
+function permissionsLate(cases) {
+    cases.forEach(([what, ms, whose]) => {
+        const root = groupRoot({ FAKE_INPLACE_CUT: 'child:g_a:gone', FAKE_ACL_LATE: `${ms}:${whose}`, FAKE_MGR_HOOK: '1' });
+        Object.assign(root.env, { MGU_DEPLOY_ACL_PROC: '/proc', MGU_DEPLOY_ACL_SETTLE_MS: '3000' });
+        const t0 = Date.now(), r = root.group([], { FAKE_MGR_HOOK: '1' }), due = (root.state().permissions || {}).g_a, wrong = groupWrong(root, ['1.0.0']);
+        while (Date.now() - t0 < ms + 2500) sleep(100);
+        const began = r.log.some((l) => /^aclManager uninstall g_a /.test(l)), ended = /ending what still sets permissions/.test(r.out);
+        if (whose === 'child') {
+            const taken = !fs.existsSync(`${root.R}.mgr.pid.permissions/g_a`), v = root.run(['verify'], { MGU_DEPLOY_VERIFY_AFTER_S: '0' });
+            check(`permissions: ${what}`, began && taken && !ended && due && /still setting them/.test(due.why) && !groupWrong(root, ['1.0.0']),
+                `${JSON.stringify(due)}\n${groupWrong(root, ['1.0.0'])}\n${r.out}\n${v.out}`);
+        } else {
+            check(`permissions: ${what}`, began && ended === (ms > 3000) && !wrong && !groupWrong(root, ['1.0.0']), `${wrong}\n${groupWrong(root, ['1.0.0'])}\n${r.out}`);
+        }
+        stopHooked(root);
+    });
+}
+function testGroupPermissionsLate() {
+    permissionsLate([['one that ends is waited for', 2000, 'own'], ['one that does not end is ended', 8000, 'own']]);
+}
+function testGroupPermissionsLate2() {
+    permissionsLate([["one the app manager's installer waits for is left alone, and the next start gives them", 6000, 'child']]);
+}
+
 /* BMW's script starts from a process of root's: nothing MainApp's user can set reaches that one. */
 function testGroupPermissionsAsRoot() {
     const root = groupRoot({ FAKE_INPLACE_CUT: 'child:g_a:half', FAKE_MGR_HOOK: '1' });
@@ -6197,24 +6226,18 @@ function testGroupAclNone() {
     stopHooked(root);
 }
 
-/* The AppManagement child stops while an app's permissions are being taken away: they are given only once that is
- * over, by the helper or by the manager's own script, and one that does not end is ended. */
-function aclChildStops(cases) {
-    cases.forEach(([what, how, code]) => {
-        const root = aclRoot({ FAKE_INPLACE_CUT: 'child:g_b:gone', FAKE_MGR_HOOK: '1' }, code), t0 = Date.now();
-        const r = root.next([`${how}:uninstall:g_a`], { FAKE_MGR_HOOK: '1' });
+/* The AppManagement child stops while the helper takes an app's permissions away: they are given only once that is
+ * over (testGroupPermissionsLate: the same with the manager's own script). */
+function testGroupAclChildStops() {
+    [['', 2500], [' and does not end', 9000]].forEach(([what, ms]) => {
+        const root = aclRoot({ FAKE_INPLACE_CUT: 'child:g_b:gone', FAKE_MGR_HOOK: '1' }), t0 = Date.now();
+        const r = root.next([`slow${ms}:uninstall:g_a`], { FAKE_MGR_HOOK: '1' });
         const slow = r.acl.find((l) => l.startsWith('uninstall g_a ')), wrong = groupWrong(root, ['1.0.0']);
-        while (Date.now() - t0 < Number(/\d+/.exec(how)[0]) + 3000) sleep(100);
-        check(`group acl: the child stops while ${what}: those put back have their permissions, then and later`, r.status === 1 && slow && slow.endsWith(code === '' ? ' own' : ' helper') &&
+        while (Date.now() - t0 < ms + 3000) sleep(100);
+        check(`group acl: the child stops while the helper takes some away${what}: those put back have their permissions, then and later`, r.status === 1 && slow && slow.endsWith(' helper') &&
             !wrong && !groupWrong(root, ['1.0.0']) && r.acl.concat(root.aclLog()).some((l) => /^install g_a \d+ own$/.test(l)), `${wrong}\n${groupWrong(root, ['1.0.0'])}\n${r.acl.join('\n')}\n${r.out}`);
         stopHooked(root);
     });
-}
-function testGroupAclChildStops() {
-    aclChildStops([['the helper takes some away', 'slow2500'], ["the manager's own script takes some away", 'slow2500', '']]);
-}
-function testGroupAclChildStops2() {
-    aclChildStops([['the helper takes some away and does not end', 'slow9000'], ["the manager's own script takes some away and does not end", 'slow9000', '']]);
 }
 
 /* The manager dies while the helper hangs: its client does not start the manager's script for nobody. */
@@ -13675,6 +13698,19 @@ function testId8Rollback() {
             fs.readFileSync(path.join(outside, 'root.txt'), 'utf8') === 'root\'s\n', `${sw.out}\n${discarded(ok.root)}`);
     }
     {
+        // the app the manager started on the data folder its reinstall replaced: deleted under it, /var/opt would
+        // not go read-only at the shutdown
+        const held = ok.root.p('var/opt/public/oap/.mgu-deploy-discard/held'), proc = ok.root.p('proc/4242');
+        write(path.join(held, 'made.json'), '{}');
+        fs.mkdirSync(proc, { recursive: true });
+        fs.symlinkSync(held, path.join(proc, 'cwd'));
+        const h1 = ok.root.run(['status']), kept = fs.existsSync(held) && fs.readdirSync(held).length === 0;
+        fs.rmSync(proc, { recursive: true });
+        const h2 = ok.root.run(['status']);
+        check('discard: a folder a process works in is emptied, and goes once none does', h1.status === 0 && kept &&
+            h2.status === 0 && !fs.existsSync(held), `${h1.out}\n${h2.out}`);
+    }
+    {
         // a process holding a folder in an entry swaps a folder for a link while it is emptied: nothing outside goes
         const top = ok.root.p('var/opt/public/oap/.mgu-deploy-discard/race'), outside = ok.root.p('var/opt/outside-race');
         const names = Array.from({ length: 3000 }, (_, i) => `f${i}`);
@@ -16021,6 +16057,8 @@ const SUITES = [
     testGroupPermissionsTries,
     testGroupPermissionsLater,
     testGroupPermissionsAsRoot,
+    testGroupPermissionsLate,
+    testGroupPermissionsLate2,
     testGroupRecoverTorn,
     testGroupToolKilled,
     testGroupHang,
@@ -16036,7 +16074,6 @@ const SUITES = [
     testGroupAclNone,
     testGroupAclManagerDies,
     testGroupAclChildStops,
-    testGroupAclChildStops2,
     testGroupAclOrphan,
     testBatchId8,
     testPairInstallCutSync,

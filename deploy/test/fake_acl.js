@@ -7,11 +7,11 @@
  * error when it has none), and ends the process with 0 or 1. Each call is a
  * line in $FAKE_ACL/log: action, app, uid, and "own" or "helper", whether it
  * is a process of its own.
- * $FAKE_ACL/fail, lines "<how>:<action>:<app>": what that call does, once:
- * when it is not a process of its own "fail" (it does nothing and ends with
- * 1), "die" (the process is killed) or "hang" (it never ends, but does what
- * it was asked late, after 12 s); in either "slow<ms>" (it does so after
- * that time, and ends).
+ * $FAKE_ACL/fail, lines "<how>:<action>:<app>": what that call does, once,
+ * when it is not a process of its own: "fail" (it does nothing and ends with
+ * 1), "die" (the process is killed), "hang" (it never ends, but does what it
+ * was asked late, after 12 s) or "slow<ms>" (it does so after that time, and
+ * ends).
  */
 const fs = require('fs');
 const path = require('path');
@@ -27,7 +27,7 @@ const change = () => {
 fs.appendFileSync(path.join(dir, 'log'), `${action} ${app} ${uid} ${own ? 'own' : 'helper'}\n`);
 let how = null;
 const asked = fs.existsSync(path.join(dir, 'fail')) ? fs.readFileSync(path.join(dir, 'fail'), 'utf8').split('\n') : [];
-const i = asked.findIndex((l) => l.endsWith(`:${action}:${app}`) && (!own || l.startsWith('slow')));
+const i = own ? -1 : asked.findIndex((l) => l.endsWith(`:${action}:${app}`));
 if (i >= 0) {
     how = asked.splice(i, 1)[0].split(':')[0];
     fs.writeFileSync(path.join(dir, 'fail'), asked.join('\n'));
