@@ -854,7 +854,12 @@ function bounceManager() {
     }
     while (waited <= CFG.bounceTimeoutMs) {
         cur = managerPid();
-        if (cur && cur !== old) { say('app manager respawned (pid ' + cur + ')'); guardWatch(cur); pairCommit(); return true; }
+        if (cur && cur !== old) {
+            say('app manager respawned (pid ' + cur + ')');
+            guardWatch(cur);
+            try { pairCommit(); } catch (e) { warn('the new files are not recorded as working: ' + e.message); }
+            return true;
+        }
         sleepMs(100); waited += 100;
     }
     throw fail('app manager node child did not respawn; check oapcontroller');
@@ -1566,7 +1571,7 @@ function limitsPath(unit) { return path.join(CFG.systemd, unit + '.d', LIMITS_NA
 function limitsText(c, u) {
     var service = /\.service$/.test(u.name), off = !runsInSafeMode(c, u);
     /* its boot run would write its own version's edits over a pair kept (fallback_pair.js, held) */
-    var kept = c.id === 'app-privacy' && !isId8() ? ['ConditionPathExists=!/var/opt/mgu-deploy/pair/held'] : [];
+    var kept = c.id === 'app-privacy' && !isId8() ? ['ConditionPathExists=!/var/opt/mgu-deploy/pair/held', 'ConditionPathExists=!/run/mgu-deploy/pair-held'] : [];
     if (service && !off) return LIMITS_TEXT;
     if (!service) {
         return off && /\.(socket|timer|path)$/.test(u.name) ? ['# Written by mgu-deploy for every unit a tool installs: ' +
@@ -3957,7 +3962,7 @@ function privacyApplyAndBounce(state) {
         return { ok: true };
     }
     if (pairKept()) {
-        if (!pairIntact()) return { ok: false, why: 'is not in use (' + pairRecord().held.why + ') and the pair before it is not in place: restart the head unit first' };
+        if (!pairIntact()) return { ok: false, why: 'is not in use (' + pairKept().why + ') and the pair before it is not in place: restart the head unit first' };
         if (managerStale()) bounceManager();
         return { ok: true };
     }
@@ -4876,7 +4881,7 @@ function cmdVerify() {
      * about the pair leaves both due. */
     var pairWhy = null, later = [];
     if (due.some(function (id) { return PAIR_IDS.indexOf(id) >= 0; })) {
-        pairWhy = pairKept() ? pairRecord().held.why : null;
+        pairWhy = (pairKept() || { why: null }).why;
         if (!pairWhy && (pairRecord().error || pairRecord().trial)) later = PAIR_IDS.slice();
         else if (pairWhy && due.indexOf('app-privacy') >= 0 && v['app-privacy'].previous) later = ['mgu-deploy'];
     }
@@ -9447,6 +9452,17 @@ function pairAdopt(rec, m) {
     lib.writeRecord(L, rec);
     return true;
 }
+/* The record, with the script that made the pair in place beside it: a pair
+ * an earlier deploy tool put there, whose first replacement failed before
+ * pairAdopt, has none until app-privacy finds its own patch in it. */
+function pairPatcher() {
+    var rec = pairRecord(), file = pairLayout().patcher, r, res;
+    if (rec.trial || fs.existsSync(file)) return rec;
+    r = run(CFG.node, [privacyTool(), 'check', '--json'], { allowFail: true, timeout: 120000 });
+    res = lastJsonLine(r.stdout);
+    if (r.status === 0 && res && res.state === 'patched' && !res.nextStart) pairLib().put(file, fs.readFileSync(privacyTool()));
+    return rec;
+}
 /* fn(the main.js under the fallback copy), read through a bind of its
  * folder, which leaves the copy bound where MainApp looks. */
 function withStockMain(fn) {
@@ -9488,24 +9504,23 @@ function pairMake(f) {
  * A version that does not make a pair, or whose pair failed at a start, is refused. */
 function pairStage(c, dir, had) {
     if (PAIR_IDS.indexOf(c.id) < 0 || !pairApplies()) return null;
-    var before = currentTarget(path.join(CFG.varOpt, c.id)), f = pairFiles(), key, held;
+    var before = currentTarget(path.join(CFG.varOpt, c.id)), f = pairFiles(), key, bad;
     if (!before || before === c.version) return null;
     if (c.id === 'app-privacy') f.privacy = env('MGU_DEPLOY_PRIVACY', path.join(dir, 'patch_mainapp.js'));
     else { f.build = path.join(dir, 'fallback_build.js'); f.pair = path.join(dir, 'fallback_pair.js'); }
     if (!fs.existsSync(f.build) || (c.id === 'app-privacy' && (!fs.existsSync(f.privacy) || !pairReady()))) return null;
     key = pairLib().keyOf(f.build, f.privacy);
     if (had && pairLib().sameKey(had.key, key)) return had;
-    held = pairRecord().held;
-    if (held && pairLib().sameKey(held, key)) throw refuse(c.id + ' ' + c.version + ' was tried at a start of this head unit: ' + held.why + '; it takes a newer version');
+    bad = pairLib().failedAs(pairRecord(), key);
+    if (bad) throw refuse(c.id + ' ' + c.version + ' was tried at a start of this head unit: ' + bad.why + '; it takes a newer version');
     /* a deploy tool without fallback_pair.js builds the pair itself at the next start, from the files in place and
      * with no way back: only once the installed app-privacy is the one MainApp runs with */
     if (c.id === 'mgu-deploy' && !fs.existsSync(f.pair)) {
         f.alone = true;
-        pairReady();
-        var rec = pairRecord();
+        var rec = pairReady() && pairPatcher() || pairRecord(), kept = pairKept();
         if (rec.trial || (rec.applied && shaOrNull(pairLayout().patcher) !== key.privacy)) {
             throw refuse(c.id + ' ' + c.version + ' cannot be installed while app-privacy ' + currentTarget(path.join(CFG.varOpt, 'app-privacy')) +
-                ' is not in effect: ' + (rec.held ? rec.held.why : 'restart the head unit first'));
+                ' is not in effect: ' + (kept ? kept.why : 'restart the head unit first'));
         }
     }
     try { return { id: c.id, key: key, made: pairMake(f) }; }
@@ -9563,11 +9578,10 @@ function syncPair() {
         if (s.pair_seen !== was) saveState(s);
     });
 }
-/* Whether the pair kept is in use instead of the one the installed versions make. */
+/* Why the pair in place is kept instead of the one the installed versions make, { why, at }, or null. */
 function pairKept() {
-    if (!pairApplies()) return false;
-    var held = pairRecord().held, f = pairFiles();
-    return !!held && pairLib().sameKey(held, pairLib().keyOf(fallbackBuildSource(), f.privacy));
+    if (!pairApplies()) return null;
+    return pairLib().failedAs(pairRecord(), pairLib().keyOf(fallbackBuildSource(), pairFiles().privacy));
 }
 /* The first start on a new pair (one a start put in place: starts) is watched (fallback_pair.js): this tool
  * neither writes the files nor restarts the manager until that is over,
@@ -9601,10 +9615,14 @@ function pairBegin() {
         (lib.samePair(rec.applied, now) || (managerRunsCopy() === true && !managerStale()));
     lib.begin(L, rec, withStockMain(lib.md5Of), { main: good ? now.main : null, app: now.app }, { copy: FALLBACK_COPY, app: appManagementJs() });
 }
-/* The files as this run left them. */
+/* The files as this run left them. Not recorded, the next start finds the
+ * trial begun and takes it from there. */
 function pairNote() {
     pairOk = null;
     if (!pairApplies()) return;
+    try { pairNoteNow(); } catch (e) { warn('the app manager\'s files are not recorded: ' + e.message); }
+}
+function pairNoteNow() {
     var lib = pairLib(), L = pairLayout(), rec = pairRecord(), t = rec.trial, now = pairNow(), key;
     if (!t || t.failed) return;
     if (lib.samePair(now, t.prev)) {
@@ -9654,8 +9672,8 @@ function pairDrop() {
  * next tries again) or 'applied'. */
 function pairStatus() {
     if (!pairApplies()) return null;
-    var rec = pairRecord();
-    if (pairKept()) return { state: 'kept', why: rec.held.why, at: rec.held.at };
+    var rec = pairRecord(), kept = pairKept();
+    if (kept) return { state: 'kept', why: kept.why, at: kept.at };
     if (rec.trial && !rec.trial.failed) return { state: 'trial', why: null, at: null };
     if (rec.error) return { state: 'retry', why: rec.error.why, at: rec.error.at };
     return { state: 'applied', why: null, at: null };

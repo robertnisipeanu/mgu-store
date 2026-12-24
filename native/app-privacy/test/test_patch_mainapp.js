@@ -777,6 +777,14 @@ test('restartNeeded while MainApp runs code older than the bundles', () => withB
         .result.restartNeeded, true);
     assert.strictEqual(patcher.run('check', b.paths, quiet, path.join(b.dir, 'none')).result.restartNeeded, false);
     rmrf(path.join(b.dir, 'proc'));
+    // The head unit's clock starts each start years back: files an earlier start wrote are later than it, and no
+    // reason to restart; one written since MainApp's start still is.
+    const later = Date.now() / 1000 + 3 * 365 * 86400;
+    Object.keys(b.paths).forEach((kind) => fs.utimesSync(b.paths[kind], later, later));
+    assert.strictEqual(patcher.run('check', b.paths, quiet, fakeProc(b.dir, 600, MAINAPP_OPTS)).result.restartNeeded, false);
+    fs.utimesSync(b.paths.appmanagement, past, past);
+    assert.strictEqual(patcher.run('check', b.paths, quiet, path.join(b.dir, 'proc')).result.restartNeeded, true);
+    rmrf(path.join(b.dir, 'proc'));
     // MainApp-21 counts for iDrive 8 only
     assert.strictEqual(patcher.run('check', b.paths, quiet, fakeProc(b.dir, 600, MAINAPP21)).result.restartNeeded, false);
     assert.strictEqual(patcher.run('check', b.paths, quiet, path.join(b.dir, 'proc'), patcher.UNITS.ID7.mainapps[0].sets, 'ID8')

@@ -391,13 +391,16 @@ function firstSources(listPath) {
  * waits for it to be in place (runDir/trial-back, root's, naming the file)
  * and runs that file in this process, so oapcontroller counts one death. With no answer within
  * TRIAL_WAIT_S it runs the main.js saved for that, when there is one. The
- * whole bundle is the other branch: a block, not a return, since MainApp
- * 6.x's loader may run it outside a module. The wait is a spawned sleep: the
+ * whole bundle is the other branch: a block, not a return, since MainApp's
+ * bytecode loader (up to 6.x) runs it outside a module, in a context of its
+ * own with require, process, exports and module, which the bundle itself
+ * takes Node's modules from; the file before runs in Node's own context, so
+ * process says it runs. The wait is a spawned sleep: the
  * 2019 head units' Node 8.9.4 has no SharedArrayBuffer to wait on. On any error the copy runs as it is. */
 var TRIAL_WATCH_S = 180, TRIAL_WAIT_S = 15;
 function trialSource(runDir, previous) {
     return 'let __mguPrevious=(()=>{try{const fs=require("fs"),os=require("os"),R=' + JSON.stringify(runDir) + ',T=R+"/trial";' +
-        'if(global.__mguPreviousRuns||!fs.existsSync(T))return null;' +
+        'if(process.__mguPreviousRuns||!fs.existsSync(T))return null;' +
         'const me={pid:process.pid,up:os.uptime()-process.uptime()};' +
         'try{fs.writeFileSync(T+"/claim",JSON.stringify(me),{flag:"wx"});return null}catch(e){if(e.code!=="EEXIST")return null}' +
         'let first;try{first=JSON.parse(fs.readFileSync(T+"/claim","utf8"))}catch(e){first={pid:0,up:me.up}}' +
@@ -408,7 +411,7 @@ function trialSource(runDir, previous) {
         'const r=cp.spawnSync("sleep",["1"],{stdio:"ignore",timeout:200});if(r.error&&r.error.code!=="ETIMEDOUT")for(const t=os.uptime()+.2;os.uptime()<t;);}}' +
         'const text=fs.readFileSync(file,"utf8").replace(/^\uFEFF/,"").replace(/^#!/,"//");' +
         'return new(require("vm").Script)(require("module").wrap(text),{filename:file})}catch(e){return null}})();' +
-        'if(__mguPrevious){global.__mguPreviousRuns=!0;__mguPrevious.runInThisContext()(' +
+        'if(__mguPrevious){process.__mguPreviousRuns=!0;__mguPrevious.runInThisContext()(' +
         '"undefined"==typeof exports?{}:exports,require,"undefined"==typeof module?void 0:module,' +
         '"undefined"==typeof __filename?void 0:__filename,"undefined"==typeof __dirname?void 0:__dirname)}else{' + TRIAL_MARK;
 }

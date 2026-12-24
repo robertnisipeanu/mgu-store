@@ -25,7 +25,7 @@
  * (<run>/trial/again), waits for it and runs it. settle, started by boot in
  * the background, puts it in place (back), or, once the first MainApp has
  * been up WATCH_S, ends the trial (commit). A pair that failed is not tried
- * again until what it is made from changes (held).
+ * again (failed).
  *
  * <dir>/pair/ holds pair.json and, during a trial, the pair before:
  *   base     md5 of the main.js under the copy that the pair was built from:
@@ -34,8 +34,11 @@
  *   written  { boot, up }: when the files were written, or, at a start, found
  *            as they are to be: the boot id and the uptime, which no change of
  *            the clock moves. A MainApp started later runs them
- *   held     { build, privacy, why, at }: the builder and app-privacy script
- *            (sha256) whose pair is not used, and why
+ *   failed   [{ base, build, privacy, why, at }]: each builder and app-privacy
+ *            script (sha256) whose pair did not work on this firmware, and why,
+ *            the last FAILED_MAX. While the installed two are one of them the
+ *            pair in place is kept, and they are never tried again, whatever
+ *            else was tried, worked or was installed since
  *   trial    { base, build, privacy, prev, next, starts, failed, stamp }: a
  *            new pair not proven yet; prev and next as applied, prev.main
  *            null when there was no copy that fits this main.js
@@ -44,7 +47,8 @@
  * and beside it main.js and AppManagement.js (prev), patcher.js and
  * next-patcher.js (the app-privacy script that made the pair applied, and
  * the trial's), and the file held, while which app-privacy.service does not
- * run (its version would write its own edits over the pair kept).
+ * run (its version would write its own edits over the pair kept). The same
+ * file as <run>/pair-held, in RAM, holds it for a start that finds no room.
  *
  * pair.json is written before the files change and again once they have, so
  * a power cut at any moment leaves a start that finishes or undoes the
@@ -65,6 +69,7 @@ var WATCH_S = 180;
 /* Starts a trial may take without an end (each cut short before it) before the pair before comes back. */
 var MAX_STARTS = 4;
 var STEP_MS = 60000;
+var FAILED_MAX = 10;
 
 function env(name, dflt) { return process.env[name] ? process.env[name] : dflt; }
 var NODE = env('MGU_DEPLOY_NODE', process.execPath);
@@ -131,7 +136,7 @@ function runOk(cmd, args) {
 function layout(dir, runDir) {
     var p = path.join(dir, 'pair');
     return { dir: p, record: path.join(p, 'pair.json'), main: path.join(p, 'main.js'), app: path.join(p, 'AppManagement.js'),
-        patcher: path.join(p, 'patcher.js'), nextPatcher: path.join(p, 'next-patcher.js'), heldMark: path.join(p, 'held'),
+        patcher: path.join(p, 'patcher.js'), nextPatcher: path.join(p, 'next-patcher.js'), heldMark: path.join(p, 'held'), heldNow: path.join(runDir, 'pair-held'),
         run: runDir, trial: path.join(runDir, 'trial'), back: path.join(runDir, 'trial-back') };
 }
 function readRecord(L) {
@@ -146,13 +151,23 @@ function writeRecord(L, rec) {
     put(L.record, JSON.stringify(rec, null, 1) + '\n');
 }
 function mark(L, on) {
-    if (!on) { rm(L.heldMark); return; }
+    if (!on) { rm(L.heldNow); rm(L.heldMark); return; }
+    fs.writeFileSync(L.heldNow, '');
     if (fs.existsSync(L.heldMark)) return;
     mkdirs(L.dir);
     put(L.heldMark, '');
 }
 /* The pair before, saved for a trial, is not needed any more. */
 function dropPrevious(L) { [L.main, L.app, L.nextPatcher].forEach(rm); }
+/* fn(), true; false, said, when it fails: a step the start can do without. */
+function attempt(fn) { try { fn(); return true; } catch (e) { say(e.message); return false; } }
+/* The pair made from key did not work on the firmware whose main.js has md5 base. */
+function noteFailed(rec, base, key, why, at) {
+    rec.failed = (rec.failed || []).filter(function (f) { return !sameKey(f, key); })
+        .concat([{ base: base, build: key.build, privacy: key.privacy, why: why, at: at }]).slice(-FAILED_MAX);
+}
+/* What rec.failed has on key, or null. */
+function failedAs(rec, key) { return (rec.failed || []).filter(function (f) { return sameKey(f, key); })[0] || null; }
 
 /* ---- the build ------------------------------------------------------------- */
 
@@ -279,7 +294,7 @@ function writtenAt(up) {
  * fits). */
 function begin(L, rec, base, prev, o) {
     mkdirs(L.dir);
-    if (prev.main) put(L.main, fs.readFileSync(o.copy));
+    if (prev.main) put(L.main, fs.readFileSync(o.copy)); else rm(L.main);
     put(L.app, fs.readFileSync(o.app));
     rec.trial = { base: base, prev: prev, next: null, starts: 0 };
     writeRecord(L, rec);
@@ -289,20 +304,19 @@ function commit(L, rec) {
     rec.base = rec.trial.base;
     rec.applied = rec.trial.next;
     rec.written = rec.trial.written;
-    rec.trial = rec.held = rec.error = null;
+    rec.trial = rec.error = null;
     writeRecord(L, rec);
     takePatcher(L);
     dropPrevious(L);
 }
 /* The script of a trial that worked is the one that made the pair in place. */
 function takePatcher(L) { if (fs.existsSync(L.nextPatcher)) fs.renameSync(L.nextPatcher, L.patcher); }
-/* The trial's pair does not: recorded, and not tried again while it is made
- * from the same scripts. Without a pair before there is nothing to keep
- * instead, so the next start tries again. */
+/* The trial's pair does not: recorded, and not tried again. Without a pair
+ * before there is nothing to keep instead, so the next start tries again. */
 function fail(L, rec, why) {
     var t = rec.trial, at = new Date().toISOString();
     t.failed = { why: why, at: at };
-    rec.held = t.prev.main ? { build: t.build || null, privacy: t.privacy || null, why: why, at: at } : null;
+    if (t.prev.main) noteFailed(rec, t.base, { build: t.build || null, privacy: t.privacy || null }, why, at);
     rec.base = t.base;
     rec.applied = t.prev.main ? t.prev : null;
     writeRecord(L, rec);
@@ -326,41 +340,70 @@ function inputs(o) {
 }
 function writeStamp(o, text) { put(o.stamp, text + md5Of(o.copy) + '  ' + o.copy + '\n'); }
 
+/* boot, and should it fail where nothing is meant to: the copy is bound all
+ * the same while it and AppManagement.js are, by the record, one pair that
+ * MainApp ran before. */
+function bootSafely(o) {
+    try { return boot(o); }
+    catch (e) {
+        say('the start could not look at the app manager\'s files: ' + e.message);
+        var rec = readRecord(o.L), known = rec.trial ? rec.trial.prev : rec.applied, app = shaOf(o.app);
+        if (!known || !known.main || shaOf(o.copy) !== known.main) return 1;
+        if (app !== known.app && (shaOf(o.L.app) !== known.app || !attempt(function () { runOk(MOUNT, ['--bind', o.L.app, o.app]); }))) return 1;
+        attempt(function () { mark(o.L, true); });
+        attempt(function () { rm(o.stamp); });
+        return 0;
+    }
+}
 function boot(o) {
     var L = o.L, rec = readRecord(L), out = path.join(L.run, 'pair-boot'), base = md5Of(o.main), t = rec.trial, stampWas = null;
     try { stampWas = fs.readFileSync(o.stamp, 'utf8').split('  ')[0]; } catch (e) { /* none */ }
     rmTree(L.trial);
     rm(L.back);
-    if (!t) takePatcher(L); // a commit the power cut short
+    if (!t) attempt(function () { takePatcher(L); }); // a commit the power cut short
     if (t && (t.base !== base || shaOf(L.app) !== t.prev.app || (t.prev.main && [shaOf(L.main), shaOf(o.copy)].indexOf(t.prev.main) < 0))) {
         t = rec.trial = null;
+        attempt(function () { dropPrevious(L); }); // another firmware's: never run on this one
     }
-    /* other firmware: what failed with the last one says nothing about this one */
-    if (rec.held && rec.base !== base) rec.held = null;
+    /* what failed with other firmware says nothing about this one */
+    rec.failed = (rec.failed || []).filter(function (f) { return f.base === base; });
     var fits = t ? !!t.prev.main : (rec.base === base || stampWas === base) &&
         ((!!rec.applied && shaOf(o.copy) === rec.applied.main) || wholeCopy(o.copy));
     var key = keyOf(o.build, o.privacy);
+    /* AppManagement.js before is bound for this start only: the next puts it back */
+    var keepBound = function () {
+        attempt(function () { mark(L, true); });
+        attempt(function () { rm(o.stamp); });
+        return fits ? 0 : 4;
+    };
     if (t && !t.failed && t.starts >= MAX_STARTS) {
-        fail(L, rec, 'the head unit started ' + t.starts + ' times on it without the app manager staying up ' + WATCH_S + 's');
+        attempt(function () {
+            fail(L, rec, 'the head unit started ' + t.starts + ' times on it without the app manager staying up ' + WATCH_S + 's');
+        });
     }
     if (t && t.failed) {
         say('the pair before is back: ' + t.failed.why);
-        if (!putPrevious(L, t, o)) { mark(L, true); rm(o.stamp); return fits ? 0 : 4; }
+        if (!putPrevious(L, t, o)) return keepBound();
         t = rec.trial = null;
         rec.written = writtenAt();
-        writeRecord(L, rec);
-        dropPrevious(L);
+        /* not written: the trial stays on record and the next start does this again */
+        if (attempt(function () { writeRecord(L, rec); })) attempt(function () { dropPrevious(L); });
     }
     /* the pair to keep when the new one is not used: the copy bound with
-     * app-privacy's boot unit off, or, without one that fits, main.js as it is */
+     * app-privacy's boot unit off, or, without one that fits, main.js as it is.
+     * None of its writes may fail the start: the copy in place is whole. */
     var keep = function (stamp) {
-        mark(L, fits);
-        if (!fits) return 4;
-        if (stamp) writeStamp(o, inputs(o)); else rm(o.stamp);
+        if (!fits) { attempt(function () { mark(L, false); }); return 4; }
+        /* the stamp has later starts bind the copy as it is, so not without the mark */
+        if (!attempt(function () { mark(L, true); }) || !stamp || !attempt(function () { writeStamp(o, inputs(o)); })) attempt(function () { rm(o.stamp); });
         return 0;
     };
-    if (rec.held && !sameKey(rec.held, key)) rec.held = null;
-    if (rec.held) { say('kept the pair before: ' + rec.held.why); return keep(true); }
+    var bad = failedAs(rec, key);
+    if (bad && fits) {
+        say('the installed versions\' pair is not used: ' + bad.why);
+        rec.error = null;
+        return keep(true);
+    }
 
     var next, stage = 'build', prev = t ? t.prev : { main: fits ? shaOf(o.copy) : null, app: shaOf(o.app) };
     try {
@@ -370,7 +413,7 @@ function boot(o) {
         if (samePair(next, prev)) {
             if (t && !putPrevious(L, t, o)) throw new Error('AppManagement.js could not be put back');
             /* the same bytes: nothing to try */
-            rec.trial = rec.held = rec.error = null;
+            rec.trial = rec.error = null;
             rec.base = base;
             rec.applied = prev;
             rec.written = writtenAt();
@@ -388,7 +431,7 @@ function boot(o) {
         t.build = key.build;
         t.privacy = key.privacy;
         t.starts += 1;
-        rec.held = rec.error = null;
+        rec.error = null;
         writeRecord(L, rec);
         putApp(o.app, path.join(out, 'AppManagement.js'));
         putCopy(o.copy, path.join(out, 'main.js'));
@@ -403,7 +446,7 @@ function boot(o) {
     } catch (e) {
         say('the new pair is not used (' + stage + '): ' + e.message);
         rmTree(L.trial);
-        if (t && !putPrevious(L, t, o)) { mark(L, true); rm(o.stamp); return fits ? 0 : 4; }
+        if (t && !putPrevious(L, t, o)) return keepBound();
         rec.trial = null;
         rec.base = fits ? base : null;
         rec.applied = fits ? prev : null;
@@ -411,9 +454,9 @@ function boot(o) {
         rec.error = { why: e.message, at: new Date().toISOString() };
         /* a refusal says the same at every start; without a copy to keep,
          * app-privacy's boot unit patches the files as they are */
-        if (e.refused && fits) { rec.held = { build: key.build, privacy: key.privacy, why: e.message, at: rec.error.at }; rec.error = null; }
+        if (e.refused && fits) { noteFailed(rec, base, key, e.message, rec.error.at); rec.error = null; }
         /* a record that cannot be written stays as it was, with the trial: the next start takes it up */
-        try { writeRecord(L, rec); dropPrevious(L); } catch (e2) { say(e2.message); }
+        if (attempt(function () { writeRecord(L, rec); })) attempt(function () { dropPrevious(L); });
         return keep(!!e.refused);
     } finally {
         try { rmTree(out); } catch (e) { say(out + ' stays: ' + e.message); }
@@ -480,7 +523,7 @@ function options(a) {
         build: path.join(dir, 'current', 'fallback_build.js') };
 }
 function main(argv) {
-    if (argv[0] === 'boot' && argv.length === 8) return boot(options(argv.slice(1)));
+    if (argv[0] === 'boot' && argv.length === 8) return bootSafely(options(argv.slice(1)));
     if (argv[0] === 'settle' && argv.length === 8) return settle(options(argv.slice(1)));
     if (argv[0] === 'build' && argv.length === 2) {
         try { say(JSON.stringify(build(JSON.parse(argv[1])))); return 0; }
@@ -491,6 +534,6 @@ function main(argv) {
 }
 
 module.exports = { WATCH_S: WATCH_S, layout: layout, readRecord: readRecord, writeRecord: writeRecord, begin: begin, commit: commit, fail: fail,
-    dropPrevious: dropPrevious, putPrevious: putPrevious, putApp: putApp, shaOf: shaOf, md5Of: md5Of, put: put, mark: mark, patcherOf: patcherOf, keyOf: keyOf, sameKey: sameKey, samePair: samePair, writtenAt: writtenAt };
+    dropPrevious: dropPrevious, putPrevious: putPrevious, putApp: putApp, shaOf: shaOf, md5Of: md5Of, put: put, mark: mark, patcherOf: patcherOf, keyOf: keyOf, failedAs: failedAs, sameKey: sameKey, samePair: samePair, writtenAt: writtenAt };
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

@@ -2997,6 +2997,76 @@ function testPairRefused() {
     check('pair refused: a newer version is tried', r.status === 0 && root.versions() === '1.2.0 1.2.0' && !!root.record().trial && !fs.existsSync(path.join(root.pair, 'held')), `${r.out}${b.out}`);
 }
 
+/* No room on /var/opt: whatever a start cannot write, the whole pair in place is bound. */
+function testPairNoRoom() {
+    const full = path.join(T, 'full.js');
+    fs.writeFileSync(full, `'use strict';
+if (/fallback_pair\\.js$/.test(process.argv[1] || '') && process.argv[2] !== 'build') {
+    const fs = require('fs'), open = fs.openSync, write = fs.writeFileSync, no = (p) => {
+        if (typeof p === 'string' && p.indexOf(process.env.PAIR_FULL) === 0) throw Object.assign(new Error('ENOSPC: no space left on device, open ' + p), { code: 'ENOSPC' });
+    };
+    fs.openSync = function (p, how) { if (/w/.test(String(how))) no(p); return open.apply(fs, arguments); };
+    fs.writeFileSync = function (p) { no(p); return write.apply(fs, arguments); };
+}
+`);
+    const root = pairRoot(), old = root.shas(), node = `${UNIT_NODE} -r ${full}`, env = { PAIR_FULL: root.p('var/opt') };
+    const kept = () => root.shas() === old && root.binds().length === 1 && root.bindSound() && fs.existsSync(root.p('run/mgu-deploy/pair-held')) && !fs.existsSync(root.trial);
+    root.run(['install', '--artifact', pairPrivacy('1.1.0', { main: 'throw new Error("crash");' }), '--yes']);
+    stopHooked(root);
+    let b = root.reboots(node, env);
+    check('pair no room: a waiting pair is not tried, the one in place is bound', b.status === 0 && kept() && b.out.includes('ENOSPC'), b.out);
+    b = root.reboots();
+    check('pair no room: with room again it is', root.versions() === '1.1.0 1.1.0' && !!root.record().trial, b.out);
+    root.dies();
+    // the fake's bind does not cover the file: the next start finds the new one there, as on the unit
+    b = root.reboots(node, env);
+    check('pair no room: after a failed trial the pair before is back and bound', b.status === 0 && kept() && b.out.includes('ENOSPC'), `${b.out} ${root.versions()}`);
+    b = root.reboots(node, env);
+    check('pair no room: and at the start after', b.status === 0 && kept(), `${b.out} ${root.versions()}`);
+    b = root.reboots();
+    check('pair no room: with room again that is recorded, and the pair that failed not tried', b.status === 0 && kept() && !root.record().trial &&
+        root.record().failed.length === 1 && !fs.existsSync(path.join(root.pair, 'main.js')), `${b.out} ${JSON.stringify(root.record())}`);
+    // no room already when the pair fails, so the failure itself is not on record
+    const at = pairRoot(), was = at.shas(), atEnv = { PAIR_FULL: at.p('var/opt') };
+    at.run(['install', '--artifact', pairPrivacy('1.1.0', { main: 'throw new Error("crash");' }), '--yes']);
+    at.reboots();
+    cp.spawnSync(UNIT_NODE, ['-e', `require(${JSON.stringify(at.copy)})`]);
+    at.load();
+    at.until(() => fs.existsSync(path.join(at.trial, 'again')), 'the second load');
+    cp.spawnSync(UNIT_NODE, ['-r', full].concat(at.pairArgs('settle')), { encoding: 'utf8', env: Object.assign({}, at.env, atEnv) });
+    at.until(() => /runs|Error/.test(at.loaded()), 'the pair before');
+    check('pair no room: a pair that fails with no room gives way all the same', at.loaded().includes('runs 1.0.0') && at.binds().length === 1 && at.bindSound() &&
+        versionIn(at.copy) === '1.0.0', at.loaded());
+    b = at.reboots(node, atEnv);
+    check('pair no room: and the next start has the pair before', b.status === 0 && at.shas() === was && at.binds().length === 1 && at.bindSound() && !fs.existsSync(at.trial), `${b.out} ${at.versions()}`);
+}
+
+/* MainApp's bytecode loader (up to 6.x) runs the bundle with
+ * script.runInNewContext on a copy of its global with require, console,
+ * exports, module and process, not as a module. */
+function testPairLoader() {
+    const root = pairRoot(), loader = path.join(T, 'loader.js');
+    fs.writeFileSync(loader, `'use strict';
+const fs = require('fs'), vm = require('vm');
+const vars = { require, console, exports: {}, module: { exports: {} }, process };
+const context = Object.assign({}, global, vars);
+context.global = context;
+new vm.Script(fs.readFileSync(process.argv[2], 'utf-8')).runInNewContext(context);
+console.log('runs ' + (context.__privacy || global.__privacy));
+`);
+    const run = () => cp.spawnSync(UNIT_NODE, [loader, root.copy], { encoding: 'utf8' });
+    root.run(['install', '--artifact', pairPrivacy('1.1.0', { main: 'if(!process.env.PAIR_WORKS)throw new Error("crash of 1.1.0");' }), '--yes']);
+    root.reboots();
+    let r = run();
+    check('pair loader: the first MainApp notes itself and runs the new pair', root.claims() && r.stderr.includes('crash of 1.1.0'), r.stdout + r.stderr);
+    const from = Date.now();
+    write(root.p('run/mgu-deploy/trial-back'), JSON.stringify({ file: path.join(root.pair, 'main.js') }));
+    r = run();
+    check('pair loader: the second runs the pair before, once', r.status === 0 && r.stdout.trim() === 'runs 1.0.0' && fs.existsSync(path.join(root.trial, 'again')) &&
+        Date.now() - from < 10000, r.stdout + r.stderr);
+    stopHooked(root);
+}
+
 /* A new pair whose MainApp dies at its start: one death, then the pair before. */
 function testPairCrash() {
     const crash = pairPrivacy('1.1.0', { main: 'throw new Error("crash of 1.1.0");' });
@@ -3046,6 +3116,17 @@ function testPairCrash() {
     check('pair crash: the check at the start goes back to 1.0.0', fs.readlinkSync(path.join(root.tool('app-privacy'), 'current')) === 'versions/1.0.0' && root.shas() === old, r.out);
     r = root.run(['install', '--artifact', crash, '--yes']);
     check('pair crash: the version that failed is refused', r.status === 2 && r.out.includes('it takes a newer version'), r.out);
+    // the start on the version gone back to
+    b = root.reboots();
+    st = root.status().fallback.pair;
+    check('pair crash: the start after the rollback runs the pair in place, and status says nothing is kept back', b.status === 0 && root.shas() === old &&
+        st.state === 'applied' && st.why === null && !fs.existsSync(path.join(root.pair, 'held')) && !b.out.includes('not used'), `${b.out} ${JSON.stringify(st)}`);
+    root.manager();
+    const refused = (file, what) => {
+        const x = root.run(['install', '--artifact', file, '--yes']);
+        check(`pair crash: ${what}`, x.status === 2 && x.out.includes('it takes a newer version') && root.pending() === '', x.out);
+    };
+    refused(crash, 'the version that failed is still refused after that start');
     // a first MainApp that dies past its watch is not an early death
     root.run(['install', '--artifact', pairPrivacy('1.2.0'), '--yes']);
     root.reboots();
@@ -3062,7 +3143,21 @@ function testPairCrash() {
     const seen = [];
     for (let i = 0; i < 5; i += 1) { root.reboots(); seen.push(root.versions()); }
     check('pair crash: a pair no start proves goes back after four starts', seen.slice(0, 3).every((v) => v === '1.2.0 1.2.0') && seen[4] === '1.0.0 1.0.0' &&
-        root.record().held.why.includes('started 4 times'), `${seen} ${JSON.stringify(root.record())}`);
+        root.record().failed.some((f) => f.why.includes('started 4 times')), `${seen} ${JSON.stringify(root.record())}`);
+    // another pair that works
+    root.manager();
+    root.run(['install', '--artifact', pairPrivacy('1.3.0'), '--yes']);
+    root.reboots();
+    root.proves();
+    root.manager();
+    check('pair crash: another version is tried and works', root.versions() === '1.3.0 1.3.0' && !root.record().trial && root.status().fallback.pair.state === 'applied');
+    refused(crash, 'the version that failed is refused after another pair worked');
+    // other firmware: nothing is known of it there
+    root.powerCut();
+    write(root.main, `${stockMain()}// other firmware\n`);
+    root.bootUnit();
+    check('pair crash: other firmware starts with nothing noted as failed', !root.record().failed.length && !!root.record().trial &&
+        !fs.existsSync(path.join(root.pair, 'main.js')), JSON.stringify(root.record()));
 
     // the restart an install makes, on a pair that dies: the next start has the one before
     const now = pairRoot(), before = now.shas();
@@ -3152,7 +3247,7 @@ if (process.argv[1] && /fallback_pair\\.js$/.test(process.argv[1]) && process.ar
     stopHooked(root);
     root.reboots();
     save(`${saved}-older`);
-    c = cuts(`${saved}-older`, settled(true), () => root.versions() === '1.0.0 1.0.0' && !root.record().held);
+    c = cuts(`${saved}-older`, settled(true), () => root.versions() === '1.0.0 1.0.0' && !root.record().failed.length);
     check(`pair power cut: and at each of ${c.n} steps of the end of a rollback's trial`, c.n > 5 && !c.bad.length, c.bad.join('\n'));
     // recorded as failed: the pair before; cut before the record: the pair is tried once more
     c = cuts(`${saved}-trial`, settled(false), () => (root.versions() === '1.0.0 1.0.0') === !root.record().trial);
@@ -3239,11 +3334,6 @@ if (process.env.PAIR_JUMP_AT_REQUEST && /mgu-deploy\.js$/.test(process.argv[1] |
         pub.pending().includes('app-privacy'), `${JSON.stringify(status)}\n${r.out}`);
     check('pair clock: and status sees the manager on its copy', pub.status().fallback.manager_runs_copy === true);
     stopHooked(pub);
-
-    // files an earlier start wrote with the clock set, looked at before it is set again
-    const am = path.join(DEPLOY, '..', 'native', 'app-privacy', 'patch_mainapp.js');
-    check('pair clock: app-privacy takes a file later than the clock for one an earlier start wrote',
-        /t > now \+ 1000 \? newest/.test(fs.readFileSync(am, 'utf8')));
 }
 
 /* A deploy tool whose copy differs waits the same way, and mixes with the others. */
@@ -3296,6 +3386,33 @@ function testPairDeployTool() {
     check('pair deploy tool: a rollback to one without fallback_pair.js has that version\'s boot unit, and waits', r.status === 0 && root.kills().length === kills &&
         fs.readFileSync(root.unit, 'utf8').includes('the unit of before') && fs.readlinkSync(root.p('var/opt/mgu-deploy/current')) === `versions/${VERSION}`, r.out);
     stopHooked(root);
+
+    // a unit an earlier deploy tool set up whose first new pair fails before this tool recorded anything
+    const first = pairRoot();
+    first.reboots();
+    first.manager();
+    const run = (args, env) => {
+        const x = cp.spawnSync('sh', [first.p('var/opt/mgu-deploy/mgu-deploy.sh')].concat(args), { encoding: 'utf8', env: Object.assign({}, first.env, env || {}) });
+        x.out = `${x.stdout}${x.stderr}`;
+        return x;
+    };
+    first.run(['install', '--artifact', nextTool((t) => t), '--yes']);
+    run(['install', '--artifact', pairPrivacy('1.1.0', { main: 'throw new Error("crash");' }), '--yes']);
+    fs.unlinkSync(first.p(`var/opt/mgu-deploy/versions/${VERSION}/fallback_pair.js`));
+    fs.rmSync(first.pair, { recursive: true });
+    first.reboots();
+    first.dies();
+    first.reboots();
+    first.manager();
+    r = run(['rollback', 'mgu-deploy', '--yes']);
+    check('pair deploy tool: with no record from before, going back to an earlier one is refused while the app-privacy that failed is installed', r.status === 2 &&
+        r.out.includes('stopped within') && !fs.existsSync(path.join(first.pair, 'patcher.js')), r.out);
+    run(['verify'], { MGU_DEPLOY_VERIFY_AFTER_S: '0' });
+    r = run(['rollback', 'mgu-deploy', '--yes']);
+    check('pair deploy tool: and goes through once the version before is back', r.status === 0 &&
+        fs.readlinkSync(path.join(first.tool('app-privacy'), 'current')) === 'versions/1.0.0' &&
+        fs.readlinkSync(first.p('var/opt/mgu-deploy/current')) === `versions/${VERSION}`, r.out);
+    stopHooked(first);
 
     // a unit an earlier deploy tool set up: no record, an older boot unit and copy
     const old = pairRoot();
@@ -14431,6 +14548,8 @@ const SUITES = [
     testPairStart,
     testPairRefused,
     testPairCrash,
+    testPairNoRoom,
+    testPairLoader,
     testPairPowerCut,
     testPairClock,
     testPairDeployTool,
