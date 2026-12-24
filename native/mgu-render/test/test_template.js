@@ -1,6 +1,6 @@
 'use strict';
 // js/hmi_template.js against a stand-in identifier table (each name's number from its hash): the page layout's
-// template pinned byte for byte (mgu-render 0.6.26's), the wide ones pinned (wide and wide-noback: mgu-render 0.7.0's)
+// template pinned byte for byte (mgu-render 0.6.26's), the wide ones pinned (wide: mgu-render 0.7.0's)
 // and checked field by field, and
 // write(): every layout and its line, a layout left out when HmiMain3D lacks a name it needs or a stock widget file
 // defines its name (or a widget file cannot be read), never the page layout's.
@@ -25,8 +25,8 @@ const ok = (what, f) => { f(); pass++; console.log(`ok   ${what}`); };
 // sha-256 of the template mgu-render 0.6.26's js/hmi_template.js wrote for surface 0x500
 const PAGE = '997d4a7b95bc023e5f7e555e405f3f19d62f1ca8477146b0c85a9d520209150a';
 const WIDE = '25388ed99bc8a996efc0471ed25e1dc51a70f629809ee0f8e69f4e82de5fad13';
-const WIDE_NOBACK = '9cb7d551bfcb4c009f5fd1c694697479591ec0e53f18e08dd1702f39685bdcc0';
-const WIDE_NOBACK_TALL = 'ecf3f67f8e440d8048d0414c4f99ce8199f3efe06fc9f59c459d879ec276a57c';
+const WIDE_NOBACK = '5d08a774259f5a30b9a5326736ef62b0a1b3193b37300286c0e1d263bc1adc9b';
+const WIDE_NOBACK_TALL = 'b973195cec58d7e930084537bf21b707c768acdb9442d0e4fd240a7176ea4c4e';
 
 /* protobuf: the fields of b[s..e) */
 function fields(b, s, e) {
@@ -56,7 +56,7 @@ function leaves(b, s, e, out) {
 
 ok('page: the template 0.6.26 wrote, byte for byte', () => assert.strictEqual(sha(t.template(ids(), 0x500, 'page')), PAGE));
 ok('page: the default when no layout is named', () => assert.strictEqual(sha(t.template(ids(), 0x500)), PAGE));
-ok('wide and wide-noback: the templates 0.7.0 wrote, byte for byte; wide-noback-tall pinned', () => {
+ok('wide: the template 0.7.0 wrote, byte for byte; wide-noback and wide-noback-tall pinned', () => {
     assert.strictEqual(sha(t.template(ids(), 0x501, 'wide')), WIDE);
     assert.strictEqual(sha(t.template(ids(), 0x501, 'wide-noback')), WIDE_NOBACK);
     assert.strictEqual(sha(t.template(ids(), 0x502, 'wide-noback-tall')), WIDE_NOBACK_TALL);
@@ -64,8 +64,8 @@ ok('wide and wide-noback: the templates 0.7.0 wrote, byte for byte; wide-noback-
 for (const [layout, widget, page, box, y, sid] of [
     ['page', 'LT_State_A4A_WelcomeApp', 'eWidgetType_PlayerBasic', [104, 1796, 632], 88, 0x500],
     ['wide', 'LT_State_A4A_StockExchange', 'eWidgetType_PlayerBasic', [0, 1920, 632], 88, 0x501],
-    ['wide-noback', 'LT_State_A4A_NewsDetailsPlayer', 'eWidgetType_FullScreenBasic', [0, 1920, 632], 88, 0x501],
-    ['wide-noback-tall', 'LT_State_A4A_WeatherOverviewPlayer', 'eWidgetType_FullScreenBasic', [0, 1920, 644], 76, 0x502]]) {
+    ['wide-noback', 'LT_State_A4A_NewsDetailsPlayer', 'eWidgetType_OverlayBasic', [0, 1920, 632], 88, 0x501],
+    ['wide-noback-tall', 'LT_State_A4A_WeatherOverviewPlayer', 'eWidgetType_OverlayBasic', [0, 1920, 644], 76, 0x502]]) {
     ok(`${layout}: ${widget} on ${page}, its box and surface`, () => {
         const b = t.template(ids(), sid, layout);
         const def = fields(b, 0, b.length)[0];
@@ -120,17 +120,17 @@ try {
     });
 
     out = fresh('out2');
-    r = t.write(ids('eGfxIdWidgetType_eWidgetType_FullScreenBasic'), out, 0x500, [stock]);
+    r = t.write(ids('eGfxIdWidgetType_eWidgetType_OverlayBasic'), out, 0x500, [stock]);
     ok('write: a HmiMain3D without a name only the full-screen layouts need: the other two', () => {
         assert.deepStrictEqual(r.lines, [LINES[0], LINES[1]]);
         assert.ok(!fs.existsSync(path.join(out, 'LT_State_A4A_NewsDetailsPlayer.pbw')));
         assert.ok(!fs.existsSync(path.join(out, 'LT_State_A4A_WeatherOverviewPlayer.pbw')));
-        assert.ok(/^no wide-noback layout: no eGfxIdWidgetType_eWidgetType_FullScreenBasic in HmiMain3D$/.test(r.notes[0]));
-        assert.ok(/^no wide-noback-tall layout: no eGfxIdWidgetType_eWidgetType_FullScreenBasic in HmiMain3D$/.test(r.notes[1]));
+        assert.ok(/^no wide-noback layout: no eGfxIdWidgetType_eWidgetType_OverlayBasic in HmiMain3D$/.test(r.notes[0]));
+        assert.ok(/^no wide-noback-tall layout: no eGfxIdWidgetType_eWidgetType_OverlayBasic in HmiMain3D$/.test(r.notes[1]));
     });
     out = fresh('out2b');
     r = t.write(ids('eGfxIdWidgetType_LT_State_A4A_WeatherOverviewPlayer'), out, 0x500, [stock]);
-    ok('write: a HmiMain3D without wide-noback-tall\'s name: the other three, as 0.7.0 wrote them', () => {
+    ok('write: a HmiMain3D without wide-noback-tall\'s name: the other three', () => {
         assert.deepStrictEqual(r.lines, LINES.slice(0, 3));
         assert.deepStrictEqual(r.notes, ['no wide-noback-tall layout: no eGfxIdWidgetType_LT_State_A4A_WeatherOverviewPlayer in HmiMain3D']);
         assert.strictEqual(sha(fs.readFileSync(path.join(out, 'LT_State_A4A_NewsDetailsPlayer.pbw'))), WIDE_NOBACK);

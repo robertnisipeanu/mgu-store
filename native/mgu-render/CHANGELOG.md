@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- BMW's Notifications page has its black background when it opens over an app in the `wide-noback` or `wide-noback-tall` layout, instead of the app's picture.
+
 ## 0.8.3
 
 - When several app folders have the same display ID, the renderer follows the registered install even if the app manager rewrites its entry in place or stores the user ID as text. The log distinguishes leftover folders from multiple registered owners.
