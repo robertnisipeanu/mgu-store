@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.5
+
 - iDrive 7: layer apps hide for a camera or video surface only while it has a picture, as on iDrive 8, not whenever it is visible. On a G05, `dasvideo` keeps surface 0x198 visible from boot with no picture, which left every layer app's page black.
 
 ## 0.8.4
