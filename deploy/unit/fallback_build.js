@@ -4,7 +4,7 @@
  * Builds the provisioning-fallback copy of the app manager's main.js
  * from the stock file as it stands now:
  *
- *   node fallback_build.js <stock main.js> <copy out> [custom_apps.json [in-place request file]]
+ *   node fallback_build.js <stock main.js> <copy out> [custom_apps.json [in-place request file [run folder]]]
  *
  * The copy carries one fallback in ProvisioningNotifier, from
  * custom_apps.json, a map of appId to its provisioning flags
@@ -66,7 +66,11 @@
  * optional, as the hook's: when either does not occur exactly once, the
  * copy is built without it, and says so on stdout.
  *
- * On iDrive 7 every edit of the copy also waits on its guard (guardSource7):
+ * On iDrive 7 the copy first looks whether it is the second MainApp on a
+ * new copy whose first one died early, and then runs the one before
+ * (trialSource; fallback_pair.js, which builds and changes the copy).
+ *
+ * Every edit of the iDrive 7 copy also waits on its guard (guardSource7):
  * when a manager mgu-deploy restarted died within the watch after its
  * start, the copy runs as the stock file for the rest of the boot. On
  * iDrive 8 the hook alone waits on its guard (guardSource), which is off
@@ -84,6 +88,7 @@ var INPLACE_MARK = '/* mgu-deploy in-place install */';
 var INPLACE_ANCHOR = 'mainApp.init()}).then(()=>{';
 /* MainApp 6.4.8 initializes its bookmark controller beside MainApp */
 var INPLACE_ANCHOR_6_4_8 = 'Promise.all([mainApp.init(),bookmarkController.init()])}).then(()=>{';
+var TRIAL_MARK = '/* mgu-deploy first start */';
 var FIRST_MARK = '/* mgu-deploy apps first */';
 /* the end of MainApp's own makeMethodQueued module (utils/makeMethodQueued, the one the
  * controller requires; oap-sdk's copy of it is another module), where its queues are in scope */
@@ -374,6 +379,39 @@ function firstSources(listPath) {
             'global.__mguDeployFirst(this,this.queuedRecursiveRetry))' + FIRST_MARK };
 }
 
+/* The first start on a new copy (fallback_pair.js, "trial"), iDrive 7: while
+ * runDir/trial is there, the first MainApp that loads the copy leaves its
+ * pid and its start in it (claim, by the system's uptime, which no clock
+ * change moves). Another one that started less than TRIAL_WATCH_S after it
+ * means the first died early, a file cut short by its death included: it asks for the pair before (again),
+ * waits for it to be in place (runDir/trial-back, root's, naming the file)
+ * and runs that file in this process, so oapcontroller counts one death. With no answer within
+ * TRIAL_WAIT_S it runs the main.js saved for that, when there is one. The
+ * whole bundle is the other branch: a block, not a return, since MainApp
+ * 6.x's loader may run it outside a module. On any error the copy runs as it is. */
+var TRIAL_WATCH_S = 180, TRIAL_WAIT_S = 15;
+function trialSource(runDir, previous) {
+    return 'let __mguPrevious=(()=>{try{const fs=require("fs"),os=require("os"),R=' + JSON.stringify(runDir) + ',T=R+"/trial";' +
+        'if(global.__mguPreviousRuns||!fs.existsSync(T))return null;' +
+        'const me={pid:process.pid,up:os.uptime()-process.uptime()};' +
+        'try{fs.writeFileSync(T+"/claim",JSON.stringify(me),{flag:"wx"});return null}catch(e){if(e.code!=="EEXIST")return null}' +
+        'let first;try{first=JSON.parse(fs.readFileSync(T+"/claim","utf8"))}catch(e){first={pid:0,up:me.up}}' +
+        'if(first.pid===me.pid||me.up-first.up>=' + TRIAL_WATCH_S + ')return null;' +
+        'try{fs.writeFileSync(T+"/again",JSON.stringify(me))}catch(e){}' +
+        'let file=' + JSON.stringify(previous) + ';const nap=new Int32Array(new SharedArrayBuffer(4));' +
+        'for(let i=0;i<' + TRIAL_WAIT_S * 10 + ';i++){try{file=JSON.parse(fs.readFileSync(R+"/trial-back","utf8")).file;break}catch(e){Atomics.wait(nap,0,0,100)}}' +
+        'const text=fs.readFileSync(file,"utf8").replace(/^\uFEFF/,"").replace(/^#!/,"//");' +
+        'return new(require("vm").Script)(require("module").wrap(text),{filename:file})}catch(e){return null}})();' +
+        'if(__mguPrevious){global.__mguPreviousRuns=!0;__mguPrevious.runInThisContext()(' +
+        '"undefined"==typeof exports?{}:exports,require,"undefined"==typeof module?void 0:module,' +
+        '"undefined"==typeof __filename?void 0:__filename,"undefined"==typeof __dirname?void 0:__dirname)}else{' + TRIAL_MARK;
+}
+/* src with the first-start check around it, behind a #! line, a byte order mark and a "use strict". */
+function withTrial(src, runDir, previous) {
+    var head = /^(?:#![^\r\n]*[\r\n]+|\uFEFF)?(?:(?:"use strict"|'use strict');\s*)?/.exec(src)[0];
+    return head + trialSource(runDir, previous) + src.slice(head.length) + '\n}';
+}
+
 function once(src, anchor, what) {
     var i = src.indexOf(anchor);
     if (i < 0 || src.indexOf(anchor, i + 1) >= 0) {
@@ -388,9 +426,10 @@ function main() {
     var inFile = process.argv[2], outFile = process.argv[3];
     var listPath = process.argv[4] || '/var/opt/public/oap/oap_12201/data/custom_apps.json';
     var requestPath = process.argv[5] || '/var/opt/mgu-deploy/inplace/request.json';
+    var runDir = process.argv[6] || '/run/mgu-deploy';
     if (!inFile || !outFile) {
         process.stderr.write('usage: node fallback_build.js <stock main.js> <copy out> ' +
-            '[custom_apps.json [in-place request file]]\n');
+            '[custom_apps.json [in-place request file [run folder]]]\n');
         return 2;
     }
     var src = fs.readFileSync(inFile, 'utf8');
@@ -440,6 +479,7 @@ function main() {
                 .sort(function (x, y) { return y.at - x.at; });
             edits.forEach(function (e) { src = src.slice(0, e.at) + e.text + src.slice(e.at); });
         }
+        src = withTrial(src, runDir, path.join(path.dirname(path.dirname(requestPath)), 'pair', 'main.js'));
     }
     var body = src;
     if (body.charAt(0) === '#' && body.charAt(1) === '!') {

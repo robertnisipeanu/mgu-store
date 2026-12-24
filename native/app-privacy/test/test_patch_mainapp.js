@@ -2427,6 +2427,47 @@ test('writeText fsyncs target directory, preserves mode and refuses EBUSY on non
     assert.deepStrictEqual(fs.readdirSync(dir), ['bundle.js']);
 }));
 
+test('a bundle that cannot be written puts the other one back: both or neither', () => withBundles((b) => {
+    const original = { main: b.read('main'), appmanagement: b.read('appmanagement') };
+    const origRename = fs.renameSync;
+    const failing = (command, before) => {
+        const lines = [];
+        fs.renameSync = function (from, to) {
+            if (to === b.paths.appmanagement) {
+                throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' });
+            }
+            return origRename.apply(fs, arguments);
+        };
+        let r;
+        try {
+            r = patcher.run(command, b.paths, (l) => lines.push(l), b.dir, null, 'ID7');
+        } finally {
+            fs.renameSync = origRename;
+        }
+        assert.strictEqual(r.code, 1, lines.join('\n'));
+        assert.strictEqual(r.result.changed, false);
+        assert.strictEqual(r.result.state, before.state);
+        assert.ok(lines.some((l) => l.indexOf('put back ' + b.paths.main) >= 0), lines.join('\n'));
+        assert.strictEqual(b.read('main'), before.main);
+        assert.strictEqual(b.read('appmanagement'), before.appmanagement);
+    };
+    failing('apply', Object.assign({ state: 'unpatched' }, original));
+    assert.strictEqual(patcher.run('apply', b.paths, () => {}, b.dir, null, 'ID7').code, 0);
+    failing('revert', { state: 'patched', main: b.read('main'), appmanagement: b.read('appmanagement') });
+}));
+
+test('the component\'s check: 0 while both bundles carry this version\'s edits, else 1 naming the state', () => withBundles((b) => {
+    const c = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'component.json'), 'utf8'));
+    assert.deepStrictEqual(c.check, ['patch_mainapp.js', 'check']);
+    assert.ok(c.files.some((f) => f.path === c.check[0]));
+    let r = runTool(b.args(c.check[1]));
+    assert.strictEqual(r.code, 1);
+    assert.ok(r.stdout.indexOf('state: unpatched') >= 0, r.stdout);
+    assert.strictEqual(runTool(b.args('apply')).code, 0);
+    r = runTool(b.args(c.check[1]));
+    assert.strictEqual(r.code, 0, r.stdout);
+}));
+
 test('writeInPlace writes before truncating so shorter writes succeed and failed writes never zero the file', () => withRoot((dir) => {
     const file = path.join(dir, 'mounted.js');
     fs.writeFileSync(file, '0123456789abcdefghij');

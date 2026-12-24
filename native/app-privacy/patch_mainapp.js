@@ -1759,9 +1759,11 @@ function runCommand(command, paths, log, mainapps) {
             remounted = true;
         }
         writes.forEach((j) => {
+            const before = j.state;
             writeText(j.path, j.target);
             j.sha256 = sha256(j.target);
             j.state = command === 'apply' ? 'patched' : 'unpatched';
+            j.before = { state: before, patchedBy: j.patchedBy };
             j.patchedBy = null;
             j.wrote = command;
             result.changed = true;
@@ -1771,6 +1773,20 @@ function runCommand(command, paths, log, mainapps) {
     } catch (e) {
         log('ERROR: ' + e.message);
         result.error = e.message;
+        // Both bundles or neither: MainApp and its installer run edits that belong together.
+        writes.filter((j) => j.wrote).forEach((j) => {
+            try {
+                writeText(j.path, j._text);
+                j.sha256 = sha256(j._text);
+                j.state = j.before.state;
+                j.patchedBy = j.before.patchedBy;
+                j.wrote = null;
+                log('  put back ' + j.path);
+            } catch (err) {
+                log('ERROR: ' + j.path + ' not put back: ' + err.message);
+            }
+        });
+        result.changed = writes.some((j) => j.wrote);
         return { result: refresh(result, jobs, known), code: 1, digests: digestsOf(jobs) };
     } finally {
         if (remounted) {
