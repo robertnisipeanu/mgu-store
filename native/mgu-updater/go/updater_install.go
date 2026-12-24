@@ -1067,10 +1067,7 @@ func (u *updater) install(item O) bool {
 		u.busy = nil
 		return false
 	}
-	entry := own
-	if str(own, "id") != id {
-		entry = under(own, id)
-	}
+	entry := asInstalled(item, own)
 	had := u.installedVersion(id, str(entry, "kind")) != ""
 	repo := u.publicRepo(u.originOf(str(item, "source")))
 	wasOnline := readLeaseOnline(u.conf)
@@ -1532,12 +1529,17 @@ func (u *updater) checkUids() {
 	}
 	if u.fetcher.isActive() || len(u.building) > 0 {
 		// nothing to pick again: what runs goes on, and more may start
+		held := u.uidsPending
 		u.uidsPending = !u.uids.settled()
 		if !u.uidsPending {
 			u.uids.internet()
+			if held {
+				u.prepareAhead() // what waited for it goes on
+			}
 		}
 		return
 	}
+	held := u.uidsPending
 	u.uidsPending = false
 	changed := u.uids.ensure()
 	u.setConf(u.uids.conf)
@@ -1556,6 +1558,9 @@ func (u *updater) checkUids() {
 		if u.webEnabled {
 			u.web.apply(u.webEnabled)
 		}
+	}
+	if held {
+		u.prepareAhead() // what waited for it goes on
 	}
 	u.retireUids()
 }

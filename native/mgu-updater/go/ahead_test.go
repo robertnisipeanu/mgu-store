@@ -1,18 +1,31 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// TestMain: the test program is also the download child the updater starts.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "fetch" {
+		os.Exit(fetchMain(os.Args[2:]))
+	}
+	os.Exit(m.Run())
+}
 
 // aheadUnit: an updater whose source "s" lists comps, read by r; every
 // deploy tool run is recorded as "<id>@<version>" and waits for gate when
@@ -410,6 +423,54 @@ func TestAheadWaitsForRoom(t *testing.T) {
 	}
 }
 
+// TestDownloadOnceWithoutRoom: a package that fits in RAM only while it is
+// downloaded, not beside its checked copy, is not asked for until both fit,
+// and then once.
+func TestDownloadOnceWithoutRoom(t *testing.T) {
+	const mb = 1 << 20
+	pkg := bytes.Repeat([]byte("package "), 18*mb/8)
+	var asked atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		_, _ = w.Write(pkg)
+	}))
+	defer srv.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := newAheadUnit(t, &stepReader{}, map[string]string{"scratch_max_bytes": strconv.Itoa(60 * mb), "ca_file": ca}, listedApp("one", "1.0.0"))
+	big := listedApp("big", "1.0.0")
+	big["artifact"] = O{"name": "big@1.0.0.tgz", "size": float64(len(pkg)), "sha256": sha256hex(pkg)}
+	a.locked(func() {
+		a.src["web"] = &runtime{def: O{"id": "web", "type": "https"}, status: "ok", components: []O{big},
+			reader: &httpsReader{s: O{"id": "web", "url": srv.URL + "/catalog.json"}, ctx: a.ctx}}
+	})
+	other, err := a.scratch.take(otherWork, 25*mb, 0, 1)
+	if err != nil || !other.ram {
+		t.Skip("too little memory")
+	}
+	a.gate["one"] = make(chan struct{})
+	a.locked(func() {
+		a.queue = []O{{"op": "install", "id": "one", "source": "s"}, {"op": "install", "id": "big", "source": "web"}}
+		a.next()
+	})
+	<-a.began
+	a.until(t, "it waits for room", func() bool { p := a.ahead["big"]; return p != nil && p.starved })
+	time.Sleep(200 * time.Millisecond)
+	if n := asked.Load(); n != 0 {
+		t.Errorf("asked for %d times without room for it", n)
+	}
+	other.release()
+	a.until(t, "it is made", a.ready("big"))
+	close(a.gate["one"])
+	a.idle(t)
+	if n := asked.Load(); n != 1 || len(a.ran) != 2 || a.ran[1] != "big@1.0.0="+string(pkg) || len(a.errors) != 0 {
+		t.Errorf("asked for %d times, %d installed, errors %v", n, len(a.ran), a.errors)
+	}
+	a.until(t, "all room given back", func() bool { return a.scratch.usedNow() == 0 })
+}
+
 // buildReader: the files of apps built by a node script, which notes its
 // start and end in log and waits for a file named after it in go.
 type buildReader struct {
@@ -580,6 +641,94 @@ func TestBuildOutgrowsRAM(t *testing.T) {
 	if ran != "one@1.0.0=one-1.0.0 big@1.0.0=built" || len(where) != 3 || !strings.HasPrefix(where[0], a.scratch.dir()) ||
 		!strings.HasPrefix(where[1], a.scratch.dir()) || !strings.HasPrefix(where[2], a.conf["state_dir"]) {
 		t.Errorf("installed %s, built in %v, errors %v", ran, where, a.errors)
+	}
+}
+
+// TestBuildOnceWithoutRoom: a build ahead that ends with RAM full puts its
+// package in the room it had; when that is too little it is built again only
+// at its turn.
+func TestBuildOnceWithoutRoom(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node to build with")
+	}
+	for name, c := range map[string]struct {
+		junk, builds int
+	}{"its own room is enough": {1, 1}, "too little left": {13, 2}} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "const fs = require('fs'), dir = " + strconv.Quote(dir) + ";\n" +
+				"fs.appendFileSync(dir + '/ran', 'x');\n" +
+				"fs.writeFileSync(process.env.TMPDIR + '/junk', Buffer.alloc(" + strconv.Itoa(c.junk) + " << 20));\n" +
+				"const t = setInterval(() => { if (!fs.existsSync(dir + '/go')) return; clearInterval(t);\n" +
+				"  fs.writeFileSync(process.env.MGU_OUT + '/big@1.0.0.tgz', Buffer.alloc(2 << 20, 'b')); }, 10);\n"
+			a := newAheadUnit(t, &buildReader{script: script}, map[string]string{"node": node, "build_uid": "12995", "fetch_uid": "12990",
+				"web_uid": "12996", "build_timeout_s": "20"}, builtApp("big"))
+			a.locked(func() {
+				a.src["t"] = &runtime{def: O{"id": "t", "type": "file", "path": "/y"}, reader: &stepReader{}, status: "ok", components: []O{listedApp("one", "1.0.0")}}
+			})
+			ran := func() int { b, _ := os.ReadFile(filepath.Join(dir, "ran")); return len(b) }
+			a.gate["one"] = make(chan struct{})
+			a.locked(func() {
+				a.queue = []O{{"op": "install", "id": "one", "source": "t"}, {"op": "install", "id": "big", "source": "s"}}
+				a.next()
+			})
+			<-a.began
+			a.until(t, "it builds", func() bool { return exists(filepath.Join(dir, "ran")) })
+			full, err := a.scratch.take(otherWork, a.scratch.max()-a.scratch.usedNow(), 0, 1)
+			if err != nil || !full.ram {
+				t.Skip("too little memory")
+			}
+			os.WriteFile(filepath.Join(dir, "go"), nil, 0o644)
+			a.until(t, "the build ahead ends", func() bool { return a.ahead["big"].ended() })
+			a.locked(func() {
+				if p := a.ahead["big"]; (p.pkg != nil) != (c.builds == 1) || c.builds == 2 && !errors.Is(p.err, errAtTurn) {
+					t.Errorf("ahead: made %v, %v", p.pkg != nil, p.err)
+				}
+			})
+			full.release()
+			time.Sleep(100 * time.Millisecond)
+			if n := ran(); n != 1 {
+				t.Errorf("built %d times ahead", n)
+			}
+			close(a.gate["one"])
+			a.idle(t)
+			if n := ran(); n != c.builds || len(a.ran) != 2 || len(a.errors) != 0 {
+				t.Errorf("built %d times, %d installed, errors %v", n, len(a.ran), a.errors)
+			}
+		})
+	}
+}
+
+// TestUidsSettledWakes: a build held back while a uid may be picked again
+// goes on once a check says none is, whatever else runs or not.
+func TestUidsSettledWakes(t *testing.T) {
+	for _, active := range []int{0, 1} {
+		conf := map[string]string{"build_uid": "12995", "fetch_uid": "12990", "web_uid": "12996", "etc_dir": "/none", "proc_dir": "/none", "oap_root": "/none"}
+		a := newAheadUnit(t, &buildReader{}, conf, builtApp("one"))
+		p := &prep{id: "one", entry: builtApp("one"), ahead: true, stop: make(chan struct{}), done: newFuture()}
+		got := make(chan struct{})
+		a.locked(func() { a.uidsPending = true })
+		go a.locked(func() {
+			if err := a.takeSlot(p, func() error { return nil }); err == nil {
+				a.leaveSlot(p)
+				close(got)
+			}
+		})
+		a.until(t, "the build waits", func() bool { return p.waiting })
+		a.fetcher.mu.Lock()
+		a.fetcher.active = active
+		a.fetcher.mu.Unlock()
+		a.locked(func() { a.stub.checkUids = nil; a.checkUids() })
+		select {
+		case <-got:
+		case <-time.After(3 * time.Second):
+			t.Errorf("still asleep once the uids are settled (%d downloads under way)", active)
+			a.locked(func() { a.giveUp(p) })
+		}
+		a.fetcher.mu.Lock()
+		a.fetcher.active = 0
+		a.fetcher.mu.Unlock()
 	}
 }
 

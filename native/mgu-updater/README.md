@@ -225,10 +225,11 @@ source lists something else by then.
   quarter of the memory available, 16 MiB of it left for reading sources.
   Without room it waits until some is given back. It gives way when the
   component being installed needs the room.
-- Builds run at the lowest CPU and I/O priority, each as a uid of its own:
-  one beside an install, up to three while nothing installs, as many as fit
-  (a build ahead gets its repository's files and 16 MiB; one that needs
-  more runs at its turn). A build waits for a queued update of the deploy
+- Builds run at the lowest CPU and I/O priority, each as a uid of its own,
+  up to three at once, as many as fit (a build ahead gets its repository's
+  files and 16 MiB; one that needs more runs at its turn). While an install
+  runs, a build starts only once no other is under way; those started
+  before it finish. A build waits for a queued update of the deploy
   tool or `mgu-python`, and such an update for the build running on them.
 - The uplink's update restarts the internet, so it waits for the queued
   downloads and the builds that use the internet, as far as they fit.

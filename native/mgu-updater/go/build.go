@@ -253,6 +253,7 @@ type buildOpts struct {
 	log      func(string)
 	base     string
 	maxBytes int64
+	room     room // what base is in, given back or passed on before to
 	to       func(int64) (string, error)
 	pyDir    string
 	stop     <-chan struct{}
@@ -596,7 +597,7 @@ func runBuild(o buildOpts) (*got, error) {
 		src := filepath.Join(out, name)
 		sizeErr := fmt.Sprintf("%s is not a file of at most %d bytes", name, maxBytes)
 		if o.to != nil {
-			r, err := copyFileHashed(src, o.to, maxBytes, true, sizeErr)
+			r, err := copyFileHashed(src, o.room.handoff(func() int64 { return duBytes(dir) }, o.to), maxBytes, true, sizeErr)
 			if err != nil {
 				return nil, err
 			}

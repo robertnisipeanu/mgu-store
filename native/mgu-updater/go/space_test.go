@@ -35,7 +35,7 @@ func TestDiskFallback(t *testing.T) {
 	if _, err := s.take(otherWork, 0, free/2, 1); err == nil {
 		t.Fatal("concurrent reservations exceeded the available space")
 	}
-	copyTo := first.handoff(func(size int64) (string, error) {
+	copyTo := first.handoff(nil, func(size int64) (string, error) {
 		dst, err := s.take(otherWork, 0, size, 1)
 		if err == nil {
 			dst.release()

@@ -169,13 +169,27 @@ type room struct {
 	dir     string
 	ram     bool
 	release func()
+	shrink  func(bytes int64) // ahead work's: at most bytes stay taken
 }
 
+// handoff: to, for what was written in r, which holds what is there now.
 // Once the writer has finished, statfs accounts for the source on disk.
-// RAM stays charged against the scratch limit until the source is removed.
-func (r room) handoff(to func(int64) (string, error)) func(int64) (string, error) {
-	if r.ram || to == nil {
+// RAM stays charged against the scratch limit until the source is removed;
+// ahead work gives the package the rest of its room. When that is too
+// little, what was done would only be done again: it is left for its turn.
+func (r room) handoff(holds func() int64, to func(int64) (string, error)) func(int64) (string, error) {
+	if to == nil || r.release == nil || r.ram && r.shrink == nil {
 		return to
+	}
+	if r.ram {
+		return func(size int64) (string, error) {
+			r.shrink(holds())
+			f, err := to(size)
+			if errors.Is(err, errNoRoom) {
+				err = errAtTurn
+			}
+			return f, err
+		}
 	}
 	return func(size int64) (string, error) {
 		r.release()
@@ -361,16 +375,17 @@ func (s *scratch) takeLeaving(kind workKind, ramBytes, diskBytes, files int64, k
 		}
 	}
 	if s.fits(ramBytes) {
-		s.used += ramBytes
+		held := ramBytes
+		s.used += held
 		if early {
-			s.ahead += ramBytes
+			s.ahead += held
 		}
-		return room{dir: s.dir(), ram: true, release: func() {
+		r := room{dir: s.dir(), ram: true, release: func() {
 			once.Do(func() {
 				s.mu.Lock()
-				s.used -= ramBytes
+				s.used -= held
 				if early {
-					s.ahead -= ramBytes
+					s.ahead -= held
 					s.freed.Broadcast()
 				}
 				s.frees++
@@ -379,7 +394,19 @@ func (s *scratch) takeLeaving(kind workKind, ramBytes, diskBytes, files int64, k
 					s.onFree()
 				}
 			})
-		}}, nil
+		}}
+		if early {
+			r.shrink = func(bytes int64) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if less := held - bytes; less > 0 {
+					held -= less
+					s.used -= less
+					s.ahead -= less
+				}
+			}
+		}
+		return r, nil
 	}
 	if diskBytes < 0 || files < 0 {
 		return room{}, errors.New("invalid storage request")
@@ -1074,7 +1101,11 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 	if r.work.stopped() {
 		return nil, errStopped
 	}
-	rm, err := f.scratch.take(r.work.kind, most, most+4096*filesNeeded, filesNeeded)
+	ram := most
+	if r.work.kind == aheadWork && r.to != nil {
+		ram += most // the package it becomes: no download that could not be kept
+	}
+	rm, err := f.scratch.take(r.work.kind, ram, most+4096*filesNeeded, filesNeeded)
 	if err != nil {
 		return nil, err
 	}
@@ -1236,7 +1267,7 @@ func (f *fetcher) requestNow(r req) (*got, error) {
 	case res != nil && truthy(res["done"]) && files != nil:
 		return &got{inMemory: true, files: gotFiles}, nil
 	case res != nil && truthy(res["done"]) && r.to != nil:
-		info, err := copyFileHashed(dest, rm.handoff(r.to), r.maxBytes, false, "")
+		info, err := copyFileHashed(dest, rm.handoff(func() int64 { return most }, r.to), r.maxBytes, false, "")
 		if err != nil {
 			return nil, err
 		}

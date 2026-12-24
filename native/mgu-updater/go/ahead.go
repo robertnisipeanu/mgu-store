@@ -13,15 +13,16 @@ package main
 // prepareAhead keeps the preparations in step with the queue: it starts the
 // next ones in the order the installs will run (upcoming), and stops those
 // whose request was cancelled or whose source changed, went away or lists
-// something else by now. Ahead work takes RAM only (scratch), and waits
-// for room where there is none (withRoom); at most aheadParallel downloads and as many
-// builds are under way.
+// something else by now. Ahead work takes RAM only (scratch), and waits for
+// room where there is none (withRoom); at most aheadParallel downloads and
+// as many builds are under way.
 //
 // Builds run side by side in the queue's order, each as a uid of its own
-// (buildRoles): one at a time beside an install, which leaves the head unit
-// little idle CPU, all of them while nothing installs. A build ahead waits for the tools it runs
-// on that install before it, and an install waits for the ahead work that
-// it would break (clearFor): a tool's for the builds running on it, the
+// (buildRoles), all of them while nothing installs. An install leaves the
+// head unit little idle CPU: while one runs, a build starts only once no
+// other is under way; those started before it finish. A build ahead waits
+// for the tools it runs on that install before it, and an install waits for
+// the ahead work that it would break (clearFor): a tool's for the builds running on it, the
 // uplink's, which restarts the internet, for every download and network
 // build that need not come after it.
 
@@ -37,7 +38,7 @@ import (
 
 const (
 	aheadParallel      = 3
-	buildsBesideAnItem = 1
+	buildsBesideAnItem = 1        // under way for another to start beside an install: fewer than this
 	buildExtra         = 16 << 20 // what a build is given beside its repo's files
 )
 
@@ -768,7 +769,8 @@ func (u *updater) freeRole() string {
 }
 
 // withRoom: f, again each time RAM is given back while it finds none and p
-// is not at its turn. Locked.
+// is not at its turn. f takes its room before it does anything (errNoRoom
+// comes from nowhere else), so no download or build is repeated. Locked.
 func (u *updater) withRoom(p *prep, f func() error) error {
 	for {
 		seen := u.scratch.freeCount()
@@ -850,7 +852,7 @@ func (u *updater) buildIn(p *prep, rm room, size buildRoom, made *madeOver, dono
 		var err error
 		u.unlocked(func() {
 			g, err = runBuild(buildOpts{conf: conf, entry: made.entry, files: made.files, donor: donor.path, sdk: donor.module, lease: l,
-				log: u.log, base: slot.dir, maxBytes: max, to: slot.handoff(to), pyDir: filepath.Join(jsDir(), "py"), stop: p.stop})
+				log: u.log, base: slot.dir, maxBytes: max, room: slot, to: to, pyDir: filepath.Join(jsDir(), "py"), stop: p.stop})
 		})
 		return g, err
 	}

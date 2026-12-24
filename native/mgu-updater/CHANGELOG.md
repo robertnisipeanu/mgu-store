@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Update all is faster: while one component installs, the next ones are downloaded and built, so an install finds its package ready. What is prepared ahead stays in RAM, and Cancel stops it.
-- Up to three builds run at once, each as a uid of its own; only one beside a running install, and always at the lowest CPU and I/O priority, after the HMI.
+- Up to three builds run at once, each as a uid of its own and at the lowest CPU and I/O priority, after the HMI. While an install runs, a new build starts only when no other is under way.
 - Files several apps of a repository share are downloaded once for all the queued installs.
 - The uplink's update runs after the installs that do not need it, once the queued downloads are done.
 - Apps that build with Python build faster on the head unit: their packages are compressed lightly.
