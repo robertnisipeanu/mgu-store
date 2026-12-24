@@ -332,12 +332,14 @@ var BATCH_AT_ONCE = 2;
  * run's "exit" listeners are left out: the script has shut joynr down by then.
  * It says "acl ready" and "acl <code> <ms>" for each call on stdout, takes
  * "<pid> <action> <app> <uid>" from the FIFO req and answers in the FIFO
- * a.<pid> (ACL_CLIENT). Once stdin ends (the updates are over, or MainApp is
- * gone) it ends with the calls under way. */
+ * a.<pid> (ACL_CLIENT). It ends as stdin does: the updates are over, or
+ * MainApp or its child is gone, and nobody waits for a call still under way.
+ * Whoever goes on, MainApp's next start or the deploy tool, gives the app its
+ * permissions anew, and a call finished later could take them away again. */
 function aclHelper(script, dir, group) {
     if (group && 0 !== require("child_process").spawnSync("uidrun", ["-u", "0", "-g", "0", "-c", group, "--", String(process.pid), "background.slice"],
         { stdio: "ignore" }).status) process.exit(1);
-    const fs = require("fs"), path = require("path"), Module = require("module"), LAST_MS = 10e3;
+    const fs = require("fs"), path = require("path"), Module = require("module");
     const load = new (require("vm").Script)("(function (exports, require, module, __filename, __dirname, process, global) { " +
         fs.readFileSync(script, "utf8").replace(/^#!.*/, "") + "\n})", { filename: script }).runInThisContext();
     const call = args => new Promise(resolve => {
@@ -352,21 +354,17 @@ function aclHelper(script, dir, group) {
         m.paths = Module._nodeModulePaths(path.dirname(script));
         load.call(m.exports, m.exports, id => m.require(id), m, script, path.dirname(script), own, scope);
     }).catch(() => 1);
-    let active = 0, over = false, rest = "";
-    const gone = () => process.kill(process.pid, "SIGKILL");
+    let rest = "";
     const take = line => {
         const args = line.split(" "), to = args.shift(), from = Date.now();
-        active++;
         ("check" === args[0] ? Promise.resolve(0) : call(args)).then(code => {
             /* "r+": opened for reading too, it does not wait for a client that is gone */
             try { const fd = fs.openSync(path.join(dir, "a." + to), "r+"); fs.writeSync(fd, code + "\n"); fs.closeSync(fd); } catch (e) { /* gone */ }
             "check" === args[0] || console.log("acl " + code + " " + (Date.now() - from));
-            active--;
-            if (over && !active) gone();
         });
     };
     process.stdout.on("error", () => {});
-    process.stdin.on("error", () => {}).on("end", () => { over = true; active ? setTimeout(gone, LAST_MS) : gone(); }).resume();
+    process.stdin.on("error", () => {}).on("end", () => process.kill(process.pid, "SIGKILL")).resume();
     new (require("net").Socket)({ fd: fs.openSync(path.join(dir, "req"), "r+") }).on("data", d => {
         const lines = (rest + d).split("\n");
         rest = lines.pop();
