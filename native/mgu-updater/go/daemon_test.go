@@ -891,7 +891,7 @@ func (faultyReader) isNetwork() bool                               { return fals
 func (faultyReader) catalog([]string) (*listing, error)            { panic("bad header") }
 func (faultyReader) icon(O) ([]byte, error)                        { panic("bad icon") }
 func (faultyReader) artifact(O, progressFn, artOpts) (*got, error) { panic("bad artifact") }
-func (faultyReader) files(string, progressFn, string, []string) ([]tarFile, bool, error) {
+func (faultyReader) files(string, progressFn, string, []string, work) ([]tarFile, bool, error) {
 	panic("bad files")
 }
 
@@ -989,7 +989,7 @@ func (r *slowIconReader) icon(O) ([]byte, error) {
 func (r *slowIconReader) artifact(O, progressFn, artOpts) (*got, error) {
 	return nil, errors.New("none")
 }
-func (r *slowIconReader) files(string, progressFn, string, []string) ([]tarFile, bool, error) {
+func (r *slowIconReader) files(string, progressFn, string, []string, work) ([]tarFile, bool, error) {
 	return nil, false, errors.New("none")
 }
 
@@ -1149,7 +1149,7 @@ type packageReader struct {
 func (r *packageReader) artifact(O, progressFn, artOpts) (*got, error) {
 	return &got{data: r.pkg, inMemory: true}, nil
 }
-func (r *packageReader) files(string, progressFn, string, []string) ([]tarFile, bool, error) {
+func (r *packageReader) files(string, progressFn, string, []string, work) ([]tarFile, bool, error) {
 	r.mu.Lock()
 	r.reads++
 	n := r.reads
@@ -1231,7 +1231,7 @@ func TestFaultsReleaseMore(t *testing.T) {
 	u.mu.Unlock()
 	why = installed(t, u, "bapp")
 	u.mu.Lock()
-	building := u.building
+	building := len(u.building) > 0
 	u.mu.Unlock()
 	if why != internalError || building || r.reads != 2 || scratchUsed(u) != 0 {
 		t.Errorf("build: fails as %q, building %v after %d reads, room %d", why, building, r.reads, scratchUsed(u))
@@ -1246,7 +1246,7 @@ func TestBuildInRoom(t *testing.T) {
 	defer u.mu.Unlock()
 	func() {
 		defer func() { _ = recover() }()
-		_, _ = u.buildIn(&madeOver{entry: O{"id": "x"}, files: []tarFile{{"build.js", []byte("x"), 0o644}}}, nil, nil)
+		_, _ = u.buildIn(&prep{}, "build", &madeOver{entry: O{"id": "x"}, files: []tarFile{{"build.js", []byte("x"), 0o644}}}, nil, nil)
 		t.Error("buildIn: no fault without a donor")
 	}()
 	if n := scratchUsed(u); n != 0 {

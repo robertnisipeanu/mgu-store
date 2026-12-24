@@ -5,7 +5,7 @@ package main
 // out, and one that can write nothing but its download folder.
 //
 // stdin: one JSON job; with the argument serve, any number of them, each a
-// line { id, job } or { id, remove: "<folder>" }, run side by side
+// line { id, job }, { id, remove: "<folder>" } or { id, stop: true }, run side by side
 //   { url, headers, dest, maxBytes, dns: ["1.2.3.4", ...], lease, ca, method, body, keep,
 //     connectMs, idleMs, retryMs, proxy, immutable, fresh, gunzip, files, parallel }
 //   files: GETs of several files, [{ url, dest, maxBytes }, ...], each with
@@ -44,7 +44,8 @@ package main
 // serve: each of a job's events carries its id (certDates none), and
 // exactly one of done and notModified (without file) and error ends that
 // job. A remove empties the folder, following no link, and answers
-// { id, removed: true }. Jobs with matching connection settings share
+// { id, removed: true }. A stop ends the job of that id, with an error.
+// Jobs with matching connection settings share
 // connections. The process ends once stdin closes and no job is under way.
 //
 // A GET whose connection fails (cut mid-download, no data for idleMs, a
@@ -154,7 +155,7 @@ func (j *fetchJob) idle() time.Duration {
 	return defIdleMs * time.Millisecond
 }
 
-// a set's stop: once on, no file of it goes further
+// a job's or a set's stop: once on, nothing of it goes further
 type haltCtx struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -1154,7 +1155,11 @@ func downloadAll(j *fetchJob) map[string]any {
 	if len(files) == 0 {
 		return map[string]any{"done": true}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	parent := context.Background()
+	if j.halt != nil {
+		parent = j.halt.ctx
+	}
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	halt := &haltCtx{ctx: ctx, cancel: cancel}
 	par := defParallel
@@ -1296,6 +1301,8 @@ func fetchMain(args []string) int {
 
 func fetchServe(pool *transportPool) int {
 	var wg sync.WaitGroup
+	var mu sync.Mutex
+	running := map[string]context.CancelFunc{} // by id
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 64<<10), 64<<20)
 	for sc.Scan() {
@@ -1306,6 +1313,7 @@ func fetchServe(pool *transportPool) int {
 		var msg struct {
 			ID     json.RawMessage `json:"id"`
 			Remove *string         `json:"remove"`
+			Stop   bool            `json:"stop"`
 			Job    json.RawMessage `json:"job"`
 		}
 		if err := json.Unmarshal([]byte(text), &msg); err != nil {
@@ -1323,6 +1331,15 @@ func fetchServe(pool *transportPool) int {
 			say(map[string]any{"removed": true})
 			continue
 		}
+		if msg.Stop {
+			mu.Lock()
+			stop := running[string(msg.ID)]
+			mu.Unlock()
+			if stop != nil {
+				stop()
+			}
+			continue
+		}
 		if len(msg.Job) == 0 || msg.Job[0] != '{' {
 			say(map[string]any{"error": "bad job"})
 			continue
@@ -1334,10 +1351,21 @@ func fetchServe(pool *transportPool) int {
 		}
 		j.pool = pool
 		j.emit = say
+		ctx, cancel := context.WithCancel(context.Background())
+		j.halt = &haltCtx{ctx: ctx, cancel: cancel}
+		key := string(msg.ID)
+		mu.Lock()
+		running[key] = cancel
+		mu.Unlock()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			say(runJob(j))
+			r := runJob(j)
+			mu.Lock()
+			delete(running, key)
+			mu.Unlock()
+			cancel()
+			say(r)
 		}()
 	}
 	wg.Wait()

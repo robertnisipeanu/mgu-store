@@ -193,10 +193,14 @@ and destination filesystems independently.
   uplink comes up, when a stick is put in, and on request (the Store,
   `mgu-updaterd check`).
 - Installs run on request, one at a time; later requests queue. The deploy
-  tool's own update goes first, the Store's last. The updater installs
+  tool's own update goes first, the uplink's after those that do not need
+  it, the updater's own and the Store's last. The updater installs
   nothing unasked, except to set up again what a firmware update left not
   working and to put back an app the head unit lost: an app install
   restarts every running OAP app.
+- While one component installs, the next queued ones are downloaded and
+  built, at most three of each at a time, so an install finds its package
+  ready ("Ahead of an install").
 - An app of ours the head unit's app manager lost (its registry wiped)
   while the deploy tool keeps its package is installed again from that
   package, the Store first, once per start of the head unit, leaving 16 MiB
@@ -209,6 +213,27 @@ and destination filesystems independently.
   clock may be days off; everything else about it is checked. A download
   that breaks is tried again, from where it stopped when the server
   allows.
+
+### Ahead of an install
+
+What is prepared for a queued request shows nowhere: its row stays
+`queued`, and a failure is tried again at its turn, whose own error the row
+shows. It ends with the request (a cancel), and starts over when the
+source lists something else by then.
+
+- It lives in RAM alone (`scratch_dir`), within `scratch_max_bytes` and a
+  quarter of the memory available, 16 MiB left for reading sources.
+  Without room it waits for an install to end. It gives way when the
+  component being installed needs the room.
+- Builds run at the lowest CPU and I/O priority, each as a uid of its own:
+  one beside an install, up to three while nothing installs. A build waits
+  for a queued update of the deploy tool or `mgu-python`, and such an
+  update for the build running on them.
+- The uplink's update restarts the internet, so it waits for the queued
+  downloads and the builds that use the internet, as far as they fit.
+- The files several apps of a repository share are read once for the queue.
+  A repository that is only read whole and unpacks to more than 32 MiB is
+  read at each of its installs.
 
 ### Versions
 
@@ -278,10 +303,11 @@ proxy = socks5://192.168.8.1:7891
 ### Its own uids
 
 Builds, downloads and the phone page each run as a uid of the updater's
-own, with no account: the build, fetch and web uids. The updater picks free
+own, with no account: the build (three, for the builds side by side), fetch
+and web uids. The updater picks free
 numbers above the uid ranges the app manager hands apps, and picks again
 when something takes one later. To fix a number instead, set `build_uid`,
-`fetch_uid` or `web_uid` (and `build_gid`, `fetch_gid`, `web_gid`) in
+`build2_uid`, `build3_uid`, `fetch_uid` or `web_uid` (and `build_gid`, …) in
 `updater.local.conf`.
 
 ### Updating itself
@@ -878,7 +904,7 @@ bin/mgu-updater          supervisor, the service's main process: runs mgu-update
                          (a version without one: its updater.js under Node)
 go/                      mgu-updaterd (make target), a static linux/amd64 program:
                          the daemon and command line (main.go, cli.go, serve.go,
-                         updater*.go), sources and their layouts (sources*.go,
+                         updater*.go), the queued installs' packages (ahead.go), sources and their layouts (sources*.go,
                          catalog.go, tar.go), tokens, codes and sign-in (tokens.go,
                          codes.go, login.go), its uids (uids.go), builds (build.go),
                          usage statistics (stats.go, storage.go), and, as the fetch uid,

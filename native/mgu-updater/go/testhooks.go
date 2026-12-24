@@ -288,7 +288,7 @@ func testGet(u *updater, name string) any {
 		return O{"active": u.fetcher.active, "notBefore": float64(u.fetcher.notBefore.UnixMilli()), "proxyError": u.fetcher.proxyError,
 			"datesLogged": len(u.fetcher.datesSeen), "etags": len(u.fetcher.etags), "etagBytes": u.fetcher.etagBytes}
 	case "building":
-		return u.building
+		return len(u.building) > 0
 	case "uidsPending":
 		return u.uidsPending
 	case "checking":
@@ -323,8 +323,10 @@ func testGet(u *updater, name string) any {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		var whole any
-		if b.whole != nil {
-			whole = O{"key": b.whole.key, "files": len(b.whole.files)}
+		for key, w := range b.whole {
+			if w.bytes > 0 {
+				whole = O{"key": key, "files": len(w.files)}
+			}
 		}
 		return O{"cacheDir": u.ctx.cacheDir, "batch": O{"trees": len(b.trees), "blobs": len(b.blobs), "bytes": b.bytes, "whole": whole}}
 	}
@@ -407,7 +409,10 @@ func testSet(u *updater, name string, v any) {
 	case "rebootError":
 		u.rebootError = v
 	case "building":
-		u.building = v == true
+		u.building = map[string]bool{}
+		if v == true {
+			u.building["build"] = true
+		}
 	case "fetcherActive":
 		u.fetcher.mu.Lock()
 		u.fetcher.active = int(numOf(v))
@@ -950,7 +955,7 @@ func (h heldReader) icon(O) ([]byte, error)             { return nil, errors.New
 func (h heldReader) artifact(O, progressFn, artOpts) (*got, error) {
 	return nil, errors.New("not read here")
 }
-func (h heldReader) files(string, progressFn, string, []string) ([]tarFile, bool, error) {
+func (h heldReader) files(string, progressFn, string, []string, work) ([]tarFile, bool, error) {
 	return nil, false, errors.New("not read here")
 }
 

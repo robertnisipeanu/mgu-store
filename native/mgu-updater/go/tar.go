@@ -26,6 +26,14 @@ type tarFile struct {
 	mode int
 }
 
+// errUnpacksOver: an archive that unpacks to more than allowed.
+var errUnpacksOver = errors.New("unpacks to more")
+
+type unpacksOver struct{ max int64 }
+
+func (e unpacksOver) Error() string        { return fmt.Sprintf("unpacks to more than %d bytes", e.max) }
+func (e unpacksOver) Is(target error) bool { return target == errUnpacksOver }
+
 // gunzipBounded: data unpacked, failing past maxBytes without holding
 // more. Members one after another are unpacked in turn; bytes after the
 // last that start no member are ignored (Node's zlib ignores trailing
@@ -44,7 +52,7 @@ func gunzipBounded(r io.Reader, maxBytes int64) ([]byte, error) {
 			return nil, fmt.Errorf("not a gzip archive (%s)", strings.TrimPrefix(err.Error(), "gzip: "))
 		}
 		if int64(out.Len()) > maxBytes {
-			return nil, fmt.Errorf("unpacks to more than %d bytes", maxBytes)
+			return nil, unpacksOver{maxBytes}
 		}
 		if next, _ := br.Peek(2); len(next) < 2 || next[0] != 0x1f || next[1] != 0x8b {
 			return out.Bytes(), nil
