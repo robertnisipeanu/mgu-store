@@ -251,7 +251,7 @@ function putCopy(file, from) {
     put(file, fs.readFileSync(from));
     if (shaOf(file) !== want) throw new Error(file + ' does not read back as written');
 }
-function sleepMs(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+function sleepMs(ms) { cp.spawnSync('sleep', [String(Math.ceil(ms / 1000))], { timeout: ms, stdio: 'ignore' }); }
 /* The copy of the pair before in place: written, or, with no room for that, moved there. */
 function putPreviousCopy(L, t, o) {
     if (!t.prev.main || shaOf(o.copy) === t.prev.main) return;

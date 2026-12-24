@@ -392,7 +392,8 @@ function firstSources(listPath) {
  * and runs that file in this process, so oapcontroller counts one death. With no answer within
  * TRIAL_WAIT_S it runs the main.js saved for that, when there is one. The
  * whole bundle is the other branch: a block, not a return, since MainApp
- * 6.x's loader may run it outside a module. On any error the copy runs as it is. */
+ * 6.x's loader may run it outside a module. The wait is a spawned sleep: the
+ * 2019 head units' Node 8.9.4 has no SharedArrayBuffer to wait on. On any error the copy runs as it is. */
 var TRIAL_WATCH_S = 180, TRIAL_WAIT_S = 15;
 function trialSource(runDir, previous) {
     return 'let __mguPrevious=(()=>{try{const fs=require("fs"),os=require("os"),R=' + JSON.stringify(runDir) + ',T=R+"/trial";' +
@@ -402,8 +403,9 @@ function trialSource(runDir, previous) {
         'let first;try{first=JSON.parse(fs.readFileSync(T+"/claim","utf8"))}catch(e){first={pid:0,up:me.up}}' +
         'if(first.pid===me.pid||me.up-first.up>=' + TRIAL_WATCH_S + ')return null;' +
         'try{fs.writeFileSync(T+"/again",JSON.stringify(me))}catch(e){}' +
-        'let file=' + JSON.stringify(previous) + ';const nap=new Int32Array(new SharedArrayBuffer(4));' +
-        'for(let i=0;i<' + TRIAL_WAIT_S * 10 + ';i++){try{file=JSON.parse(fs.readFileSync(R+"/trial-back","utf8")).file;break}catch(e){Atomics.wait(nap,0,0,100)}}' +
+        'let file=' + JSON.stringify(previous) + ';const cp=require("child_process"),end=os.uptime()+' + TRIAL_WAIT_S + ';' +
+        'for(;;){try{file=JSON.parse(fs.readFileSync(R+"/trial-back","utf8")).file;break}catch(e){if(os.uptime()>=end)break;' +
+        'const r=cp.spawnSync("sleep",["1"],{stdio:"ignore",timeout:200});if(r.error&&r.error.code!=="ETIMEDOUT")for(const t=os.uptime()+.2;os.uptime()<t;);}}' +
         'const text=fs.readFileSync(file,"utf8").replace(/^\uFEFF/,"").replace(/^#!/,"//");' +
         'return new(require("vm").Script)(require("module").wrap(text),{filename:file})}catch(e){return null}})();' +
         'if(__mguPrevious){global.__mguPreviousRuns=!0;__mguPrevious.runInThisContext()(' +
