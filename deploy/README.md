@@ -378,8 +378,8 @@ command lists `install-batch` under `can` in `status --json`.
 - **Shared:** the start, the lock and the checks of the head unit; for
   consecutive tools the window in which `/` is writable, the
   `daemon-reload` and the 10 s in which every restarted service is watched.
-  app-privacy, a tool that needs another of them, and tools that share a file
-  have a window of their own. When a shared window fails, each of its tools
+  app-privacy, a tool that needs another of them, the version that is
+  installed already, and tools that share a file have a window of their own. When a shared window fails, each of its tools
   goes back and is installed again on its own.
 - **Each one's own:** its snapshot, hooks, `check`, records and rollback. A
   rollback puts back the tool's own files and takes out only its own names
@@ -398,17 +398,20 @@ artifact by its path:
 | `{"done": <file>}` | it is installed, on disk with its records |
 | `{"failed": <file>, "why": <reason>, "refused": <bool>}` | it is as before (a first install whose service is not healthy stays, as in `install`); `refused`: nothing of it was changed |
 | `{"cancelled": <file>}` | not begun: its `.queued` file was gone |
-| `{"later": <file>}` | not begun: what it needs failed, or it found no room in RAM beside the others; for another run |
+| `{"later": <file>}` | not begun: what it needs failed, it found no room in RAM beside the others, or it is an app and the app manager did not finish one before it in time; for another run |
 
 It exits 1 when one failed. An artifact without an outcome when the run
 ends was not finished: the run was stopped, or failed before it began any.
 
 A run cut short (killed, or a power cut) leaves each component done or put
 back. An app is put back at the next start as after any update cut short.
-A tool is marked in `state.json` while it changes; the next install or
-removal puts it back, and so does the check at the next start
-(`mgu-deploy-verify.service`). Until then `status` says its install was cut
-short, and the updater has it repaired.
+A tool is marked in `state.json` while it changes and while it goes back;
+the next install or removal puts it back, and so does the check at the next
+start (`mgu-deploy-verify.service`). That can itself be cut or fail at any
+point and is then done again, five times in all. Until it is through
+`status` says its install was cut short, and the updater has it repaired;
+after the fifth `status` says why it could not be put back, and the updater
+installs the tool from its source, once.
 
 ### Room and packages
 

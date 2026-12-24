@@ -4313,7 +4313,7 @@ function cmdRemoveUnused() {
  * throws with e.health / e.privacy / e.activate / e.check set. Versions other
  * than the new one and the one current pointed to are pruned only once it is
  * up. A batch takes several tools through the same steps together
- * (installTogether). */
+ * (installRun's together). */
 function installTool(a, state, tx) {
     var t = placeTool(a, state, tx);
     layTools([t], state);
@@ -4354,6 +4354,7 @@ function placeTool(a, state, tx) {
     if (replaces && moved && !older) noteHook(state, c.id, before, 'deactivate');
     if (replaces && (!moved || older)) {
         tx.deactivated = true;
+        markHook(state, c.id, 'deactivated');
         var dr = runHook(c.id, path.join(versions, before), prev, 'deactivate', state);
         if (!dr.ok) throw refuse(c.id + ' ' + before + ': deactivate ' + dr.why + '; ' + before + ' stays current');
         if (dr.reboot) addPending(state, c.id, dr.reboot);
@@ -4375,6 +4376,7 @@ function placeTool(a, state, tx) {
         var vc = readJsonOrNull(path.join(versions, v, 'component.json'));
         if (!vc || vc.id !== c.id || !vc.deactivate) return;
         tx.deactivated = true;
+        markHook(state, c.id, 'deactivated');
         var hr = runHook(c.id, path.join(versions, v), vc, 'deactivate', state);
         if (!hr.ok) {
             noteHook(state, c.id, v, 'owed');
@@ -4430,6 +4432,13 @@ function placeTool(a, state, tx) {
         fs.chmodSync(partial, 0o755);
         copyFileFd(path.join(a.dir, 'component.json'), path.join(partial, 'component.json'), 0o644);
         placeVersion(partial, dest, aside);
+    }
+    /* the next start takes a new pair from whatever is current: cut from here on, its check knows what to go back to */
+    if (pair) {
+        var back = uncheckedPrevious(c, before, versions);
+        if (back) tx.keep.push(back);
+        tx.verifyWas = readVerify()[c.id] || null;
+        tx.checked = noteVerify(state, c, before, back);
     }
     if (before !== c.version) switchTool(c.id, root, c.version);
     /* what the versions it replaces installed and this one does not list
@@ -4568,6 +4577,7 @@ function finishTool(t, state) {
     }
     if (c.activate) {
         tx.activated = true;
+        markHook(state, c.id, 'activated');
         var hr = runHook(c.id, t.dest, c, 'activate', state);
         if (!hr.ok) { e = fail(c.id + ' ' + c.version + ': activate ' + hr.why); e.activate = touched; throw e; }
         if (hr.reboot) addPending(state, c.id, hr.reboot);
@@ -4577,13 +4587,15 @@ function finishTool(t, state) {
      * the version it replaces is not checked yet, the one before that stays
      * the one to go back to, kept beside them */
     if (before !== c.version && pendingNow(state, c.id)) {
-        if (verifyWanted(c) || pair) {
+        if (!pair && verifyWanted(c)) {
             var back = uncheckedPrevious(c, before, versions);
             if (back) tx.keep.push(back);
-            noteVerify(state, c, before, back);
+            tx.checked = noteVerify(state, c, before, back);
         }
-    } else if (before !== c.version && c.check) {
-        var why = runCheck(c, root);
+        if (tx.checked) say(tx.checked);
+    } else if (before !== c.version && (c.check || pair)) {
+        if (pair) putVerify(c.id, tx.verifyWas);
+        var why = c.check ? runCheck(c, root) : null;
         if (why) {
             e = fail(c.id + ' ' + c.version + ': ' + why);
             e.check = true;
@@ -4862,8 +4874,14 @@ function noteVerify(state, c, before, back) {
     }
     ensureBootUnit(state, VERIFY_UNIT, VERIFY_NAME);
     writeVerify(v);
-    say(c.id + ' ' + c.version + ' is checked at the next start' + (previous ? ', and ' + previous + ' comes back if it does not work' : '') +
-        (back ? ' (' + before + ' was not checked yet)' : ''));
+    return c.id + ' ' + c.version + ' is checked at the next start' + (previous ? ', and ' + previous + ' comes back if it does not work' : '') +
+        (back ? ' (' + before + ' was not checked yet)' : '');
+}
+/* Tool id's entry as it was (null: none). */
+function putVerify(id, was) {
+    var v = readVerify();
+    if (was) v[id] = was; else delete v[id];
+    writeVerify(v);
 }
 /* The version a new install of c replaces, when its check at a start is
  * still due: the version noted to go back to from it, when that one is
@@ -4918,9 +4936,7 @@ function verifyWait() {
  * and no start repeats it. The results: last-verify.json, status'
  * last_verify. */
 function cmdVerify() {
-    var v = readVerify(), due;
-    if (v[BATCH_KEY] && !readSafeMode()) { delete v[BATCH_KEY]; writeVerify(v); }
-    due = dueVerify(v).filter(function (id) { return id !== BATCH_KEY; });
+    var v = readVerify(), due = dueVerify(v).filter(function (id) { return id !== BATCH_KEY; });
     if (!due.length) { say('nothing to check at this start'); return 0; }
     /* their services did not start: checked at a start without safe mode */
     if (readSafeMode()) { say('safe mode is on: ' + due.join(', ') + ' checked at a start without it'); return 0; }
@@ -5002,11 +5018,10 @@ function cmdVerify() {
  * is current again, or stopped when their unit went with the failed version;
  * whenever this install ran a new version's activate, that version's
  * deactivate runs before anything goes back (a failed one keeps it
- * current), and the previous version's activate runs again. In a batch
- * (tx.shared) only the tool's own files come from the snapshot: the boot
- * lists hold other tools' names by then, so its names alone go. */
+ * current), and the previous version's activate runs again. A tool that
+ * shares its window with others goes back by putToolBack. */
 function rollbackTool(a, tx, backup, e, state) {
-    var c = a.component, prev = tx.shared && tx.before ? readJsonOrNull(path.join(tx.root, 'versions', tx.before, 'component.json')) : null;
+    var c = a.component;
     var was = tx.before ? c.id + ' ' + tx.before : tx.legacy ? c.id + '\'s earlier install' : null;
     if ((e.health || e.privacy || e.check) && !was) {
         say(c.id + ' ' + c.version + ' stays current: there is no previous version to return to');
@@ -5029,7 +5044,8 @@ function rollbackTool(a, tx, backup, e, state) {
         if (dr.reboot) addPending(state, was ? c.id : 'mgu-deploy', (was ? '' : c.id + ' removed: ') + dr.reboot);
     }
     say('rolling back ' + c.id + ' ' + c.version + (tx.before ? ' to ' + tx.before : tx.legacy ? ' to its earlier install' : '') + ' from ' + backup);
-    if (tx.shared) restoreOwn(backup, prev); else restoreSnapshot(backup);
+    if (tx.checked) putVerify(c.id, tx.verifyWas || null);
+    restoreSnapshot(backup);
     if (tx.before) {
         if (currentTarget(tx.root) !== tx.before) switchTool(c.id, tx.root, tx.before);
         if (!tx.versionExisted && tx.before !== c.version) rmrf(path.join(tx.root, 'versions', c.version));
@@ -5051,7 +5067,6 @@ function rollbackTool(a, tx, backup, e, state) {
             say(c.id + ': the earlier install\'s current folder is back');
         }
     }
-    if (tx.shared) removeToolPieces(prev ? declaredOnly(c, prev) : c, installedTools(), state);
     if (!fs.existsSync(path.join(tx.root, 'versions', c.version))) noteHook(state, c.id, c.version, 'gone');
     Object.keys(tx.socketsActive || {}).forEach(function (u) {
         if (!tx.socketsActive[u] && !fs.existsSync(path.join(CFG.systemd, u))) {
@@ -5085,24 +5100,17 @@ function rollbackTool(a, tx, backup, e, state) {
         reactivate(c.id, back, state);
     }
 }
-/* The files of one tool from its snapshot, without those every snapshot
- * holds; the recmgr names of the version going back in (prev) first, so no
- * power cut leaves a unit without its entry. */
-function restoreOwn(backup, prev) {
-    var shared = alwaysSnapshotted(), recText = recmgrText(), rec = prev ? recmgrOp(recmgrNamesOf(prev), []) : null;
-    if (rec) { rootfsWindow([rec]); recmgrOwnedDone(recText); }
-    restoreSnapshot(backup, readJson(path.join(backup, 'manifest.json')).entries.map(function (e) { return e.path; })
-        .filter(function (p) { return shared.indexOf(p) < 0; }));
-}
 /* Runs the activate of the version in dir again, after a change that ran
- * another version's activate or the tool's deactivate did not go through. */
+ * another version's activate or the tool's deactivate did not go through.
+ * Returns why it failed, else null. */
 function reactivate(id, dir, state) {
     var prev = dir ? readJsonOrNull(path.join(dir, 'component.json')) : null;
-    if (!prev) return;
-    if (!prev.activate) { noteHook(state, id, prev.version, 'gone'); return; }
+    if (!prev) return null;
+    if (!prev.activate) { noteHook(state, id, prev.version, 'gone'); return null; }
     var hr = runHook(id, dir, prev, 'activate', state);
     if (hr.ok && hr.reboot) addPending(state, id, hr.reboot);
     say(hr.ok ? id + ' ' + prev.version + ' activated again' : id + ' ' + prev.version + ' activate failed too: ' + hr.why);
+    return hr.ok ? null : hr.why;
 }
 /* The deploy tool is a tool like the others: /var/opt/mgu-deploy/
  * versions/<version>/ with its component.json, and current switched by
@@ -5836,6 +5844,7 @@ function installState(a) {
         seen: 'uid ' + entry.userId + ', installationSource ' + entry.installationSource +
             ', source ' + (pkg ? pkg.version : 'absent') + ', keychain ' + (keychain ? 'present' : 'absent') };
 }
+function unfinishedApp(msg) { return Object.assign(fail(msg), { appWait: true }); }
 function watchInstall(a) {
     var t0 = monoMs(), s;
     for (;;) {
@@ -5847,7 +5856,7 @@ function watchInstall(a) {
         if (monoMs() - t0 >= CFG.watchTimeoutMs) break;
         sleepMs(CFG.watchPollMs);
     }
-    throw fail('app manager did not install ' + a.id + ' ' + a.version + ' within ' +
+    throw unfinishedApp('app manager did not install ' + a.id + ' ' + a.version + ' within ' +
         Math.round(CFG.watchTimeoutMs / 1000) + 's (' + s.seen + ')');
 }
 
@@ -6128,7 +6137,7 @@ function installInPlace(a, existing) {
                 a.version + ' (' + s.seen + ')');
         }
         if (monoMs() - t0 >= CFG.watchTimeoutMs) {
-            throw fail('app manager did not ' + action + ' ' + a.id + ' ' + a.version + ' in place within ' +
+            throw unfinishedApp('app manager did not ' + action + ' ' + a.id + ' ' + a.version + ' in place within ' +
                 Math.round(CFG.watchTimeoutMs / 1000) + 's (' + s.seen + '); not bounced, it may still be installing');
         }
         if (st.state === 'done' && doneAt === null) doneAt = monoMs();
@@ -10076,10 +10085,11 @@ function collectStatusNow(state, noJournal) {
             if (recmgrHas(n) && !listLoaded && !recmgrLoaded(n)) pend(t.id, PENDING_RECMGR);
             else if (!recmgrHas(n) && (t.component.restart || []).length) pend(t.id, 'recmgr entry missing');
         });
-        var cut = unfinishedOf(state, t.id), isCut = !!cut && cut.version === t.version;
-        var stale = t.id === 'mgu-deploy' ? null : isCut ? 'its install was cut short' : toolStale(t, state);
+        var cut = unfinishedOf(state, t.id), isCut = !!cut && backLeft(cut);
+        var stale = t.id === 'mgu-deploy' ? null : isCut ? 'its install was cut short' :
+            cut ? 'its install was cut short, and ' + (cut.previous || 'the state before') + ' could not be put back (' + cut.why + ')' : toolStale(t, state);
         components.push({ id: t.id, kind: 'tool', version: t.version, units: units, provides: t.component.mguProvides || null,
-            previous: toolPrevious(t), stale: stale, kept: isCut || !!keptToolArtifact(t), needs_setup: needsSetup(state, t.id) });
+            previous: toolPrevious(t), stale: stale, kept: isCut || (cut ? !!cut.again : !!keptToolArtifact(t)), needs_setup: needsSetup(state, t.id) });
     });
     /* iDrive 8 goes back only in place (rollbackAppCmd) */
     var hook = isId8() ? hookNow() : null, backInPlace = !hook || (!!hook.pid && !hook.early);
@@ -10716,13 +10726,14 @@ function batchTakes(a) {
 }
 /* The tools from work[i] on that go through their window of /, their
  * restarts and their health check together: not app-privacy (the app
- * manager's files), one that needs another of them, one laid again or taking
- * over from another installer, nor one that shares a file with another. */
+ * manager's files), one that needs another of them, one laid again, current
+ * already or taking over from another installer, nor one that shares a file
+ * with another. */
 function togetherFrom(work, i) {
     var out = [], paths = {}, shared = alwaysSnapshotted();
     for (; i < work.length; i++) {
         var a = work[i], own;
-        if (a.kind !== 'tool' || a.id === 'app-privacy' || a.id === 'mgu-deploy' || a.repair || i7Takeover(a).paths.length) break;
+        if (a.kind !== 'tool' || a.id === 'app-privacy' || a.id === 'mgu-deploy' || a.repair || !markable(a) || i7Takeover(a).paths.length) break;
         if ((batch.needs[a.id] || []).some(function (id) { return out.some(function (b) { return b.id === id; }); })) break;
         own = artifactTouched(a).filter(function (p) { return shared.indexOf(p) < 0; });
         if (own.some(function (p) { return paths[p]; })) break;
@@ -10733,26 +10744,59 @@ function togetherFrom(work, i) {
 }
 
 /* ---- tools of a batch cut short ---- */
-/* While a tool of a batch changes, state.json tools[id].unfinished holds
- * { version, previous, rootExisted, existed, backup, pid, boot }: a record of the tool's
- * install (recordTool, any version's) replaces it. A run that finds one of a
- * run that is gone puts the tool back as after a failed install
- * (settleUnfinished): the next install or removal, the updater's repair (status
- * calls the tool not working), or the check at the next start, which
- * verify.json's BATCH_KEY makes due. */
+/* While a tool of a batch changes, or goes back, state.json
+ * tools[id].unfinished holds
+ *   version, previous, rootExisted, existed, backup, pid, boot
+ *            what is installed over what (previous null: nothing), and whether
+ *            the tool's folder and this version's were there
+ *   deactivated, activated  a hook of the versions before, or its own, ran
+ *            or was about to
+ *   back     { boot, units, stopped }: its way back has begun, with the
+ *            services to restart and those to start again in that boot
+ *   tries, why  the times it was begun, and why the last did not end
+ * until the install is recorded (recordTool replaces it) or the way back is
+ * through. Every step of the way back can be done again, the version going
+ * is removed last, and a run that finds the mark of a run that is gone does
+ * all of them (settleUnfinished): the next install or removal, the updater's
+ * repair (status calls the tool not working), or the check at the next
+ * start, which verify.json's BATCH_KEY makes due. After BACK_TRIES the mark
+ * stays for status to say so until an install of the tool goes through; the
+ * updater is told that no copy is kept, so it installs the tool from its
+ * source, until one was tried (again). */
 var BATCH_KEY = '(batch)';
+var BACK_TRIES = 5;
+function markOf(state, id) {
+    var u = state.tools && state.tools[id] && state.tools[id].unfinished;
+    return u && typeof u === 'object' ? u : null;
+}
+/* Whether a mark says all of what installing a replaces: not for the version
+ * that is current already, nor over an earlier installer's folder. */
+function markable(a) {
+    var root = path.join(CFG.varOpt, a.id), cur = lstatOrNull(path.join(root, 'current'));
+    return currentTarget(root) !== a.version && (!cur || cur.isSymbolicLink());
+}
 function noteUnfinished(state, a, backup) {
-    var root = path.join(CFG.varOpt, a.id), before = currentTarget(root), cur = lstatOrNull(path.join(root, 'current')), v;
-    /* the same version again puts nothing else in its place; an earlier installer's folder is cleanStale's to put back */
-    if (before === a.version || (cur && !cur.isSymbolicLink())) return;
+    var root = path.join(CFG.varOpt, a.id), was = markOf(state, a.id);
     if (!state.tools || typeof state.tools !== 'object') state.tools = {};
-    state.tools[a.id] = Object.assign({}, state.tools[a.id], { unfinished: { version: a.version, previous: before, rootExisted: fs.existsSync(root),
-        existed: fs.existsSync(path.join(root, 'versions', a.version)), backup: backup, pid: process.pid, boot: bootId() } });
-    v = readVerify();
+    state.tools[a.id] = Object.assign({}, state.tools[a.id], { unfinished: { version: a.version, previous: currentTarget(root),
+        rootExisted: fs.existsSync(root), existed: fs.existsSync(path.join(root, 'versions', a.version)), backup: backup, pid: process.pid, boot: bootId() } });
+    if (was && was.again) markOf(state, a.id).again = true;
+    batchDue(state);
+}
+/* The next start looks at the marks. */
+function batchDue(state) {
+    var v = readVerify();
     if (v[BATCH_KEY] && v[BATCH_KEY].boot === bootId()) return;
     ensureBootUnit(state, VERIFY_UNIT, VERIFY_NAME);
     v[BATCH_KEY] = { version: null, previous: null, boot: bootId() };
     writeVerify(v);
+}
+/* Before a hook runs for marked tool id: its way back undoes the hook. */
+function markHook(state, id, which) {
+    var u = markOf(state, id);
+    if (!u || u[which]) return;
+    u[which] = true;
+    saveState(state);
 }
 function clearUnfinished(state, id) {
     var rec = state.tools && state.tools[id];
@@ -10760,57 +10804,119 @@ function clearUnfinished(state, id) {
     delete rec.unfinished;
     if (!rec.version) delete state.tools[id];
 }
-/* The run ends with no tool of it left unfinished: nothing for the next start to look at. */
+function backLeft(u) { return (u.tries || 0) < BACK_TRIES; }
+/* The next start looks at the marks while one has tries left. */
 function endBatchMark(state) {
-    var v = readVerify();
-    if (!v[BATCH_KEY] || Object.keys(state.tools || {}).some(function (id) { return state.tools[id].unfinished; })) return;
-    delete v[BATCH_KEY];
-    writeVerify(v);
+    if (Object.keys(state.tools || {}).some(function (id) { var u = markOf(state, id); return u && backLeft(u); })) { batchDue(state); return; }
+    dropVerify(BATCH_KEY);
 }
 /* The mark on tool id of a run that is gone, else null. */
 function unfinishedOf(state, id) {
-    var u = state.tools && state.tools[id] && state.tools[id].unfinished;
-    return u && typeof u === 'object' && !(u.boot === bootId() && u.pid !== process.pid && pidAlive(u.pid)) ? u : null;
+    var u = markOf(state, id);
+    return u && !(u.boot === bootId() && u.pid !== process.pid && pidAlive(u.pid)) ? u : null;
+}
+/* The way back of marked tool id begins: on disk before its first step. */
+function beginBack(state, id, units, stopped) {
+    var u = markOf(state, id);
+    u.back = { boot: bootId(), units: units, stopped: stopped };
+    u.tries = (u.tries || 0) + 1;
+    delete u.why;
+    saveState(state);
+}
+/* Marked tool id as it was before (its mark, u), from wherever an earlier
+ * attempt ended: only its own files from the snapshot and its own names out
+ * of the lists, which hold other tools' by now. a: the artifact, when this
+ * run installs it. Throws when a step failed; the mark then stays. */
+function putToolBack(state, id, a) {
+    var u = markOf(state, id), root = path.join(CFG.varOpt, id), dir = path.join(root, 'versions', u.version), cur = path.join(root, 'current');
+    var prevDir = u.previous ? path.join(root, 'versions', u.previous) : null, prev = prevDir ? readJsonOrNull(path.join(prevDir, 'component.json')) : null;
+    var c = readJsonOrNull(path.join(dir, 'component.json')), was = u.previous ? id + ' ' + u.previous : id, moved = toolMoved(state, id), failed = null;
+    /* a step the others do not wait for */
+    var step = function (fn) { try { fn(); } catch (e) { failed = failed || e; } };
+    if (c && c.id === id && currentTarget(root) !== null) {
+        /* the version going runs its deactivate first, as at its removal; a failed one keeps it current */
+        if (u.activated && c.deactivate && !noted(state, 'deactivated', id, u.version)) {
+            var dr = runHook(id, dir, c, 'deactivate', state);
+            if (!dr.ok) {
+                say(id + ' ' + u.version + ' stays current: deactivate ' + dr.why);
+                if (a) keepToolCopy(a);
+                recordTool(state, id, u.version);
+                return;
+            }
+            if (dr.reboot) addPending(state, prev ? id : 'mgu-deploy', (prev ? '' : id + ' removed: ') + dr.reboot);
+        }
+        say('rolling back ' + id + ' ' + u.version + (u.previous ? ' to ' + u.previous : '') + ' from ' + u.backup);
+        /* the names of the version going back in first, so no unit is without its entry; the snapshot has this
+         * version's folder as absent and current as it was: both later here */
+        var recText = recmgrText(), rec = prev ? recmgrOp(recmgrNamesOf(prev), []) : null, later = alwaysSnapshotted().concat(cur, dir);
+        if (rec) { rootfsWindow([rec]); recmgrOwnedDone(recText); }
+        restoreSnapshot(u.backup, readJson(path.join(u.backup, 'manifest.json')).entries.map(function (e) { return e.path; })
+            .filter(function (p) { return later.indexOf(p) < 0; }));
+        if (u.previous && currentTarget(root) !== u.previous) switchTool(id, root, u.previous);
+        removeToolPieces(prev ? declaredOnly(c, prev) : c, installedTools().filter(function (t) { return prev || t.id !== id; }), state);
+        runOk(CFG.systemctl, ['daemon-reload']);
+        var there = function (x) { return fs.existsSync(path.join(CFG.systemd, x)); };
+        (c.enable || []).map(function (en) { return en.unit; }).filter(function (x) { return /\.socket$/.test(x) && !there(x); })
+            .concat(u.back.units.filter(function (x) { return !there(x); })).forEach(function (x) { systemctl(['stop', x]); say('stopped ' + x); });
+        u.back.stopped.filter(there).forEach(function (x) { step(function () { runOk(CFG.systemctl, ['start', x]); say('started ' + x); }); });
+        step(function () { restartAgain(u.back.units.filter(there), was); });
+    }
+    /* its own ran, or one of the versions before: what is back runs its activate again. Set up under another
+     * firmware (moved), its files only: it needs setup, as after relayFiles. */
+    if (prev && moved && hasInstallStep(prev)) {
+        recordTool(state, id, u.previous);
+        Object.assign(state.tools[id], { needsSetup: 'the install of ' + u.version + ' failed after a firmware update', afterFirmware: true, unfinished: u });
+        say(was + ': its files are back, its install step waits for its next install or Set up');
+    } else if (prev && (u.deactivated || (u.activated && c))) {
+        step(function () { var why = reactivate(id, prevDir, state); if (why) throw fail(was + ': activate ' + why); });
+    }
+    if (failed) throw failed;
+    if (!u.previous) { rmrf(cur + '.new'); if (u.rootExisted) rmrf(cur); else rmrf(root); }
+    if (!u.existed) rmrf(dir);
+    if (!fs.existsSync(dir)) noteHook(state, id, u.version, 'gone');
+    pruneCreatedDirs(state);
+    clearUnfinished(state, id);
 }
 function settleUnfinished() {
-    var state = loadState(), ids = Object.keys(state.tools || {}).filter(function (id) { return unfinishedOf(state, id); });
-    if (!ids.length) return;
+    var state = loadState(), ids = Object.keys(state.tools || {}).filter(function (id) { var u = unfinishedOf(state, id); return u && backLeft(u); });
     /* the last one placed first */
-    ids.sort(function (a, b) { return unfinishedOf(state, a).backup < unfinishedOf(state, b).backup ? 1 : -1; });
+    ids.sort(function (a, b) { return String(markOf(state, a).backup) < String(markOf(state, b).backup) ? 1 : -1; });
     ids.forEach(function (id) {
-        var u = unfinishedOf(state, id), root = path.join(CFG.varOpt, id), dir = path.join(root, 'versions', String(u.version));
-        clearUnfinished(state, id);
-        if (!semverParts(String(u.version)) || (u.previous && !semverParts(String(u.previous)))) return;
-        var c = readJsonOrNull(path.join(dir, 'component.json'));
-        if (currentTarget(root) !== u.version) {
-            /* cut before it was current */
-            if (!u.existed && currentTarget(root) === u.previous) {
-                rmrf(dir);
-                if (!u.rootExisted) rmrf(root);
-            }
+        var u = markOf(state, id), root = path.join(CFG.varOpt, id), now = currentTarget(root), here = u.boot === bootId();
+        var c = readJsonOrNull(path.join(root, 'versions', String(u.version), 'component.json')), units = [], stopped = [];
+        var giveUp = function (why) {
+            u.tries = BACK_TRIES;
+            u.why = why;
+            warn(id + ' ' + u.version + ': its install was cut short, and it is not put back: ' + why);
+        };
+        if (!semverParts(String(u.version)) || (u.previous && !semverParts(String(u.previous))) ||
+            (!u.back && now !== u.version && now !== u.previous)) { clearUnfinished(state, id); return; }
+        if (now === u.version && ((!c && !u.back) || (c && !fs.existsSync(path.join(String(u.backup), 'manifest.json'))))) {
+            giveUp('nothing kept here says how it was');
+            saveState(state);
             return;
         }
-        if (!c || c.id !== id || typeof u.backup !== 'string' || !fs.existsSync(path.join(u.backup, 'manifest.json'))) {
-            warn(id + ' ' + u.version + ': its install was cut short, and nothing kept can put ' + (u.previous || 'the unit') + ' back');
-            return;
+        if (now === u.version || u.back) say(id + ' ' + u.version + ': its install was cut short; ' + (u.previous ? u.previous + ' comes back' : 'taken out again'));
+        if (u.back && u.back.boot === bootId()) { units = u.back.units; stopped = u.back.stopped; }
+        else if (c && (now === u.version || u.back)) {
+            /* stopping a service recmgr has not loaded restarts the head unit; one that keeps running through
+             * updates still runs the version before, but after a start */
+            var loaded = function (x) { return recmgrLoaded(recmgrBase(x)); };
+            var prev = u.previous ? readJsonOrNull(path.join(root, 'versions', u.previous, 'component.json')) : null;
+            units = c.keepRunning && here ? [] : runningServices(c).filter(loaded);
+            stopped = !here || !prev ? [] : (prev.restart || []).filter(function (x) {
+                return !(c.units || []).some(function (y) { return y.name === x; }) && loaded(x) && unitState(x, 'is-active') !== 'active';
+            });
         }
-        var prev = u.previous ? readJsonOrNull(path.join(root, 'versions', u.previous, 'component.json')) : null;
-        var here = u.boot === bootId(), loaded = function (x) { return recmgrLoaded(recmgrBase(x)); };
-        /* a service that keeps running through updates still runs the version before, but after a start; stopping
-         * one recmgr has not loaded restarts the head unit */
-        var runs = c.keepRunning && here ? [] : runningServices(c).filter(loaded);
-        say(id + ' ' + u.version + ': its install was cut short; ' + (u.previous ? u.previous + ' comes back' : 'taken out again'));
-        var tx = { root: root, before: u.previous, rootExisted: u.rootExisted, versionExisted: u.existed, socketsActive: {}, shared: true,
-            activated: !!c.activate, deactivated: true, moved: toolMoved(state, id) };
-        (c.enable || []).forEach(function (en) { if (/\.socket$/.test(en.unit)) tx.socketsActive[en.unit] = false; });
-        tx.stopped = !here || !prev ? [] : (prev.restart || []).filter(function (x) {
-            return !(c.units || []).some(function (y) { return y.name === x; }) && loaded(x) && unitState(x, 'is-active') !== 'active';
-        });
-        try { rollbackTool({ id: id, version: u.version, component: c, dir: dir }, tx, u.backup, { activate: runs }, state); }
-        catch (e) { warn(id + ' ' + u.version + ' is not put back: ' + e.message); }
+        beginBack(state, id, units, stopped);
+        try { putToolBack(state, id, null); }
+        catch (e) {
+            if (backLeft(u)) { u.why = oneLine(e.message); warn(id + ' ' + u.version + ' is not put back yet: ' + e.message); }
+            else giveUp(oneLine(e.message));
+        }
+        saveState(state);
     });
-    saveState(state);
-    endBatchMark(state);
+    if (ids.length || readVerify()[BATCH_KEY]) endBatchMark(state);
 }
 
 /* An install, then the current apps it found waiting for an update after a
@@ -11065,7 +11171,8 @@ function installRun(args, afresh) {
                     catch (e) { warn('our unlisted apps were not listed: ' + e.message); }
                 }
             }
-            var tx = {}, backup = takeSnapshot('install', artifactTouched(a));
+            var tx = {}, backup = takeSnapshot('install', artifactTouched(a)), cut = a.kind === 'tool' ? markOf(state, a.id) : null;
+            if (cut && !cut.again) { cut.again = true; saveState(state); }
             checkInstallSpace([a]);
             if (args.repair && a.kind === 'app') {
                 holdApp(state, a.id, a.version, 'installed again automatically once (' + new Date().toISOString() + '); ' +
@@ -11133,13 +11240,26 @@ function installRun(args, afresh) {
             done.push(a.id + ' ' + a.version);
             if (batch) { saveState(state); batchEnd(a, 'done'); }
         };
+        /* Marked tool t goes back. It has a record already when a step after it failed: its mark again. */
+        var undoTogether = function (t, e) {
+            var id = t.a.id;
+            state.tools[id] = Object.assign({}, t.record, { unfinished: t.mark });
+            if ((e.health || e.check) && !t.mark.previous) {
+                say(id + ' ' + t.a.version + ' stays current: there is no previous version to return to');
+                clearUnfinished(state, id);
+                return;
+            }
+            beginBack(state, id, e.health || e.activate || [], t.tx.stopped || []);
+            putToolBack(state, id, t.a);
+        };
         /* it failed with e, and goes back alone; quiet: what became of it is not known yet */
         var undo = function (t, e, quiet) {
             var a = t.a, tx = t.tx, backup = t.backup, others = t.others;
             process.stderr.write(a.id + ' ' + a.version + ' failed: ' + e.message + '\n');
             if (args.repair && e.noCapacity && a.kind === 'app') delete state.held[a.id];
             try {
-                if (a.kind === 'tool') rollbackTool(a, tx, backup, e, state);
+                if (a.kind === 'tool' && t.mark) undoTogether(t, e);
+                else if (a.kind === 'tool') rollbackTool(a, tx, backup, e, state);
                 else if (id8 && a.id === RECORDER && lstatOrNull(appEntryFile(a.id)) &&
                     (recorderOwner() !== 'local' || !tx.saved || installedApp(a.id).uid !== tx.saved.uid)) {
                     // A registration which appeared while MainApp was working wins over our snapshot.
@@ -11158,8 +11278,10 @@ function installRun(args, afresh) {
                     rmrf(tx.saved.dir);
                     settleMove(state, a.id, tx.saved.uid, true);
                 }
-                clearUnfinished(state, a.id);
-            } catch (e2) { process.stderr.write('rollback failed: ' + e2.message + '\n'); }
+            } catch (e2) {
+                process.stderr.write('rollback failed: ' + e2.message + '\n');
+                if (t.mark) t.mark.why = oneLine(e2.message);
+            }
             /* a tool laid again from its copy: the rest goes on */
             if (a.repair && (args.setup || []).indexOf(a.id) < 0) {
                 outerInstall.short = true;
@@ -11176,15 +11298,19 @@ function installRun(args, afresh) {
             if ((done.length || relaid.length) && e.code === 2) e.code = 1;
             throw e;
         };
+        /* MainApp did not finish an app within watchTimeoutMs: each app after it could wait as long, in one run
+         * its caller ends after a time. They are left for another. */
+        var appsWait = false;
         var alone = function (a) {
             var t;
+            if (batch && a.kind === 'app' && appsWait) { batchEnd(a, 'later'); return; }
             if (!batchTakes(a)) return;
             try { t = begin(a); } catch (e) {
                 if (!batch) throw e;
                 batchFailed(a, e);
                 return;
             }
-            try { change(t); stands(t); } catch (e) { undo(t, e); }
+            try { change(t); stands(t); } catch (e) { appsWait = appsWait || !!e.appWait; undo(t, e); }
         };
         /* Tools of a batch in one window of /, one reload and one health check
          * (togetherFrom); each one's snapshot, hooks, check and records are its own. */
@@ -11194,8 +11320,10 @@ function installRun(args, afresh) {
             list.forEach(function (a) {
                 try {
                     var t = begin(a);
-                    t.tx.shared = true;
+                    t.record = Object.assign({}, (state.tools || {})[a.id]);
+                    delete t.record.unfinished;
                     noteUnfinished(state, a, t.backup);
+                    t.mark = markOf(state, a.id);
                     ts.push(t);
                 } catch (e) { clearUnfinished(state, a.id); batchFailed(a, e); }
             });
@@ -11212,6 +11340,7 @@ function installRun(args, afresh) {
                 ts.slice().reverse().forEach(function (t) { undo(t, e, ts.length > 1); });
                 if (ts.length > 1) ts.forEach(function (t) {
                     var a;
+                    if (markOf(state, t.a.id)) { batchFailed(t.a, e); return; } // not back: the next run's to put back
                     try { a = Object.assign(validateArtifact(cameAs(t.a), stage), { from: cameAs(t.a), pair: t.a.pair }); }
                     catch (e2) { batchFailed(t.a, e2); return; }
                     together([a]);

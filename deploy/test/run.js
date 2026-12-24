@@ -3304,6 +3304,44 @@ if (process.argv[1] && /fallback_pair\\.js$/.test(process.argv[1]) && process.ar
     check(`pair power cut: at each of ${c.n} steps of the start after a failure, the next has the pair before`, c.n > 5 && !c.bad.length, c.bad.join('\n'));
 }
 
+/* The install of an app-privacy that crashes MainApp, cut at each place, alone and in a run of several; then
+ * the starts after it: MainApp runs a whole pair at each, and the check goes back to the version before. */
+function pairInstallCuts(command, by, least) {
+    const crash = pairPrivacy('1.1.0', { main: 'throw new Error("crash of 1.1.0");' }), root = pairRoot(), bad = [];
+    const files = ['var/opt/mgu-deploy', 'usr/lib/oap-mainapp/src', 'var/opt/app-privacy', 'etc/systemd', 'etc/recmgr-restartlist.conf'].map((d) => root.p(d));
+    stopHooked(root);
+    files.forEach((d, i) => cp.execFileSync('cp', ['-a', d, `${root.R}.cut-${i}`]));
+    const cur = () => fs.readlinkSync(path.join(root.tool('app-privacy'), 'current'));
+    let n = 1;
+    for (; n < 100; n += 1) {
+        files.forEach((d, i) => { fs.rmSync(d, { recursive: true, force: true }); cp.execFileSync('cp', ['-a', `${root.R}.cut-${i}`, d]); });
+        root.reboots();
+        root.manager();
+        fs.writeFileSync(root.env.FAKE_SYNC_LOG, '');
+        const r = root.run([command, '--artifact', crash, '--yes'], killAt(root, by, n));
+        if (r.signal !== 'SIGKILL') break;
+        const at = cur();
+        let b = root.reboots();
+        const first = root.versions();
+        if (first === '1.1.0 1.1.0') {
+            root.dies();
+            b = root.reboots();
+        }
+        const whole = root.versions() === '1.0.0 1.0.0' && root.binds().length === 1 && root.bindSound();
+        root.manager();
+        const v = root.run(['verify'], { MGU_DEPLOY_VERIFY_AFTER_S: '0' });
+        root.reboots();
+        if (!whole || cur() !== 'versions/1.0.0' || root.versions() !== '1.0.0 1.0.0') {
+            bad.push(`cut at ${n}, current then ${at}, first start ${first}: MainApp's files ${root.versions()}, whole ${whole}, current ${cur()}\n${r.out}\n--\n${b.out}\n--\n${v.out}`);
+        }
+        stopHooked(root);
+    }
+    check(`pair install cut: ${command} of a crashing app-privacy cut at any ${by} (${n - 1} places) ends on the version before, MainApp's files whole throughout`,
+        n > least && n < 100 && !bad.length, bad.join('\n====\n') || `${n - 1} places`);
+}
+function testPairInstallCutSync() { pairInstallCuts('install', 'sync', 3); }
+function testPairInstallCutUnits() { pairInstallCuts('install-batch', 'systemctl', 1); }
+
 /* Each start of the head unit begins with its clock years back and sets it
  * minutes later. Here every Node process of the unit reads that clock until
  * $PAIR_CLOCK exists; uptimes, process starts and the boot id are the host's. */
@@ -5252,6 +5290,163 @@ function testBatchPowerCutUnits() { batchCuts(POWER_UNITS, 'systemctl', 6, atNex
 function testBatchPowerCutUnits2() { batchCuts(POWER_UNITS, 'systemctl', 6, atNextStart, 2, 2); }
 function testBatchKilledUnits() { batchCuts(KILLED_UNITS, 'systemctl', 6, byRepair, 1, 2); }
 function testBatchKilledUnits2() { batchCuts(KILLED_UNITS, 'systemctl', 6, byRepair, 2, 2); }
+
+/* A tool with an activate: the text it leaves outside its folder names the version whose activate or deactivate ran last. */
+function hookTool(id, version) {
+    const k = `${id}@${version}:hooks`;
+    if (!batchCache[k]) {
+        const out = fs.mkdtempSync(path.join(T, 'batch-'));
+        const src = fixtureCopy(version, (c) => {
+            Object.assign(c, { id, units: [{ name: `${id}.service`, from: `systemd/${id}.service` }], enable: [{ unit: `${id}.service`, target: 'multi-user.target' }],
+                recmgr: [id], restart: [`${id}.service`], check: ['check.sh'], activate: ['hook.sh', 'on'], deactivate: ['hook.sh', 'off'] });
+            c.files.push({ path: 'check.sh', from: 'check.sh', mode: '0755' }, { path: 'hook.sh', from: 'hook.sh', mode: '0755' });
+            if (version === '1.1.0') c.units.push({ name: `${id}-extra.service`, from: `systemd/${id}-extra.service` });
+        });
+        fs.writeFileSync(path.join(src, 'check.sh'), `if [ -e "$FAKE_CHECK_DIR/fail-${id}-${version}" ]; then echo "it does not answer" >&2; exit 1; fi\n`);
+        fs.writeFileSync(path.join(src, 'hook.sh'), `#!/bin/sh\nif [ "$FAKE_HOOK_KILL" = "${id} $1 ${version}" ]; then kill -9 "$PPID"; exit 1; fi\n` +
+            `if [ "$1" = on ] && [ -e "$FAKE_CHECK_DIR/hookfail-${id}-${version}" ]; then echo "not now" >&2; exit 1; fi\necho "$1 ${version}" > "$FAKE_CHECK_DIR/hook-${id}"\n`);
+        fs.writeFileSync(path.join(src, `systemd/${id}.service`), `[Service]\n# ${version}\nExecStart=/var/opt/${id}/current/bin/fixture-tool\n`);
+        fs.writeFileSync(path.join(src, `systemd/${id}-extra.service`), '[Service]\nExecStart=/bin/true\n');
+        const r = hu(['artifact', src, '--out', out]);
+        if (r.status !== 0) throw new Error(`deploy/hu artifact failed: ${r.stderr}`);
+        batchCache[k] = path.join(out, `${id}@${version}.tgz`);
+    }
+    return batchCache[k];
+}
+/* An update of h-up and a first install of h-new, both failing their check, in a run of their own. */
+const readOrNull = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch (e) { return null; } };
+function backRoot() {
+    const root = fakeRoot({ recmgr: ['h-up', 'h-new'] });
+    root.checks = fs.mkdtempSync(path.join(T, 'checks-'));
+    Object.assign(root.env, { FAKE_CHECK_DIR: root.checks, MGU_DEPLOY_FAKE_SH_WINDOW: '1', MGU_DEPLOY_MOUNT: path.join(HERE, 'fake_mount.sh'), MGU_DEPLOY_VERIFY_AFTER_S: '0' });
+    const r = root.run(['install', '--artifact', hookTool('h-up', '1.0.0'), '--yes']);
+    if (r.status !== 0) throw new Error(r.out);
+    write(path.join(root.checks, 'fail-h-up-1.1.0'), '');
+    // a first install goes back only when its activate fails
+    write(path.join(root.checks, 'hookfail-h-new-1.0.0'), '');
+    root.files = [hookTool('h-up', '1.1.0'), hookTool('h-new', '1.0.0')];
+    return root;
+}
+/* What is not as before the run, once everything is put back. */
+function notBack(root) {
+    const extra = lstatOrNullT(root.p('etc/systemd/system/h-up-extra.service'));
+    const hook = readOrNull(path.join(root.checks, 'hook-h-up')), state = root.state();
+    const active = (u) => (readOrNull(root.unitFile(`${u}.active`)) || '').trim();
+    return [notWhole(root, 'h-up', ['1.0.0']), notWhole(root, 'h-new', [null]), extra ? 'the new version\'s unit is left' : '',
+        hook === 'on 1.0.0\n' ? '' : `h-up's last hook: ${hook}`, fs.existsSync(path.join(root.tool('h-up'), 'versions/1.1.0')) ? '1.1.0 is left' : '',
+        fs.readFileSync(root.p('etc/recmgr-restartlist.conf'), 'utf8').includes('h-up-extra') ? 'a name is left in recmgr\'s list' : '',
+        active('h-new.service') === 'active' ? 'h-new runs' : '', state.tools['h-up'].version === '1.0.0' && !state.tools['h-new'] ? '' : JSON.stringify(state.tools),
+        JSON.stringify(state).includes('unfinished') || fs.existsSync(root.p('var/opt/mgu-deploy/verify.json')) ? 'a mark is left' : ''].filter(Boolean);
+}
+const killAt = (root, by, at) => (by === 'sync' ? { FAKE_SYNC_KILL_AT: String(at) }
+    : { FAKE_SYSTEMCTL_KILL_AT: String(at), FAKE_SYSTEMCTL_KILL_FROM: String(root.systemctlCalls().length) });
+/* Each cut of what (the failing run, or with repair the repair of one cut in its undo), then after: all as before the run. */
+function backCuts(name, by, repair, after, from, step) {
+    const bad = [];
+    let cuts = 0;
+    for (let at = from; cuts < 200; at += step) {
+        const root = backRoot(), said = [];
+        fs.writeFileSync(root.env.FAKE_SYNC_LOG, '');
+        let r;
+        if (repair) {
+            // at the first step of the undo, so the repair has all of it to do
+            r = runBatch(root, root.files, [], { FAKE_HOOK_KILL: 'h-up off 1.1.0' });
+            fs.writeFileSync(root.p('proc/mounts'), 'rootfs / ext4 ro,relatime 0 0\n');
+            const mark = root.state().tools['h-up'].unfinished;
+            if (!mark) throw new Error(`no mark after a cut undo: ${r.out}`);
+            if (repair === 'start') root.reboot(Math.floor(Date.now() / 1000) + 5);
+            fs.writeFileSync(root.env.FAKE_SYNC_LOG, '');
+            r = root.run(repair === 'start' ? ['verify'] : ['relay', '--yes'], killAt(root, by, at));
+        } else r = runBatch(root, root.files, [], killAt(root, by, at));
+        if (r.signal !== 'SIGKILL') break;
+        cuts += 1;
+        said.push(r.out);
+        fs.writeFileSync(root.p('proc/mounts'), 'rootfs / ext4 ro,relatime 0 0\n');
+        said.push(after(root));
+        const left = notBack(root);
+        if (left.length) bad.push(`cut at ${at}: ${left.join('; ')}\n${said.join('\n--\n')}`);
+    }
+    check(`way back: ${name} (${cuts} places)`, cuts >= 5 && cuts < 200 && !bad.length, bad.join('\n') || `${cuts} places`);
+}
+const byRelay = (root) => root.run(['relay', '--yes']).out;
+function testBackCutSync() { backCuts('a power cut at any sync of a run that puts its tools back leaves them as before at the next start', 'sync', null, atNextStart, 1, 1); }
+function testBackKilledSync() { backCuts('and that run killed there, by the repair', 'sync', null, byRepair, 1, 1); }
+const UNDO_START = 'a power cut after any systemctl call of it, the same', UNDO_REPAIR = 'and killed after any, the same';
+function testBackCutUnits() { backCuts(UNDO_START, 'systemctl', null, atNextStart, 1, 3); }
+function testBackCutUnits2() { backCuts(UNDO_START, 'systemctl', null, atNextStart, 2, 3); }
+function testBackCutUnits3() { backCuts(UNDO_START, 'systemctl', null, atNextStart, 3, 3); }
+function testBackKilledUnits() { backCuts(UNDO_REPAIR, 'systemctl', null, byRepair, 1, 3); }
+function testBackKilledUnits2() { backCuts(UNDO_REPAIR, 'systemctl', null, byRepair, 2, 3); }
+function testBackKilledUnits3() { backCuts(UNDO_REPAIR, 'systemctl', null, byRepair, 3, 3); }
+function testRepairCutSync() { backCuts('a power cut at any sync of the start\'s repair, by the next start', 'sync', 'start', atNextStart, 1, 1); }
+function testRepairKilledSync() { backCuts('the updater\'s repair killed at any sync, by its next', 'sync', 'relay', byRelay, 1, 1); }
+const REPAIR_START = 'a power cut after any systemctl call of the start\'s repair, by the next start', REPAIR_RELAY = 'the updater\'s repair killed after any, by its next';
+function testRepairCutUnits() { backCuts(REPAIR_START, 'systemctl', 'start', atNextStart, 1, 2); }
+function testRepairCutUnits2() { backCuts(REPAIR_START, 'systemctl', 'start', atNextStart, 2, 2); }
+function testRepairKilledUnits() { backCuts(REPAIR_RELAY, 'systemctl', 'relay', byRelay, 1, 2); }
+function testRepairKilledUnits2() { backCuts(REPAIR_RELAY, 'systemctl', 'relay', byRelay, 2, 2); }
+
+/* A way back that fails: once, and always. */
+function testBackFails() {
+    let root = backRoot(), r = runBatch(root, root.files);
+    check('way back: the run without a cut leaves all as before', r.status === 1 && !r.twice && !notBack(root).length, `${notBack(root).join('\n')}\n${r.out}`);
+    const cutOne = () => {
+        const x = backRoot();
+        const c = runBatch(x, x.files, [], { FAKE_HOOK_KILL: 'h-up on 1.0.0' });
+        if (c.signal !== 'SIGKILL') throw new Error(c.out);
+        fs.writeFileSync(x.p('proc/mounts'), 'rootfs / ext4 ro,relatime 0 0\n');
+        return x;
+    };
+    const stale = (x) => x.status().components.find((c) => c.id === 'h-up');
+    root = cutOne();
+    root.reboot(Math.floor(Date.now() / 1000) + 5);
+    r = root.run(['verify'], { FAKE_FAIL: 'restart h-up.service' });
+    check('way back: a repair that fails stays due, and status says so', stale(root).stale === 'its install was cut short' && stale(root).kept === true &&
+        !!root.state().tools['h-up'].unfinished.why && fs.existsSync(root.p('var/opt/mgu-deploy/verify.json')), `${r.out}\n${JSON.stringify(stale(root))}`);
+    r = atNextStart(root);
+    check('way back: and goes through at the next start', !notBack(root).length, `${notBack(root).join('\n')}\n${r}`);
+
+    // in the run itself: the rest of it goes on, and the next start does it
+    root = backRoot();
+    write(path.join(root.checks, 'hookfail-h-up-1.0.0'), '');
+    r = runBatch(root, root.files);
+    check('way back: one that fails in the run is reported once, the rest goes on, and it stays due', r.status === 1 && !r.twice &&
+        r.ends['h-up@1.1.0.tgz'] === 'failed' && r.ends['h-new@1.0.0.tgz'] === 'failed' && !!root.state().tools['h-up'].unfinished && !root.state().tools['h-new'], r.out);
+    fs.unlinkSync(path.join(root.checks, 'hookfail-h-up-1.0.0'));
+    r = atNextStart(root);
+    check('way back: and the next start ends it', !notBack(root).length, `${notBack(root).join('\n')}\n${r}`);
+
+    // never: five times in all, then said
+    root = cutOne();
+    write(path.join(root.checks, 'hookfail-h-up-1.0.0'), '');
+    const outs = [1, 2, 3, 4, 5, 6].map(() => atNextStart(root));
+    const tried = outs.filter((o) => o.includes('comes back')).length, st = stale(root);
+    check('way back: one that can never work is tried five times in all, then left', tried === 4 && outs[5].includes('nothing to check') &&
+        !fs.existsSync(root.p('var/opt/mgu-deploy/verify.json')), `${tried}\n${outs.join('\n--\n')}`);
+    check('way back: status says it could not be put back, and why, and that its source installs it', st.stale.includes('1.0.0 could not be put back') &&
+        st.stale.includes('not now') && st.kept === false, JSON.stringify(st));
+    ['fail-h-up-1.1.0', 'hookfail-h-up-1.0.0'].forEach((f) => fs.unlinkSync(path.join(root.checks, f)));
+    r = runBatch(root, [root.files[0]]);
+    check('way back: an install that goes through ends it', r.status === 0 && !notWhole(root, 'h-up', ['1.1.0']) && stale(root).stale === null &&
+        !JSON.stringify(root.state()).includes('unfinished'), `${r.out}\n${JSON.stringify(stale(root))}`);
+    // an install from the source that fails too: not asked for again
+    root = cutOne();
+    write(path.join(root.checks, 'hookfail-h-up-1.0.0'), '');
+    for (let i = 0; i < 5; i += 1) atNextStart(root);
+    root.run(['install', '--artifact', root.files[0], '--yes']);
+    check('way back: nor is an install from the source asked for twice', stale(root).stale.includes('could not be put back') && stale(root).kept === true, JSON.stringify(stale(root)));
+}
+
+/* An app MainApp does not finish ends the run's apps: each would wait as long. */
+function testBatchAppWait() {
+    const { root } = inplaceRoot('hang', { minUp: 1 });
+    const files = ['app_a', 'app_b', 'app_c'].map((id) => appArtifact(id, '1.0.0', true)).concat(batchTool('b-new', '1.0.0', (c) => { delete c.check; }, 'nocheck'));
+    const r = runBatch(root, files);
+    check('batch apps: after one the app manager does not finish, the others are left for later, not begun', r.status === 1 && !r.twice &&
+        r.ends['b-new@1.0.0.tgz'] === 'done' && r.ends['app_a@1.0.0.tgz'] === 'failed' && r.ends['app_b@1.0.0.tgz'] === 'later' && r.ends['app_c@1.0.0.tgz'] === 'later' &&
+        !r.lines.some((l) => l.at === files[1] || l.at === files[2]) && !fs.existsSync(root.entry('app_b')), r.out);
+    stopHooked(root);
+}
 
 /* Apps in a batch: one at a time, after the tools, in place. */
 function testBatchApps() {
@@ -14999,7 +15194,25 @@ const SUITES = [
     testBatchKilledUnits,
     testBatchKilledUnits2,
     testBatchApps,
-    testBatchId8
+    testBatchId8,
+    testPairInstallCutSync,
+    testPairInstallCutUnits,
+    testBackCutSync,
+    testBackKilledSync,
+    testBackCutUnits,
+    testBackCutUnits2,
+    testBackCutUnits3,
+    testBackKilledUnits,
+    testBackKilledUnits2,
+    testBackKilledUnits3,
+    testRepairCutSync,
+    testRepairKilledSync,
+    testRepairCutUnits,
+    testRepairCutUnits2,
+    testRepairKilledUnits,
+    testRepairKilledUnits2,
+    testBackFails,
+    testBatchAppWait
 ];
 if (process.getuid() !== 0) {
     console.log('not ok 1 - the deploy tests run as root, as deploy/test/run.sh runs them in Docker');
