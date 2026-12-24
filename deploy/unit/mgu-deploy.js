@@ -6141,6 +6141,7 @@ function installInPlace(a, existing) {
             reported = monoMs();
             say('the app manager is on it (' + secs() + '): ' + inplaceTrace(st, a.id));
         }
+        if (st.error !== 'NOT_PROVISIONED' && (st.state !== 'running' || !/^not yet handed/.test(inplaceTrace(st, a.id)))) batchBegun(a);
         s = installState(a);
         cur = managerPid();
         if (cur && cur !== m.pid) return { why: 'the app manager restarted during the in-place ' + action };
@@ -6445,6 +6446,7 @@ function permissionsLeft(state) {
 }
 function settlePermissions(state) {
     if (!permissionsLeft(state)) return;
+    batchDue(state); // first: from here on nothing else tells the next start of them
     Object.keys(state.permissions).forEach(function (id) {
         var p = state.permissions[id], app = installedApp(id), why;
         // removed, or installed afresh, since
@@ -6459,29 +6461,45 @@ function settlePermissions(state) {
         run(CFG.logger, ['-t', 'mgu-deploy', id + ': its permissions are not given again: ' + p.why], { allowFail: true });
     });
     saveState(state);
-    if (permissionsLeft(state)) batchDue(state);
+    endBatchMark(state);
+}
+/* MainApp's process: the one of its command line that has its user and that
+ * oapcontroller started, as any process can have that command line.
+ * { gid, groups }, or null. */
+function managerIds() {
+    var found = null;
+    nodePids([path.basename(mainappRoot()) + '/src/main.js']).some(function (pid) {
+        var ids = {};
+        try {
+            fs.readFileSync(path.join(CFG.proc, String(pid), 'status'), 'utf8').replace(/^(Uid|Gid|Groups|PPid):[ \t]*(.*)$/gm, function (m, k, v) {
+                ids[k] = v.split(/\s+/).filter(Boolean).map(Number);
+            });
+            if (ids.Uid.every(function (u) { return u === MGR_UID; }) &&
+                fs.readlinkSync(path.join(CFG.proc, String(ids.PPid[0]), 'exe')) === '/usr/bin/oapcontroller') found = { gid: ids.Gid[0], groups: ids.Groups };
+        } catch (e) { /* gone meanwhile */ }
+        return found;
+    });
+    return found;
 }
 /* Runs aclManager.js as MainApp's installer does: as MainApp's user and
- * groups, in its environment and folder, "install", the app and its uid.
+ * groups, in its folder, "install", the app and its uid. Both processes get
+ * a fixed environment, the script what oapcontroller.service sets: the first
+ * is still root, and MainApp's own can be rewritten by its user.
  * Why it did not work, or null. */
 var AS_MANAGER = "var a = process.argv.slice(1), o = JSON.parse(a.shift());\n" +
     'if (o.uid) { process.setgroups(o.groups); process.setgid(o.gid); process.setuid(o.uid); }\n' +
-    "var c = require('child_process').spawn(a[0], a.slice(1), { stdio: 'inherit', cwd: o.cwd });\n" +
+    "var c = require('child_process').spawn(a[0], a.slice(1), { stdio: 'inherit', cwd: o.cwd, env: o.env });\n" +
     "var t = setTimeout(function () { c.kill('SIGKILL'); }, o.ms);\n" +
     "c.on('error', function (e) { console.error(e.message); process.exit(127); });\n" +
     "c.on('exit', function (n, s) { clearTimeout(t); if (s) console.error('stopped by ' + s); process.exit(s ? 128 : n); });\n";
 function givePermissions(id, uid) {
-    var script = path.join(mainappRoot(), 'src', 'scripts', 'aclManager.js'), pid = managerPid(), o = { cwd: '/', ms: CFG.aclMs }, env = process.env;
-    if (!pid) return 'no app manager is running';
-    if (!FAKE) {
-        var ids = {}, dir = path.join(CFG.proc, String(pid));
-        fs.readFileSync(path.join(dir, 'status'), 'utf8').replace(/^(Uid|Gid|Groups):\s*(.*)$/gm, function (m, k, v) { ids[k] = v.trim().split(/\s+/).filter(Boolean).map(Number); });
-        env = {};
-        fs.readFileSync(path.join(dir, 'environ'), 'utf8').split('\0').forEach(function (l) { var i = l.indexOf('='); if (i > 0) env[l.slice(0, i)] = l.slice(i + 1); });
-        Object.assign(o, { uid: ids.Uid[1], gid: ids.Gid[1], groups: ids.Groups, cwd: fs.readlinkSync(path.join(dir, 'cwd')) });
-    }
+    var script = path.join(mainappRoot(), 'src', 'scripts', 'aclManager.js'), ids = managerIds(), PATH = '/usr/sbin:/usr/bin:/sbin:/bin';
+    if (!ids) return 'no app manager is running';
+    var o = { uid: FAKE ? 0 : MGR_UID, gid: ids.gid, groups: ids.groups, cwd: path.join(mgrHome(), 'data'), ms: CFG.aclMs,
+        env: { PATH: PATH, HOME: '/var/opt/public/oap/', INSTANCE_TYPE: 'HU' } };
+    if (FAKE) Object.keys(process.env).forEach(function (k) { if (/^FAKE_/.test(k)) o.env[k] = process.env[k]; });
     var r = cp.spawnSync(CFG.node, ['-e', AS_MANAGER, JSON.stringify(o), script, 'install', id, String(uid)],
-        { encoding: 'utf8', env: env, timeout: CFG.aclMs + 10000, killSignal: 'SIGKILL', maxBuffer: 16 << 20 });
+        { encoding: 'utf8', cwd: '/', env: { PATH: PATH }, timeout: CFG.aclMs + 10000, killSignal: 'SIGKILL', maxBuffer: 16 << 20 });
     if (!r.error && r.status === 0) return null;
     var said = String(r.stderr || '').split('\n').filter(function (l) { return l.trim(); }).slice(-1)[0];
     return 'aclManager.js ' + (r.error ? 'did not run: ' + r.error.message : 'exited ' + r.status + (said ? ': ' + said.trim().slice(0, 200) : ''));
@@ -6946,6 +6964,7 @@ function installApp(a, state, decision) {
             'restart the head unit, wait for the home screen, then run the install again');
     }
     if (!uid) {
+        batchBegun(a);
         say('installing ' + a.id + ' through a bounce: ' + r.why);
         if (kept) rebuildFallback(false);
         entry = existing && managerRecordsSource() ? readJsonOrNull(appEntryFile(a.id)) : null;
@@ -10863,6 +10882,13 @@ function report(o) { say('@batch ' + JSON.stringify(o)); }
 /* The file artifact a came as. */
 function cameAs(a) { return a.from || a.file; }
 function batchAt(a, phase) { if (batch) report({ at: cameAs(a), phase: phase }); }
+/* An app that goes by itself after its group is under way once MainApp has
+ * begun it: until then it may still be left for another run (batchTakes). */
+function batchBegun(a) {
+    if (!batch || batch.single[a.id] !== 'waits') return;
+    batch.single[a.id] = 'begun';
+    batchAt(a, 'install');
+}
 /* What became of a (or a file that is no artifact), once: how is done,
  * failed, cancelled or later (not begun: for another run). */
 function batchEnd(a, how, more) {
@@ -11609,10 +11635,11 @@ function installRun(args, afresh) {
             var ids = ts.map(function (t) { return t.a.id; });
             others = registeredApps(ids);
             var record = function () { saveState(state); };
-            /* the ones of some go back, as putBackUpdates says; the apps MainApp has to load again */
+            /* the ones of some go back, as putBackUpdates says; the apps MainApp has to load again.
+             * One it began just before it died may still read as waiting. */
             var back = function (some) {
                 var its = some.map(function (t) { return t.a.id; }), untouched = its.filter(function (id) {
-                    return !st || ['running', 'done', 'failed'].indexOf(((st.apps || {})[id] || {}).state) < 0;
+                    return !st || !died && ['running', 'done', 'failed'].indexOf(((st.apps || {})[id] || {}).state) < 0;
                 });
                 var r = putBackUpdates(state, inflights(state).filter(function (fl) { return its.indexOf(fl.id) >= 0; }), true, untouched);
                 settlePermissions(state);
@@ -11729,7 +11756,7 @@ function installRun(args, afresh) {
                 batchEnd(t.a, 'failed', { why: t.failed.message, refused: false });
             });
             /* one the manager has as disabled, or its provisioning has not reached yet, goes by itself next */
-            var next = ts.filter(function (t) { return t.alone; }).map(function (t) { batch.single[t.a.id] = true; return t.a; });
+            var next = ts.filter(function (t) { return t.alone; }).map(function (t) { batch.single[t.a.id] = 'waits'; return t.a; });
             Array.prototype.splice.apply(work, [work.indexOf(list[n - 1]) + 1, 0].concat(next));
             ts.forEach(function (t) { if (t.left && !t.alone) batchEnd(t.a, 'later'); });
             /* one bounce for all of them, once none is under way */
@@ -12067,6 +12094,7 @@ function cmdUninstall(args) {
         if (isTool) { uninstallTool(id, state); dropVerify(id); } else uninstallApp(id, state, args.keepPackages);
         onGuardStop(function () { saveState(state); }, function () { keepOthers(others, 'the removal of ' + id); });
         if (!args.keepPackages) { rmrf(keptDir(id)); forgetStash(state, id); forgetMoves(state, id); }
+        if (!isTool) permissionsGiven(state, id);
         if (isTool && state.tools) delete state.tools[id];
         if (isTool && state.deactivated) delete state.deactivated[id];
         if (isTool && state.deactivate_owed) delete state.deactivate_owed[id];

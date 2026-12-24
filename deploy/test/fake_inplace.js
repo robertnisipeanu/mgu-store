@@ -83,6 +83,7 @@ fs.mkdirSync(path.dirname(stat), { recursive: true });
 let ticks = Math.round((Date.now() / 1000 - btime) * 100);
 try { ticks = Math.floor(parseFloat(fs.readFileSync(path.join(env.MGU_DEPLOY_PROC, 'uptime'), 'utf8')) * 100) || ticks; } catch (e) { /* none */ }
 fs.writeFileSync(stat, `${process.pid} (node) S 1 ${process.pid} ${process.pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${ticks} 0 0\n`);
+fake.asManager(process.pid);
 fs.writeFileSync(`${env.FAKE_MGR_PIDFILE}.inplace`, String(process.pid));
 fs.writeFileSync(env.FAKE_MGR_PIDFILE, String(process.pid));
 
