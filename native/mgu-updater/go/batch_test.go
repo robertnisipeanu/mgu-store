@@ -528,6 +528,38 @@ func TestBatchCancelLead(t *testing.T) {
 	b.locked(func() { want(t, "installed", b.installed["lead"]+b.installed["d"], "1.0.0") })
 }
 
+// All of a run cancelled before it began any: no row is busy, and one of them asked for again is queued and installed.
+func TestBatchCancelAllEarly(t *testing.T) {
+	b := newBatchUnit(t, &stepReader{}, listedApp("a", "1.0.0"), listedApp("lead", "1.0.0"), listedApp("d", "1.0.0"))
+	b.play = func(f map[string]string) int {
+		b.play = nil
+		b.requestCancel("", true)
+		if b.busy == nil || b.busy["id"] != nil {
+			t.Errorf("busy after Cancel all: %v", b.busy)
+		}
+		if why := b.request("lead", false); why != nil {
+			t.Errorf("asked for again: %v", why)
+		}
+		if len(b.queue) != 1 || b.queue[0]["id"] != "lead" {
+			t.Errorf("queued: %v", b.queue)
+		}
+		b.say(`{"cancelled":%q}`, f["lead"])
+		b.say(`{"cancelled":%q}`, f["d"])
+		return 0
+	}
+	b.together(t, "a", "lead", "d")
+	want(t, "runs", b.order(t), "a lead+d lead")
+	b.locked(func() {
+		want(t, "installed", b.installed["lead"]+b.installed["d"], "1.0.0")
+		if len(b.errors) != 0 {
+			t.Errorf("errors: %v", b.errors)
+		}
+	})
+	if n := b.scratch.usedNow(); n != 0 {
+		t.Errorf("%d bytes of RAM not given back", n)
+	}
+}
+
 // The report read from a real run's output, as it comes.
 func TestBatchOutput(t *testing.T) {
 	b := newBatchUnit(t, &stepReader{}, listedApp("a", "1.0.0"), listedApp("b", "1.0.0"), listedApp("c", "1.0.0"))

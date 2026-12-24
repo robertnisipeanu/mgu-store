@@ -85,11 +85,11 @@ func (b *batch) cancel(q O) bool {
 }
 
 // showAnother: busy names one the run has not ended, in place of one that
-// was cancelled before the run began any.
+// was cancelled before the run began any; none when none is left.
 func (b *batch) showAnother(busy O) {
-	for _, q := range b.requests() {
-		busy["id"] = q["id"]
-		return
+	busy["id"] = nil
+	if left := b.requests(); len(left) > 0 {
+		busy["id"] = left[0]["id"]
 	}
 }
 
