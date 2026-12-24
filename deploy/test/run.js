@@ -5475,13 +5475,13 @@ function testBackKeeps() {
     check('way back: which still says how it was before the first', !mark(root) && curOf(root, 'h-up') === '1.0.0' && !notWhole(root, 'h-up', ['1.0.0']) &&
         readOrNull(path.join(root.checks, 'hook-h-up')) === 'on 1.0.0\n' && !lstatOrNullT(root.p('etc/systemd/system/h-up-extra.service')), r);
 
-    // a version deactivated by an Undo, installed again, runs its deactivate again on the way back
+    // a version deactivated by an Undo, installed again, whose activate fails: an activate that goes through ends the Undo's note
     root = backRoot();
     fs.unlinkSync(path.join(root.checks, 'fail-h-up-1.1.0'));
     runBatch(root, [root.files[0], batchTool('b-one', '1.0.0')]);
     r = root.run(['rollback', 'h-up', '--yes']);
     const noted = (root.state().deactivated || {})['h-up'];
-    write(path.join(root.checks, 'fail-h-up-1.1.0'), '');
+    write(path.join(root.checks, 'hookfail-h-up-1.1.0'), '');
     r = runBatch(root, [root.files[0], batchTool('b-one', '1.1.0')]);
     check('way back: a version an Undo had deactivated is deactivated again', JSON.stringify(noted) === '["1.1.0"]' && r.ends['h-up@1.1.0.tgz'] === 'failed' &&
         r.out.includes('h-up deactivate: hook.sh off') && curOf(root, 'h-up') === '1.0.0' && !mark(root), `${JSON.stringify(noted)}\n${r.out}`);
