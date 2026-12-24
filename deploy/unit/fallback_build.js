@@ -478,7 +478,7 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
         const step = () => {
             const now = process.uptime();
             if (over) return;
-            if (null === state.enabledS && r.apps.every(id => "waiting" !== apps[id].state || null !== enabled(id))) state.enabledS = Math.round(now);
+            if (null === state.enabledS && r.apps.every(id => "waiting" === apps[id].state ? enabled(id) : "left" !== apps[id].state)) state.enabledS = Math.round(now);
             if (!ready || !at.figures()) return;
             if (left.length && !state.stopped && !wanted()) state.stopped = "the deploy tool does not wait for the rest";
             if (!state.stopped) left.filter(id => false === enabled(id)).forEach(aside);
