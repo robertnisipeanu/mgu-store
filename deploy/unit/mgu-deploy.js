@@ -58,7 +58,7 @@ var os = require('os');
 process.umask(0o022);
 
 /* deploy/component.json's version; the release sets both. */
-var VERSION = '0.8.52';
+var VERSION = '0.8.53';
 var HERE = __dirname;
 var MGR_UID = Number(process.env.MGU_DEPLOY_MAINAPP_UID || 12201);
 
@@ -375,14 +375,31 @@ function discardName() {
 function discardOrKeep(p) {
     try { discardTree(p); return true; } catch (e) { warn(p + ' stays: ' + e.message); return false; }
 }
-/* Best effort, within discardBudgetMs; never throws. What is left goes at a later sweep. */
+/* The folders processes work in, as {"<dev>:<ino>": true}. */
+function workingDirs() {
+    var out = {};
+    try {
+        fs.readdirSync(CFG.proc).forEach(function (n) {
+            var st = /^\d+$/.test(n) ? statOrNull(path.join(CFG.proc, n, 'cwd')) : null;
+            if (st) out[st.dev + ':' + st.ino] = true;
+        });
+    } catch (e) { /* no proc */ }
+    return out;
+}
+/* Best effort, within discardBudgetMs; never throws. What is left goes at a
+ * later sweep. So does a folder a process still works in (an app the manager
+ * started on the data folder its reinstall then replaced): deleted, it would
+ * keep /var/opt from going read-only at the shutdown, where the firmware ends
+ * the processes with open files there but looks at no working folder. */
 function sweepDiscarded() {
-    var dir = discardDirOk(), fd;
+    var dir = discardDirOk(), used, fd;
     if (!dir) return;
+    used = workingDirs();
     try { fd = openDir(dir); } catch (e) { return; }
     try {
         atWalk(fd, { dev: fs.fstatSync(fd).dev, deadline: monoMs() + CFG.discardBudgetMs,
             visit: function (p, st) {
+                if (used[st.dev + ':' + st.ino]) return false;
                 try { return removeEntry(p, st); } catch (e) { warn(p + ' stays: ' + e.message); return false; }
             },
             deep: function (p) { try { fs.renameSync(p, discardName()); } catch (e) { /* stays */ } } });
