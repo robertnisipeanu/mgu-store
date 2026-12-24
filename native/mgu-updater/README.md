@@ -192,7 +192,8 @@ and destination filesystems independently.
   uplink that comes up before then), every `check_interval_s`, when the
   uplink comes up, when a stick is put in, and on request (the Store,
   `mgu-updaterd check`).
-- Installs run on request, one at a time; later requests queue. The deploy
+- Installs run on request; later requests queue, and the ready ones go to
+  the deploy tool together ("Several in one run"). The deploy
   tool's own update goes first, the uplink's after those that do not need
   it, the updater's own and the Store's last. The updater installs
   nothing unasked, except to set up again what a firmware update left not
@@ -236,6 +237,26 @@ source lists something else by then.
 - The files several apps of a repository share are read once for the queue.
   A repository that is only read whole and unpacks to more than 64 MiB, or
   an eighth of the memory available, is read at each of its installs.
+
+### Several in one run
+
+An install at its turn takes along the queued ones whose packages are ready
+and hands them all to one run of the deploy tool (`install-batch`,
+deploy/README.md), when its `status` says it can (`can`); another deploy
+tool gets one package a run. The head unit's status is read once after the
+run.
+
+- It waits for no package: what is not ready goes with a later run. A
+  component goes only once what it requires is installed or goes before it
+  in the same run.
+- Installed on their own: the deploy tool, the updater, the uplink and the
+  Store, each of which the updater checks itself, a tool that came from
+  another source, and an app going back to an older version. The installs
+  after a queued removal wait for it.
+- Each keeps its own row, progress and error. One that fails is put back
+  alone. Cancel takes off any that has not begun.
+- When a run is stopped halfway, what it had installed stays, what it was
+  installing says why it failed, and the rest is installed by the next run.
 
 ### Versions
 
@@ -747,7 +768,8 @@ whenever it changes (at most every
 - `pendingReboot`: the change takes effect at the next start of the head
   unit; `nextStart` `install` or `remove` for an iDrive 8 app change queued
   for then (else null).
-- `queued`: a request for this component waits in the queue;
+- `queued`: a request for this component waits in the queue, or is under
+  way with others while `busy` shows another of them;
   `cancellable`: one the owner asked for, which `cancel` takes off it.
 - `problem`: what an installed tool says is wrong (the `problem` of its
   `/var/opt/<id>/status.json`), else `Not working: <repair>` for an
@@ -807,7 +829,8 @@ whenever it changes (at most every
 - `mainappGuard`: why app changes wait for the next start of the head unit,
   else null.
 - `privacy`: app-privacy's state (`patched`, `restart-needed`, `unpatched`,
-  `mismatch`, `unknown`, or `null` without the tool).
+  `mismatch`, `unknown`, or `null` without the tool, and while a change of it
+  waits for the next start of the head unit).
 - `savedLogs`: the saved log archives, newest first (`[{ "name", "size" }]`);
   `logsSave`: the last Save logs since the updater started, `{ "status":
   "saving" }`, `{ "status": "saved", "name" }` or `{ "status": "error",

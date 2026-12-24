@@ -5277,6 +5277,27 @@ function testBatchApps() {
     stopHooked(root);
 }
 
+/* iDrive 8: a tool, apps MainApp-21 takes in place, and ones queued for the next start. */
+function testBatchId8() {
+    const app = (id, v) => rhmiApp(id, v, ['ID8'], { npm: true, acl: ACL, marked: true });
+    const { root, mgr } = id8LiveRoot();
+    const files = [app('live_a', '1.0.0'), app('live_b', '1.0.0'), batchTool('b-new', '1.0.0', (c) => { delete c.check; }, 'nocheck')];
+    let r = runBatch(root, files);
+    check('batch id8: a tool and two apps in one run, in place', r.status === 0 && !r.twice && ['live_a', 'live_b'].every((id) => fs.existsSync(root.entry(id))) &&
+        curOf(root, 'b-new') === '1.0.0' && root.kills().length === 0 && root.managerPid() === mgr.pid, r.out);
+    const up = [app('live_a', '1.1.0'), app('live_b', '1.1.0')];
+    write(up[0], 'torn');
+    r = runBatch(root, up);
+    check('batch id8: a bad package leaves the other updated', r.status === 1 && r.ends['live_a@1.1.0.tgz'] === 'failed' && r.ends['live_b@1.1.0.tgz'] === 'done' &&
+        fs.existsSync(root.pre21('live_a', '1.0.0')) && fs.existsSync(root.pre21('live_b', '1.1.0')), r.out);
+    stopHooked(root);
+    const cold = id8Root();
+    r = runBatch(cold, [app('live_a', '1.0.0'), app('live_b', '1.0.0')]);
+    const pend = cold.status().pending_reboot;
+    check('batch id8: apps MainApp-21 cannot take now are all queued for the next start', r.status === 0 &&
+        ['live_a', 'live_b'].every((id) => pend.some((p) => p.id === id && p.reason === 'installs at the next start')), `${r.out}\n${JSON.stringify(pend)}`);
+}
+
 function testCheck() {
     const dir = fs.mkdtempSync(path.join(T, 'checks-'));
     const env = { FAKE_CHECK_DIR: dir, MGU_DEPLOY_VERIFY_AFTER_S: '0' };
@@ -14977,7 +14998,8 @@ const SUITES = [
     testBatchKilledSync,
     testBatchKilledUnits,
     testBatchKilledUnits2,
-    testBatchApps
+    testBatchApps,
+    testBatchId8
 ];
 if (process.getuid() !== 0) {
     console.log('not ok 1 - the deploy tests run as root, as deploy/test/run.sh runs them in Docker');
