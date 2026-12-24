@@ -929,8 +929,12 @@ function guardWhy() {
     if (!w || w.done || typeof w.start !== 'number' || !g.bounce) return null;
     var m = managerStart(), endsMs = w.start + g.bounce.watchMs;
     /* no manager running: judged by the start of the one oapcontroller starts next */
-    if (!m || (m.pid === w.pid && (m.started === null || Math.abs(m.started * 1000 - w.start) < 2000))) return null;
-    if (m.started !== null && m.started * 1000 >= endsMs) return null;
+    var up = m && typeof w.up === 'number' ? startUp(m.pid) : null;
+    /* by the uptime where the watch has it: the clock may have been set since */
+    if (up !== null) {
+        if (up === w.up || up >= w.up + g.bounce.watchMs / 1000) return null;
+    } else if (!m || (m.pid === w.pid && (m.started === null || Math.abs(m.started * 1000 - w.start) < 2000))) return null;
+    else if (m.started !== null && m.started * 1000 >= endsMs) return null;
     return 'the app manager stopped within ' + Math.round(g.bounce.watchMs / 1000) + 's of its restart by mgu-deploy';
 }
 /* iDrive 8: why the copy's in-place hook is off for this boot, as its
@@ -943,7 +947,7 @@ function hookGuardId8() {
 }
 function guardBounce(pid) {
     if (!(CFG.guardWatchS > 0) || isId8()) return;
-    writeGuard({ boot: bootId(), bounce: { at: Date.now(), pid: pid, watchMs: CFG.guardWatchS * 1000 } });
+    writeGuard({ boot: bootId(), bounce: { at: Date.now(), up: uptimeOrNull(), pid: pid, watchMs: CFG.guardWatchS * 1000 } });
 }
 function procStatInfo(pid) {
     try {
@@ -952,11 +956,17 @@ function procStatInfo(pid) {
         return rest.length > 19 ? { state: rest[0], ticks: rest[19] } : null;
     } catch (e) { return null; }
 }
+/* A process's start by the uptime, and the uptime now, in seconds; null when unreadable. */
+function startUp(pid) {
+    var st = uptimeOrNull() === null ? null : procStatInfo(pid);
+    return st ? Number(st.ticks) / 100 : null;
+}
+function uptimeOrNull() { var up = uptimeS(); return isFinite(up) ? up : null; }
 /* The manager a bounce started, watched until it has been up guardWatchS. */
 function guardWatch(pid) {
     if (!(CFG.guardWatchS > 0)) return;
     var started = processStart(pid), from = monoS(), g = readGuard();
-    g.watch = { pid: pid, start: Math.round((started === null ? nowS() : started) * 1000) };
+    g.watch = { pid: pid, start: Math.round((started === null ? nowS() : started) * 1000), up: startUp(pid) };
     writeGuard(g);
     say('watching the app manager (pid ' + pid + ') for ' + CFG.guardWatchS + 's');
     var fast = !FAKE && CFG.ps === 'ps' ? procStatInfo(pid) : null;
@@ -5740,14 +5750,14 @@ function installState(a) {
             ', source ' + (pkg ? pkg.version : 'absent') + ', keychain ' + (keychain ? 'present' : 'absent') };
 }
 function watchInstall(a) {
-    var t0 = Date.now(), s;
+    var t0 = monoMs(), s;
     for (;;) {
         s = installState(a);
         if (s.done) {
             say(a.id + ' ' + a.version + ' installed by the app manager as uid ' + s.uid + ' (source ' + s.source + ')');
             return s.uid;
         }
-        if (Date.now() - t0 >= CFG.watchTimeoutMs) break;
+        if (monoMs() - t0 >= CFG.watchTimeoutMs) break;
         sleepMs(CFG.watchPollMs);
     }
     throw fail('app manager did not install ' + a.id + ' ' + a.version + ' within ' +
@@ -5764,8 +5774,12 @@ function watchInstall(a) {
 /* The newest write, in epoch seconds, of the bundles the manager loads:
  * main.js (the fallback copy, when bound) and AppManagement.js. */
 function bundlesWritten() {
+    var now = nowS();
     return [mainJs(), FALLBACK_COPY, appManagementJs()].reduce(function (newest, p) {
-        try { return Math.max(newest, fs.statSync(p).mtime.getTime() / 1000); } catch (e) { return newest; }
+        var t;
+        try { t = fs.statSync(p).mtime.getTime() / 1000; } catch (e) { return newest; }
+        /* later than the clock: written before this start, whose clock is not set yet */
+        return t > now + 1 ? newest : Math.max(newest, t);
     }, 0);
 }
 /* The running manager's pid and start in epoch seconds (null when
@@ -5800,20 +5814,20 @@ function managerStale() {
  * younger than the bounce minimum (a bounce of this run, app-privacy's
  * among them, or a boot just now) is given until then. */
 function waitStartedUp(what) {
-    var m = managerStart(), told = 0;
+    var m = managerStart(), told = -Infinity;
     for (;;) {
         if (!m) return;
         var left = m.started === null ? CFG.bounceMinUpS : m.started + CFG.bounceMinUpS - nowS();
         if (left <= 0) return;
-        if (Date.now() - told >= CFG.inplaceReportMs) {
+        if (monoMs() - told >= CFG.inplaceReportMs) {
             say('waiting ' + Math.ceil(left) + 's more for the app manager (pid ' + m.pid + '), up ' +
                 Math.max(0, Math.floor(CFG.bounceMinUpS - left)) + 's, to finish starting before ' + what +
                 ': its start-up provisioning pass would update the app while its tile goes in');
-            told = Date.now();
+            told = monoMs();
         }
         sleepMs(Math.min(1000, Math.ceil(left * 1000)));
         var now = managerStart();
-        if (now && m && now.pid !== m.pid) told = 0;
+        if (now && m && now.pid !== m.pid) told = -Infinity;
         m = now;
     }
 }
@@ -5825,7 +5839,7 @@ function hookNow() {
     if (!m) return { why: 'no app manager is running' };
     if (m.started === null) return { why: 'its start time is unreadable' };
     if (startedBefore(m)) return { why: 'its main.js or AppManagement.js was written after it started' };
-    if (st && st.pid === m.pid && typeof st.start === 'number' && Math.abs(st.start / 1000 - m.started) < 5) {
+    if (hookIsOf(st, m)) {
         /* MainApp-21's hook stays off for the boot after a restart it may have caused */
         return st.state === 'off' ? { why: 'its in-place hook is off until the next start: ' + st.why } : { pid: m.pid };
     }
@@ -5896,17 +5910,37 @@ function inplaceAnswer(id) {
 function inplaceAsk(app, version, action) {
     var m = inplaceManager();
     if (!m.pid) return { why: m.why };
-    var id = process.pid + '-' + Date.now(), notAfter = Date.now() + CFG.inplaceAckMs, st = null;
     say('asking the running app manager (pid ' + m.pid + ') to ' + action + ' ' + app + (version ? ' ' + version : '') + ' in place');
+    var asked = { app: app, version: version, action: action }, from = monoMs(), st = inplaceSend(asked, CFG.inplaceAckMs);
+    /* the head unit's clock was set in between: expired by the new time, never taken */
+    if (st && st.state === 'refused' && st.error === 'expired' && monoMs() - from < CFG.inplaceAckMs) st = inplaceSend(asked, CFG.inplaceAckMs);
+    if (!st) return { why: 'the app manager did not take the request within ' + Math.round(CFG.inplaceAckMs / 1000) + 's' };
+    return { pid: m.pid, id: st.request, st: st };
+}
+/* The hook's first answer to request r, taken within ackMs or never; null without one. */
+var inplaceSent = 0;
+function inplaceSend(r, ackMs) {
+    var id = process.pid + '-' + Date.now() + '-' + (++inplaceSent), st, until = monoMs() + ackMs + 3000;
     mkdirp(INPLACE_DIR, 0o755);
     try {
-        writeAtomic(INPLACE_REQUEST, JSON.stringify({ id: id, app: app, version: version, action: action,
-            notAfter: notAfter }) + '\n', 0o644);
-        /* the manager takes it by notAfter or never */
-        while (!(st = inplaceAnswer(id)) && Date.now() < notAfter + 3000) sleepMs(Math.min(CFG.watchPollMs, 250));
+        writeAtomic(INPLACE_REQUEST, JSON.stringify(Object.assign({ id: id }, r, { notAfter: Date.now() + ackMs })) + '\n', 0o644);
+        while (!(st = inplaceAnswer(id)) && monoMs() < until) sleepMs(Math.min(CFG.watchPollMs, 250));
     } finally { rmrf(INPLACE_REQUEST); }
-    if (!st) return { why: 'the app manager did not take the request within ' + Math.round(CFG.inplaceAckMs / 1000) + 's' };
-    return { pid: m.pid, id: id, st: st };
+    return st;
+}
+/* Whether the hook of manager m answers: a request without a valid action,
+ * which it refuses. Asked once per run, by a run that holds the lock; an
+ * answer holds for as long as that process runs (HOOK_ANSWERED, in RAM). */
+var hookAsked = {}, HOOK_ANSWERED = path.join(CFG.run, 'hook-answered.json');
+function hookAnswers(m) {
+    var ps = procStatInfo(m.pid), had = readJsonOrNull(HOOK_ANSWERED);
+    if (ps && had && had.pid === m.pid && had.ticks === ps.ticks) return true;
+    if (m.pid in hookAsked) return hookAsked[m.pid];
+    try { if (fs.readFileSync(LOCK_FILE, 'utf8').split(' ')[0] !== String(process.pid)) return false; } catch (e) { return false; }
+    var st = inplaceSend({ app: 'mgu-deploy', action: 'answer' }, 6000);
+    hookAsked[m.pid] = !!st && st.pid === m.pid;
+    if (hookAsked[m.pid] && ps) writeAtomic(HOOK_ANSWERED, JSON.stringify({ pid: m.pid, ticks: ps.ticks }) + '\n', 0o644);
+    return hookAsked[m.pid];
 }
 /* The app manager's installer rejected this app's install or update (the
  * hook's trace has the run failing), as opposed to its AppManagement child
@@ -5979,11 +6013,11 @@ function installInPlace(a, existing) {
     var action = existing ? 'update' : 'install', q = inplaceAsk(a.id, a.version, action);
     if (!q.pid) return { why: q.why };
     var m = { pid: q.pid }, id = q.id, st = q.st, poll = Math.min(CFG.watchPollMs, 1000);
-    var doneAt = null, t0 = Date.now(), reported = t0, s, cur;
-    var secs = function () { return Math.round((Date.now() - t0) / 1000) + 's'; };
+    var doneAt = null, t0 = monoMs(), reported = t0, s, cur;
+    var secs = function () { return Math.round((monoMs() - t0) / 1000) + 's'; };
     for (;;) {
-        if (st.state === 'running' && Date.now() - reported >= CFG.inplaceReportMs) {
-            reported = Date.now();
+        if (st.state === 'running' && monoMs() - reported >= CFG.inplaceReportMs) {
+            reported = monoMs();
             say('the app manager is on it (' + secs() + '): ' + inplaceTrace(st, a.id));
         }
         s = installState(a);
@@ -6002,15 +6036,15 @@ function installInPlace(a, existing) {
                 m.pid + ') as uid ' + s.uid + ' (source ' + s.source + ')');
             return { uid: s.uid };
         }
-        if (doneAt !== null && Date.now() - doneAt >= 2 * CFG.watchPollMs) {
+        if (doneAt !== null && monoMs() - doneAt >= 2 * CFG.watchPollMs) {
             throw fail('the app manager ' + (existing ? 'updated ' : 'installed ') + a.id + ' in place, but not as ' +
                 a.version + ' (' + s.seen + ')');
         }
-        if (Date.now() - t0 >= CFG.watchTimeoutMs) {
+        if (monoMs() - t0 >= CFG.watchTimeoutMs) {
             throw fail('app manager did not ' + action + ' ' + a.id + ' ' + a.version + ' in place within ' +
                 Math.round(CFG.watchTimeoutMs / 1000) + 's (' + s.seen + '); not bounced, it may still be installing');
         }
-        if (st.state === 'done' && doneAt === null) doneAt = Date.now();
+        if (st.state === 'done' && doneAt === null) doneAt = monoMs();
         sleepMs(poll);
         st = inplaceAnswer(id) || st;
     }
@@ -7043,11 +7077,11 @@ function cleanNpmCache(id) {
 function uninstallInPlace(id, version) {
     var q = inplaceAsk(id, version, 'uninstall');
     if (!q.pid) return { why: q.why };
-    var st = q.st, t0 = Date.now(), reported = t0, poll = Math.min(CFG.watchPollMs, 1000), cur;
-    var secs = function () { return Math.round((Date.now() - t0) / 1000) + 's'; };
+    var st = q.st, t0 = monoMs(), reported = t0, poll = Math.min(CFG.watchPollMs, 1000), cur;
+    var secs = function () { return Math.round((monoMs() - t0) / 1000) + 's'; };
     for (;;) {
-        if (st.state === 'running' && Date.now() - reported >= CFG.inplaceReportMs) {
-            reported = Date.now();
+        if (st.state === 'running' && monoMs() - reported >= CFG.inplaceReportMs) {
+            reported = monoMs();
             say('the app manager is on it (' + secs() + '): ' + inplaceTrace(st, id));
         }
         cur = managerPid();
@@ -7063,7 +7097,7 @@ function uninstallInPlace(id, version) {
             say(id + ' uninstalled in place by the app manager (pid ' + q.pid + ')');
             return { done: true };
         }
-        if (Date.now() - t0 >= CFG.watchTimeoutMs) {
+        if (monoMs() - t0 >= CFG.watchTimeoutMs) {
             return { why: 'the app manager did not uninstall ' + id + ' in place within ' + Math.round(CFG.watchTimeoutMs / 1000) + 's',
                 taken: true };
         }
@@ -9271,8 +9305,8 @@ function managerRunsCopy() {
     try { copy = fs.readFileSync(FALLBACK_COPY, 'utf8'); } catch (e) { return false; }
     if (inplaceHookOf(copy) === null) return !managerStale();
     if (hookAnnounced(m)) return true;
-    var lb = lastBounceAt();
-    if (m.started !== null && lb > 0 && m.started >= lb - 1 && m.started + CFG.bounceMinUpS > nowS()) {
+    var lb = lastBounceAt(), b = readGuard().bounce, up = b && typeof b.up === 'number' ? startUp(m.pid) : null;
+    if (m.started !== null && lb > 0 && (up !== null ? up >= b.up - 1 : m.started >= lb - 1) && m.started + CFG.bounceMinUpS > nowS()) {
         answerHoldsUntil((m.started + CFG.bounceMinUpS) * 1000);
         return true;
     }
@@ -9281,8 +9315,18 @@ function managerRunsCopy() {
 /* The copy's in-place hook announced itself for manager m. */
 function hookAnnounced(m) {
     var st = readJsonOrNull(inplaceStatusFile());
-    return !!st && st.pid === m.pid && st.state !== 'off' && typeof st.start === 'number' && m.started !== null &&
-        Math.abs(st.start / 1000 - m.started) < 5;
+    return hookIsOf(st, m) && st.state !== 'off';
+}
+/* Whether manager m wrote hook status st: its pid, in this boot, after its
+ * start by the uptime. A hook that writes no uptime (an earlier copy): the
+ * same start by the clock, or, as each start of the head unit begins in the
+ * past and sets its clock later, which moves one but not the other, an answer. */
+function hookIsOf(st, m) {
+    if (!st || st.pid !== m.pid) return false;
+    var ps = procStatInfo(m.pid);
+    if (typeof st.up === 'number' && ps && st.boot === bootId() && st.up >= Number(ps.ticks) / 100) return true;
+    return typeof st.start === 'number' && m.started !== null &&
+        (Math.abs(st.start / 1000 - m.started) < 5 || (typeof st.up !== 'number' && st.state !== 'off' && !isId8() && hookAnswers(m)));
 }
 function fallbackOn(state) {
     preflightFallback();
@@ -9511,13 +9555,13 @@ function pairKept() {
     var held = pairRecord().held, f = pairFiles();
     return !!held && pairLib().sameKey(held, pairLib().keyOf(fallbackBuildSource(), f.privacy));
 }
-/* The first start on a new pair is watched (fallback_pair.js): this tool
+/* The first start on a new pair (one a start put in place: starts) is watched (fallback_pair.js): this tool
  * neither writes the files nor restarts the manager until that is over,
  * since the death it causes would count against the pair. */
 function pairQuiet() {
     if (!pairApplies()) return;
     var L = pairLayout(), from = monoS(), told = false, t;
-    while ((t = pairRecord().trial) && !t.failed && fs.existsSync(L.trial) && monoS() - from < 2 * pairLib().WATCH_S) {
+    while ((t = pairRecord().trial) && t.starts > 0 && !t.failed && fs.existsSync(L.trial) && monoS() - from < 2 * pairLib().WATCH_S) {
         if (!told) say('waiting for the app manager\'s first start on its new files to prove itself');
         told = true;
         sleepMs(1000);
@@ -9528,6 +9572,16 @@ function pairBegin() {
     if (!pairApplies()) return;
     pairQuiet();
     var lib = pairLib(), L = pairLayout(), rec = pairRecord(), now = pairNow(), good;
+    /* a failed first start's leavings, as the next start would clear them */
+    if (rec.trial && rec.trial.failed) {
+        pairUnwindApp();
+        rmrf(L.trial);
+        rmrf(L.back);
+        rec.trial = null;
+        lib.writeRecord(L, rec);
+        lib.dropPrevious(L);
+        now = pairNow();
+    }
     if (rec.trial) return;
     good = fs.existsSync(FALLBACK_COPY) && (!binds() || boundToCopy()) &&
         (lib.samePair(rec.applied, now) || (managerRunsCopy() === true && !managerStale()));
@@ -9588,7 +9642,7 @@ function pairStatus() {
     if (!pairApplies()) return null;
     var rec = pairRecord();
     if (pairKept()) return { state: 'kept', why: rec.held.why, at: rec.held.at };
-    if (rec.trial) return { state: 'trial', why: rec.trial.failed ? rec.trial.failed.why : null, at: rec.trial.failed ? rec.trial.failed.at : null };
+    if (rec.trial && !rec.trial.failed) return { state: 'trial', why: null, at: null };
     if (rec.error) return { state: 'retry', why: rec.error.why, at: rec.error.at };
     return { state: 'applied', why: null, at: null };
 }

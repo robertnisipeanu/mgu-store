@@ -2894,6 +2894,13 @@ function testPairWaits() {
     files.forEach((f) => fs.utimesSync(f, later, later));
     r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.2.1', true), '--yes']);
     check('pair: a clock corrected since the manager\'s start restarts nothing', r.status === 0 && r.out.includes('updated in place') && waits(), r.out);
+    // and the hook's own start, by the clock of then, looks like another process's
+    const hookFile = root.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-inplace.json`), hook = readJson(hookFile);
+    check('pair: the in-place hook says which boot and uptime it wrote its status at', hook.boot === fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() &&
+        Math.abs(hook.up - os.uptime()) < 60, JSON.stringify(hook));
+    write(hookFile, JSON.stringify(Object.assign({}, hook, { start: hook.start - 60000, boot: fs.readFileSync(root.p('proc/boot_id'), 'utf8').trim() })));
+    r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.2.2', true), '--yes']);
+    check('pair: nor does it hide the hook', r.status === 0 && r.out.includes('updated in place') && waits(), r.out);
     files.forEach((f, i) => fs.utimesSync(f, times[i], times[i]));
     // a second change on top
     r = root.run(['install', '--artifact', pairPrivacy('1.2.0'), '--yes']);
@@ -3017,6 +3024,17 @@ function testPairCrash() {
     const kills = root.kills().length;
     r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
     check('pair crash: apps are updated in place for the rest of the start', r.status === 0 && r.out.includes('updated in place') && root.kills().length === kills, r.out);
+    // an install that restarts the manager with a newer version clears what the failed start left first
+    const saved = [root.p('var/opt/mgu-deploy'), root.p('usr/lib/oap-mainapp/src'), root.p('var/opt/app-privacy')];
+    saved.forEach((d, i) => cp.execFileSync('cp', ['-a', d, `${root.R}.saved-${i}`]));
+    const table = fs.readFileSync(root.p('binds.tsv'));
+    root.run(['install', '--artifact', pairPrivacy('1.1.5'), '--yes']);
+    fs.writeFileSync(root.app, newApp);
+    r = root.run(['fallback', 'on', '--yes']);
+    check('pair crash: a restart onto a newer version unmounts the AppManagement.js kept and writes both files', r.status === 0 && root.versions() === '1.1.5 1.1.5' &&
+        !fs.readFileSync(root.p('binds.tsv'), 'utf8').includes(`${root.app}\t`) && !root.record().trial && root.bindSound(), `${r.out} ${root.versions()}`);
+    saved.forEach((d, i) => { fs.rmSync(d, { recursive: true, force: true }); fs.renameSync(`${root.R}.saved-${i}`, d); });
+    fs.writeFileSync(root.p('binds.tsv'), table);
     fs.writeFileSync(root.app, newApp);
     let b = root.reboots();
     check('pair crash: the next start puts AppManagement.js itself back and does not try the pair again', b.status === 0 && root.shas() === old && !root.record().trial &&
@@ -3134,6 +3152,87 @@ if (process.argv[1] && /fallback_pair\\.js$/.test(process.argv[1]) && process.ar
     save(`${saved}-failed`);
     c = cuts(`${saved}-failed`, (n) => root.reboots(node, { PAIR_CUT: String(n) }), () => root.versions() === '1.0.0 1.0.0' && !root.record().trial);
     check(`pair power cut: at each of ${c.n} steps of the start after a failure, the next has the pair before`, c.n > 5 && !c.bad.length, c.bad.join('\n'));
+}
+
+/* Each start of the head unit begins with its clock years back and sets it
+ * minutes later. Here every Node process of the unit reads that clock until
+ * $PAIR_CLOCK exists; uptimes, process starts and the boot id are the host's. */
+function testPairClock() {
+    const root = pairRoot(), clock = `${root.R}.clock`, shim = path.join(T, 'clock.js'), BACK = 3.3 * 365 * 86400;
+    fs.writeFileSync(shim, `'use strict';
+const fs = require('fs'), now = Date.now.bind(Date), at = process.env.PAIR_CLOCK;
+Date.now = () => now() - (fs.existsSync(at) ? 0 : ${BACK * 1000});
+if (process.env.PAIR_JUMP_AT_REQUEST && /mgu-deploy\.js$/.test(process.argv[1] || '')) {
+    const rename = fs.renameSync;
+    fs.renameSync = function (from, to) { if (/request\.json$/.test(to) && !fs.existsSync(at)) fs.writeFileSync(at, ''); return rename.apply(fs, arguments); };
+}
+`);
+    const backClock = () => fs.rmSync(clock, { force: true }), setClock = () => fs.writeFileSync(clock, '');
+    Object.assign(root.env, { NODE_OPTIONS: `-r ${shim}`, PAIR_CLOCK: clock });
+    const start = (at) => {
+        // the host's uptime and boot id under a fake root, with the unit's clock at this moment
+        write(at.p('proc/boot_id'), fs.readFileSync('/proc/sys/kernel/random/boot_id'));
+        write(at.p('proc/stat'), `cpu 0 0 0 0\nbtime ${Math.round(Date.now() / 1000 - os.uptime() - (fs.existsSync(clock) ? 0 : BACK))}\n`);
+        fs.rmSync(at.p('proc/uptime'), { force: true });
+        fs.symlinkSync('/proc/uptime', at.p('proc/uptime'));
+        at.manager();
+    };
+    const old = (files) => files.forEach((f) => { const t = Date.now() / 1000 - BACK; fs.utimesSync(f, t, t); });
+    const update = (v, env) => {
+        const kills = root.kills().length, pid = root.managerPid(), was = root.shas();
+        const r = root.run(['install', '--artifact', appArtifact('fixture_app', v, true), '--yes'], env);
+        r.good = r.status === 0 && r.out.includes('updated in place') && root.kills().length === kills && root.managerPid() === pid && root.shas() === was;
+        return r;
+    };
+    setClock();
+    let r = root.run(['install', '--artifact', pairPrivacy('1.1.0'), '--yes']);
+    check('pair clock: an update waits', r.status === 0 && root.pending() === 'app-privacy', r.out);
+    // a start on the old clock: the files get its times
+    backClock();
+    let b = root.reboots();
+    old([root.copy, root.app]);
+    start(root);
+    check('pair clock: a start on the old clock puts the pair in place and tries it', b.status === 0 && root.versions() === '1.1.0 1.1.0' && !!root.record().trial, b.out);
+    r = update('1.1.0');
+    check('pair clock: before the clock is set, an app is updated in place', r.good, r.out);
+    r = root.run(['install', '--artifact', pairPrivacy('1.2.0'), '--yes']);
+    check('pair clock: and a change waits, pending', r.status === 0 && root.pending() === 'app-privacy' && root.versions() === '1.1.0 1.1.0', r.out);
+    r = update('1.2.0', { PAIR_JUMP_AT_REQUEST: '1' });
+    check('pair clock: the clock set while MainApp is asked: asked again, updated in place', r.good && fs.existsSync(clock), r.out);
+    r = update('1.3.0');
+    check('pair clock: after the clock is set, an app is updated in place', r.good, r.out);
+    check('pair clock: the change still waits, and status sees the manager on its copy', root.pending() === 'app-privacy' && root.status().fallback.manager_runs_copy === true);
+    // the first start's watch goes by uptimes: a second MainApp after the clock was set still counts as early, and its end is reached
+    write(path.join(root.trial, 'claim'), JSON.stringify({ pid: 1, up: os.uptime() - 60 }));
+    root.load();
+    root.until(() => fs.existsSync(path.join(root.trial, 'again')), 'the second load');
+    root.settle();
+    root.until(() => /runs|Error/.test(root.loaded()), 'the pair before');
+    check('pair clock: a MainApp that died 60 s ago by the uptime died early, whatever the clock did', root.loaded().includes('runs 1.0.0'), root.loaded());
+    stopHooked(root);
+
+    // MainApp on an earlier deploy tool's copy, whose hook writes no uptime: started on the old clock, asked after
+    const pub = pairRoot();
+    Object.assign(pub.env, { NODE_OPTIONS: `-r ${shim}`, PAIR_CLOCK: clock });
+    fs.writeFileSync(pub.copy, fs.readFileSync(pub.copy, 'utf8').replace(/,boot:\(\(\)=>.*?up:require\("os"\)\.uptime\(\)/, ''));
+    fs.rmSync(pub.pair, { recursive: true });
+    old([pub.copy, pub.app, pub.main]);
+    stopHooked(pub);
+    backClock();
+    start(pub);
+    setClock();
+    const status = readJson(pub.p(`var/opt/public/oap/oap_${MGR}/data/mgu-deploy-inplace.json`)), kills = pub.kills().length, was = pub.shas();
+    r = pub.run(['install', '--artifact', pairPrivacy('1.1.0'), '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+    check('pair clock: a hook that writes no uptime, up since before the clock was set, is asked: the pair is recorded, the change waits, the app is updated in place',
+        !('up' in status) && Date.now() - status.start > 1e9 && r.status === 0 && r.out.includes('updated in place') && pub.kills().length === kills && pub.shas() === was &&
+        pub.pending().includes('app-privacy'), `${JSON.stringify(status)}\n${r.out}`);
+    check('pair clock: and status sees the manager on its copy', pub.status().fallback.manager_runs_copy === true);
+    stopHooked(pub);
+
+    // files an earlier start wrote with the clock set, looked at before it is set again
+    const am = path.join(DEPLOY, '..', 'native', 'app-privacy', 'patch_mainapp.js');
+    check('pair clock: app-privacy takes a file later than the clock for one an earlier start wrote',
+        /t > now \+ 1000 \? newest/.test(fs.readFileSync(am, 'utf8')));
 }
 
 /* A deploy tool whose copy differs waits the same way, and mixes with the others. */
@@ -3680,7 +3779,8 @@ function testInplace() {
     fs.renameSync(root.p('var/opt/fixture_data'), path.join(root.home(13001), 'data'));
 
     // a copy written after the manager started: it runs older code, so a bounce
-    fs.utimesSync(copy, Date.now() / 1000 + 60, Date.now() / 1000 + 60);
+    root.setManagerStart(Date.now() / 1000 - 100);
+    fs.utimesSync(copy, Date.now() / 1000 - 10, Date.now() / 1000 - 10);
     const newer = root.run(['install', '--artifact', appArtifact('third_app', '1.0.0', true), '--yes']);
     check('in place: a manager that started before main.js was written is bounced instead', newer.status === 0 &&
         root.kills().length === 2 && newer.out.includes('was written after it started') &&
@@ -14310,6 +14410,7 @@ const SUITES = [
     testPairRefused,
     testPairCrash,
     testPairPowerCut,
+    testPairClock,
     testPairDeployTool,
     testHooks,
     testRestoreDeactivate,

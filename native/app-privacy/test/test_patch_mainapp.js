@@ -2456,6 +2456,26 @@ test('a bundle that cannot be written puts the other one back: both or neither',
     failing('revert', { state: 'patched', main: b.read('main'), appmanagement: b.read('appmanagement') });
 }));
 
+test('a release waits while the deploy tool has it pending in this boot over the bundles it recorded', () => withRoot((dir) => {
+    const files = [{ kind: 'main', sha256: 'm' }, { kind: 'appmanagement', sha256: 'a' }];
+    const put = (applied, pending) => {
+        fs.writeFileSync(path.join(dir, 'pair', 'pair.json'), JSON.stringify({ applied }));
+        fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ pending_reboot: pending }));
+    };
+    const pending = [{ id: 'app-privacy', reason: 'x', boot: 'b1' }];
+    assert.strictEqual(patcher.waitsForStart(files, dir, 'b1'), false, 'no deploy tool state');
+    fs.mkdirSync(path.join(dir, 'pair'));
+    put({ main: 'm', app: 'a' }, pending);
+    assert.strictEqual(patcher.waitsForStart(files, dir, 'b1'), true);
+    assert.strictEqual(patcher.waitsForStart(files, dir, 'b2'), false, 'after the start it is judged by its edits');
+    put({ main: 'm', app: 'other' }, pending);
+    assert.strictEqual(patcher.waitsForStart(files, dir, 'b1'), false, 'a bundle that is not the one recorded');
+    put({ main: 'm', app: 'a' }, [{ id: 'mgu-deploy', boot: 'b1' }]);
+    assert.strictEqual(patcher.waitsForStart(files, dir, 'b1'), false, 'another tool pending');
+    put(null, pending);
+    assert.strictEqual(patcher.waitsForStart(files, dir, 'b1'), false, 'no pair recorded');
+}));
+
 test('the component\'s check: 0 while both bundles carry this version\'s edits, else 1 naming the state', () => withBundles((b) => {
     const c = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'component.json'), 'utf8'));
     assert.deepStrictEqual(c.check, ['patch_mainapp.js', 'check']);

@@ -110,18 +110,19 @@ var DEFAULT_FLAGS = { '-enabled': 'true', '-allowed': 'true', '-appStartType': '
  * started within watchMs of that claimed or watched manager's start means
  * it died there: the guard, evaluated once as the copy loads, is off and
  * says so in the file (off), and the copy runs as the stock file for the
- * rest of the boot. Without a bounce in this boot, or when the guard
+ * rest of the boot. Times are the uptimes (up) both sides record, or, where
+ * one has none, the clock's, which the head unit sets some time after its start. Without a bounce in this boot, or when the guard
  * cannot read or write its file, it is on. */
 function guardSource7(guardPath) {
     return 'const __mguDeployGuard=(()=>{try{const fs=require("fs"),G=' + JSON.stringify(guardPath) +
         ',boot=fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim(),' +
-        'start=Date.now()-Math.round(1e3*process.uptime());let g=null;' +
+        'start=Date.now()-Math.round(1e3*process.uptime()),up=require("os").uptime()-process.uptime(),N=v=>"number"==typeof v;let g=null;' +
         'try{g=JSON.parse(fs.readFileSync(G,"utf8"))}catch(e){}' +
         'if(!g||g.boot!==boot)return{on:!0,why:null};' +
         'const b=g.bounce,save=()=>{fs.writeFileSync(G+".tmp",JSON.stringify(g)+"\\n"),fs.renameSync(G+".tmp",G)},' +
-        'gone=[g.first,g.watch].filter(m=>m&&m.pid!==process.pid&&b&&start<m.start+b.watchMs)[0];' +
-        'let why=g.off||(gone?`MainApp restarted ${Math.round((start-gone.start)/1e3)}s after mgu-deploy restarted it`:null);' +
-        'why?g.off||(g.off=why,save()):b&&!g.first&&start>=b.at-2e3&&(g.first={pid:process.pid,start:start},save());' +
+        'gone=[g.first,g.watch].filter(m=>m&&m.pid!==process.pid&&b&&(N(m.up)?up<m.up+b.watchMs/1e3:start<m.start+b.watchMs))[0];' +
+        'let why=g.off||(gone?`MainApp restarted ${Math.round(N(gone.up)?up-gone.up:(start-gone.start)/1e3)}s after mgu-deploy restarted it`:null);' +
+        'why?g.off||(g.off=why,save()):b&&!g.first&&(N(b.up)?up>=b.up-2:start>=b.at-2e3)&&(g.first={pid:process.pid,start:start,up:up},save());' +
         'return{on:!why,why:why}}catch(e){return{on:!0,why:null}}})();global.__mguDeployGuard=__mguDeployGuard;';
 }
 function helperSource(listPath) {
@@ -151,7 +152,9 @@ var HOOK = 'if(!__mguDeployGuard.on);else if(isMainapp&&section===mainAppSection
 /* Runs in the app manager once MainApp has initialized, with main.js's own
  * appManager (AppManagementController; on MainApp 6.5.5 and 6.4.8, which have none,
  * the AppManagerStub itself), appRegistry and logger. It writes
- * the status file {pid, start, at, state: "ready"} and reads the request
+ * the status file {pid, start, at, boot, up, state: "ready"} (boot, up: the
+ * boot id and the uptime as it is written, which name the process whatever
+ * the clock does) and reads the request
  * file as its folder changes (a watch on the folder, or on the folder above
  * it until the folder is there), and, once a watch could not be made or
  * failed (no inotify instance left for the user, say), every 5 s until it
@@ -181,7 +184,8 @@ var HOOK = 'if(!__mguDeployGuard.on);else if(isMainapp&&section===mainAppSection
 /* iDrive 7: the AppManagerStub is the controller's appManager, or on
  * MainApp 6.5.5 and 6.4.8, which have no controller (ID7_NO_CONTROLLER), the hook's
  * appManager itself. */
-var ID7 = { start: 'const g=global.__mguDeployGuard;if(g&&!g.on)return void put({state:"off",why:g.why});', stub: '_', installer: 'mgr&&mgr.appManager', run: '"update"===r.action?mgr.update(r.app,"PLATFORM"):' +
+var ID7 = { start: 'const g=global.__mguDeployGuard;if(g&&!g.on)return void put({state:"off",why:g.why});', stub: '_',
+    stamp: ',boot:(()=>{try{return fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim()}catch(e){return null}})(),up:require("os").uptime()', installer: 'mgr&&mgr.appManager', run: '"update"===r.action?mgr.update(r.app,"PLATFORM"):' +
     '"uninstall"===r.action?mgr.uninstall(r.app):mgr.install(r.app)', args: '(appManager,appRegistry,logger)' };
 var ID7_NO_CONTROLLER = Object.assign({}, ID7, { installer: 'mgr&&(mgr.appManager||mgr)' });
 /* MainApp-21: its provisioning handler's anchor, the hook's (the start-up's
