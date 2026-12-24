@@ -304,6 +304,10 @@ function fakeRoot(opts) {
     write(p('usr/lib/oap-mainapp/src/scripts/aclManager.js'), `#!${process.execPath}
 const fs = require('fs'), path = require('path'), env = process.env, a = process.argv.slice(2);
 fs.appendFileSync(env.FAKE_MGR_LOG, 'aclManager ' + a.join(' ') + '\\n');
+if (a[0] === 'uninstall') { // fake_inplace.js's late one
+    setTimeout(() => fs.rmSync(path.join(env.FAKE_MGR_PIDFILE + '.permissions', a[1]), { force: true }), parseInt(env.FAKE_ACL_LATE, 10));
+    return;
+}
 fs.writeFileSync(env.FAKE_MGR_PIDFILE + '.acl', JSON.stringify({ cwd: process.cwd(), env: Object.keys(env).filter((k) => !/^FAKE_/.test(k)).sort() }));
 if (env.FAKE_ACL_CUT && fs.existsSync(env.FAKE_ACL_CUT)) {
     const up = (pid) => Number(/^PPid:\\s*(\\d+)/m.exec(fs.readFileSync('/proc/' + pid + '/status', 'utf8'))[1]);
@@ -5736,6 +5740,8 @@ function testGroupManagerDiesUnseen() {
     const root = groupRoot({ FAKE_INPLACE_CUT: 'manager:g_b:gone', FAKE_INPLACE_STEP_MS: '50' });
     write(root.entry('g_b'), JSON.stringify(Object.assign(readJson(root.entry('g_b')), { installationSource: 'OTHER' }))); // which the next one's start-up pass leaves
     const r = root.group([], { FAKE_MGR_HOOK: '1', MGU_DEPLOY_WATCH_POLL_MS: '500' });
+    // one it had unregistered comes back under another uid, with its data
+    root.uids = root.uids.map((uid, i) => (r.ends[`${GROUP[i]}@1.1.0.tgz`] === 'done' ? uidOf(root, GROUP[i]) : uid));
     const without = GROUP.filter((id) => !fs.existsSync(`${root.R}.mgr.pid.permissions/${id}`));
     check('group: the app manager dies right after it began one: that one has its permissions again', r.log.includes('begin g_b') && !without.length &&
         r.ends['g_b@1.1.0.tgz'] === 'later' && !groupWrong(root, ['1.0.0', '1.1.0']), `${without}\n${groupWrong(root, ['1.0.0', '1.1.0'])}\n${r.out}\n${r.log.join('\n')}`);
@@ -5905,6 +5911,31 @@ function testGroupPermissionsLater() {
         !('g_a' in (root.status().permissions_due || {})), `${before}\n${JSON.stringify(root.state().permissions)}\n${gone.out}`);
     fs.unlinkSync(fail);
     stopHooked(root);
+}
+
+/* BMW's script of the update cut short is still taking an app's permissions away: they are given only once it is over. */
+function permissionsLate(cases) {
+    cases.forEach(([what, ms, whose]) => {
+        const root = groupRoot({ FAKE_INPLACE_CUT: 'child:g_a:gone', FAKE_ACL_LATE: `${ms}:${whose}`, FAKE_MGR_HOOK: '1' });
+        Object.assign(root.env, { MGU_DEPLOY_ACL_PROC: '/proc', MGU_DEPLOY_ACL_SETTLE_MS: '3000' });
+        const t0 = Date.now(), r = root.group([], { FAKE_MGR_HOOK: '1' }), due = (root.state().permissions || {}).g_a, wrong = groupWrong(root, ['1.0.0']);
+        while (Date.now() - t0 < ms + 2500) sleep(100);
+        const began = r.log.some((l) => /^aclManager uninstall g_a /.test(l)), ended = /ending what still sets permissions/.test(r.out);
+        if (whose === 'child') {
+            const taken = !fs.existsSync(`${root.R}.mgr.pid.permissions/g_a`), v = root.run(['verify'], { MGU_DEPLOY_VERIFY_AFTER_S: '0' });
+            check(`permissions: ${what}`, began && taken && !ended && due && /still setting them/.test(due.why) && !groupWrong(root, ['1.0.0']),
+                `${JSON.stringify(due)}\n${groupWrong(root, ['1.0.0'])}\n${r.out}\n${v.out}`);
+        } else {
+            check(`permissions: ${what}`, began && ended === (ms > 3000) && !wrong && !groupWrong(root, ['1.0.0']), `${wrong}\n${groupWrong(root, ['1.0.0'])}\n${r.out}`);
+        }
+        stopHooked(root);
+    });
+}
+function testGroupPermissionsLate() {
+    permissionsLate([['one that ends is waited for', 2000, 'own'], ['one that does not end is ended', 8000, 'own']]);
+}
+function testGroupPermissionsLate2() {
+    permissionsLate([["one the app manager's installer waits for is left alone, and the next start gives them", 6000, 'child']]);
 }
 
 /* BMW's script starts from a process of root's: nothing MainApp's user can set reaches that one. */
@@ -15879,6 +15910,8 @@ const SUITES = [
     testGroupPermissionsTries,
     testGroupPermissionsLater,
     testGroupPermissionsAsRoot,
+    testGroupPermissionsLate,
+    testGroupPermissionsLate2,
     testGroupRecoverTorn,
     testGroupToolKilled,
     testGroupHang,

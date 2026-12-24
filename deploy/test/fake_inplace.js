@@ -58,6 +58,9 @@
  * says is busy, whatever the host does: "none", or "cpu", "manager" or
  * "memory". The hook's seconds pass 20 times as fast with those, or with
  * $FAKE_INPLACE_FAST.
+ * $FAKE_ACL_LATE, "<ms>:own" or "<ms>:child": as the child stops, the
+ * manager's aclManager.js is still taking that app's permissions away, for ms
+ * more; left alone, or waited for by a child that lives.
  * $FAKE_INPLACE_TICK_MS: what the hook's every second takes. The log
  * says when an update begins and ends, each ping, each check of
  * trigger_service, writes of uids.txt that overlap, and what goes to the
@@ -174,6 +177,16 @@ const trs = () => {
 };
 let active = [];
 let cutDone = false;
+/* $FAKE_ACL_LATE's aclManager.js, which takes id's permissions away: a process of its own, or of an
+ * AppManagement child, by its command line, that waits for it. */
+function lateUninstall(id) {
+    const [, whose] = (env.FAKE_ACL_LATE || '').split(':');
+    if (!whose) return;
+    const args = [path.join(env.MGU_DEPLOY_MAINAPP, 'src/scripts/aclManager.js'), 'uninstall', id, String(JSON.parse(fs.readFileSync(entry(id), 'utf8')).userId)];
+    const waits = "require('child_process').spawn(process.execPath, JSON.parse(process.env.ARGS), { stdio: 'ignore' }).on('exit', () => process.exit())";
+    require('child_process').spawn(process.execPath, whose === 'child' ? ['-e', waits, '/AppManagement/AppManagement'] : args,
+        { detached: true, stdio: 'ignore', env: Object.assign({}, env, { ARGS: JSON.stringify(args) }) }).unref();
+}
 function cutAt(id, step) {
     const [what, app, at] = (env.FAKE_INPLACE_CUT || '').split(':');
     if (cutDone || app !== id || at !== step) return null;
@@ -185,8 +198,10 @@ function cutAt(id, step) {
     } else if (what === 'manager') {
         require('child_process').spawn(process.execPath, [path.join(__dirname, 'fake_manager.js'), String(process.pid)],
             { detached: true, stdio: 'ignore', env: Object.assign({}, env, { FAKE_MGR_HOOK: '1', FAKE_MGR_HOMES_HELD: '1', FAKE_INPLACE_CUT: '' }) }).unref();
-        return new Promise(() => {});
+        // dead from here on: nothing goes on until fake_manager.js has killed it
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     } else if (what === 'child') {
+        lateUninstall(id);
         stub._childProcess = null;
         stub._ipc = null;
         active.splice(0).forEach((reject) => reject(new Error('AppManagerStub::_callMethod appManager.update() failed due to Error: DISCONNECTED')));

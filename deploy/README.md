@@ -410,8 +410,8 @@ A run cut short (killed, or a power cut) leaves each component done or put
 back. An app is put back at the next start as after any update cut short.
 An app put back also gets its permissions again, which the app manager takes
 away at the beginning of an update: with BMW's own `aclManager.js`, in the run
-that puts it back or, after a power cut, 150 s into the start, in safe mode
-too. When that fails it is tried again at the next start, five times in all;
+that puts it back, once nothing of the cut update sets them any more, or,
+after a power cut, 150 s into the start, in safe mode too. When that fails it is tried again at the next start, five times in all;
 `status` names the app until then (`permissions_due`).
 A tool is marked in `state.json` while it changes and while it goes back;
 the next install or removal puts it back, and so does the check at the next

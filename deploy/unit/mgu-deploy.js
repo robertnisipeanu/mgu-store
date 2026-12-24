@@ -117,6 +117,8 @@ var CFG = {
     hookTimeoutMs: Number(env('MGU_DEPLOY_HOOK_TIMEOUT_MS', '120000')),
     verifyAfterS: Number(env('MGU_DEPLOY_VERIFY_AFTER_S', '150')),
     aclMs: Number(env('MGU_DEPLOY_ACL_MS', '60000')),
+    aclSettleMs: Number(env('MGU_DEPLOY_ACL_SETTLE_MS', '15000')),
+    aclProc: env('MGU_DEPLOY_ACL_PROC', env('MGU_DEPLOY_PROC', '/proc')),
     bounceMinUpS: Number(env('MGU_DEPLOY_BOUNCE_MIN_UP_S', '60')),
     guardWatchS: Number(env('MGU_DEPLOY_GUARD_WATCH_S', '60')),
     idleQuietS: Number(env('MGU_DEPLOY_IDLE_QUIET_S', '5')),
@@ -6498,6 +6500,36 @@ function managerIds() {
     });
     return found;
 }
+/* The processes that set app id's permissions: MainApp's aclManager.js with
+ * that app. Only MainApp's user's: any process can have that command line.
+ * [{ pid, installers: whether MainApp's installer, still there, started it }] */
+function permissionCalls(id) {
+    var args = function (pid) { try { return fs.readFileSync(path.join(CFG.aclProc, pid, 'cmdline'), 'utf8').split('\0'); } catch (e) { return []; } };
+    return fs.readdirSync(CFG.aclProc).filter(function (n) { return /^\d+$/.test(n); }).map(function (n) {
+        var a = args(n), at = a.findIndex(function (x) { return /\/src\/scripts\/aclManager\.js$/.test(x); }), parent;
+        if (at < 0 || a[at + 2] !== id) return null;
+        try {
+            var status = fs.readFileSync(path.join(CFG.aclProc, n, 'status'), 'utf8');
+            if (!FAKE && Number(/^Uid:\s*(\d+)/m.exec(status)[1]) !== MGR_UID) return null;
+            parent = /^PPid:\s*(\d+)/m.exec(status)[1];
+        } catch (e) { return null; }
+        return { pid: Number(n), installers: args(parent).some(function (x) { return /\/AppManagement\/AppManagement(\.js)?$/.test(x); }) };
+    }).filter(Boolean);
+}
+/* Waits for them, as one an update cut short left could take away what is
+ * given now; what does not end is ended, but for one MainApp's installer
+ * waits for. Why it must not go on, or null. */
+function permissionsQuiet(id) {
+    var until = monoMs() + CFG.aclSettleMs, left;
+    while ((left = permissionCalls(id)).length && monoMs() < until) sleepMs(100);
+    if (left.some(function (p) { return p.installers; })) return 'the app manager is still setting them';
+    left.forEach(function (p) {
+        warn('ending what still sets permissions of an update cut short (pid ' + p.pid + ')');
+        try { process.kill(p.pid, 'SIGKILL'); } catch (e) { /* gone */ }
+    });
+    for (until = monoMs() + 2000; left.length && permissionCalls(id).length; sleepMs(50)) if (monoMs() > until) return 'what sets them does not end';
+    return null;
+}
 /* Runs aclManager.js as MainApp's installer does: as MainApp's user and
  * groups, in its folder, "install", the app and its uid. Both processes get
  * a fixed environment, the script what oapcontroller.service sets: the first
@@ -6512,6 +6544,8 @@ var AS_MANAGER = "var a = process.argv.slice(1), o = JSON.parse(a.shift());\n" +
 function givePermissions(id, uid) {
     var script = path.join(mainappRoot(), 'src', 'scripts', 'aclManager.js'), ids = managerIds(), PATH = '/usr/sbin:/usr/bin:/sbin:/bin';
     if (!ids) return 'no app manager is running';
+    var busy = permissionsQuiet(id);
+    if (busy) return busy;
     var o = { uid: FAKE ? 0 : MGR_UID, gid: ids.gid, groups: ids.groups, cwd: path.join(mgrHome(), 'data'), ms: CFG.aclMs,
         env: { PATH: PATH, HOME: '/var/opt/public/oap/', INSTANCE_TYPE: 'HU' } };
     if (FAKE) Object.keys(process.env).forEach(function (k) { if (/^FAKE_/.test(k)) o.env[k] = process.env[k]; });
@@ -11652,11 +11686,12 @@ function installRun(args, afresh) {
             var ids = ts.map(function (t) { return t.a.id; });
             others = registeredApps(ids);
             var record = function () { saveState(state); };
-            /* the ones of some go back, as putBackUpdates says; the apps MainApp has to load again.
-             * One it began just before it died may still read as waiting. */
+            /* the ones of some go back, as putBackUpdates says; the apps MainApp has to load again. One was
+             * not begun only by the hook's last answer: an earlier one is up to a look old, and a manager
+             * that starts again takes it away */
             var back = function (some) {
                 var its = some.map(function (t) { return t.a.id; }), untouched = its.filter(function (id) {
-                    return !st || !died && ['running', 'done', 'failed'].indexOf(((st.apps || {})[id] || {}).state) < 0;
+                    return !st || st.state === 'done' && ['running', 'done', 'failed'].indexOf(((st.apps || {})[id] || {}).state) < 0;
                 });
                 var r = putBackUpdates(state, inflights(state).filter(function (fl) { return its.indexOf(fl.id) >= 0; }), true, untouched);
                 settlePermissions(state);
