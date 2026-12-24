@@ -194,6 +194,13 @@ function rejectedUpdate(id) {
 
 /* The permissions the head unit's services hold for an app, which aclManager.js
  * (the stand-in fakeRoot writes) gives: a file for each app that has them. */
+/* Process pid as the kernel shows MainApp's: its user and groups, a child of oapcontroller. */
+const asManager = (pid) => {
+    const dir = (p) => path.join(env.MGU_DEPLOY_PROC, String(p));
+    write(path.join(dir(pid), 'status'), 'Name:\tnode\nPPid:\t800000\nUid:\t12201\t12201\t12201\t12201\nGid:\t12201\t12201\t12201\t12201\nGroups:\t903 905 12201 12202 \n');
+    fs.mkdirSync(dir(800000), { recursive: true });
+    try { fs.symlinkSync('/usr/bin/oapcontroller', path.join(dir(800000), 'exe')); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+};
 const permissionFile = (id) => path.join(`${env.FAKE_MGR_PIDFILE}.permissions`, id);
 const givePermissions = (id) => write(permissionFile(id), '');
 const takePermissions = (id) => fs.rmSync(permissionFile(id), { force: true });
@@ -276,6 +283,7 @@ function bounce() {
     const ticks = Math.round((now / 1000 - btime) * 100);
     write(path.join(env.MGU_DEPLOY_PROC, String(pid), 'stat'),
         `${pid} (node) S 1 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${ticks} 0 0\n`);
+    asManager(pid);
     fs.writeFileSync(env.FAKE_MGR_PIDFILE, String(pid));
     const crashed = `${env.FAKE_MGR_PIDFILE}.crashed`;
     if (env.FAKE_MGR_CRASH_MS && !fs.existsSync(crashed) && (!env.FAKE_MGR_CRASH_AT || killsBefore() === Number(env.FAKE_MGR_CRASH_AT))) {
@@ -336,7 +344,7 @@ function bounce() {
     }
 }
 
-module.exports = { install, update, uninstall, rejectedUpdate, unregister, registerAgain, givePermissions, takePermissions, uidLines, startupPass, log };
+module.exports = { install, update, uninstall, rejectedUpdate, unregister, registerAgain, givePermissions, takePermissions, uidLines, startupPass, asManager, log };
 /* The child pid dies $FAKE_MGR_CRASH_MS after it started; the next pid is respawned. */
 function crash(pid) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(env.FAKE_MGR_CRASH_MS));

@@ -299,10 +299,17 @@ function fakeRoot(opts) {
     // the unit's /run (RAM): the deploy tool's scratch
     fs.mkdirSync(p('run/mgu-deploy'), { recursive: true });
     write(p('usr/lib/oap-mainapp/src/main.js'), opts.main || stockMain());
-    // BMW's script that gives an app its permissions; it fails while $FAKE_ACL_FAIL exists
+    /* BMW's script that gives an app its permissions; it fails while $FAKE_ACL_FAIL exists. While
+     * $FAKE_ACL_CUT does, the power goes off as it runs: the deploy tool, its parent's parent, is killed. */
     write(p('usr/lib/oap-mainapp/src/scripts/aclManager.js'), `#!${process.execPath}
 const fs = require('fs'), path = require('path'), env = process.env, a = process.argv.slice(2);
 fs.appendFileSync(env.FAKE_MGR_LOG, 'aclManager ' + a.join(' ') + '\\n');
+fs.writeFileSync(env.FAKE_MGR_PIDFILE + '.acl', JSON.stringify({ cwd: process.cwd(), env: Object.keys(env).filter((k) => !/^FAKE_/.test(k)).sort() }));
+if (env.FAKE_ACL_CUT && fs.existsSync(env.FAKE_ACL_CUT)) {
+    const up = (pid) => Number(/^PPid:\\s*(\\d+)/m.exec(fs.readFileSync('/proc/' + pid + '/status', 'utf8'))[1]);
+    process.kill(up(up(process.pid)), 'SIGKILL');
+    process.exit(1);
+}
 if (env.FAKE_ACL_FAIL && fs.existsSync(env.FAKE_ACL_FAIL)) { console.error('no answer from the service'); process.exit(1); }
 fs.mkdirSync(env.FAKE_MGR_PIDFILE + '.permissions', { recursive: true });
 fs.writeFileSync(path.join(env.FAKE_MGR_PIDFILE + '.permissions', a[1]), '');
@@ -5724,15 +5731,30 @@ function testGroupManagerDies() {
     stopHooked(root);
 }
 
+/* The last status before MainApp died can still have an app it had begun as waiting. */
+function testGroupManagerDiesUnseen() {
+    const root = groupRoot({ FAKE_INPLACE_CUT: 'manager:g_b:gone', FAKE_INPLACE_STEP_MS: '50' });
+    write(root.entry('g_b'), JSON.stringify(Object.assign(readJson(root.entry('g_b')), { installationSource: 'OTHER' }))); // which the next one's start-up pass leaves
+    const r = root.group([], { FAKE_MGR_HOOK: '1', MGU_DEPLOY_WATCH_POLL_MS: '500' });
+    const without = GROUP.filter((id) => !fs.existsSync(`${root.R}.mgr.pid.permissions/${id}`));
+    check('group: the app manager dies right after it began one: that one has its permissions again', r.log.includes('begin g_b') && !without.length &&
+        r.ends['g_b@1.1.0.tgz'] === 'later' && !groupWrong(root, ['1.0.0', '1.1.0']), `${without}\n${groupWrong(root, ['1.0.0', '1.1.0'])}\n${r.out}\n${r.log.join('\n')}`);
+    stopHooked(root);
+}
+
 /* The start after a cut: the updates put back before MainApp, their
- * permissions once it is up. */
+ * permissions once it is up; each when its unit runs it. */
 function nextStart(root, env) {
     stopHooked(root);
     root.boots = (root.boots || 0) + 1;
     root.reboot(Math.floor(Date.now() / 1000) + 5 * root.boots);
-    const r = root.run(['recover-update']);
+    const none = { status: 0, out: '' }, unit = (n) => fs.readFileSync(path.join(HERE, '..', 'unit', n), 'utf8').split('/var/opt').join(root.p('var/opt'));
+    const due = cp.spawnSync('/bin/sh', ['-c', /^ExecStartPre=-\/bin\/sh -c '(grep .*?) \|\| exit 0;.* recover-update'$/m.exec(unit('mgu-app-fallback.service'))[1]]).status === 0;
+    const r = due ? root.run(['recover-update']) : none;
     startInplace(root, '', { FAKE_INPLACE_STEP_MS: '10' });
-    const v = root.run(['verify'], Object.assign({ MGU_DEPLOY_VERIFY_AFTER_S: '0' }, env));
+    const checked = fs.existsSync(/^ConditionPathExists=(.*)$/m.exec(unit('mgu-deploy-verify.service'))[1]) &&
+        fs.existsSync(root.p('etc/systemd/system/late.target.wants/mgu-deploy-verify.service'));
+    const v = checked ? root.run(['verify'], Object.assign({ MGU_DEPLOY_VERIFY_AFTER_S: '0' }, env)) : none;
     return { status: r.status || v.status, out: `${r.out}${v.out}` };
 }
 
@@ -5771,7 +5793,10 @@ function testGroupPowerCutSync() {
         stopHooked(root);
         if (r.signal !== 'SIGKILL') break;
         cuts += 1;
-        const o = nextStart(root), wrong = groupWrong(root, ['1.0.0', '1.1.0']);
+        const o = nextStart(root), st = root.state();
+        // cut before a record named the folders copied aside: the next run, whichever, removes them
+        if (!st.inflight && !st.permissions) root.run(['verify'], { MGU_DEPLOY_VERIFY_AFTER_S: '0' });
+        const wrong = groupWrong(root, ['1.0.0', '1.1.0']);
         stopHooked(root);
         const lost = GROUP.filter((id) => r.ends[`${id}@1.1.0.tgz`] === 'done' && versionOf(root, id) !== '1.1.0');
         if (o.status !== 0 || wrong || lost.length) bad.push(`sync ${at}: ${wrong} ${lost}\n${r.out}\n${o.out}`);
@@ -5807,13 +5832,15 @@ function testGroupRecoverCut() {
 function testGroupPermissions() {
     const given = (log) => log.filter((l) => /^aclManager /.test(l)).map((l) => l.replace('aclManager install ', '')).sort().join();
     // the child stops: in the same run, before the restart that loads them
-    let root = groupRoot({ FAKE_INPLACE_CUT: 'child:g_a:half', FAKE_MGR_HOOK: '1' });
-    let r = root.group([], { FAKE_MGR_HOOK: '1' });
+    const root = groupRoot({ FAKE_INPLACE_CUT: 'child:g_a:half', FAKE_MGR_HOOK: '1' });
+    const r = root.group([], { FAKE_MGR_HOOK: '1' });
     const began = r.log.filter((l) => /^begin /.test(l)).map((l) => l.slice(6));
     check('permissions: the child stops: those put back get them, those not begun are left alone', given(r.log) === began.map((id) => `${id} ${root.uids[GROUP.indexOf(id)]}`).sort().join() &&
         r.log.findIndex((l) => /^kill /.test(l)) > r.log.findIndex((l) => /^aclManager /.test(l)) && !groupWrong(root, ['1.0.0']), `${groupWrong(root, ['1.0.0'])}\n${r.out}\n${r.log.join('\n')}`);
     stopHooked(root);
-    // a single update cut at each step, by the child or the power
+}
+/* A single update cut at each step, by the child or the power. */
+function testGroupPermissionsSingle() {
     ['child', 'power'].forEach((what) => ['gone', 'half'].forEach((step) => {
         const one = groupRoot({ FAKE_INPLACE_CUT: `${what}:g_b:${step}`, FAKE_MGR_HOOK: '1' });
         const o = one.run(['install', '--artifact', groupApp('g_b', '1.1.0'), '--yes'], { FAKE_MGR_HOOK: '1' });
@@ -5821,8 +5848,10 @@ function testGroupPermissions() {
         check(`permissions: a single update cut by the ${what} at "${step}" leaves the app with them`, (what === 'power' ? o.signal === 'SIGKILL' : o.signal === null) && !wrong, `${wrong}\n${o.out}\n${n.out}`);
         stopHooked(one);
     }));
-    // the service does not answer: the app is back all the same, and each start tries once, five times in all
-    root = groupRoot({ FAKE_INPLACE_CUT: 'power:g_a:half' });
+}
+/* The service does not answer: the app is back all the same, and each start tries once, five times in all. */
+function testGroupPermissionsTries() {
+    const root = groupRoot({ FAKE_INPLACE_CUT: 'power:g_a:half' });
     const fail = `${root.R}.acl-fail`;
     fs.writeFileSync(fail, '');
     root.group();
@@ -5835,11 +5864,14 @@ function testGroupPermissions() {
         versionOf(root, 'g_a') === '1.0.0' && uidOf(root, 'g_a') === root.uids[0] && /no answer from the service/.test(st.g_a.why) && /g_a may lack permissions/.test(tries[0].out) &&
         !fs.existsSync(root.p('var/opt/mgu-deploy/verify.json')), `${JSON.stringify(st)}\n${tries.map((t) => `${t.asked}\n${t.out}`).join('\n')}`);
     fs.unlinkSync(fail);
-    r = root.group();
+    const r = root.group();
     check('permissions: its next update gives them, and nothing is left on record', r.status === 0 && !groupWrong(root, ['1.1.0']), `${groupWrong(root, ['1.1.0'])}\n${r.out}`);
     stopHooked(root);
-    // in safe mode the apps run too
-    root = groupRoot({ FAKE_INPLACE_CUT: 'power:g_a:half' });
+}
+/* They are given in safe mode, where the apps run too, and after a cut while they are given. */
+function testGroupPermissionsLater() {
+    let root = groupRoot({ FAKE_INPLACE_CUT: 'power:g_a:half' });
+    const fail = `${root.R}.acl-fail`;
     root.group();
     write(root.p('var/opt/mgu-deploy/safe-mode'), '{"at":"x","reason":"y"}\n');
     const safe = nextStart(root), after = groupWrong(root, ['1.0.0', '1.1.0']);
@@ -5854,14 +5886,51 @@ function testGroupPermissions() {
     const o = nextStart(root), wrong = groupWrong(root, ['1.0.0', '1.1.0']);
     check('permissions: not given at one start, they are at the next', !wrong, `${wrong}\n${o.out}`);
     stopHooked(root);
+    // the power goes off while BMW's script runs in the run after a killed one, which put the app back
+    root = groupRoot({ FAKE_INPLACE_CUT: 'tool:g_a:before', FAKE_INPLACE_BAD: 'g_a', FAKE_MGR_HOOK: '1' });
+    root.group();
+    fs.writeFileSync(fail, '');
+    fs.rmSync(root.p('var/opt/mgu-deploy/verify.json'), { force: true }); // nothing else is due at the next start
+    const off = root.group([], { FAKE_MGR_HOOK: '1', FAKE_ACL_CUT: fail }), noted = root.state();
+    const on = nextStart(root), left = groupWrong(root, ['1.0.0', '1.1.0']);
+    check('permissions: a power cut while they are given: the next start gives them, once', off.signal === 'SIGKILL' && !noted.inflight && !noted.homes_moving && !!noted.permissions && !left &&
+        !fs.existsSync(root.p('var/opt/mgu-deploy/verify.json')), `${left}\n${JSON.stringify(noted)}\n${off.out}\n${on.out}`);
+    stopHooked(root);
+    // an app removed meanwhile
+    root = groupRoot({ FAKE_INPLACE_CUT: 'child:g_a:half', FAKE_MGR_HOOK: '1' });
+    root.group([], { FAKE_MGR_HOOK: '1', FAKE_ACL_FAIL: fail });
+    const before = Object.keys(root.state().permissions || {});
+    const gone = root.run(['uninstall', 'g_a', '--yes'], { FAKE_MGR_HOOK: '1' });
+    check('permissions: status does not name an app that was removed', gone.status === 0 && before.includes('g_a') && !uidOf(root, 'g_a') &&
+        !('g_a' in (root.status().permissions_due || {})), `${before}\n${JSON.stringify(root.state().permissions)}\n${gone.out}`);
+    fs.unlinkSync(fail);
+    stopHooked(root);
 }
 
-/* The manager dies just after it began an app, between two looks of the deploy tool. */
-function testGroupPermissionsUnseen() {
-    const root = groupRoot({ FAKE_INPLACE_CUT: 'manager:g_b:gone', FAKE_INPLACE_UNSEEN: 'g_b', FAKE_MGR_PASS_MS: '600000' }, { minUp: 2 });
-    const r = root.group([], { FAKE_MGR_HOOK: '1' }), held = path.join(`${root.R}.mgr.pid.permissions`, '');
-    check('permissions: an app the manager began unseen just before it died has them again', r.log.includes('begin g_b') && /g_b not begun/.test(r.out) &&
-        GROUP.every((id) => fs.existsSync(path.join(held, id))), `${fs.readdirSync(held)}\n${r.out}\n${r.log.join('\n')}`);
+/* BMW's script starts from a process of root's: nothing MainApp's user can set reaches that one. */
+function testGroupPermissionsAsRoot() {
+    const root = groupRoot({ FAKE_INPLACE_CUT: 'child:g_a:half', FAKE_MGR_HOOK: '1' });
+    const evil = `${root.R}.evil.js`, seen = `${root.R}.evil.log`, why = (id) => ((root.state().permissions || {})[id] || {}).why;
+    fs.writeFileSync(evil, `require('fs').appendFileSync(${JSON.stringify(seen)}, JSON.stringify(process.execArgv.concat(process.argv)) + '\\n');\n`);
+    const hostile = { NODE_OPTIONS: `--require ${evil}`, LD_LIBRARY_PATH: `${root.R}.evil`, NODE_PATH: `${root.R}.evil` };
+    write(root.p(`proc/${root.mgr.pid}/environ`), Object.keys(hostile).map((k) => `${k}=${hostile[k]}\0`).join(''));
+    // a process with MainApp's command line and user that oapcontroller did not start
+    const status = root.p(`proc/${root.mgr.pid}/status`), own = fs.readFileSync(status, 'utf8');
+    write(status, own.replace('800000', '1'));
+    const r = root.group([], hostile), asked = r.log.filter((l) => /^aclManager /.test(l)).length;
+    check('permissions: a process oapcontroller did not start is not taken for the app manager', asked === 0 && why('g_a') === 'no app manager is running', `${JSON.stringify(root.state().permissions)}\n${r.out}`);
+    const verify = () => root.run(['verify'], Object.assign({ MGU_DEPLOY_VERIFY_AFTER_S: '0' }, hostile));
+    root.mgr = startInplace(root, '', { FAKE_INPLACE_STEP_MS: '10' });
+    const now = root.p(`proc/${root.managerPid()}/status`);
+    write(now, own.replace('12201', '12210'));
+    verify();
+    check('permissions: nor is one of another user', why('g_a') === 'no app manager is running' && !fs.existsSync(`${root.R}.mgr.pid.acl`), JSON.stringify(root.state().permissions));
+    write(now, own);
+    const v = verify(), script = readJsonOrNull(`${root.R}.mgr.pid.acl`) || {}, ran = fs.readFileSync(seen, 'utf8');
+    check('permissions: what is in the environment runs neither as root before the script nor in it', !groupWrong(root, ['1.0.0']) && /mgu-deploy\.js/.test(ran) &&
+        !/setgroups|aclManager/.test(ran), `${groupWrong(root, ['1.0.0'])}\n${ran}\n${v.out}`);
+    check('permissions: the script gets only what oapcontroller.service sets, in the app manager\'s folder', JSON.stringify(script.env) === '["HOME","INSTANCE_TYPE","PATH"]' &&
+        script.cwd === fs.realpathSync(root.p(`var/opt/public/oap/oap_${MGR}/data`)), JSON.stringify(script));
     stopHooked(root);
 }
 
@@ -5956,6 +6025,8 @@ function testGroupNoSlot() {
 /* MainApp refuses the update of an app it has as disabled: none is begun so. */
 function testGroupDisabled() {
     const asks = (r) => (r.out.match(/^asking the running app manager/gm) || []).length;
+    // said to be under way, once, before it is done
+    const saidOf = (r, ids) => ids.every((id) => r.lines.filter((l) => path.basename(l.at || l.done || '').startsWith(`${id}@`)).map((l) => (l.at ? 'at' : 'done')).join() === 'at,done');
     // provisioning reaches them in time
     let root = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '1500' });
     let r = root.group();
@@ -5971,11 +6042,21 @@ function testGroupDisabled() {
     root = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '3500', FAKE_INPLACE_UNKNOWN: 'g_a,g_c', FAKE_INPLACE_FAST: '1' }, { minUp: 0 });
     r = root.group();
     check('group: one provisioning has not reached in time is updated by itself once it has, without a restart', r.status === 0 && !r.twice &&
-        !groupWrong(root, ['1.1.0']) && root.bounces() === 0 && /g_a not enabled yet, g_b \d/.test(r.out) && asks(r) === 3, `${groupWrong(root, ['1.1.0'])}\n${r.out}\n${r.log.join('\n')}`);
+        !groupWrong(root, ['1.1.0']) && root.bounces() === 0 && /g_a not enabled yet, g_b \d/.test(r.out) && asks(r) === 3 &&
+        saidOf(r, ['g_a', 'g_c']), `${JSON.stringify(r.lines)}\n${groupWrong(root, ['1.1.0'])}\n${r.out}\n${r.log.join('\n')}`);
     stopHooked(root);
     root = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '3500', FAKE_INPLACE_FAST: '1' }, { minUp: 0 });
     r = root.group();
-    check('group: none is reached in time: the same for all', r.status === 0 && !r.twice && !groupWrong(root, ['1.1.0']) && root.bounces() === 0, `${groupWrong(root, ['1.1.0'])}\n${r.out}`);
+    check('group: none is reached in time: the same for all', r.status === 0 && saidOf(r, GROUP) && !r.twice && !groupWrong(root, ['1.1.0']) && root.bounces() === 0, `${groupWrong(root, ['1.1.0'])}\n${r.out}`);
+    stopHooked(root);
+}
+/* One reached later than its group waits, by itself. */
+function testGroupAlone() {
+    // the run killed while such an app is updated: its caller knows it had begun, and the others had not
+    let root = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '3500', FAKE_INPLACE_UNKNOWN: 'g_a,g_c', FAKE_INPLACE_FAST: '1', FAKE_INPLACE_CUT: 'tool:g_a:half', FAKE_INPLACE_STEP_MS: '400' }, { minUp: 0 });
+    let r = root.group();
+    check('group: one updated by itself is said to be under way when the run is killed', r.signal === 'SIGKILL' && !('g_a@1.1.0.tgz' in r.ends) &&
+        r.lines.some((l) => l.at && /g_a@/.test(l.at)) && !r.lines.some((l) => l.at && /g_c@/.test(l.at)), `${JSON.stringify(r.lines)}\n${r.out}`);
     stopHooked(root);
     // later than an update waits at all: left for the next run, never a restart
     root = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '60000', FAKE_INPLACE_UNKNOWN: 'g_a', FAKE_INPLACE_FAST: '1' }, { minUp: 0 });
@@ -6021,7 +6102,7 @@ function aclRoot(env, childCode) {
     fs.mkdirSync(root.tmp);
     Object.assign(root.env, { FAKE_ACL: root.acl, MGU_DEPLOY_ACL_PROC: '/proc', MGU_DEPLOY_ACL_SETTLE_MS: '4000' });
     root.script = root.p('usr/lib/oap-mainapp/src/scripts/aclManager.js');
-    write(root.script, fs.readFileSync(path.join(HERE, 'fake_acl.js'), 'utf8'), 0o755);
+    write(root.script, fs.readFileSync(path.join(HERE, 'fake_acl.js'), 'utf8').replace(/^#!.*/, `#!${process.execPath}`), 0o755);
     write(root.p('bin-acl/uidrun'), `#!/bin/sh\n[ -e ${root.tmp}/mgu-acl-*/pid ] && late=late\necho "$* $late" >> ${root.p('uidrun.log')}\nexit ${(env || {}).UIDRUN || 0}\n`, 0o755);
     root.moves = () => (fs.existsSync(root.p('uidrun.log')) ? fs.readFileSync(root.p('uidrun.log'), 'utf8').split('\n').filter(Boolean) : []);
     root.aclLog = () => (fs.existsSync(path.join(root.acl, 'log')) ? fs.readFileSync(path.join(root.acl, 'log'), 'utf8').split('\n').filter(Boolean) : []);
@@ -15928,12 +16009,16 @@ const SUITES = [
     testGroupFailures,
     testGroupChildStops,
     testGroupManagerDies,
+    testGroupManagerDiesUnseen,
     testGroupPowerCut,
     testGroupPowerCut2,
     testGroupPowerCutSync,
     testGroupRecoverCut,
     testGroupPermissions,
-    testGroupPermissionsUnseen,
+    testGroupPermissionsSingle,
+    testGroupPermissionsTries,
+    testGroupPermissionsLater,
+    testGroupPermissionsAsRoot,
     testGroupRecoverTorn,
     testGroupToolKilled,
     testGroupHang,
@@ -15942,6 +16027,7 @@ const SUITES = [
     testGroupNoTrs,
     testGroupNoSlot,
     testGroupDisabled,
+    testGroupAlone,
     testGroupHook,
     testGroupAcl,
     testGroupAclHangs,
