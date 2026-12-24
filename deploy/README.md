@@ -914,9 +914,13 @@ fresh installs, and apps whose SOME/IP manifest names `wodInstances`.
 - **Load:** an app begins only while the CPU was at least 15 % idle over the
   last 2 s, the app manager and its installer were not at 25 % of all cores
   for 10 s (at 30 s the head unit restarts them and every app), and their
-  memory is within 75 % of the app manager's limit; after a start, once
-  provisioning has reached the app. After 30 s of waiting the rest goes one at
-  a time.
+  private memory is within 75 % of the limit at which it does the same
+  (provisioning's `hu_ma_memory_out`). After 30 s of waiting the rest goes one
+  at a time.
+- **Not enabled:** the app manager refuses the update of an app it has as
+  disabled: one its provisioning has not reached yet after its start, or one it
+  did not find listed then. The first is waited for; what is still not enabled
+  after 30 s is left out and updated by itself afterwards, as in `install`.
 - **One app fails:** it is put back when all have ended, with one restart of
   the app manager for those it had unregistered.
 - **The installer or the app manager stops:** no other app begins; the rest

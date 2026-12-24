@@ -10760,7 +10760,7 @@ function cmdInstallBatch(args) {
     if (args.otherSource || args.older || args.repair || args.leave || args.skipOlder) {
         throw refuse('install-batch takes no --other-source, --older, --repair, --leave or --skip-older');
     }
-    batch = { ended: {}, done: {}, taken: {}, failed: false, needs: {}, cancellable: !!args.cancellable };
+    batch = { ended: {}, done: {}, taken: {}, single: {}, failed: false, needs: {}, cancellable: !!args.cancellable };
     (args.needs || []).forEach(function (n) {
         var m = /^([^=]+)=([^=]+)$/.exec(n || '');
         if (!m) throw refuse('--needs is <id>=<id>');
@@ -10869,7 +10869,7 @@ function appsFrom(work, i, decisions) {
     var out = [];
     for (; i < work.length && out.length < GROUP_MAX; i++) {
         var a = work[i], existing = a.kind === 'app' && decisions[a.id].existing;
-        if (!existing || (batch.needs[a.id] || []).some(function (id) { return out.some(function (b) { return b.id === id; }); }) ||
+        if (!existing || batch.single[a.id] || (batch.needs[a.id] || []).some(function (id) { return out.some(function (b) { return b.id === id; }); }) ||
             updatesAlone(a.pkgDir) || updatesAlone(path.join(appHome(existing.uid), 'source'))) break;
         out.push(a);
     }
@@ -11579,7 +11579,7 @@ function installRun(args, afresh) {
                         else if (monoMs() - (t.doneAt = t.doneAt || monoMs()) < 2 * CFG.watchPollMs) return;
                         else t.failed = fail('the app manager updated ' + t.a.id + ' in place, but not as ' + t.a.version + ' (' + s.seen + ')');
                         t.over = true;
-                    } else if (r.state === 'left' || st.state !== 'running') t.over = t.left = true;
+                    } else if (r.state === 'left' || st.state !== 'running') { t.over = t.left = true; t.alone = !!r.alone; }
                 });
                 /* the hook ends its slot after the last app: nothing restarts the manager before that */
                 if (!ts.some(open)) {
@@ -11606,6 +11606,8 @@ function installRun(args, afresh) {
                 waitStartedUp('looking at the updates it had under way');
                 idleWait(monoS() + CFG.idleMaxS, 'looking at them');
             }
+            /* the manager did not get to them in time: the others would wait as long */
+            if (ts.some(open)) batch.appsWait = true;
             ts.filter(open).forEach(function (t) {
                 var s = installState(t.a), r = (st.apps || {})[t.a.id] || {};
                 t.over = true;
@@ -11614,7 +11616,6 @@ function installRun(args, afresh) {
                     if (s.uid === t.tx.saved.uid && sourceVersion(s.uid) === t.tx.saved.version) t.left = true;
                     else t.failed = fail('the app manager restarted during the update of ' + t.a.id);
                 } else if (r.state === 'running') {
-                    batch.appsWait = true;
                     t.failed = unfinishedApp('app manager did not update ' + t.a.id + ' ' + t.a.version + ' in place within ' +
                         Math.round(CFG.watchTimeoutMs / 1000) + 's (' + s.seen + '); not bounced, it may still be installing');
                 } else t.left = true;
@@ -11632,7 +11633,10 @@ function installRun(args, afresh) {
                 }
                 batchEnd(t.a, 'failed', { why: t.failed.message, refused: false });
             });
-            ts.forEach(function (t) { if (t.left) batchEnd(t.a, 'later'); });
+            /* one the manager has as disabled, or its provisioning has not reached yet, goes by itself next */
+            var next = ts.filter(function (t) { return t.alone; }).map(function (t) { batch.single[t.a.id] = true; return t.a; });
+            Array.prototype.splice.apply(work, [work.indexOf(list[n - 1]) + 1, 0].concat(next));
+            ts.forEach(function (t) { if (t.left && !t.alone) batchEnd(t.a, 'later'); });
             /* one bounce for all of them, once none is under way */
             onGuardStop(record, function () {
                 bounceDeferred = true;
@@ -11696,13 +11700,14 @@ function sayLoad(st, ids, secs) {
     var apps = st.apps || {}, l = st.load, limit;
     say('updates in one request: ' + ids.length + ' in ' + secs + 's, up to ' + (st.atOnce || 1) + ' at once; ' + ids.map(function (id) {
         var r = apps[id] || {};
-        return id + ' ' + (typeof r.s === 'number' ? r.s.toFixed(1) + 's' : r.state === 'running' ? 'not finished' : 'not begun');
+        return id + ' ' + (typeof r.s === 'number' ? r.s.toFixed(1) + 's' : r.state === 'running' ? 'not finished' : r.alone ? 'not enabled yet' : 'not begun');
     }).join(', ') + (st.waitedS >= 1 ? '; waited ' + Math.round(st.waitedS) + 's for the head unit' : '') +
+        (typeof st.enabledS === 'number' ? '; provisioned within ' + st.enabledS + 's of the app manager\'s start' : '') +
         (st.slow ? '; then one at a time: ' + st.slow : '') + (st.stopped ? '; stopped: ' + st.stopped : ''));
     if (!l) return;
     limit = l.limitKb ? ' of ' + Math.round(l.limitKb / 1024) : '';
     say('the app manager with its installer took at most ' + Math.round(l.cpu) + ' % of all cores, 25 % or more for at most ' + Math.round(l.hotS) +
-        's, and at most ' + Math.round(l.memKb / 1024) + limit + ' MB; at least ' + Math.round(l.idle) + ' % of the CPU was idle');
+        's, and at most ' + Math.round(l.memKb / 1024) + limit + ' MB of private memory; at least ' + Math.round(l.idle) + ' % of the CPU was idle');
 }
 /* What an app install may leave behind: app homes the manager created,
  * the fallback app list and the fallback itself; for an update, the app's

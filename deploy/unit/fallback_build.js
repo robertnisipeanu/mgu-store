@@ -186,7 +186,9 @@ var HOOK = 'if(!__mguDeployGuard.on);else if(isMainapp&&section===mainAppSection
  *
  * A request that says when it was written (boot, up: the boot id and the
  * uptime) is refused by a manager that started after it: the one it was for
- * is gone.
+ * is gone. On iDrive 7 an update waits until MainApp's provisioning has
+ * reached the app since its start (batchHook's enabled): MainApp refuses it
+ * before as that of a disabled app.
  *
  * On iDrive 7 the status file's batch says how many updates the hook makes
  * at once (0: it takes none together), for a request {id, action: "batch",
@@ -196,7 +198,7 @@ var HOOK = 'if(!__mguDeployGuard.on);else if(isMainapp&&section===mainAppSection
  * MainApp 6.5.5 and 6.4.8, which have no controller (ID7_NO_CONTROLLER), the hook's
  * appManager itself. */
 var ID7 = { batch: true, start: 'const g=global.__mguDeployGuard;if(g&&!g.on)return void put({state:"off",why:g.why});', stub: '_',
-    stamp: ',boot:(()=>{try{return fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim()}catch(e){return null}})(),up:require("os").uptime()', installer: 'mgr&&mgr.appManager', run: '"update"===r.action?mgr.update(r.app,"PLATFORM"):' +
+    stamp: ',boot:(()=>{try{return fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim()}catch(e){return null}})(),up:require("os").uptime()', installer: 'mgr&&mgr.appManager', run: '"update"===r.action?B.reached(r.app).then(()=>mgr.update(r.app,"PLATFORM")):' +
     '"uninstall"===r.action?mgr.uninstall(r.app):mgr.install(r.app)', args: '(appManager,appRegistry,logger)' };
 var ID7_NO_CONTROLLER = Object.assign({}, ID7, { installer: 'mgr&&(mgr.appManager||mgr)' });
 /* MainApp-21: its provisioning handler's anchor, the hook's (the start-up's
@@ -316,7 +318,8 @@ var BATCH_AT_ONCE = 2;
  * In the copy as its source text, called with the stub, the _callMethod its
  * queue runs, the registry, the hook's manager and its log. size: how many
  * at once, 0 where MainApp has not all it needs; run(r, wanted, said)
- * settles once every app of r.apps has ended or is left ("left": not begun).
+ * settles once every app of r.apps has ended or is left ("left": not begun;
+ * with alone, for a request of its own).
  *
  * BMW's own installs and an owner's uninstall wait behind the slot, as
  * behind any single update. Only updates: a fresh install takes the lowest
@@ -332,19 +335,31 @@ var BATCH_AT_ONCE = 2;
  *
  * oapcontroller looks at MainApp and its child every second, and treats
  * them as crashed at 25 % of all cores for 30 s or at a memory limit, which
- * restarts every app: load() measures as it does (utime and stime;
- * RssAnon, RssFile, RssShmem and VmSwap in kB against the limit MainApp got
- * as --max_old_space_size, that is the limit / 1024). An app begins only
- * when there is room, and once MainApp's provisioning has reached it since
- * its start (isEnabled is null until then, and its update refused as that of
- * a disabled app), else after WAIT_S one at a time.
+ * restarts every app: load() measures as it does (utime and stime; the
+ * private memory, RssAnon and VmSwap in kB). The memory limit is the
+ * provisioned hu_ma_memory_out, which oapcontroller also gives MainApp at its
+ * start as --max_old_space_size, divided by 1024. It measures from the
+ * request on, and no app begins before there are figures; MainApp found at
+ * 25 % may have been so for long, and counts as hot until it is not. An app
+ * begins only when there is room, else after WAIT_S one at a time.
+ *
+ * An app MainApp has as disabled is not begun but left alone, one its
+ * provisioning has not reached after WAIT_S with no other to begin.
  *
  * Once the child is gone, no other app begins: those it was updating failed.
  * wanted(): whether the deploy tool still waits for the rest. */
 function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
-    const fs = require("fs"), path = require("path"), TRS = "trigger_service", WAIT_S = 30;
+    const fs = require("fs"), path = require("path"), TRS = "trigger_service", WAIT_S = 30, SETTLED_S = 180;
     const fn = (o, m) => !!o && "function" === typeof o[m];
     const text = f => fs.readFileSync(f, "latin1");
+    /* true, false, or null while provisioning has not reached app id since MainApp's start: one
+     * still so after SETTLED_S has none, as an app MainApp did not find listed at its start */
+    const enabled = id => {
+        try {
+            const app = registry.getById(id), on = fn(app, "isEnabled") ? app.isEnabled() : true;
+            return null === on && process.uptime() < SETTLED_S ? null : !!on && (!fn(app, "isAllowed") || !!app.isAllowed());
+        } catch (e) { return true; }
+    };
     const size = fn(stub, "update") && fn(stub, "_fork") && "function" === typeof callMethod && stub._appRegistry === registry &&
         fn(registry, "getById") && fn(registry, "writeUidAppNameMappingFile") ? atOnce : 0;
     /* puts o[k] in place of what is there; returns what takes it out again */
@@ -363,8 +378,9 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
     const load = () => {
         const heap = /--max_old_space_size=(\d+)/.exec(process.execArgv.join(" ")), limitKb = heap ? 1024 * heap[1] : 0;
         const seen = [], top = { cpu: 0, hotS: 0, memKb: 0, idle: 100, limitKb: limitKb };
-        let hotS = 0, idle = null, memKb = 0;
+        let hotS = 0, hotBefore = true, idle = null, memKb = 0, tries = 0;
         const sample = () => {
+            tries++;
             try {
                 const cpu = text("/proc/stat").split("\n")[0].trim().split(/\s+/).slice(1, 9).map(Number);
                 const now = { at: process.uptime(), all: cpu.reduce((a, b) => a + b, 0), idle: cpu[3] + (cpu[4] || 0), ours: {} };
@@ -374,7 +390,7 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
                     try {
                         const st = text(`/proc/${pid}/stat`), f = st.slice(st.lastIndexOf(")") + 2).split(" ");
                         now.ours[pid] = Number(f[11]) + Number(f[12]);
-                        text(`/proc/${pid}/status`).replace(/^(?:RssAnon|RssFile|RssShmem|VmSwap):\s*(\d+)/gm, (m, kb) => { memKb += Number(kb); });
+                        text(`/proc/${pid}/status`).replace(/^(?:RssAnon|VmSwap):\s*(\d+)/gm, (m, kb) => { memKb += Number(kb); });
                     } catch (e) { /* gone */ }
                 });
                 const last = seen[seen.length - 1];
@@ -382,6 +398,7 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
                     const used = Object.keys(now.ours).reduce((n, p) => n + (p in last.ours ? now.ours[p] - last.ours[p] : 0), 0);
                     const share = 100 * used / (now.all - last.all);
                     hotS = share >= 25 ? hotS + now.at - last.at : 0;
+                    hotBefore = hotBefore && share >= 25;
                     top.cpu = Math.max(top.cpu, share);
                     top.hotS = Math.max(top.hotS, hotS);
                 }
@@ -395,13 +412,14 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
             } catch (e) { /* no /proc to read: no rule */ }
         };
         sample();
-        return { sample: sample, top: top, why: () => idle !== null && idle < 15 ? "the CPU is busy" :
-            hotS >= 10 ? "the app manager is busy" : limitKb && memKb > .75 * limitKb ? "the app manager's memory" : null };
+        /* figures: there are some, or none can be read */
+        return { sample: sample, top: top, figures: () => idle !== null || tries > 5, why: () => idle !== null && idle < 15 ? "the CPU is busy" :
+            idle !== null && (hotS >= 10 || hotBefore) ? "the app manager is busy" : limitKb && memKb > .75 * limitKb ? "the app manager's memory" : null };
     };
-    const run = (r, wanted, said) => new Promise(resolve => {
-        const left = r.apps.slice(), apps = {}, undo = [], at = load();
-        const state = { apps: apps, atOnce: 0, waitedS: 0, slow: null, stopped: null, load: at.top };
-        let most = size, running = 0, ready = false, over = false, since = null, armed = null, uids = Promise.resolve();
+    const run = (r, wanted, said, at) => new Promise(resolve => {
+        const left = r.apps.slice(), apps = {}, undo = [];
+        const state = { apps: apps, atOnce: 0, waitedS: 0, enabledS: null, slow: null, stopped: null, load: at.top };
+        let most = size, running = 0, ready = false, over = false, since = null, idleSince = null, armed = null, uids = Promise.resolve();
         left.forEach(a => { apps[a] = { state: "waiting" }; });
         const oneByOne = why => { most = 1; state.slow = state.slow || why; };
         const write = registry.writeUidAppNameMappingFile;
@@ -418,8 +436,8 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
             armed = ipc;
             if (fn(ipc, "ping")) undo.push(put(ipc, "ping", () => Promise.resolve()));
             else oneByOne("no ping to answer");
-            if (!childUpdatesTrs()) return;
-            if (!registry.getById(TRS) || !fn(app, "isEnabled")) return oneByOne("trigger_service is not settled");
+            if (!trs) return;
+            if (!fn(app, "isEnabled")) return oneByOne("trigger_service is not settled");
             const was = app.isEnabled;
             undo.push(put(app, "isEnabled", function (id) { return id === TRS ? Promise.resolve(false) : was.apply(app, arguments); }));
         });
@@ -455,34 +473,53 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
                 .then(() => writeUids()).catch(() => {})
                 .then(() => { undo.reverse().forEach(f => { try { f(); } catch (e) { /* as it is */ } }); resolve(state); });
         };
-        const unknown = id => {
-            try { const app = registry.getById(id); return fn(app, "isEnabled") && null === app.isEnabled(); } catch (e) { return false; }
-        };
+        const aside = id => { left.splice(left.indexOf(id), 1); Object.assign(apps[id], { state: "left", alone: true }); };
         /* one app begins at a time: what it takes shows in the next second's sample */
         const step = () => {
-            if (over || !ready) return;
+            const now = process.uptime();
+            if (over) return;
+            if (null === state.enabledS && r.apps.every(id => "waiting" !== apps[id].state || null !== enabled(id))) state.enabledS = Math.round(now);
+            if (!ready || !at.figures()) return;
             if (left.length && !state.stopped && !wanted()) state.stopped = "the deploy tool does not wait for the rest";
+            if (!state.stopped) left.filter(id => false === enabled(id)).forEach(aside);
+            const next = left.find(id => enabled(id));
+            if (left.length && !next && !state.stopped) {
+                idleSince = null === idleSince ? now : idleSince;
+                if (now - idleSince < WAIT_S) return;
+                left.slice().forEach(aside);
+            }
             if (!left.length || state.stopped) { running || end(); return; }
+            idleSince = null;
             if (running >= most) return;
-            const next = Math.max(0, left.findIndex(id => !unknown(id)));
-            const why = most > 1 ? unknown(left[next]) ? "no provisioning yet" : at.why() : null, now = process.uptime();
+            const why = most > 1 ? at.why() : null;
             if (why) {
                 since = since === null ? now : since;
                 if (now - since < WAIT_S) return;
                 oneByOne(why);
             }
             if (since !== null) { state.waitedS += now - since; since = null; }
-            if (running < most) begin(left.splice(next, 1)[0]);
+            if (running < most) { left.splice(left.indexOf(next), 1); begin(next); }
         };
         const timer = setInterval(() => { at.sample(); step(); }, 1e3);
-        /* pinged as ever: an idle child that does not answer is replaced before the updates */
-        Promise.resolve().then(() => registry.getById(TRS) && childUpdatesTrs() && callMethod.call(stub, "update", TRS, "PLATFORM"))
+        /* pinged as ever: an idle child that does not answer is replaced before the updates. What
+         * makes them go one at a time is known before the first. */
+        const trs = childUpdatesTrs();
+        Promise.resolve().then(() => trs && registry.getById(TRS) && callMethod.call(stub, "update", TRS, "PLATFORM")).catch(() => {})
+            .then(() => { if (trs && !registry.getById(TRS)) oneByOne("trigger_service is not settled"); return arm(); })
             .catch(() => {}).then(() => { ready = true; step(); });
     });
     const mark = { toString: () => "several apps" };
     let job = null;
     return { size: size, mark: mark, take: () => { const j = job; job = null; return j ? j() : Promise.reject(new Error("no batch")); },
-        run: (r, wanted, said) => { job = () => run(r, wanted, said); return stub.update(mark); } };
+        run: (r, wanted, said) => {
+            const at = load(), early = setInterval(at.sample, 1e3);
+            job = () => { clearInterval(early); return run(r, wanted, said, at); };
+            return stub.update(mark);
+        },
+        reached: id => new Promise(resolve => {
+            const look = () => { null === enabled(id) ? setTimeout(look, 1e3) : resolve(); };
+            look();
+        }) };
 }
 
 /* In the hook: its batchHook (B), which the wrapped _callMethod (SLOT_SOURCE) hands the slot to; off: a MainApp of

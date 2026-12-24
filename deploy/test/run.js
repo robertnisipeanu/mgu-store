@@ -5574,7 +5574,9 @@ function groupRoot(env, opts) {
         return g;
     };
     stopHooked(root);
-    root.mgr = startInplace(root, '', Object.assign({ FAKE_INPLACE_STEP_MS: '150', FAKE_INPLACE_TICK_MS: '100', FAKE_LOAD: 'none' }, env));
+    // for a manager respawned too, whatever the host's load
+    Object.assign(root.env, { FAKE_INPLACE_STEP_MS: '150', FAKE_INPLACE_TICK_MS: '100', FAKE_LOAD: 'none' });
+    root.mgr = startInplace(root, '', env);
     root.killsBefore = root.kills().length;
     root.bounces = () => root.kills().length - root.killsBefore;
     return root;
@@ -5632,7 +5634,7 @@ function testGroupUpdates() {
     });
     check('group: the report names one under way at a time', said && r.lines[0].at === files[0], JSON.stringify(r.lines));
     check('group: the log says what it took', /updates in one request: 5 in \d+s, up to 2 at once; g_a \d+\.\ds, /.test(r.out) &&
-        /took at most \d+ % of all cores, 25 % or more for at most \d+s, and at most \d+ of 100 MB; at least (4[89]|5[012]) % of the CPU was idle/.test(r.out), r.out);
+        /took at most \d+ % of all cores, 25 % or more for at most \d+s, and at most 1 of 100 MB of private memory; at least (4[89]|5[012]) % of the CPU was idle/.test(r.out), r.out);
     check('group: a snapshot for each, one window of / for the packages', (r.out.match(/^backup: /gm) || []).length === 5, r.out);
 
     // a fresh install and one that shares trigger_service's permissions go by themselves, in their place
@@ -5726,7 +5728,7 @@ function groupPowerCuts(ids) {
         root.reboot(Math.floor(Date.now() / 1000) + 5);
         const o = root.run(['recover-update']);
         const wrong = groupWrong(root, ['1.0.0', '1.1.0']);
-        startInplace(root, '', { FAKE_INPLACE_STEP_MS: '10', FAKE_INPLACE_TICK_MS: '100', FAKE_LOAD: 'none' });
+        startInplace(root, '', { FAKE_INPLACE_STEP_MS: '10' });
         const again = root.group();
         const after = groupWrong(root, ['1.1.0']);
         if (!cut || o.status !== 0 || wrong || again.status !== 0 || after || (step === 'half' && !half)) {
@@ -5840,27 +5842,74 @@ function testGroupEarlierHook() {
     stopHooked(deaf);
 }
 
-/* An app begins only when there is room, else after a time one at a time. */
+/* An app begins only when there is room, the first two too, else after a time one at a time. */
 function testGroupLoad() {
     [['cpu', 'the CPU is busy'], ['manager', 'the app manager is busy'], ['memory', "the app manager's memory"]].forEach(([load, why]) => {
-        const root = groupRoot({ FAKE_LOAD: load, FAKE_INPLACE_TICK_MS: '50', FAKE_INPLACE_STEP_MS: load === 'manager' ? '400' : '150' }, { minUp: 0 });
-        const r = root.group(), after = r.log.slice(r.log.lastIndexOf('begin g_c'));
-        check(`group: ${why}: waits a while, then goes on one at a time`, r.status === 0 && !groupWrong(root, ['1.1.0']) && mostAtOnce(after) === 1 &&
-            new RegExp(`waited \\d+s for the head unit; then one at a time: ${why}`).test(r.out), `${r.out}\n${r.log.join('\n')}`);
+        const root = groupRoot({ FAKE_LOAD: load, FAKE_INPLACE_TICK_MS: '50', FAKE_INPLACE_STEP_MS: '150' }, { minUp: 0 });
+        const r = root.group();
+        check(`group: ${why}: none begins for a while, then one at a time`, r.status === 0 && !groupWrong(root, ['1.1.0']) && mostAtOnce(r.log) === 1 &&
+            new RegExp(`waited (2[89]|3\\d)s for the head unit.*; then one at a time: ${why}`).test(r.out), `${r.out}\n${r.log.join('\n')}`);
         stopHooked(root);
     });
 }
 
-/* MainApp's provisioning has not reached the apps yet: they wait for it. */
-function testGroupUnknown() {
-    const root = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '1500' });
+/* trigger_service not registered: each update would install it, so never two at once. */
+function testGroupNoTrs() {
+    const root = groupRoot({ FAKE_INPLACE_NO_TRS: '1' });
     const r = root.group();
-    check('group: an app begins once provisioning has reached it', r.status === 0 && !groupWrong(root, ['1.1.0']) && mostAtOnce(r.log) === 2 &&
-        /waited \d+s for the head unit/.test(r.out) && !/one at a time/.test(r.out), r.out);
+    check('group: without trigger_service the updates go one at a time from the first', r.status === 0 && !groupWrong(root, ['1.1.0']) && mostAtOnce(r.log) === 1 &&
+        /then one at a time: trigger_service/.test(r.out), `${r.out}\n${r.log.join('\n')}`);
     stopHooked(root);
-    const some = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '1500', FAKE_INPLACE_UNKNOWN: 'g_a,g_c' }), s = some.group(), began = s.log.filter((l) => /^begin /.test(l)).map((l) => l.slice(8));
-    check('group: those it has reached go first', s.status === 0 && !groupWrong(some, ['1.1.0']) && began.slice(0, 3).join('') === 'bde', `${began}\n${s.out}`);
-    stopHooked(some);
+}
+
+/* Something else holds the installer's queue for longer than an install gets. */
+function testGroupNoSlot() {
+    const root = groupRoot({ FAKE_INPLACE_QUEUE_MS: '20000' });
+    const files = GROUP.map((id) => groupApp(id, '1.1.0')).concat(groupApp('g_new', '1.0.0'));
+    const r = runBatch(root, files);
+    check('group: the installer is not free in time: everything waits for the next run, nothing fails or restarts', r.status === 0 && !r.twice &&
+        files.every((f) => r.ends[path.basename(f)] === 'later') && !r.lines.some((l) => l.at) && root.bounces() === 0 && !groupWrong(root, ['1.0.0']) &&
+        !root.state().pending_reboot.length && !uidOf(root, 'g_new'), `${groupWrong(root, ['1.0.0'])}\n${JSON.stringify(root.state().pending_reboot)}\n${r.out}`);
+    stopHooked(root);
+}
+
+/* MainApp refuses the update of an app it has as disabled: none is begun so. */
+function testGroupDisabled() {
+    const asks = (r) => (r.out.match(/^asking the running app manager/gm) || []).length;
+    // provisioning reaches them in time
+    let root = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '1500' });
+    let r = root.group();
+    check('group: an app begins once provisioning has reached it', r.status === 0 && !groupWrong(root, ['1.1.0']) && mostAtOnce(r.log) === 2 &&
+        /; provisioned within \d+s of the app manager's start/.test(r.out) && !/one at a time/.test(r.out), r.out);
+    stopHooked(root);
+    root = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '1500', FAKE_INPLACE_UNKNOWN: 'g_a,g_c' });
+    r = root.group();
+    const began = r.log.filter((l) => /^begin /.test(l)).map((l) => l.slice(8));
+    check('group: those it has reached go first', r.status === 0 && !groupWrong(root, ['1.1.0']) && began.slice(0, 3).join('') === 'bde', `${began}\n${r.out}`);
+    stopHooked(root);
+    // later than the group waits: by themselves, each waiting for it, with no restart
+    root = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '3500', FAKE_INPLACE_UNKNOWN: 'g_a,g_c', FAKE_INPLACE_FAST: '1' }, { minUp: 0 });
+    r = root.group();
+    check('group: one provisioning has not reached in time is updated by itself once it has, without a restart', r.status === 0 && !r.twice &&
+        !groupWrong(root, ['1.1.0']) && root.bounces() === 0 && /g_a not enabled yet, g_b \d/.test(r.out) && asks(r) === 3, `${groupWrong(root, ['1.1.0'])}\n${r.out}\n${r.log.join('\n')}`);
+    stopHooked(root);
+    root = groupRoot({ FAKE_INPLACE_UNKNOWN_MS: '3500', FAKE_INPLACE_FAST: '1' }, { minUp: 0 });
+    r = root.group();
+    check('group: none is reached in time: the same for all', r.status === 0 && !r.twice && !groupWrong(root, ['1.1.0']) && root.bounces() === 0, `${groupWrong(root, ['1.1.0'])}\n${r.out}`);
+    stopHooked(root);
+    // unlisted when MainApp started: as a single update, which restarts it once
+    root = groupRoot({}, { minUp: 0 });
+    const list = root.p(`var/opt/public/oap/oap_${MGR}/data/custom_apps.json`), all = fs.readFileSync(list, 'utf8'), some = JSON.parse(all);
+    ['g_b', 'g_d'].forEach((id) => { delete some[id]; });
+    stopHooked(root);
+    write(list, JSON.stringify(some));
+    startInplace(root, '', { FAKE_INPLACE_PROVISIONED: '1' });
+    write(list, all);
+    r = root.group([], { FAKE_MGR_HOOK: '1' });
+    const b = r.log.indexOf('begin g_b');
+    check('group: one MainApp has as disabled is not begun with the others; it gets through by itself, with one restart', r.status === 0 && !r.twice &&
+        !groupWrong(root, ['1.1.0']) && root.bounces() === 1 && !(b >= 0 && b < r.log.indexOf('end g_e')), `${groupWrong(root, ['1.1.0'])}\n${r.out}\n${r.log.join('\n')}`);
+    stopHooked(root);
 }
 
 /* What the hook takes as a batch. */
@@ -15645,7 +15694,9 @@ const SUITES = [
     testGroupHang,
     testGroupEarlierHook,
     testGroupLoad,
-    testGroupUnknown,
+    testGroupNoTrs,
+    testGroupNoSlot,
+    testGroupDisabled,
     testGroupHook,
     testBatchId8,
     testPairInstallCutSync,

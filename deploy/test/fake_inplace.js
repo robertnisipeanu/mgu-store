@@ -46,14 +46,18 @@
  * before the app is unregistered; $FAKE_INPLACE_REJECT: after it;
  * $FAKE_INPLACE_HANG: ids that hang there. $FAKE_INPLACE_UNKNOWN_MS: how long
  * after the first request provisioning has not reached $FAKE_INPLACE_UNKNOWN (all
- * without it), whose updates are refused as disabled until then. $FAKE_INPLACE_CUT,
+ * without it), whose updates are refused as disabled until then; with
+ * $FAKE_INPLACE_PROVISIONED an app not listed at this start is disabled.
+ * $FAKE_INPLACE_NO_TRS: trigger_service is not registered. $FAKE_INPLACE_QUEUE_MS:
+ * how long something else holds the installer's queue from the start. $FAKE_INPLACE_CUT,
  * "<what>:<id>:<step>": what stops at that step of that app's update, once:
  * "power" (the deploy tool that asked and the manager), "manager" (it dies
  * and oapcontroller, fake_manager.js, starts another), "child" (the
  * AppManagement child: the updates under way are rejected), "tool" (the
  * deploy tool alone). $FAKE_LOAD: what /proc
  * says is busy, whatever the host does: "none", or "cpu", "manager" or
- * "memory", with the hook's seconds passing 20 times as fast.
+ * "memory". The hook's seconds pass 20 times as fast with those, or with
+ * $FAKE_INPLACE_FAST.
  * $FAKE_INPLACE_TICK_MS: what the hook's every second takes. The log
  * says when an update begins and ends, each ping, each check of
  * trigger_service, writes of uids.txt that overlap, and what goes to the
@@ -111,7 +115,7 @@ const appRegistry = {
         });
     },
     getById: (id) => {
-        if (batch && id === 'trigger_service') return { id };
+        if (batch && id === 'trigger_service') return env.FAKE_INPLACE_NO_TRS ? null : { id };
         if (modeFor('install') === 'self' && !fs.existsSync(entry(id)) && listed(id) && fake.install(id, ' on its own', null)) {
             setTimeout(() => {
                 const e = JSON.parse(fs.readFileSync(entry(id), 'utf8'));
@@ -119,9 +123,10 @@ const appRegistry = {
                 fake.log(`finished ${id} on its own`);
             }, 1500);
         }
-        return modeFor('install') === 'refuse' || fs.existsSync(entry(id)) ? { id, isEnabled: () => (unknown(id) ? null : true) } : null;
+        return modeFor('install') === 'refuse' || fs.existsSync(entry(id)) ? { id, isEnabled: () => (unknown(id) ? null : enabledAtStart(id)) } : null;
     }
 };
+const enabledAtStart = (id) => !env.FAKE_INPLACE_PROVISIONED || id in listedAtStart;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const settle = (fn) => {
     if (mode === 'fail') {
@@ -200,7 +205,10 @@ function stepped(id) {
         const app = stub._ipc && stub._ipc._instances.app;
         (app ? app.isEnabled('trigger_service') : Promise.resolve(true)).then((on) => on && fake.log(`trigger_service checked by ${id}`))
             .then(() => delay(ms)).then(live).then(() => cutAt(id, 'before')).then(live).then(() => {
-                if (unknown(id)) throw rejected(`${id} has been disabled (enabled = null / allowed = false)`);
+                if (unknown(id) || !enabledAtStart(id)) {
+                    throw new Error(`AppManagerStub::_callMethod appManager.update(${id}, PLATFORM) failed due to Error: ` +
+                        `AppManager::update (${id}, PLATFORM, false) ${id} has been disabled (enabled = null / allowed = false)..`);
+                }
                 if (ids('FAKE_INPLACE_BAD').indexOf(id) >= 0) throw rejected(`${id} has no main file`);
                 const was = fake.unregister(id);
                 return appRegistry.writeUidAppNameMappingFile().then(() => delay(ms)).then(live).then(() => cutAt(id, 'half')).then(live).then(() => {
@@ -281,6 +289,7 @@ stub[`${u}callMethod`] = function (m, id, ...args) {
     };
 });
 if (batch) stub._appRegistry = appRegistry;
+if (env.FAKE_INPLACE_QUEUE_MS) stubQueue = delay(Number(env.FAKE_INPLACE_QUEUE_MS));
 /* The controller: $FAKE_INPLACE_AHEAD_MS puts another app's operation
  * ahead of the first request in the installer's queue. */
 let ahead = Number(env.FAKE_INPLACE_AHEAD_MS || 0) > 0;
@@ -322,7 +331,7 @@ if (env.FAKE_INPLACE_TICK_MS) {
 }
 if (env.FAKE_LOAD) {
     const read = fs.readFileSync, up = process.uptime, from = up.call(process), KB = { none: 1000, cpu: 1000, manager: 1000, memory: 90000 };
-    const fast = env.FAKE_LOAD === 'none' ? 1 : 20;
+    const fast = env.FAKE_LOAD === 'none' && !env.FAKE_INPLACE_FAST ? 1 : 20;
     process.uptime = () => from + (up.call(process) - from) * fast;
     process.execArgv = ['--max_old_space_size=100'];
     // 400 ticks a second over four cores
@@ -333,7 +342,7 @@ if (env.FAKE_LOAD) {
             return `cpu  ${all - idle} 0 0 ${idle} 0 0 0 0 0 0\n`;
         }
         if (f === `/proc/${process.pid}/stat`) return `1 (node) S ${'0 '.repeat(10)}${Math.round(ticks() * (env.FAKE_LOAD === 'manager' ? 0.3 : 0.1))} 0 0 0\n`;
-        if (f === `/proc/${process.pid}/status`) return `RssAnon:\t${KB[env.FAKE_LOAD]} kB\nVmSwap:\t0 kB\n`;
+        if (f === `/proc/${process.pid}/status`) return `RssAnon:\t${KB[env.FAKE_LOAD]} kB\nRssFile:\t95000 kB\nVmSwap:\t0 kB\n`;
         return read.apply(fs, arguments);
     };
 }
