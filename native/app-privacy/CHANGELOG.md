@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.8.2
+
 - With a deploy tool that has "Restart pending" for it, an update on iDrive 7 takes effect at the next start of the head unit, with no restart of the apps; `check` reports `nextStart` until then.
 - The deploy tool checks the patch at the start an update takes effect, and goes back to the version before when it is not in place.
 - When one of MainApp's two bundles cannot be written, the other one is put back.
