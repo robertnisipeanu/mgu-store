@@ -331,6 +331,7 @@ func (u *updater) sourceRead(id string, rt *runtime, cat *listing, used string) 
 	u.recordRequires(id, rt)
 	u.recordPublished(id, rt)
 	u.recordContents(id, rt)
+	u.prepareAhead()
 }
 
 // answersByID: a source's answers to its codes, by code id; nil when it answers none.
@@ -742,6 +743,7 @@ func (u *updater) scanUsb() bool {
 		u.log(fmt.Sprintf("usb: %s at %s", str(s, "id"), str(s, "root")))
 		u.checkSource(str(s, "id"), nil)
 	}
+	u.prepareAhead()
 	u.changed()
 	return true
 }

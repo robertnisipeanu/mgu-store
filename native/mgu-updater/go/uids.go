@@ -1,6 +1,7 @@
 package main
 
-// The uids the updater runs its parts as: build (a repo's build script),
+// The uids the updater runs its parts as: build (a repo's build script;
+// build2 and build3 for those that run beside it),
 // fetch (downloads; the one the uplink lets out) and web (the phone page).
 // None has an account; each is a number nothing else on the unit holds,
 // picked on the unit and kept in <state_dir>/uids.json.
@@ -40,7 +41,10 @@ import (
 	"syscall"
 )
 
-var uidRoles = []string{"build", "fetch", "web"}
+var uidRoles = []string{"build", "fetch", "web", "build2", "build3"}
+
+// buildRoles: one build runs as each; without a uid for the later ones fewer run at once.
+var buildRoles = []string{"build", "build2", "build3"}
 
 const (
 	maxUID      = 60000
@@ -419,7 +423,7 @@ func (s *serviceUids) ensure() []uidChange {
 	}
 	if len(need) > 0 && cfg == nil {
 		for _, role := range need {
-			if !s.said[role] {
+			if !s.said[role] && (role == "build" || !contains(buildRoles, role)) {
 				s.said[role] = true
 				s.log(fmt.Sprintf("uids: no %s uid: MainApp's config/base.json (its app uid ranges) cannot be read, "+
 					"so none is picked; set %s_uid in updater.local.conf to use one", role, role))
@@ -501,16 +505,11 @@ func (s *serviceUids) ensure() []uidChange {
 	}
 	web, haveWeb := groupGid(conf, confOr(conf, "socket_group", "tm_oap_app"))
 	gids := map[string]int{}
-	if c, ok := chosen["build"]; ok {
-		gids["build"] = c
-	}
-	if c, ok := chosen["fetch"]; ok {
-		gids["fetch"] = c
+	for r, c := range chosen {
+		gids[r] = c
 	}
 	if haveWeb {
 		gids["web"] = web
-	} else if c, ok := chosen["web"]; ok {
-		gids["web"] = c
 	}
 	for _, r := range uidRoles {
 		if c, ok := chosen[r]; ok {
@@ -539,6 +538,43 @@ func sameUids(a, b O) bool {
 	for k, v := range a {
 		if bv, ok := b[k].(float64); !ok || bv != v {
 			return false
+		}
+	}
+	return true
+}
+
+// settled: nothing else took a uid in use, so ensure() would keep them all.
+func (s *serviceUids) settled() bool {
+	cfg := mainappConfig(s.conf)
+	now := takenIDs(s.conf, cfg, false)
+	for _, r := range uidRoles {
+		if _, own := s.overrides[r+"_uid"]; own {
+			continue
+		}
+		uid, err := strconv.Atoi(s.conf[r+"_uid"])
+		if err != nil {
+			if cfg != nil {
+				return false
+			}
+			continue
+		}
+		if r == "fetch" {
+			if legacy := legacyUplink(s.conf); legacy || uid == legacyFetch {
+				if legacy != (uid == legacyFetch) {
+					return false
+				}
+				continue
+			}
+		}
+		if now[uid] {
+			return false
+		}
+		if cfg != nil {
+			for _, g := range cfg.ranges {
+				if uid >= g.min && uid <= g.max {
+					return false
+				}
+			}
 		}
 	}
 	return true
@@ -617,7 +653,12 @@ func retireOld(conf map[string]string, role string, free func(int) bool) {
 	if prefix == "" || os.Getuid() != 0 {
 		return
 	}
-	own, _ := strconv.Atoi(conf[role+"_uid"])
+	own := map[string]bool{"0": true, conf[role+"_uid"]: true}
+	if role == "build" {
+		for _, r := range buildRoles {
+			own[conf[r+"_uid"]] = true
+		}
+	}
 	byUID := map[int][]string{}
 	var order []int
 	note := func(p string) {
@@ -626,7 +667,7 @@ func retireOld(conf map[string]string, role string, free func(int) bool) {
 			return
 		}
 		uid := int(st.Sys().(*syscall.Stat_t).Uid)
-		if uid != 0 && uid != own {
+		if !own[strconv.Itoa(uid)] {
 			if _, ok := byUID[uid]; !ok {
 				order = append(order, uid)
 			}

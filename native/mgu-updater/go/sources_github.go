@@ -232,18 +232,18 @@ func (r *githubReader) raw(u, name string, max int64, onProgress progressFn, ano
 		h = gzipHeaders(h)
 	}
 	return r.counted(u, func() (*got, error) {
-		return r.ctx.net.get(req{url: u, headers: h, name: name, maxBytes: max, onProgress: onProgress, gunzip: gunzip, fresh: opts.fresh, to: opts.to})
+		return r.ctx.net.get(req{url: u, headers: h, name: name, maxBytes: max, onProgress: onProgress, gunzip: gunzip, fresh: opts.fresh, work: opts.work, to: opts.to})
 	})
 }
 
-func (r *githubReader) tarball(commit string, onProgress progressFn, anon bool) (*got, error) {
+func (r *githubReader) tarball(commit string, onProgress progressFn, anon bool, w work) (*got, error) {
 	u := r.repoURL + "/tarball/" + commit
 	if anon || r.anonymous() {
 		u = r.codeload + "/" + str(r.s, "repo") + "/tar.gz/" + commit
 	}
 	return r.counted(u, func() (*got, error) {
 		return r.ctx.net.get(req{url: u, headers: r.headers(u, "application/vnd.github+json", anon),
-			name: strings.Replace(str(r.s, "repo"), "/", "-", 1) + ".tgz", maxBytes: r.ctx.maxRepoBytes, onProgress: onProgress})
+			name: strings.Replace(str(r.s, "repo"), "/", "-", 1) + ".tgz", maxBytes: r.ctx.maxRepoBytes, onProgress: onProgress, work: w})
 	})
 }
 
@@ -715,22 +715,33 @@ func (r *githubReader) branchList(page int, names []string) ([]string, bool, err
 	return all, len(list) == 100, nil
 }
 
-func (r *githubReader) wholeRepo(commit string, onProgress progressFn) ([]tarFile, error) {
+func (r *githubReader) wholeRepo(commit string, onProgress progressFn, wk work) ([]tarFile, error) {
 	b := r.ctx.batch
-	key := str(r.s, "repo") + " " + commit
+	var w *wholeRepo
 	if b != nil {
-		b.mu.Lock()
-		w := b.whole
-		b.mu.Unlock()
-		if w != nil && w.key == key {
+		w = b.wholeOf(r.at(commit))
+		defer w.mu.Unlock()
+		if w.files != nil {
 			return w.files, nil
 		}
+		// too big to keep: read at each install's turn, not to fill the memory ahead of it
+		if w.tooBig && wk.kind == aheadWork {
+			return nil, errAtTurn
+		}
 	}
-	g, err := r.tokenOrNone(func(anon bool) (*got, error) { return r.tarball(commit, onProgress, anon) })
+	g, err := r.tokenOrNone(func(anon bool) (*got, error) { return r.tarball(commit, onProgress, anon, wk) })
 	if err != nil {
 		return nil, err
 	}
-	members, err := untgz(bytes.NewReader(g.data), r.ctx.maxBuildBytes)
+	limit := r.ctx.maxBuildBytes
+	if wk.kind == aheadWork {
+		limit = wholeRoom()
+	}
+	members, err := untgz(bytes.NewReader(g.data), limit)
+	if errors.Is(err, errUnpacksOver) && limit < r.ctx.maxBuildBytes {
+		w.tooBig = true
+		return nil, errAtTurn
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -750,24 +761,28 @@ func (r *githubReader) wholeRepo(commit string, onProgress progressFn) ([]tarFil
 			total += int64(len(m.data))
 		}
 	}
-	if b != nil && total <= wholeBytes {
-		// kept on their own: the whole unpacked tarball goes once this read is done
-		kept := make([]tarFile, len(files))
-		for i, f := range files {
-			kept[i] = tarFile{f.name, append([]byte(nil), f.data...), f.mode}
+	if w != nil {
+		w.tooBig = total > wholeRoom()
+		if !w.tooBig {
+			// kept on their own: the whole unpacked tarball goes once this read is done
+			kept := make([]tarFile, len(files))
+			for i, f := range files {
+				kept[i] = tarFile{f.name, append([]byte(nil), f.data...), f.mode}
+			}
+			files = kept
+			b.keepWhole(w, files, total)
 		}
-		files = kept
-		b.mu.Lock()
-		b.whole = &wholeRepo{key: key, files: files}
-		b.mu.Unlock()
 	}
 	return files, nil
 }
 
+// at: the repo at commit, as the batch cache names it.
+func (r *githubReader) at(commit string) string { return str(r.s, "repo") + " " + commit }
+
 // partFiles: the files under paths at commit, by the commit's tree, read file by file.
-func (r *githubReader) partFiles(commit string, paths []string, onProgress progressFn) ([]tarFile, error) {
+func (r *githubReader) partFiles(commit string, paths []string, onProgress progressFn, w work) ([]tarFile, error) {
 	b := r.ctx.batch
-	key := str(r.s, "repo") + " " + commit
+	key := r.at(commit)
 	var t *gitTree
 	var terr error
 	if b != nil {
@@ -781,6 +796,12 @@ func (r *githubReader) partFiles(commit string, paths []string, onProgress progr
 		b.mu.Unlock()
 		if mine {
 			f.tree, f.err = r.treeAt(commit)
+			if fe := asFetchErr(f.err); f.err != nil && fe.status == 0 && !fe.permanent {
+				// a connection that failed: the next install asks again
+				b.mu.Lock()
+				delete(b.trees, key)
+				b.mu.Unlock()
+			}
 			close(f.done)
 		}
 		<-f.done
@@ -858,7 +879,7 @@ func (r *githubReader) partFiles(commit string, paths []string, onProgress progr
 		}
 		g, err := r.counted(urls[0].url, func() (*got, error) {
 			return r.ctx.net.request(req{files: urls, headers: withHeaders(map[string]string{"Accept": "application/octet-stream", "Accept-Encoding": "gzip"}, ua(r.ctx.version)),
-				immutable: true, fresh: fresh, parallel: partParallel, keep: []string{"content-encoding"},
+				immutable: true, fresh: fresh, work: w, parallel: partParallel, keep: []string{"content-encoding"},
 				onFile: func(k int, bytes int64, wire any) {
 					w, _ := wire.(float64)
 					if w > 0 && k >= 0 && k < len(list) {
@@ -917,15 +938,72 @@ func (r *githubReader) partFiles(commit string, paths []string, onProgress progr
 			missing = append(missing, i)
 		}
 	}
-	sort.SliceStable(missing, func(a, c int) bool { return want[missing[a]].size > want[missing[c]].size })
+	inUse := map[string]bool{}
+	for _, e := range want {
+		inUse[e.sha] = true
+	}
+	bySize := func(l []int) {
+		sort.SliceStable(l, func(a, c int) bool { return want[l[a]].size > want[l[c]].size })
+	}
+	if b != nil && len(missing) > 0 {
+		ids := make([]string, len(missing))
+		for k, i := range missing {
+			ids[k] = want[i].sha
+		}
+		mine, others := b.claim(ids)
+		var own, theirs []int
+		for _, i := range missing {
+			f := mine[want[i].sha]
+			if f == nil {
+				theirs = append(theirs, i)
+			} else if f.data = b.blob(want[i].sha); f.data != nil { // read since
+				gotData[i], share[i] = f.data, int64(want[i].size)
+			} else {
+				own = append(own, i)
+			}
+		}
+		err := func() error {
+			defer b.settle(mine)
+			bySize(own)
+			if len(own) > 0 {
+				if err := read(own, false); err != nil {
+					return err
+				}
+			}
+			for _, i := range own {
+				mine[want[i].sha].data = gotData[i]
+				b.keep(want[i].sha, gotData[i], inUse)
+			}
+			return nil
+		}()
+		if err != nil {
+			return nil, err
+		}
+		// what another install reads now, unless its read fails
+		missing = nil
+		for _, i := range theirs {
+			f := others[want[i].sha]
+			select {
+			case <-f.done:
+			case <-w.stop:
+				return nil, errStopped
+			}
+			if f.data == nil {
+				missing = append(missing, i)
+				continue
+			}
+			gotData[i] = f.data
+			smu.Lock()
+			share[i] = int64(want[i].size)
+			smu.Unlock()
+		}
+		show()
+	}
+	bySize(missing)
 	if len(missing) > 0 {
 		if err := read(missing, false); err != nil {
 			return nil, err
 		}
-	}
-	inUse := map[string]bool{}
-	for _, e := range want {
-		inUse[e.sha] = true
 	}
 	out := make([]tarFile, len(want))
 	for i, e := range want {
@@ -1133,9 +1211,9 @@ func (r *githubReader) icon(entry O) ([]byte, error) {
 	return nil, errors.New("an icon is a release asset, an https url or a file of the repo tree")
 }
 
-func (r *githubReader) files(commit string, onProgress progressFn, under string, paths []string) ([]tarFile, bool, error) {
+func (r *githubReader) files(commit string, onProgress progressFn, under string, paths []string, w work) ([]tarFile, bool, error) {
 	whole := func() ([]tarFile, bool, error) {
-		fs, err := r.wholeRepo(commit, onProgress)
+		fs, err := r.wholeRepo(commit, onProgress, w)
 		if err != nil {
 			return nil, false, err
 		}
@@ -1153,7 +1231,10 @@ func (r *githubReader) files(commit string, onProgress progressFn, under string,
 	if paths == nil {
 		return whole()
 	}
-	fs, err := r.partFiles(commit, paths, onProgress)
+	fs, err := r.partFiles(commit, paths, onProgress, w)
+	if errors.Is(err, errStopped) || errors.Is(err, errNoRoom) || errors.Is(err, errAtTurn) {
+		return nil, false, err
+	}
 	if err != nil {
 		r.ctx.log(fmt.Sprintf("source %s: %s at %s: the whole repo (%s)", str(r.s, "id"), paths[0], commit[:7], err.Error()))
 		return whole()

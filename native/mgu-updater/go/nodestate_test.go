@@ -160,7 +160,7 @@ func TestNodeState(t *testing.T) {
 	same("state/stats.json written", jsonOf(t, filepath.Join(dir, "state/stats.json")), stats)
 }
 
-// TestNodeUids: the service uids an updater on Node picked stay in use.
+// TestNodeUids: the service uids an updater on Node picked stay in use, those it had none for picked beside them.
 func TestNodeUids(t *testing.T) {
 	dir, _ := nodeUnit(t)
 	p := func(rel string) string { return filepath.Join(dir, "unit", rel) }
@@ -194,7 +194,9 @@ func TestNodeUids(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(dir, "state", "internet-uids"))
 	want, _ := os.ReadFile(filepath.Join("testdata", "node-0.8.67", "state", "internet-uids"))
 	got := jsonOf(t, filepath.Join(dir, "state", "uids.json"))
-	if string(b) != string(want) || !reflect.DeepEqual(got, jsonOf(t, filepath.Join("testdata", "node-0.8.67", "state", "uids.json"))) {
+	kept := obj(jsonOf(t, filepath.Join("testdata", "node-0.8.67", "state", "uids.json")))
+	kept["build2"], kept["build3"] = 12454.0, 12455.0
+	if string(b) != string(want) || !reflect.DeepEqual(obj(got), kept) {
 		t.Errorf("uids.json and internet-uids written back: %v %q", got, b)
 	}
 }
