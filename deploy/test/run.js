@@ -5226,7 +5226,7 @@ function batchCuts(name, by, least, after, from, step) {
         const o = after(root);
         const bad = BATCH_IDS.map((id) => notWhole(root, id, ['1.1.0', id === 'b-one' ? '1.0.1' : '1.0.0'])).concat(notWhole(root, 'b-new', [null, '1.0.0']))
             .concat(files.map((f) => path.basename(f, '.tgz').split('@')).map(([id, v]) => (r.ends[`${id}@${v}.tgz`] === 'done' && curOf(root, id) !== v ? `${id}: done, then put back` : '')))
-            .concat(JSON.stringify(root.state()).includes('unfinished') ? 'a mark is left' : '').filter(Boolean);
+            .concat(JSON.stringify(root.state()).includes('unfinished') || fs.existsSync(root.p('var/opt/mgu-deploy/verify.json')) ? 'a mark is left' : '').filter(Boolean);
         const again = runBatch(root, files);
         if (again.status !== 0) bad.push(`the batch again: ${again.out}`);
         return bad.length ? `cut at ${at}: ${bad.join('; ')}\n${r.out}\n${o}` : '';

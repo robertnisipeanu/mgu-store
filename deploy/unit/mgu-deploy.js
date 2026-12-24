@@ -10810,6 +10810,7 @@ function settleUnfinished() {
         catch (e) { warn(id + ' ' + u.version + ' is not put back: ' + e.message); }
     });
     saveState(state);
+    endBatchMark(state);
 }
 
 /* An install, then the current apps it found waiting for an update after a
