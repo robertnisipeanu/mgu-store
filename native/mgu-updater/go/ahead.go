@@ -196,11 +196,11 @@ func (u *updater) prepareAhead() {
 	online := readLeaseOnline(u.conf)
 	for i, q := range order {
 		id := str(q, "id")
-		if q["op"] != "install" || u.ahead[id] != nil || u.sharedRecorder(itemUnit(q)) || u.sharedRecorder(str(q, "listed")) {
+		if q["op"] != "install" || u.ahead[id] != nil || u.batch.at(id) != nil || u.sharedRecorder(itemUnit(q)) || u.sharedRecorder(str(q, "listed")) {
 			continue
 		}
 		rt, own := u.listed(q)
-		if own == nil || (rt.reader.isNetwork() && !online) || !u.willHave(obj(own["requires"]), append([]O{u.underWay}, order[:i]...)) {
+		if own == nil || (rt.reader.isNetwork() && !online) || !u.willHave(obj(own["requires"]), append(append([]O{u.underWay}, u.batch.requests()...), order[:i]...)) {
 			continue
 		}
 		entry := asInstalled(q, own)
@@ -288,9 +288,6 @@ func (u *updater) endTurn() {
 
 // packageFor: the package install item needs: the one prepared ahead, when
 // it is still what the source lists, else made now. Locked.
-//
-// Between here and the deploy tool's run is where several packages can go to
-// it in one: u.ahead holds the ready ones of the next installs (upcoming).
 func (u *updater) packageFor(item O, rt *runtime, entry, own O) (*preparedPackage, error) {
 	show := func(p *prep) {
 		u.atTurn, p.turn = p, true

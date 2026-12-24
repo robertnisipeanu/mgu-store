@@ -184,11 +184,12 @@ func (w *limitWriter) Write(p []byte) (int, error) {
 	return w.b.Write(p)
 }
 
-// deployStatus: the deploy tool's status --json, or nil. Blocks.
+// deployStatus: the deploy tool's status --json, or nil; without the units'
+// journals, which nothing here reads (an older tool gives them). Blocks.
 func deployStatus(conf map[string]string) O {
 	const limit = 60 * time.Second
 	start := time.Now()
-	out, errOut, err := runCapture(limit, conf["deploy"], "status", "--json")
+	out, errOut, err := runCapture(limit, conf["deploy"], "status", "--json", "--no-journal")
 	if err != nil {
 		why := err.Error()
 		if time.Since(start) >= limit {
@@ -277,6 +278,19 @@ func pendingOf(st O) []string {
 		}
 	}
 	return out
+}
+
+// canBatch: the deploy tool that gave status st takes several packages in one run (batch.go).
+func canBatch(st O) bool { return contains(strList(st["can"]), "install-batch") }
+
+// startsWith: id's change takes effect at the next start of the head unit.
+func startsWith(st O, id string) bool {
+	for _, x := range arr(st["pending_reboot"]) {
+		if p := obj(x); p != nil && p["id"] == id && p["reason"] == "the new version runs from its next start" {
+			return true
+		}
+	}
+	return false
 }
 
 func lostOf(st O) []O {

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Several components install in one run (`install-batch`): tools share one write to the system partition and one 10 s check of their services. One that fails is put back alone and the others stay installed. A run cut short by a power cut leaves every component installed or put back.
+- `status --json --no-journal` leaves out the units' journals, which take most of its time.
+
 ## 0.8.52
 
 - iDrive 7: an app-privacy or deploy tool update that changes what the app manager runs shows "Restart pending" and takes effect at the next start of the head unit, with no restart of the app manager and its apps. Apps are installed, updated and removed in place meanwhile. A rollback waits the same way.

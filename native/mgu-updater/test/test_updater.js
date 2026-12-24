@@ -1434,7 +1434,7 @@ function testSafeMode() {
         return until(() => u.state().safeMode, (s) => s === null && !u.leavingSafeMode, 10000, 'safe mode off in the state');
     }).then(() => {
         ok('safe mode: the deploy tool ran safe-mode off --yes once, then status', runs().filter((r) => r === 'safe-mode off --yes').length === 1 &&
-            runs()[runs().length - 1] === 'status --json', runs().join(' | '));
+            runs()[runs().length - 1] === 'status --json --no-journal', runs().join(' | '));
         const before = runs().length;
         ok('safe mode: out of safe mode the request runs nothing', u.handle({ op: 'safe-mode-off', secret: u.secret }) === null && runs().length === before);
         ok('safe mode: an older deploy tool, without safe_mode, reports none', u.state().safeMode === null);

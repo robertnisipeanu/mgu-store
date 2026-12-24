@@ -11,8 +11,12 @@
 # $FAKE_FAIL exits 1. is-enabled answers "enabled" for a unit file present in
 # $MGU_DEPLOY_SYSTEMD. is-system-running answers what $FAKE_UNITS/system holds,
 # else "running". show also gives <unit>.result's Result (success without
-# it).
+# it). The call whose number since $FAKE_SYSTEMCTL_KILL_FROM (lines of the log)
+# is $FAKE_SYSTEMCTL_KILL_AT kills the deploy tool once it has done its work.
 echo "$*" >> "$FAKE_SYSTEMCTL_LOG"
+if [ -n "$FAKE_SYSTEMCTL_KILL_AT" ] && [ "$(wc -l < "$FAKE_SYSTEMCTL_LOG")" -eq $((FAKE_SYSTEMCTL_KILL_FROM + FAKE_SYSTEMCTL_KILL_AT)) ]; then
+    trap 'kill -9 "$PPID"' EXIT
+fi
 if [ -n "$FAKE_FAIL" ] && [ "$*" = "$FAKE_FAIL" ]; then echo "failing as asked" >&2; exit 1; fi
 S="$FAKE_UNITS"
 active_of() {

@@ -333,7 +333,8 @@ deploy/hu connect --arm-debug --keep-armed --hold 1800   # bootstrap only, see a
 mgu-deploy.sh check [--artifact <file>...]
 mgu-deploy.sh install [--artifact <file>...] [--skip-older] [--other-source] [--leave <id>...] [--keep-safe-mode] [--repair] [--yes]
 mgu-deploy.sh install --older --artifact <file> [--keep-safe-mode] [--yes]   # an app older than the installed one
-mgu-deploy.sh status [--read-only] [--json]   # --read-only: changes nothing
+mgu-deploy.sh install-batch --artifact <file>... [--needs <id>=<id>]... [--cancellable] [--keep-safe-mode] --yes
+mgu-deploy.sh status [--read-only] [--json [--no-journal]]   # --read-only: changes nothing
 mgu-deploy.sh relay [<id>...] [--keep-safe-mode] --yes   # a stale tool's files again, without its install step
 mgu-deploy.sh setup <id> --yes                # a tool laid again, its install step included
 mgu-deploy.sh uninstall <id> [--yes]          # refused while an installed component requires it
@@ -366,6 +367,55 @@ installed from the artifact with its data carried over. Each artifact is its own
 changes are undone, and the ones installed before it stay. One changing
 command runs at a time; another waits for it, up to an hour.
 
+### Several components in one run
+
+`install-batch` (the updater's) installs several artifacts in one run and
+gives each an outcome of its own: one that is refused or fails is put back
+alone, and the rest goes on. Tools go before apps, in the order given, so
+the caller names what others need before them. A deploy tool that has the
+command lists `install-batch` under `can` in `status --json`.
+
+- **Shared:** the start, the lock and the checks of the head unit; for
+  consecutive tools the window in which `/` is writable, the
+  `daemon-reload` and the 10 s in which every restarted service is watched.
+  app-privacy, a tool that needs another of them, the version that is
+  installed already, a tool an earlier run left cut short, and tools that
+  share a file have a window of their own. When a shared window fails, each of its tools
+  goes back and is installed again on its own.
+- **Each one's own:** its snapshot, hooks, `check`, records and rollback. A
+  rollback puts back the tool's own files and takes out only its own names
+  from the lists the tools share. Apps go to the app manager one at a time.
+- `--needs a=b`: `a` is begun only once `b` of the same run is installed.
+- `--cancellable`: each artifact has an empty file `<artifact>.queued`
+  beside it, which the run takes away as it begins that artifact. The caller
+  cancels one by taking the file away first.
+
+The run prints a line for each step, `@batch ` and a JSON object naming the
+artifact by its path:
+
+| Line | Meaning |
+|---|---|
+| `{"at": <file>, "phase": "install"\|"check"}` | it is under way |
+| `{"done": <file>}` | it is installed, on disk with its records |
+| `{"failed": <file>, "why": <reason>, "refused": <bool>}` | it is as before (a first install whose service is not healthy stays, as in `install`); `refused`: nothing of it was changed |
+| `{"cancelled": <file>}` | not begun: its `.queued` file was gone |
+| `{"later": <file>}` | not begun: what it needs failed, it found no room in RAM beside the others, or it is an app and the app manager did not finish one before it in time; for another run |
+
+It exits 1 when one failed. An artifact without an outcome when the run
+ends was not finished: the run was stopped, or failed before it began any.
+
+A run cut short (killed, or a power cut) leaves each component done or put
+back. An app is put back at the next start as after any update cut short.
+A tool is marked in `state.json` while it changes and while it goes back;
+the next install or removal puts it back, and so does the check at the next
+start (`mgu-deploy-verify.service`). That can itself be cut or fail at any
+point and is then done again, five times in all. Until it is through
+`status` says its install was cut short, and the updater has it repaired;
+after the fifth `status` says why it could not be put back, and the updater
+installs the tool from its source, once.
+
+### Room and packages
+
 Install and update checks leave 512 MiB and 2,048 free inodes on
 `/var/opt` for other services. They use space available to ordinary
 users and account for unpacking, temporary copies and backups. The
@@ -397,6 +447,9 @@ At a start with less than 128 MiB or fewer than 256 free inodes it
 releases this file before recording the start. This can give the unit
 room to start if the service still runs. It cannot restore overwritten
 data or clear an exhausted app quota.
+
+`status --json --no-journal` leaves out the last lines of each unit's
+journal, which take most of its time.
 
 `status --json` reports `storage.available` in bytes and `storage.inodes`
 for `/var/opt`, or `null` for `storage` if it cannot be measured, and
