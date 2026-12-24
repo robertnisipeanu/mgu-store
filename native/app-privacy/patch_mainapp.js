@@ -47,7 +47,8 @@
  * fingerprint}, for check also record; restartNeeded is true while a
  * running MainApp started before the bundles were last written, and
  * mainapp names the MainApp release whose edits the bundles take (null on
- * a mismatch). Runs on the unit's own bundles write the record
+ * a mismatch). On iDrive 7 check reports patched with nextStart true while
+ * this release waits for the next start (waitsForStart). Runs on the unit's own bundles write the record
  * (RECORD_FILE); --record PATH writes it there for any bundles.
  */
 const childProcess = require('child_process');
@@ -1506,9 +1507,12 @@ function restartNeeded(files, procRoot, mainJs) {
         return false;
     }
     let newest = 0;
+    const now = Date.now();
     files.forEach((f) => {
         try {
-            newest = Math.max(newest, fs.statSync(f).mtimeMs);
+            const t = fs.statSync(f).mtimeMs;
+            // later than the clock: written before this start of the head unit, whose clock is not set yet
+            newest = t > now + 1000 ? newest : Math.max(newest, t);
         } catch (e) {
             // reported as a problem by the caller
         }
@@ -1759,9 +1763,11 @@ function runCommand(command, paths, log, mainapps) {
             remounted = true;
         }
         writes.forEach((j) => {
+            const before = j.state;
             writeText(j.path, j.target);
             j.sha256 = sha256(j.target);
             j.state = command === 'apply' ? 'patched' : 'unpatched';
+            j.before = { state: before, patchedBy: j.patchedBy };
             j.patchedBy = null;
             j.wrote = command;
             result.changed = true;
@@ -1771,6 +1777,20 @@ function runCommand(command, paths, log, mainapps) {
     } catch (e) {
         log('ERROR: ' + e.message);
         result.error = e.message;
+        // Both bundles or neither: MainApp and its installer run edits that belong together.
+        writes.filter((j) => j.wrote).forEach((j) => {
+            try {
+                writeText(j.path, j._text);
+                j.sha256 = sha256(j._text);
+                j.state = j.before.state;
+                j.patchedBy = j.before.patchedBy;
+                j.wrote = null;
+                log('  put back ' + j.path);
+            } catch (err) {
+                log('ERROR: ' + j.path + ' not put back: ' + err.message);
+            }
+        });
+        result.changed = writes.some((j) => j.wrote);
         return { result: refresh(result, jobs, known), code: 1, digests: digestsOf(jobs) };
     } finally {
         if (remounted) {
@@ -1813,6 +1833,29 @@ function run(command, paths, log, procRoot, sets, unit) {
         log('MainApp started before the bundles were last written; bounce its node child');
     }
     return r;
+}
+
+/* Whether this release waits for the head unit's next start, on iDrive 7:
+ * the deploy tool (DEPLOY_DIR) made it current and has it pending in this
+ * boot, and both bundles are the ones it recorded in place, which carry the
+ * release MainApp runs with. That is no fault of the bundles, though they
+ * lack this release's edits, or have a later one's it does not know. */
+const DEPLOY_DIR = '/var/opt/mgu-deploy';
+const BOOT_ID = '/proc/sys/kernel/random/boot_id';
+
+function waitsForStart(files, deployDir, bootId) {
+    try {
+        const json = (name) => JSON.parse(fs.readFileSync(path.join(deployDir, name), 'utf8'));
+        const applied = json('pair/pair.json').applied;
+        const sums = {};
+        files.forEach((f) => {
+            sums[f.kind] = f.sha256;
+        });
+        return sums.main === applied.main && sums.appmanagement === applied.app &&
+            json('state.json').pending_reboot.some((p) => p.id === 'app-privacy' && p.boot === bootId);
+    } catch (e) {
+        return false;
+    }
 }
 
 /* The result as the files now are: each edit as { id, title, file,
@@ -2207,7 +2250,17 @@ function main(argv) {
     }
     const log = json ? () => {} : out;
     const r = run(command, paths, log, null, null, unit);
-    const written = record(r, log);
+    const waits = command === 'check' && recordFile === RECORD_FILE && unit === 'ID7' && r.result.state !== 'patched' &&
+        waitsForStart(r.result.files, DEPLOY_DIR, fs.readFileSync(BOOT_ID, 'utf8').trim());
+    if (waits) {
+        r.result.state = 'patched';
+        r.result.nextStart = true;
+        r.result.restartNeeded = false;
+        r.code = 0;
+        log('patched by the release MainApp runs with; this one takes effect at the next start of the head unit');
+    }
+    // the record says what was made of the bundles: nothing by this release yet
+    const written = waits ? null : record(r, log);
     if (command === 'check' && recordFile) {
         r.result.record = written || readRecord(recordFile);
     }
@@ -2226,7 +2279,7 @@ module.exports = {
     UNITS, unitOf, bundlePathFor, resolveBundlePaths,
     updateHomes, UPDATE_EDITS, ATOMIC_WRITE_JS, ATOMIC_WRITE_SUFFIX, MAINAPP_DATA_DIR, PKG_FOLDER_RETRY_JS, FIX_EDITS, FIX_EDITS_21,
     EDIT_INFO, REQUIRED_EDITS, EDIT_TITLES, RECORD_FILE, RECORD_FINGERPRINTS, RECORD_HISTORY, BOOT_STAMP,
-    classify, applyPatches, removePatches, writeText, writeInPlace, run, stampPackage, checkApps, main
+    classify, applyPatches, removePatches, writeText, writeInPlace, run, waitsForStart, stampPackage, checkApps, main
 };
 
 if (require.main === module) {

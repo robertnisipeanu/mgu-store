@@ -15,5 +15,6 @@
   ],
   "enable": [{ "unit": "app-privacy.service", "target": "multi-user.target" }],
   "recmgr": ["app-privacy"],
-  "restart": []
+  "restart": [],
+  "check": ["patch_mainapp.js", "check"]
 }

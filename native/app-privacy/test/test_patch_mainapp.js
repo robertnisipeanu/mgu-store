@@ -777,6 +777,14 @@ test('restartNeeded while MainApp runs code older than the bundles', () => withB
         .result.restartNeeded, true);
     assert.strictEqual(patcher.run('check', b.paths, quiet, path.join(b.dir, 'none')).result.restartNeeded, false);
     rmrf(path.join(b.dir, 'proc'));
+    // The head unit's clock starts each start years back: files an earlier start wrote are later than it, and no
+    // reason to restart; one written since MainApp's start still is.
+    const later = Date.now() / 1000 + 3 * 365 * 86400;
+    Object.keys(b.paths).forEach((kind) => fs.utimesSync(b.paths[kind], later, later));
+    assert.strictEqual(patcher.run('check', b.paths, quiet, fakeProc(b.dir, 600, MAINAPP_OPTS)).result.restartNeeded, false);
+    fs.utimesSync(b.paths.appmanagement, past, past);
+    assert.strictEqual(patcher.run('check', b.paths, quiet, path.join(b.dir, 'proc')).result.restartNeeded, true);
+    rmrf(path.join(b.dir, 'proc'));
     // MainApp-21 counts for iDrive 8 only
     assert.strictEqual(patcher.run('check', b.paths, quiet, fakeProc(b.dir, 600, MAINAPP21)).result.restartNeeded, false);
     assert.strictEqual(patcher.run('check', b.paths, quiet, path.join(b.dir, 'proc'), patcher.UNITS.ID7.mainapps[0].sets, 'ID8')
@@ -2425,6 +2433,67 @@ test('writeText fsyncs target directory, preserves mode and refuses EBUSY on non
     }
     assert.strictEqual(fs.readFileSync(file, 'utf8'), 'updated content');
     assert.deepStrictEqual(fs.readdirSync(dir), ['bundle.js']);
+}));
+
+test('a bundle that cannot be written puts the other one back: both or neither', () => withBundles((b) => {
+    const original = { main: b.read('main'), appmanagement: b.read('appmanagement') };
+    const origRename = fs.renameSync;
+    const failing = (command, before) => {
+        const lines = [];
+        fs.renameSync = function (from, to) {
+            if (to === b.paths.appmanagement) {
+                throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' });
+            }
+            return origRename.apply(fs, arguments);
+        };
+        let r;
+        try {
+            r = patcher.run(command, b.paths, (l) => lines.push(l), b.dir, null, 'ID7');
+        } finally {
+            fs.renameSync = origRename;
+        }
+        assert.strictEqual(r.code, 1, lines.join('\n'));
+        assert.strictEqual(r.result.changed, false);
+        assert.strictEqual(r.result.state, before.state);
+        assert.ok(lines.some((l) => l.indexOf('put back ' + b.paths.main) >= 0), lines.join('\n'));
+        assert.strictEqual(b.read('main'), before.main);
+        assert.strictEqual(b.read('appmanagement'), before.appmanagement);
+    };
+    failing('apply', Object.assign({ state: 'unpatched' }, original));
+    assert.strictEqual(patcher.run('apply', b.paths, () => {}, b.dir, null, 'ID7').code, 0);
+    failing('revert', { state: 'patched', main: b.read('main'), appmanagement: b.read('appmanagement') });
+}));
+
+test('a release waits while the deploy tool has it pending in this boot over the bundles it recorded', () => withRoot((dir) => {
+    const files = [{ kind: 'main', sha256: 'm' }, { kind: 'appmanagement', sha256: 'a' }];
+    const put = (applied, pending) => {
+        fs.writeFileSync(path.join(dir, 'pair', 'pair.json'), JSON.stringify({ applied }));
+        fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ pending_reboot: pending }));
+    };
+    const pending = [{ id: 'app-privacy', reason: 'x', boot: 'b1' }];
+    assert.strictEqual(patcher.waitsForStart(files, dir, 'b1'), false, 'no deploy tool state');
+    fs.mkdirSync(path.join(dir, 'pair'));
+    put({ main: 'm', app: 'a' }, pending);
+    assert.strictEqual(patcher.waitsForStart(files, dir, 'b1'), true);
+    assert.strictEqual(patcher.waitsForStart(files, dir, 'b2'), false, 'after the start it is judged by its edits');
+    put({ main: 'm', app: 'other' }, pending);
+    assert.strictEqual(patcher.waitsForStart(files, dir, 'b1'), false, 'a bundle that is not the one recorded');
+    put({ main: 'm', app: 'a' }, [{ id: 'mgu-deploy', boot: 'b1' }]);
+    assert.strictEqual(patcher.waitsForStart(files, dir, 'b1'), false, 'another tool pending');
+    put(null, pending);
+    assert.strictEqual(patcher.waitsForStart(files, dir, 'b1'), false, 'no pair recorded');
+}));
+
+test('the component\'s check: 0 while both bundles carry this version\'s edits, else 1 naming the state', () => withBundles((b) => {
+    const c = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'component.json'), 'utf8'));
+    assert.deepStrictEqual(c.check, ['patch_mainapp.js', 'check']);
+    assert.ok(c.files.some((f) => f.path === c.check[0]));
+    let r = runTool(b.args(c.check[1]));
+    assert.strictEqual(r.code, 1);
+    assert.ok(r.stdout.indexOf('state: unpatched') >= 0, r.stdout);
+    assert.strictEqual(runTool(b.args('apply')).code, 0);
+    r = runTool(b.args(c.check[1]));
+    assert.strictEqual(r.code, 0, r.stdout);
 }));
 
 test('writeInPlace writes before truncating so shorter writes succeed and failed writes never zero the file', () => withRoot((dir) => {

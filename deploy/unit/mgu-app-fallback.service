@@ -4,10 +4,14 @@ RequiresMountsFor=/var/opt
 Before=oapcontroller.service app-privacy.service
 
 [Service]
+# With everything as at the last start the copy is bound with no Node. Else fallback_pair.js builds and
+# checks the copy and AppManagement.js, puts both in place, and watches the first start on them
+# (0: bind the copy, 4: main.js stays as it is). Should it not run at all, the copy is bound only while it,
+# main.js and AppManagement.js are as at the last start.
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=-/bin/sh -c 'grep -qs -e inflight -e homes_moving /var/opt/mgu-deploy/state.json || exit 0; /bin/sh /var/opt/mgu-deploy/mgu-deploy.sh recover-update'
-ExecStart=/bin/sh -c 'C=/var/opt/mgu-deploy/main.js; S=/var/opt/mgu-deploy/main.js.stamp; N=/run/mgu-deploy/main.fallback-boot.js; mkdir -p /run/mgu-deploy; B=/usr/lib/oap-mainapp/src/main.bundle.js; [ -f "$B" ] || B=/usr/lib/oap-mainapp/src/main.js; A=/usr/lib/oap-mainapp/src/AppManagement/AppManagement.bundle.js; [ -f "$A" ] || A=/usr/lib/oap-mainapp/src/AppManagement/AppManagement.js; P=/var/opt/app-privacy/current/patch_mainapp.js; [ -f "$P" ] || P=; inputs() { md5sum "$B" "$A" /var/opt/mgu-deploy/current/fallback_build.js $P /etc/systemd/system/mgu-app-fallback.service 2>&1; }; if [ -f "$S" ] && [ "$(cat "$S")" = "$(inputs; md5sum "$C" 2>&1)" ]; then echo "fallback copy unchanged since its build: $C"; mount --bind "$C" "$B"; exit; fi; rm -f "$S"; /usr/bin/node /var/opt/mgu-deploy/current/fallback_build.js "$B" "$N" /var/opt/public/oap/oap_12201/data/custom_apps.json || exit 0; if [ -f /var/opt/app-privacy/current/patch_mainapp.js ]; then /usr/bin/node /var/opt/app-privacy/current/patch_mainapp.js apply --main "$N" --json >/dev/null && /usr/bin/node --check "$N" || exit 0; fi; cmp -s "$N" "$C" || { cp -f "$N" "$C.tmp" && mv -f "$C.tmp" "$C"; } || exit 0; rm -f "$N"; { inputs; md5sum "$C" 2>&1; } > "$S.tmp" && mv "$S.tmp" "$S"; mount --bind "$C" "$B"'
+ExecStart=/bin/sh -c 'C=/var/opt/mgu-deploy/main.js; S=/var/opt/mgu-deploy/main.js.stamp; mkdir -p /run/mgu-deploy; B=/usr/lib/oap-mainapp/src/main.bundle.js; [ -f "$B" ] || B=/usr/lib/oap-mainapp/src/main.js; A=/usr/lib/oap-mainapp/src/AppManagement/AppManagement.bundle.js; [ -f "$A" ] || A=/usr/lib/oap-mainapp/src/AppManagement/AppManagement.js; P=/var/opt/app-privacy/current/patch_mainapp.js; [ -f "$P" ] || P=; inputs() { md5sum "$B" "$A" /var/opt/mgu-deploy/current/fallback_build.js $P /etc/systemd/system/mgu-app-fallback.service 2>&1; }; if [ -f "$S" ] && [ "$(cat "$S")" = "$(inputs; md5sum "$C" 2>&1)" ]; then echo "fallback copy unchanged since its build: $C"; mount --bind "$C" "$B"; exit; fi; /usr/bin/node /var/opt/mgu-deploy/current/fallback_pair.js boot /var/opt/mgu-deploy /run/mgu-deploy "$B" "$A" "$C" "$P" /etc/systemd/system/mgu-app-fallback.service; R=$?; [ $R = 4 ] && exit 0; [ $R = 0 ] || for F in "$B" "$A" "$C"; do grep -qxF "$(md5sum "$F")" "$S" || exit 0; done; mount --bind "$C" "$B"'
 ExecStop=/bin/sh -c 'umount /usr/lib/oap-mainapp/src/main.bundle.js 2>/dev/null || umount /usr/lib/oap-mainapp/src/main.js || true'
 
 [Install]

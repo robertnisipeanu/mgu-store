@@ -4,7 +4,7 @@
  * Builds the provisioning-fallback copy of the app manager's main.js
  * from the stock file as it stands now:
  *
- *   node fallback_build.js <stock main.js> <copy out> [custom_apps.json [in-place request file]]
+ *   node fallback_build.js <stock main.js> <copy out> [custom_apps.json [in-place request file [run folder]]]
  *
  * The copy carries one fallback in ProvisioningNotifier, from
  * custom_apps.json, a map of appId to its provisioning flags
@@ -66,7 +66,11 @@
  * optional, as the hook's: when either does not occur exactly once, the
  * copy is built without it, and says so on stdout.
  *
- * On iDrive 7 every edit of the copy also waits on its guard (guardSource7):
+ * On iDrive 7 the copy first looks whether it is the second MainApp on a
+ * new copy whose first one died early, and then runs the one before
+ * (trialSource; fallback_pair.js, which builds and changes the copy).
+ *
+ * Every edit of the iDrive 7 copy also waits on its guard (guardSource7):
  * when a manager mgu-deploy restarted died within the watch after its
  * start, the copy runs as the stock file for the rest of the boot. On
  * iDrive 8 the hook alone waits on its guard (guardSource), which is off
@@ -84,6 +88,7 @@ var INPLACE_MARK = '/* mgu-deploy in-place install */';
 var INPLACE_ANCHOR = 'mainApp.init()}).then(()=>{';
 /* MainApp 6.4.8 initializes its bookmark controller beside MainApp */
 var INPLACE_ANCHOR_6_4_8 = 'Promise.all([mainApp.init(),bookmarkController.init()])}).then(()=>{';
+var TRIAL_MARK = '/* mgu-deploy first start */';
 var FIRST_MARK = '/* mgu-deploy apps first */';
 /* the end of MainApp's own makeMethodQueued module (utils/makeMethodQueued, the one the
  * controller requires; oap-sdk's copy of it is another module), where its queues are in scope */
@@ -105,18 +110,19 @@ var DEFAULT_FLAGS = { '-enabled': 'true', '-allowed': 'true', '-appStartType': '
  * started within watchMs of that claimed or watched manager's start means
  * it died there: the guard, evaluated once as the copy loads, is off and
  * says so in the file (off), and the copy runs as the stock file for the
- * rest of the boot. Without a bounce in this boot, or when the guard
+ * rest of the boot. Times are the uptimes (up) both sides record, or, where
+ * one has none, the clock's, which the head unit sets some time after its start. Without a bounce in this boot, or when the guard
  * cannot read or write its file, it is on. */
 function guardSource7(guardPath) {
     return 'const __mguDeployGuard=(()=>{try{const fs=require("fs"),G=' + JSON.stringify(guardPath) +
         ',boot=fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim(),' +
-        'start=Date.now()-Math.round(1e3*process.uptime());let g=null;' +
+        'start=Date.now()-Math.round(1e3*process.uptime()),up=require("os").uptime()-process.uptime(),N=v=>"number"==typeof v;let g=null;' +
         'try{g=JSON.parse(fs.readFileSync(G,"utf8"))}catch(e){}' +
         'if(!g||g.boot!==boot)return{on:!0,why:null};' +
         'const b=g.bounce,save=()=>{fs.writeFileSync(G+".tmp",JSON.stringify(g)+"\\n"),fs.renameSync(G+".tmp",G)},' +
-        'gone=[g.first,g.watch].filter(m=>m&&m.pid!==process.pid&&b&&start<m.start+b.watchMs)[0];' +
-        'let why=g.off||(gone?`MainApp restarted ${Math.round((start-gone.start)/1e3)}s after mgu-deploy restarted it`:null);' +
-        'why?g.off||(g.off=why,save()):b&&!g.first&&start>=b.at-2e3&&(g.first={pid:process.pid,start:start},save());' +
+        'gone=[g.first,g.watch].filter(m=>m&&m.pid!==process.pid&&b&&(N(m.up)?up<m.up+b.watchMs/1e3:start<m.start+b.watchMs))[0];' +
+        'let why=g.off||(gone?`MainApp restarted ${Math.round(N(gone.up)?up-gone.up:(start-gone.start)/1e3)}s after mgu-deploy restarted it`:null);' +
+        'why?g.off||(g.off=why,save()):b&&!g.first&&(N(b.up)?up>=b.up-2:start>=b.at-2e3)&&(g.first={pid:process.pid,start:start,up:up},save());' +
         'return{on:!why,why:why}}catch(e){return{on:!0,why:null}}})();global.__mguDeployGuard=__mguDeployGuard;';
 }
 function helperSource(listPath) {
@@ -146,7 +152,9 @@ var HOOK = 'if(!__mguDeployGuard.on);else if(isMainapp&&section===mainAppSection
 /* Runs in the app manager once MainApp has initialized, with main.js's own
  * appManager (AppManagementController; on MainApp 6.5.5 and 6.4.8, which have none,
  * the AppManagerStub itself), appRegistry and logger. It writes
- * the status file {pid, start, at, state: "ready"} and reads the request
+ * the status file {pid, start, at, boot, up, state: "ready"} (boot, up: the
+ * boot id and the uptime as it is written, which name the process whatever
+ * the clock does) and reads the request
  * file as its folder changes (a watch on the folder, or on the folder above
  * it until the folder is there), and, once a watch could not be made or
  * failed (no inotify instance left for the user, say), every 5 s until it
@@ -176,7 +184,8 @@ var HOOK = 'if(!__mguDeployGuard.on);else if(isMainapp&&section===mainAppSection
 /* iDrive 7: the AppManagerStub is the controller's appManager, or on
  * MainApp 6.5.5 and 6.4.8, which have no controller (ID7_NO_CONTROLLER), the hook's
  * appManager itself. */
-var ID7 = { start: 'const g=global.__mguDeployGuard;if(g&&!g.on)return void put({state:"off",why:g.why});', stub: '_', installer: 'mgr&&mgr.appManager', run: '"update"===r.action?mgr.update(r.app,"PLATFORM"):' +
+var ID7 = { start: 'const g=global.__mguDeployGuard;if(g&&!g.on)return void put({state:"off",why:g.why});', stub: '_',
+    stamp: ',boot:(()=>{try{return fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim()}catch(e){return null}})(),up:require("os").uptime()', installer: 'mgr&&mgr.appManager', run: '"update"===r.action?mgr.update(r.app,"PLATFORM"):' +
     '"uninstall"===r.action?mgr.uninstall(r.app):mgr.install(r.app)', args: '(appManager,appRegistry,logger)' };
 var ID7_NO_CONTROLLER = Object.assign({}, ID7, { installer: 'mgr&&(mgr.appManager||mgr)' });
 /* MainApp-21: its provisioning handler's anchor, the hook's (the start-up's
@@ -374,6 +383,44 @@ function firstSources(listPath) {
             'global.__mguDeployFirst(this,this.queuedRecursiveRetry))' + FIRST_MARK };
 }
 
+/* The first start on a new copy (fallback_pair.js, "trial"), iDrive 7: while
+ * runDir/trial is there, the first MainApp that loads the copy leaves its
+ * pid and its start in it (claim, by the system's uptime, which no clock
+ * change moves). Another one that started less than TRIAL_WATCH_S after it
+ * means the first died early, a file cut short by its death included: it asks for the pair before (again),
+ * waits for it to be in place (runDir/trial-back, root's, naming the file)
+ * and runs that file in this process, so oapcontroller counts one death. With no answer within
+ * TRIAL_WAIT_S it runs the main.js saved for that, when there is one. The
+ * whole bundle is the other branch: a block, not a return, since MainApp's
+ * bytecode loader (up to 6.x) runs it outside a module, in a context of its
+ * own with require, process, exports and module, which the bundle itself
+ * takes Node's modules from; the file before runs in Node's own context, so
+ * process says it runs. The wait is a spawned sleep: the
+ * 2019 head units' Node 8.9.4 has no SharedArrayBuffer to wait on. On any error the copy runs as it is. */
+var TRIAL_WATCH_S = 180, TRIAL_WAIT_S = 15;
+function trialSource(runDir, previous) {
+    return 'let __mguPrevious=(()=>{try{const fs=require("fs"),os=require("os"),R=' + JSON.stringify(runDir) + ',T=R+"/trial";' +
+        'if(process.__mguPreviousRuns||!fs.existsSync(T))return null;' +
+        'const me={pid:process.pid,up:os.uptime()-process.uptime()};' +
+        'try{fs.writeFileSync(T+"/claim",JSON.stringify(me),{flag:"wx"});return null}catch(e){if(e.code!=="EEXIST")return null}' +
+        'let first;try{first=JSON.parse(fs.readFileSync(T+"/claim","utf8"))}catch(e){first={pid:0,up:me.up}}' +
+        'if(first.pid===me.pid||me.up-first.up>=' + TRIAL_WATCH_S + ')return null;' +
+        'try{fs.writeFileSync(T+"/again",JSON.stringify(me))}catch(e){}' +
+        'let file=' + JSON.stringify(previous) + ';const cp=require("child_process"),end=os.uptime()+' + TRIAL_WAIT_S + ';' +
+        'for(;;){try{file=JSON.parse(fs.readFileSync(R+"/trial-back","utf8")).file;break}catch(e){if(os.uptime()>=end)break;' +
+        'const r=cp.spawnSync("sleep",["1"],{stdio:"ignore",timeout:200});if(r.error&&r.error.code!=="ETIMEDOUT")for(const t=os.uptime()+.2;os.uptime()<t;);}}' +
+        'const text=fs.readFileSync(file,"utf8").replace(/^\uFEFF/,"").replace(/^#!/,"//");' +
+        'return new(require("vm").Script)(require("module").wrap(text),{filename:file})}catch(e){return null}})();' +
+        'if(__mguPrevious){process.__mguPreviousRuns=!0;__mguPrevious.runInThisContext()(' +
+        '"undefined"==typeof exports?{}:exports,require,"undefined"==typeof module?void 0:module,' +
+        '"undefined"==typeof __filename?void 0:__filename,"undefined"==typeof __dirname?void 0:__dirname)}else{' + TRIAL_MARK;
+}
+/* src with the first-start check around it, behind a #! line, a byte order mark and a "use strict". */
+function withTrial(src, runDir, previous) {
+    var head = /^(?:#![^\r\n]*[\r\n]+|\uFEFF)?(?:(?:"use strict"|'use strict');\s*)?/.exec(src)[0];
+    return head + trialSource(runDir, previous) + src.slice(head.length) + '\n}';
+}
+
 function once(src, anchor, what) {
     var i = src.indexOf(anchor);
     if (i < 0 || src.indexOf(anchor, i + 1) >= 0) {
@@ -388,9 +435,10 @@ function main() {
     var inFile = process.argv[2], outFile = process.argv[3];
     var listPath = process.argv[4] || '/var/opt/public/oap/oap_12201/data/custom_apps.json';
     var requestPath = process.argv[5] || '/var/opt/mgu-deploy/inplace/request.json';
+    var runDir = process.argv[6] || '/run/mgu-deploy';
     if (!inFile || !outFile) {
         process.stderr.write('usage: node fallback_build.js <stock main.js> <copy out> ' +
-            '[custom_apps.json [in-place request file]]\n');
+            '[custom_apps.json [in-place request file [run folder]]]\n');
         return 2;
     }
     var src = fs.readFileSync(inFile, 'utf8');
@@ -440,6 +488,7 @@ function main() {
                 .sort(function (x, y) { return y.at - x.at; });
             edits.forEach(function (e) { src = src.slice(0, e.at) + e.text + src.slice(e.at); });
         }
+        src = withTrial(src, runDir, path.join(path.dirname(path.dirname(requestPath)), 'pair', 'main.js'));
     }
     var body = src;
     if (body.charAt(0) === '#' && body.charAt(1) === '!') {

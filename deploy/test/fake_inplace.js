@@ -53,8 +53,10 @@ let mode = allMode;
 const btime = Number(/btime (\d+)/.exec(fs.readFileSync(env.MGU_DEPLOY_PROC_STAT, 'utf8'))[1]);
 const stat = path.join(env.MGU_DEPLOY_PROC, String(process.pid), 'stat');
 fs.mkdirSync(path.dirname(stat), { recursive: true });
-fs.writeFileSync(stat, `${process.pid} (node) S 1 ${process.pid} ${process.pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ` +
-    `${Math.round((Date.now() / 1000 - btime) * 100)} 0 0\n`);
+// by the unit's uptime when it has one, as the kernel counts both; else from the boot time, a whole second
+let ticks = Math.round((Date.now() / 1000 - btime) * 100);
+try { ticks = Math.floor(parseFloat(fs.readFileSync(path.join(env.MGU_DEPLOY_PROC, 'uptime'), 'utf8')) * 100) || ticks; } catch (e) { /* none */ }
+fs.writeFileSync(stat, `${process.pid} (node) S 1 ${process.pid} ${process.pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${ticks} 0 0\n`);
 fs.writeFileSync(`${env.FAKE_MGR_PIDFILE}.inplace`, String(process.pid));
 fs.writeFileSync(env.FAKE_MGR_PIDFILE, String(process.pid));
 

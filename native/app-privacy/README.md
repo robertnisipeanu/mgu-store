@@ -150,7 +150,9 @@ MainApp-21 is not to be bounced for this patch, whoever runs the tool;
 `nextStart` is true while the running MainApp-21 has not loaded the
 bundles as they are now.
 
-Installing or updating the component writes the new release's patch at
+An update on iDrive 7 waits for the next start of the head unit when the
+running MainApp has the patch of the release before; `check --json` then
+says `nextStart`. Otherwise installing or updating the component writes the new release's patch at
 once: the installer runs `apply --json` and, on iDrive 7, bounces MainApp
 when it reports `changed` or `restartNeeded` (INTEGRATION.md §3). On
 iDrive 8 MainApp-21 is not bounced: the patch takes effect at the next

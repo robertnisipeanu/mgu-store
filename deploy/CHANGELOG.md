@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- iDrive 7: an app-privacy or deploy tool update that changes what the app manager runs shows "Restart pending" and takes effect at the next start of the head unit, with no restart of the app manager and its apps. Apps are installed, updated and removed in place meanwhile. A rollback waits the same way.
+- iDrive 7: the start changes the app manager's two files together, from builds checked first, and keeps the ones before when that fails. When the app manager dies early in its first start on new files, the ones before are back after that one death. `status --json` says so as `fallback.pair`.
+- An app install, update or removal on iDrive 7 is several seconds faster: while the app manager's files have their recorded checksums, app-privacy is not applied and the fallback copy not built again.
+- The head unit setting its clock during a start does not make an in-place install time out or restart the app manager.
+
 ## 0.8.51
 
 - Another Store's updater or deploy tool is refused while the MGU Store is installed.
