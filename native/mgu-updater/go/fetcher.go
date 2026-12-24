@@ -95,14 +95,16 @@ func freeBytes(dir string) int64 {
 // scratchReserve more when that is /run's), else state_dir.
 //
 // Work ahead of its install (aheadWork) only ever gets RAM, and leaves
-// aheadSpare of it: without room it fails (errNoRoom, errAtTurn). The packages it
-// made wait here (keepSpare), and give way when the item being installed
+// aheadSpare of it: without room it fails (errNoRoom, errAtTurn); onFree says
+// when to try again. The packages it made wait here (keepSpare), and give way when the item being installed
 // (turnWork) needs the room, so that never goes to disk for their sake.
 type scratch struct {
 	mu                   sync.Mutex
 	freed                *sync.Cond // on mu: ahead work gave room back, or can
 	ahead                int64      // of used, what ahead work holds
 	spares               []*spareFile
+	frees                int    // counts the rooms in RAM given back
+	onFree               func() // called, without mu, after each
 	confV                atomic.Pointer[map[string]string]
 	used                 int64
 	diskBytes, diskFiles int64
@@ -125,9 +127,10 @@ func (s *scratch) conf() map[string]string { return *s.confV.Load() }
 type workKind int
 
 const (
-	otherWork workKind = iota
-	turnWork           // the item being installed
-	aheadWork          // a queued item, before its turn
+	otherWork    workKind = iota
+	turnWork              // the item being installed
+	aheadWork             // a queued item, before its turn
+	aheadPackage          // the finished package of one
 )
 
 // work: for whom something is fetched or built; it ends early, with
@@ -148,11 +151,11 @@ func (w work) stopped() bool {
 
 var (
 	errStopped = errors.New("stopped")
-	errNoRoom  = errors.New("no room in RAM")     // for ahead work, until an install gives some back
+	errNoRoom  = errors.New("no room in RAM")     // for ahead work, until some is given back
 	errAtTurn  = errors.New("needs too much RAM") // for ahead work
 )
 
-// aheadSpare: the RAM ahead work leaves to source reads and icons.
+// aheadSpare: the RAM ahead work leaves to source reads, icons and the packages it makes.
 const aheadSpare = 16 << 20
 
 // spareFile: a package made ahead: its folder, and its room's release.
@@ -344,28 +347,37 @@ func (s *scratch) takeLeaving(kind workKind, ramBytes, diskBytes, files int64, k
 	if kind == turnWork {
 		s.clearAhead(ramBytes)
 	}
-	if kind == aheadWork {
-		if ramBytes <= 0 || ramBytes+aheadSpare > s.max() {
+	early := kind == aheadWork || kind == aheadPackage
+	if early {
+		spare := int64(aheadSpare)
+		if kind == aheadPackage {
+			spare = 0
+		}
+		if ramBytes <= 0 || ramBytes+spare > s.max() {
 			return room{}, errAtTurn
 		}
-		if !s.fits(ramBytes + aheadSpare) {
+		if !s.fits(ramBytes + spare) {
 			return room{}, errNoRoom
 		}
 	}
 	if s.fits(ramBytes) {
 		s.used += ramBytes
-		if kind == aheadWork {
+		if early {
 			s.ahead += ramBytes
 		}
 		return room{dir: s.dir(), ram: true, release: func() {
 			once.Do(func() {
 				s.mu.Lock()
 				s.used -= ramBytes
-				if kind == aheadWork {
+				if early {
 					s.ahead -= ramBytes
 					s.freed.Broadcast()
 				}
+				s.frees++
 				s.mu.Unlock()
+				if s.onFree != nil {
+					s.onFree()
+				}
 			})
 		}}, nil
 	}
@@ -411,6 +423,26 @@ func (s *scratch) clearAhead(bytes int64) {
 		s.freed.Wait()
 		s.read = nil
 	}
+}
+
+// hasRoom: bytes fit in RAM as things are.
+func (s *scratch) hasRoom(bytes int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fits(bytes)
+}
+
+func (s *scratch) freeCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.frees
+}
+
+// gaveWay: package f is no longer there.
+func (s *scratch) gaveWay(f *spareFile) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return f != nil && f.gone
 }
 
 // keepSpare: a package made ahead waits for its install, or gives way.

@@ -14,12 +14,12 @@ package main
 // next ones in the order the installs will run (upcoming), and stops those
 // whose request was cancelled or whose source changed, went away or lists
 // something else by now. Ahead work takes RAM only (scratch), and waits
-// while there is no room; at most aheadParallel downloads and as many
+// for room where there is none (withRoom); at most aheadParallel downloads and as many
 // builds are under way.
 //
-// Builds run side by side, each as a uid of its own (buildRoles): one at a
-// time beside an install, which leaves the head unit little idle CPU, all
-// of them while nothing installs. A build ahead waits for the tools it runs
+// Builds run side by side in the queue's order, each as a uid of its own
+// (buildRoles): one at a time beside an install, which leaves the head unit
+// little idle CPU, all of them while nothing installs. A build ahead waits for the tools it runs
 // on that install before it, and an install waits for the ahead work that
 // it would break (clearFor): a tool's for the builds running on it, the
 // uplink's, which restarts the internet, for every download and network
@@ -38,6 +38,7 @@ import (
 const (
 	aheadParallel      = 3
 	buildsBesideAnItem = 1
+	buildExtra         = 16 << 20 // what a build is given beside its repo's files
 )
 
 // prep: the package of one install in the making. Its fields are the state lock's.
@@ -54,6 +55,7 @@ type prep struct {
 	done    *future
 	net     bool // it downloads, or its build does
 	waiting bool // for a build slot
+	starved bool // for room in RAM
 	slot    string
 	pkg     *preparedPackage
 	err     error
@@ -160,12 +162,14 @@ func (u *updater) prepareAhead() {
 		return
 	}
 	order := u.upcoming()
+	u.runOrder = order
 	wanted := map[string]bool{}
 	for _, q := range order {
 		id := str(q, "id")
 		if p := u.ahead[id]; p != nil && q["op"] == "install" {
 			rt, own := u.listed(q)
-			wanted[id] = own != nil && rt == p.rt && toJSON(asInstalled(q, own)) == p.made
+			wanted[id] = own != nil && rt == p.rt && toJSON(asInstalled(q, own)) == p.made &&
+				!(p.pkg != nil && u.scratch.gaveWay(p.pkg.spare))
 		}
 	}
 	for id, p := range u.ahead {
@@ -180,9 +184,6 @@ func (u *updater) prepareAhead() {
 	}
 	builds, downloads := 0, 0
 	for _, p := range u.ahead {
-		if p.err != nil && errors.Is(p.err, errNoRoom) {
-			return // the ones after it wait with it
-		}
 		if !p.ended() {
 			if p.scripted() {
 				builds++
@@ -275,18 +276,13 @@ func (u *updater) beginTurn(item O) {
 	}
 }
 
-// endTurn: nothing kept of the request that ended; what found no room may try again. Locked.
+// endTurn: nothing kept of the request that ended. Locked.
 func (u *updater) endTurn() {
 	if u.atTurn != nil {
 		u.giveUp(u.atTurn)
 		u.atTurn = nil
 	}
 	u.underWay, u.holds = nil, ""
-	for id, p := range u.ahead {
-		if p.ended() && errors.Is(p.err, errNoRoom) {
-			delete(u.ahead, id)
-		}
-	}
 }
 
 // packageFor: the package install item needs: the one prepared ahead, when
@@ -340,7 +336,8 @@ func (u *updater) clearFor(unit string) {
 			if p.ended() || p.waiting && !u.toolsReady(p) {
 				continue
 			}
-			wait = wait || uplink && p.net || p.slot != "" && p.uses(unit, u.conf)
+			// one that waits for room gets it only from a build that ends, or an install
+			wait = wait || uplink && p.net && (!p.starved || len(u.building) > 0) || p.slot != "" && p.uses(unit, u.conf)
 		}
 		if !wait {
 			break
@@ -435,7 +432,11 @@ func (u *updater) makePackage(p *prep) (*preparedPackage, error) {
 		vmu.Lock()
 		defer vmu.Unlock()
 		drop()
-		r, err := u.scratch.take(p.work().kind, sz, sz, 3)
+		kind := turnWork
+		if p.ahead {
+			kind = aheadPackage
+		}
+		r, err := u.scratch.take(kind, sz, sz, 3)
 		if err != nil {
 			return "", err
 		}
@@ -469,17 +470,18 @@ func (u *updater) makePackage(p *prep) (*preparedPackage, error) {
 		return nil, errors.New("download does not match the catalog (size or sha256)")
 	}
 	if g.inMemory {
-		sum := g.sha256()
-		u.unlocked(func() {
-			var f string
-			if f, err = to(int64(len(g.data))); err == nil {
-				err = os.WriteFile(f, g.data, 0o600)
-			}
-			g = &got{file: f, size: int64(len(g.data)), sha: sum}
-		})
-		if err != nil {
+		var f string
+		if err := u.withRoom(p, func() (err error) {
+			u.unlocked(func() {
+				if f, err = to(int64(len(g.data))); err == nil {
+					err = os.WriteFile(f, g.data, 0o600)
+				}
+			})
+			return err
+		}); err != nil {
 			return nil, err
 		}
+		g = &got{file: f, size: int64(len(g.data)), sha: g.sha256()}
 	}
 	kept = true
 	pkg.g = g
@@ -502,8 +504,10 @@ func (u *updater) artifact(p *prep, opts artOpts) (*got, error) {
 	}
 	if !truthy(entry["path"]) {
 		var g *got
-		var err error
-		u.unlocked(func() { g, err = reader.artifact(entry, progress, opts) })
+		err := u.withRoom(p, func() (err error) {
+			u.unlocked(func() { g, err = reader.artifact(entry, progress, opts) })
+			return err
+		})
 		return g, err
 	}
 	commit := str(entry, "commit")
@@ -515,8 +519,10 @@ func (u *updater) artifact(p *prep, opts artOpts) (*got, error) {
 	files := func(paths []string) ([]tarFile, bool, error) {
 		var f []tarFile
 		var partial bool
-		var err error
-		u.unlocked(func() { f, partial, err = reader.files(commit, progress, underDir, paths, opts.work) })
+		err := u.withRoom(p, func() (err error) {
+			u.unlocked(func() { f, partial, err = reader.files(commit, progress, underDir, paths, opts.work) })
+			return err
+		})
 		return f, partial, err
 	}
 	var donor *donorAnswer
@@ -569,11 +575,20 @@ func (u *updater) artifact(p *prep, opts artOpts) (*got, error) {
 		if err != nil {
 			return nil, err
 		}
-		slot, err := u.takeSlot(p)
-		if err != nil {
+		size := roomOf(made, u.ctx.maxBuildBytes)
+		var rm room
+		if err := u.takeSlot(p, func() (err error) {
+			if p.ahead {
+				rm, err = u.scratch.take(aheadWork, size.usual, 0, size.files)
+			}
+			return err
+		}); err != nil {
 			return nil, err
 		}
 		defer u.leaveSlot(p)
+		if p.ahead {
+			defer rm.release()
+		}
 		if donor == nil {
 			donor = u.askDonor()
 		}
@@ -584,9 +599,13 @@ func (u *updater) artifact(p *prep, opts artOpts) (*got, error) {
 		if wait := time.Until(u.fetcher.notBefore); wait > 0 {
 			u.unlocked(func() { time.Sleep(wait) })
 		}
-		return u.buildIn(p, slot, made, donor.info, opts.to)
+		return u.buildIn(p, rm, size, made, donor.info, opts.to)
 	}
-	res, err := build(first)
+	built := func(files []tarFile) (g *got, err error) {
+		err = u.withRoom(p, func() (err error) { g, err = build(files); return err })
+		return g, err
+	}
+	res, err := built(first)
 	if err != nil && !p.stopped() && !errors.Is(err, errNoRoom) && !errors.Is(err, errAtTurn) {
 		if narrowed != "" {
 			err = fmt.Errorf("%s (%s)", err.Error(), narrowed)
@@ -600,7 +619,7 @@ func (u *updater) artifact(p *prep, opts artOpts) (*got, error) {
 			if err == nil {
 				p.net = truthy(obj(entry["script"])["network"])
 				u.showPhase(p, O{"phase": "build"})
-				res, err = build(whole)
+				res, err = built(whole)
 			}
 		}
 	}
@@ -664,7 +683,7 @@ func (u *updater) toolsReady(p *prep) bool {
 	if u.underWay != nil && u.underWay["id"] != p.id && p.uses(itemUnit(u.underWay), u.conf) {
 		return false
 	}
-	for _, q := range u.upcoming() {
+	for _, q := range u.runOrder {
 		if q["id"] == p.id {
 			break
 		}
@@ -695,28 +714,77 @@ func (u *updater) mayBuild(p *prep) bool {
 	} else if t.waiting {
 		return false
 	}
+	for _, q := range u.runOrder {
+		if q["id"] == p.id {
+			break
+		}
+		// one short of room does not hold back what may fit
+		if x := u.ahead[str(q, "id")]; x != nil && x.waiting && !x.starved && u.toolsReady(x) {
+			return false
+		}
+	}
 	return len(u.building) < limit
 }
 
-// takeSlot: waits until p's build may run; the build role it runs as. Locked.
-func (u *updater) takeSlot(p *prep) (string, error) {
+// takeSlot: waits until p's build may run and gets its room: p.slot is the
+// build role it runs as. Locked.
+func (u *updater) takeSlot(p *prep, takeRoom func() error) error {
 	p.waiting = true
-	defer func() { p.waiting = false }()
+	defer func() { p.waiting, p.starved = false, false }()
 	u.wake.Broadcast()
 	for {
 		if p.stopped() {
-			return "", errStopped
+			return errStopped
 		}
-		if u.mayBuild(p) {
-			for _, role := range buildRoles {
-				if !u.building[role] && (role == buildRoles[0] || u.conf[role+"_uid"] != "") {
-					u.building[role] = true
-					p.slot = role
-					return role, nil
-				}
+		if role := u.freeRole(); role != "" && u.mayBuild(p) {
+			err := takeRoom()
+			if err == nil {
+				u.building[role] = true
+				p.slot = role
+				return nil
+			}
+			if !errors.Is(err, errNoRoom) || p.turn {
+				return err
+			}
+			if !p.starved {
+				p.starved = true
+				u.wake.Broadcast()
 			}
 		}
 		u.wake.Wait()
+	}
+}
+
+func (u *updater) freeRole() string {
+	for _, role := range buildRoles {
+		if !u.building[role] && (role == buildRoles[0] || u.conf[role+"_uid"] != "") {
+			return role
+		}
+	}
+	return ""
+}
+
+// withRoom: f, again each time RAM is given back while it finds none and p
+// is not at its turn. Locked.
+func (u *updater) withRoom(p *prep, f func() error) error {
+	for {
+		seen := u.scratch.freeCount()
+		err := f()
+		if !p.ahead || !errors.Is(err, errNoRoom) {
+			return err
+		}
+		p.starved = true
+		u.wake.Broadcast()
+		for !p.turn && !p.stopped() && u.scratch.freeCount() == seen {
+			u.wake.Wait()
+		}
+		p.starved = false
+		if p.turn {
+			return err
+		}
+		if p.stopped() {
+			return errStopped
+		}
 	}
 }
 
@@ -748,36 +816,32 @@ func (u *updater) reposWanted(but *prep) map[string]bool {
 	return wanted
 }
 
-// buildIn: a build in RAM with three times its repo's size as its room when
-// that fits, run again in state_dir when it needs more (at its turn). Locked.
-func (u *updater) buildIn(p *prep, role string, made *madeOver, donor *donorInfo, to func(int64) (string, error)) (*got, error) {
-	u.ctx.batch.releaseMem(u.reposWanted(p))
+// buildRoom: the RAM a build gets: usual is enough for nearly every build,
+// most for one that writes twice its repo's size.
+type buildRoom struct{ usual, most, files int64 }
+
+func roomOf(made *madeOver, limit int64) buildRoom {
 	var repo int64
 	for _, f := range made.files {
 		repo += int64(len(f.data))
 	}
-	need := 3 * repo
-	limit := u.ctx.maxBuildBytes
-	if need > limit {
-		need = limit
-	}
-	files := int64(len(made.files)) + 8
-	take := func(ram int64) (rm room, err error) {
-		u.unlocked(func() { rm, err = u.scratch.take(p.work().kind, ram, limit, files) })
-		return rm, err
-	}
-	rm, err := take(need)
-	if err != nil {
-		return nil, err
-	}
-	defer rm.release()
+	most := min(3*repo, limit)
+	return buildRoom{usual: min(repo+buildExtra, most), most: most, files: int64(len(made.files)) + 8}
+}
+
+// buildIn: a build in rm, the RAM taken for it ahead. At its turn it gets
+// the most a build may need while that fits beside the packages made ahead,
+// else the usual, then the most, then state_dir as each turns out too
+// little. Locked.
+func (u *updater) buildIn(p *prep, rm room, size buildRoom, made *madeOver, donor *donorInfo, to func(int64) (string, error)) (*got, error) {
+	u.ctx.batch.releaseMem(u.reposWanted(p))
 	conf := cloneConf(u.conf)
-	conf["build_uid"], conf["build_gid"] = conf[role+"_uid"], conf[role+"_gid"]
+	conf["build_uid"], conf["build_gid"] = conf[p.slot+"_uid"], conf[p.slot+"_gid"]
 	l := readLease(u.conf)
-	run := func(slot room) (*got, error) {
+	run := func(slot room, bytes int64) (*got, error) {
 		max := int64(0)
 		if slot.ram {
-			max = need
+			max = bytes
 		}
 		var g *got
 		var err error
@@ -787,23 +851,40 @@ func (u *updater) buildIn(p *prep, role string, made *madeOver, donor *donorInfo
 		})
 		return g, err
 	}
-	g, err := run(rm)
-	rm.release()
-	if err != nil {
+	small := func(err error) bool {
 		var be *buildErr
-		if errors.As(err, &be) && be.overRoom {
-			if p.ahead {
-				return nil, errAtTurn
-			}
-			u.log(fmt.Sprintf("build %s: %s in RAM; again in %s", str(made.entry, "id"), err.Error(), u.conf["state_dir"]))
-			disk, err := take(0)
-			if err != nil {
-				return nil, err
-			}
-			defer disk.release()
-			return run(disk)
-		}
-		return nil, err
+		return errors.As(err, &be) && be.overRoom
 	}
-	return g, nil
+	if p.ahead {
+		g, err := run(rm, size.usual)
+		if small(err) {
+			return nil, errAtTurn
+		}
+		return g, err
+	}
+	rooms := []int64{size.most, 0}
+	if size.usual < size.most && !u.scratch.hasRoom(size.most) {
+		rooms = []int64{size.usual, size.most, 0}
+	}
+	for i, bytes := range rooms {
+		var slot room
+		var err error
+		u.unlocked(func() { slot, err = u.scratch.take(turnWork, bytes, u.ctx.maxBuildBytes, size.files) })
+		if err != nil {
+			return nil, err
+		}
+		g, err := func() (*got, error) {
+			defer slot.release()
+			return run(slot, bytes)
+		}()
+		if !small(err) {
+			return g, err
+		}
+		next := "again with more"
+		if i+1 < len(rooms) && rooms[i+1] == 0 {
+			next = "again in " + u.conf["state_dir"]
+		}
+		u.log(fmt.Sprintf("build %s: %s in RAM; %s", str(made.entry, "id"), err.Error(), next))
+	}
+	return nil, errors.New(internalError) // a build in state_dir is never short of room
 }

@@ -1246,7 +1246,8 @@ func TestBuildInRoom(t *testing.T) {
 	defer u.mu.Unlock()
 	func() {
 		defer func() { _ = recover() }()
-		_, _ = u.buildIn(&prep{}, "build", &madeOver{entry: O{"id": "x"}, files: []tarFile{{"build.js", []byte("x"), 0o644}}}, nil, nil)
+		made := &madeOver{entry: O{"id": "x"}, files: []tarFile{{"build.js", []byte("x"), 0o644}}}
+		_, _ = u.buildIn(&prep{slot: "build"}, room{}, roomOf(made, 1<<20), made, nil, nil)
 		t.Error("buildIn: no fault without a donor")
 	}()
 	if n := scratchUsed(u); n != 0 {

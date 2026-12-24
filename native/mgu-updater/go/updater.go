@@ -234,6 +234,7 @@ type updater struct {
 	renewing          *future
 	building          map[string]bool  // the build roles in use
 	ahead             map[string]*prep // by request id: what is prepared for the queued installs
+	runOrder          []O              // the queue as it will run, when prepareAhead last looked
 	atTurn            *prep            // the running install's
 	underWay          O                // the request of busy
 	holds             string           // the component whose change keeps ahead work back (clearFor)
@@ -442,6 +443,7 @@ func newUpdater(conf map[string]string) *updater {
 		cacheDir: filepath.Join(conf["state_dir"], "index"),
 		batch:    newBatchCache(filepath.Join(conf["state_dir"], "blobs"))}
 	u.scratch.cache = u.ctx.batch
+	u.scratch.onFree = func() { go u.locked(u.wake.Broadcast) }
 	b := make([]byte, 32)
 	rand.Read(b)
 	u.secret = hex.EncodeToString(b)

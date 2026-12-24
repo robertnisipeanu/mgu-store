@@ -209,7 +209,11 @@ func TestAheadCancelled(t *testing.T) {
 	<-a.began
 	a.until(t, "two under way, three made", func() bool { return a.ready("three")() && r.seen("two") == 1 })
 	a.locked(func() { a.requestCancel("", true) })
-	a.until(t, "all of it given back", func() bool { return len(a.ahead) == 0 && a.scratch.usedNow() == int64(len("one-1.0.0")) })
+	a.until(t, "all of it given back", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return len(a.ahead) == 0 && len(r.stops) > 0 && a.scratch.usedNow() == int64(len("one-1.0.0"))
+	})
 	r.mu.Lock()
 	if strings.Join(r.stops, " ") != "two" {
 		t.Errorf("stopped: %v", r.stops)
@@ -368,6 +372,39 @@ func TestAheadRoom(t *testing.T) {
 	}
 }
 
+// TestAheadWaitsForRoom: without room in RAM the next package waits, writes
+// nothing to disk, and is made once room is given back; one that gave way is
+// made again.
+func TestAheadWaitsForRoom(t *testing.T) {
+	r := &stepReader{}
+	a := newAheadUnit(t, r, map[string]string{"scratch_max_bytes": strconv.Itoa(1 << 20)}, listedApp("one", "1.0.0"), listedApp("two", "1.0.0"))
+	a.gate["one"] = make(chan struct{})
+	a.start("one")
+	<-a.began
+	full, err := a.scratch.take(otherWork, 1<<20-9, 0, 1)
+	if err != nil || !full.ram {
+		t.Fatal(err)
+	}
+	a.start("two")
+	a.until(t, "two waits for room", func() bool { p := a.ahead["two"]; return p != nil && p.starved && !p.ended() })
+	if exists(filepath.Join(a.conf["state_dir"], "verified")) {
+		t.Error("ahead work went to disk")
+	}
+	full.release()
+	a.until(t, "two made", a.ready("two"))
+	turn, err := a.scratch.take(turnWork, 1<<20-9, 0, 1)
+	if err != nil || !turn.ram {
+		t.Fatalf("a package made ahead keeps the running install from RAM: %v", err)
+	}
+	turn.release()
+	a.locked(a.prepareAhead)
+	a.until(t, "two made again", a.ready("two"))
+	close(a.gate["one"])
+	if ran := a.idle(t); ran != "one@1.0.0=one-1.0.0 two@1.0.0=two-1.0.0" || r.seen("two") != 2 || scratchUsed(a.updater) != 0 {
+		t.Errorf("installed %s after %d reads, room %d", ran, r.seen("two"), scratchUsed(a.updater))
+	}
+}
+
 // buildReader: the files of apps built by a node script, which notes its
 // start and end in log and waits for a file named after it in go.
 type buildReader struct {
@@ -457,6 +494,45 @@ func TestAheadBuilds(t *testing.T) {
 	if strings.Join(order, " ") != "one mgu-deploy two three" || len(a.building) != 0 || scratchUsed(a.updater) != 0 {
 		t.Errorf("installed %v, building %v, room %d, errors %v", order, a.building, scratchUsed(a.updater), a.errors)
 	}
+}
+
+// TestUplinkPastFullRAM: builds that find no room, one of them with
+// downloads of its own behind another, do not keep the uplink's install waiting.
+func TestUplinkPastFullRAM(t *testing.T) {
+	uids := map[string]string{"build_uid": "12995", "build2_uid": "12997", "build3_uid": "12998", "fetch_uid": "12990", "web_uid": "12996"}
+	net := builtApp("two")
+	obj(net["script"])["network"] = true
+	a := newAheadUnit(t, &buildReader{script: strings.Repeat(" ", 1<<20)}, uids, builtApp("one"), net)
+	a.locked(func() {
+		a.src["t"] = &runtime{def: O{"id": "t", "type": "file", "path": "/y"}, reader: &stepReader{}, status: "ok",
+			components: []O{listedApp("mgu-uplink", "1.0.0"), listedApp("first", "1.0.0")}}
+	})
+	full, err := a.scratch.take(otherWork, a.scratch.max()-aheadSpare-(1<<20), 0, 1)
+	if err != nil || !full.ram {
+		t.Skip("too little memory")
+	}
+	a.gate["first"] = make(chan struct{})
+	a.locked(func() {
+		a.queue = []O{{"op": "install", "id": "first", "source": "t"}, {"op": "install", "id": "one", "source": "s", "auto": true},
+			{"op": "install", "id": "two", "source": "s"}}
+		a.next()
+	})
+	<-a.began
+	a.until(t, "both builds find no room", func() bool {
+		x, y := a.ahead["one"], a.ahead["two"]
+		return x != nil && y != nil && x.starved && y.starved
+	})
+	done := make(chan struct{})
+	go a.locked(func() { a.clearFor("mgu-uplink"); a.holds = ""; close(done) })
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("the uplink waits for a build that cannot start")
+	}
+	a.locked(func() { a.requestCancel("", true); a.queue = nil; a.prepareAhead() })
+	full.release()
+	close(a.gate["first"])
+	a.idle(t)
 }
 
 // TestBuildStopped: a build told to stop ends at once, with its folder.

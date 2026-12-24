@@ -222,13 +222,14 @@ shows. It ends with the request (a cancel), and starts over when the
 source lists something else by then.
 
 - It lives in RAM alone (`scratch_dir`), within `scratch_max_bytes` and a
-  quarter of the memory available, 16 MiB left for reading sources.
-  Without room it waits for an install to end. It gives way when the
+  quarter of the memory available, 16 MiB of it left for reading sources.
+  Without room it waits until some is given back. It gives way when the
   component being installed needs the room.
 - Builds run at the lowest CPU and I/O priority, each as a uid of its own:
-  one beside an install, up to three while nothing installs. A build waits
-  for a queued update of the deploy tool or `mgu-python`, and such an
-  update for the build running on them.
+  one beside an install, up to three while nothing installs, as many as fit
+  (a build ahead gets its repository's files and 16 MiB; one that needs
+  more runs at its turn). A build waits for a queued update of the deploy
+  tool or `mgu-python`, and such an update for the build running on them.
 - The uplink's update restarts the internet, so it waits for the queued
   downloads and the builds that use the internet, as far as they fit.
 - The files several apps of a repository share are read once for the queue.
