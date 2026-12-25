@@ -388,8 +388,6 @@ test('requests the page cannot make are refused before the updater', () => {
         { op: 'source-probe' },
         { op: 'source-add', type: 'github', repo: 'a/b', channel: 3 },
         { op: 'source-add', type: 'https' },
-        { op: 'source-edit', name: 'x' }, { op: 'source-edit', id: 'a', name: 5 }, { op: 'source-edit', id: 'a', name: 'x'.repeat(65) },
-        { op: 'source-edit', id: 'a', type: 'file', path: '/' },
         { op: 'source-add', type: 'file', path: '/' }, { op: 'token-set', source: 'x', token: 'y' }, { op: 'token-clear', source: 'x' },
         { op: 'update-all' }, { op: 'update-all', ids: [] }, { op: 'update-all', ids: [5] }, { op: 'update-all', ids: 'a' },
         { op: 'token-add' }, { op: 'token-add', token: 'y', label: 5 }, { op: 'token-remove' }, { op: 'proxy-set' }, { op: 'proxy-set', url: 5 }, { op: 'toString' }, ['x']];
@@ -398,6 +396,15 @@ test('requests the page cannot make are refused before the updater', () => {
         assert.strictEqual(received.length, 0);
         return post('/api/op', { token, body: 'op=check', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
     }).then((r) => assert.strictEqual(r.status, 415));
+});
+
+test('source-edit without an id, with a bad name or type is refused before the updater', () => {
+    received.length = 0;
+    const bad = [{ op: 'source-edit', name: 'x' }, { op: 'source-edit', id: 'a', name: 5 }, { op: 'source-edit', id: 'a', name: 'x'.repeat(65) },
+        { op: 'source-edit', id: 'a', type: 'file', path: '/' }];
+    return Promise.all(bad.map((body) => post('/api/op', { token, body }))).then((rs) => {
+        assert.deepStrictEqual([rs.map((r) => r.status), received.length], [[400, 400, 400, 400], 0]);
+    });
 });
 
 test('a body over 16 KiB: 413', () => post('/api/op', { token, body: { op: 'token-add', token: 'a'.repeat(20000) } })
