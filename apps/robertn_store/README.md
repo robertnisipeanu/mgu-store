@@ -6,7 +6,7 @@ and the uplink's Wi-Fi.
 It is the screen of [mgu-updater](../../native/mgu-updater/README.md),
 which does all the work; the app shows the state the updater streams over
 its socket and sends it requests: check, install and reboot, and the
-privileged ones (uninstall, source-add, source-probe, source-remove, token-add, token-remove,
+privileged ones (uninstall, source-add, source-probe, source-edit, source-remove, token-add, token-remove,
 login-start, login-cancel, code-add, code-remove, web, dns-set, dns-test, proxy-set, logs-save, and uplink-prefer, wifi-enable, wifi-5ghz, wifi-scan, wifi-connect,
 wifi-forget, which the updater relays to [mgu-uplink](../../native/mgu-uplink/README.md)),
 which carry the secret the updater leaves in the app's data folder
@@ -259,6 +259,14 @@ source or a USB source). An https source's page also lists its codes
 status, `Accepted` or `Not accepted`); pressing one opens *Remove licence
 code?* (`code-remove`), whose refusal shows above Add licence code. **Add
 licence code** adds one as Enter licence code does.
+
+On the drawn screens, with an updater that reports sources' `name`, a
+source with a **Remove** also has **Edit** (`source-edit`): **Name** (what
+the drawn screens' lists of sources show it as; its page then also shows
+its label), **Address** and, for a GitHub repo, **Channel**. Name and
+Address open the speller with what the source has. An address is taken as
+Add source takes one, and a repo's channel is picked on the repo's page.
+The refusal of the last change shows beside the title.
 
 **Accounts** are the updater's tokens, which belong to no source: the
 updater reads each source with whichever one reaches it, so one account

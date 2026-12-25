@@ -1543,7 +1543,7 @@ func (u *updater) sourceState(def O) O {
 		}
 		codesState = list
 	}
-	return O{"id": def["id"], "type": def["type"], "label": sourceLabel(def), "builtin": truthy(def["builtin"]), "usb": def["type"] == "usb",
+	return O{"id": def["id"], "type": def["type"], "label": sourceLabel(def), "name": orNull(def["name"]), "builtin": truthy(def["builtin"]), "usb": def["type"] == "usb",
 		"channel": channel, "status": rt.status, "error": rt.err, "auth": auth, "checkedAt": rt.checkedAt, "components": len(rt.components),
 		"codes": codesState}
 }

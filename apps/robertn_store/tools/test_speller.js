@@ -81,6 +81,15 @@ cases.push((() => {
     return spell(f.app, 'Branch').then((text) => assert.strictEqual(text, 'main'));
 })());
 
+// opened with a text: OK at once gives it back; emptied, OK gives ''
+[[[], 'owner/repo'], [[[102, '']], '']].forEach(([typed, want]) => cases.push((() => {
+    const f = fakeApp((emit) => { typed.forEach((e) => emit('AWAITING_RESPONSE', [e])); emit('COMPLETED', [[105, true]]); });
+    return spell(f.app, 'Address', 'ID7', 'owner/repo').then((text) => {
+        assert.strictEqual(text, want);
+        assert.strictEqual(f.log.started.startParameters.get(0), 'owner/repo');
+    });
+})()));
+
 // OK with nothing typed
 cases.push((() => {
     const f = fakeApp((emit) => emit('COMPLETED', [[105, true]]));

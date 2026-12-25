@@ -371,6 +371,11 @@ function sourceLabel(src) {
     return src.label || src.id;
 }
 
+/* What the drawn screens' sources are called: the owner's name for it, else its repo or URL. */
+function sourceName(src) {
+    return src.name || sourceLabel(src);
+}
+
 /* The second column of a source's row: what needs the owner, else the
  * account that reads it. */
 function sourceState(src) {
@@ -387,7 +392,9 @@ function sourcesState(sources) {
 }
 
 function sourceActions(src) {
-    return { remove: !src.builtin && !src.usb };
+    const own = !src.builtin && !src.usb;
+    // an updater that edits sources reports their name
+    return { remove: own, edit: own && src.name !== undefined };
 }
 
 /* A GitHub source's channel: releases, a branch's head, or the newest tag. */
@@ -600,11 +607,11 @@ function sourcesMessage(m) {
     case 'invalid-source': return tr("Not owner/repo or https://host/path: {0}", m.text);
     case 'checking': return tr("Checking {0}", m.repo);
     case 'speller': return tr("Text entry failed: {0}", m.error);
-    case 'refused': return tr("{0} failed: {1}", m.op === 'source-remove' ? tr("Remove") : tr("Add source"), m.error);
+    case 'refused': return tr("{0} failed: {1}", m.op === 'source-remove' ? tr("Remove") : m.op === 'source-edit' ? tr("Edit source") : tr("Add source"), m.error);
     default: return '';
     }
 }
 
-module.exports = { offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, actionRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, capacityWarning, statusLine, repositories, sourceLabel, sourceState,
+module.exports = { offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, actionRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, capacityWarning, statusLine, repositories, sourceLabel, sourceName, sourceState,
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode,
     phoneState, phoneAddress };

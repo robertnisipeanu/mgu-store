@@ -67,6 +67,7 @@ const states = [];
 const sent = [];
 const spellerAnswers = [];              // per speller: text (OK), null (Back), Error, or { ms, text } (that late)
 const spellerTitles = [];
+let spellerStart;                       // the text the last speller opened with
 const spellerUseCases = [];
 const spellerEnds = [];                 // the tokens of the spellers the Store ended (abort)
 
@@ -138,6 +139,7 @@ function fakeFactory() {
                 abort: (args) => { spellerEnds.push(args.token); return Promise.resolve({}); },
                 start: (args) => {
                     spellerTitles.push(args.startParameters.get(4));
+                    spellerStart = args.startParameters.get(0);
                     let answer = spellerAnswers.shift();
                     const ms = answer && typeof answer === 'object' && !(answer instanceof Error) ? answer.ms : 1;
                     if (ms !== 1) answer = answer.text;
@@ -868,6 +870,52 @@ function run() {
     }).then(() => {
         eq(sent.map(secretless), [{ op: 'source-add', type: 'https', url: 'https://example.org/repo/catalog.json' }]);
         eq(states, [], 'no chooser for https');
+
+        // Edit source: the speller opens with what the source has; a name goes as it is, emptied it goes away
+        reset();
+        spellerAnswers.push(' My apps ');
+        app._editName('idrive7-apps');
+        return tick();
+    }).then(() => {
+        eq([spellerStart, sent.map(secretless)], [undefined, [{ op: 'source-edit', id: 'idrive7-apps', name: 'My apps' }]]);
+        reset();
+        spellerAnswers.push(null);
+        app._editName('idrive7-apps');
+        return tick();
+    }).then(() => {
+        eq(sent, [], 'the name\'s speller left without OK');
+        app._client.emit('state', Object.assign({}, ST, { sources: ST.sources.map((s) => Object.assign({}, s, { name: 'Mine' })) }));
+        spellerAnswers.push('');
+        app._editName('idrive7-apps');
+        return tick();
+    }).then(() => {
+        eq([spellerStart, sent.map(secretless)], ['Mine', [{ op: 'source-edit', id: 'idrive7-apps', name: '' }]]);
+        app._client.emit('state', ST);
+        // its address: unchanged sends nothing, a catalog goes as it is, a repo is asked about first
+        reset();
+        spellerAnswers.push(app._source('idrive7-apps').label);
+        app._editAddress('idrive7-apps');
+        return tick();
+    }).then(() => {
+        eq([spellerStart, sent], [app._source('idrive7-apps').label, []]);
+        spellerAnswers.push('https://example.org/c.json');
+        app._editAddress('idrive7-apps');
+        return tick();
+    }).then(() => {
+        eq(sent.map(secretless), [{ op: 'source-edit', id: 'idrive7-apps', type: 'https', url: 'https://example.org/c.json' }]);
+        app._client.emit('reply-error', 'https://example.org/c.json is already a source', 'source-edit');
+        eq(app._sourcesNote, 'Edit source failed: https://example.org/c.json is already a source');
+        reset();
+        spellerAnswers.push('o/moved');
+        app._editAddress('idrive7-apps');
+        return tick();
+    }).then(() => {
+        eq(sent.map(secretless), [{ op: 'source-probe', repo: 'o/moved', id: 'idrive7-apps' }]);
+        reset();
+        app._probed({ type: 'probe', repo: 'o/moved', name: 'O/moved', status: 'ok', releases: true, tags: false, defaultBranch: 'main', branches: ['main'] });
+        app._pickChannel('releases');
+        eq(sent.map(secretless), [{ op: 'source-edit', id: 'idrive7-apps', type: 'github', repo: 'O/moved', channel: 'releases' }]);
+        eq(app._pick, null);
 
         // the updater went away while the speller was up
         reset();

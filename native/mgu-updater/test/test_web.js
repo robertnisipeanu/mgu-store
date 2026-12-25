@@ -269,6 +269,22 @@ test('ops go to the updater with the web secret and only their own fields', () =
                 branches: ['main', 'dev'], more: false });
             const q = received[received.length - 1];
             assert.deepStrictEqual([q.op, q.repo, 'channel' in q], ['source-probe', 'a/d', false]);
+            return post('/api/op', { token, body: { op: 'source-probe', repo: 'a/d', id: 'a_d' } });
+        })
+        .then(() => {
+            assert.strictEqual(received[received.length - 1].id, 'a_d');
+            return post('/api/op', { token, body: { op: 'source-edit', id: 'a_d', name: '', url: 'https://x.org/other.json' } });
+        })
+        .then((r) => {
+            assert.deepStrictEqual(r.json, { ok: true });
+            const q = received[received.length - 1];
+            assert.deepStrictEqual([q.op, q.id, q.name, 'url' in q], ['source-edit', 'a_d', '', false], 'an address only with its type');
+            return post('/api/op', { token, body: { op: 'source-edit', id: 'a_d', name: 'Mine', type: 'github', repo: 'a/e', channel: 'tags' } });
+        })
+        .then((r) => {
+            assert.deepStrictEqual(r.json, { ok: true });
+            const q = received[received.length - 1];
+            assert.deepStrictEqual([q.name, q.type, q.repo, q.channel], ['Mine', 'github', 'a/e', 'tags']);
             return post('/api/op', { token, body: { op: 'source-add', type: 'https', url: 'https://x.org/catalog.json' } });
         })
         .then((r) => {
@@ -372,6 +388,8 @@ test('requests the page cannot make are refused before the updater', () => {
         { op: 'source-probe' },
         { op: 'source-add', type: 'github', repo: 'a/b', channel: 3 },
         { op: 'source-add', type: 'https' },
+        { op: 'source-edit', name: 'x' }, { op: 'source-edit', id: 'a', name: 5 }, { op: 'source-edit', id: 'a', name: 'x'.repeat(65) },
+        { op: 'source-edit', id: 'a', type: 'file', path: '/' },
         { op: 'source-add', type: 'file', path: '/' }, { op: 'token-set', source: 'x', token: 'y' }, { op: 'token-clear', source: 'x' },
         { op: 'update-all' }, { op: 'update-all', ids: [] }, { op: 'update-all', ids: [5] }, { op: 'update-all', ids: 'a' },
         { op: 'token-add' }, { op: 'token-add', token: 'y', label: 5 }, { op: 'token-remove' }, { op: 'proxy-set' }, { op: 'proxy-set', url: 5 }, { op: 'toString' }, ['x']];

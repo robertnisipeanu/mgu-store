@@ -30,6 +30,7 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * { do: 'repository', id }, { do: 'repository-page', start },
  * { do: 'back' }, { do: 'check' }, { do: 'install', id }, { do: 'update-all' }, { do: 'cancel', id }, { do: 'cancel-all' },
  * { do: 'remove', id, tools? }, { do: 'restart' }, { do: 'safe-mode-off' },
+ * { do: 'source-name', id }, { do: 'source-address', id }, { do: 'source-channel', id },
  * { do: 'source-remove', id }, { do: 'account-remove', id }, { do: 'add-source' },
  * { do: 'add-token' }, { do: 'sign-in' }, { do: 'sign-in-cancel' }, { do: 'phone' },
  * { do: 'branch-page', start }, { do: 'find-branch' },
@@ -65,7 +66,7 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * Usage statistics (state.stats: { on }, an updater that sends them) are
  * a row in Settings and its page (stats): the switch and what is sent.
  */
-const { PHASE, percent, rowAction, capacityWarning, statusLine, repositories, sourceLabel, sourceState, sourceActions, sourceChannel, sourceAccount,
+const { PHASE, percent, rowAction, capacityWarning, statusLine, repositories, sourceLabel, sourceName, sourceState, sourceActions, sourceChannel, sourceAccount,
     tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode, phoneState, phoneAddress, hmiNames,
     notForUnit, removable, requiredAlone, undoable, setupable, pickOptions, probeStatus, actionRefusal, sourceNames, listed, startPending,
     offersOf, offerFor, componentFor, codeLabel, codeState } = require('./store_view.js');
@@ -313,11 +314,11 @@ function repositoryRows(choices, selected, start) {
     const counts = Object.create(null);
     counts[items[0].title] = 1;
     choices.forEach((s) => {
-        const name = sourceLabel(s);
+        const name = sourceName(s);
         counts[name] = (counts[name] || 0) + 1;
     });
     choices.slice(start, start + count).forEach((s) => {
-        const name = sourceLabel(s);
+        const name = sourceName(s);
         const title = counts[name] > 1 ? `${name} (${s.id})` : name;
         items.push({ title, checked: selected.includes(s.id), act: { do: 'repository', id: s.id } });
     });
@@ -387,7 +388,7 @@ function sourceRow(s) {
     const bad = [tr("Sign in"), tr("Error"), tr("Offline")].indexOf(status) >= 0;
     const line = [sourceChannel(s), sourceAccount(s), typeof s.components === 'number' ? plural(s.components, 'component') : '']
         .filter(Boolean).join(' · ');
-    return { title: s.usb && !/^USB\b/i.test(sourceLabel(s)) ? 'USB · ' + sourceLabel(s) : sourceLabel(s), sub: bad || status === tr("Checking") ? status : line || status,
+    return { title: s.usb && !/^USB\b/i.test(sourceLabel(s)) ? 'USB · ' + sourceLabel(s) : sourceName(s), sub: bad || status === tr("Checking") ? status : line || status,
         subColor: bad ? AMBER : status === tr("Checking") ? BLUE : DIM,
         vicon: bad ? 'warning' : s.usb ? 'usb' : s.auth ? 'lock' : 'unlock', iconColor: bad ? AMBER : GREEN,
         act: { do: 'open', page: { name: 'source', id: s.id } } };
@@ -611,7 +612,7 @@ function confirmView(m, page) {
     } else if (page.kind === 'source-remove') {
         const s = find(sources(m), page.id);
         title = tr("Remove source?");
-        line = s ? sourceLabel(s) : page.id;
+        line = s ? [s.name, sourceLabel(s)].filter(Boolean).join(' · ') : page.id;
         now = button(tr("Remove"), { do: 'source-remove', id: page.id }, { vicon: 'trash', style: 'primary', color: RED });
     } else if (page.kind === 'account-remove') {
         const t = find(tokens(m), page.id);
@@ -637,7 +638,7 @@ function sourceView(m, id) {
     const s = find(sources(m), id);
     if (!s) {
         return { name: { text: tr("Not listed") }, state: { text: '' }, facts: { items: [] }, desc: { text: '' }, appLabel: { text: '' },
-            appQr: { text: '' }, appUrl: { text: '' }, codes: { items: [], empty: '' }, codeNote: { text: '' }, addCode: hidden, remove: hidden };
+            appQr: { text: '' }, appUrl: { text: '' }, codes: { items: [], empty: '' }, codeNote: { text: '' }, addCode: hidden, remove: hidden, edit: hidden };
     }
     const r = sourceRow(s);
     const app = m.st && m.st.signinApp;
@@ -648,11 +649,11 @@ function sourceView(m, id) {
     const note = m.codeNote && m.codeNote.source === s.id ? m.codeNote : null;
     return {
         icon: { vicon: r.vicon, kind: 'service', colors: r.vicon === 'warning' ? '#ffc04d,#c98a12' : '#3a4352,#232a35' },
-        name: { text: sourceLabel(s) },
+        name: { text: sourceName(s) },
         state: { text: sourceState(s), color: r.subColor },
         facts: { items: [sourceChannel(s) && { text: sourceChannel(s) }, sourceAccount(s) && { text: sourceAccount(s) },
             typeof s.components === 'number' && { text: plural(s.components, 'component') }].filter(Boolean) },
-        desc: { text: s.error ? String(s.error) : '' },
+        desc: { text: [s.name && sourceLabel(s), s.error && String(s.error)].filter(Boolean).join(' · '), color: s.error ? AMBER : DIM },
         panel: { hidden: !installUrl && !codes },
         appLabel: { text: installUrl ? tr("Install on GitHub") : '' },
         appQr: { text: installUrl },
@@ -663,7 +664,19 @@ function sourceView(m, id) {
         codeNote: { text: note ? note.text : '', color: note && !note.error ? DIM : AMBER },
         addCode: codes && m.connected ? button(tr("Add licence code"), { do: 'code-add', source: s.id }, { vicon: 'plus', style: 'outline' }) : hidden,
         remove: sourceActions(s).remove ? button(tr("Remove"), { do: 'open', page: { name: 'confirm', kind: 'source-remove', id: s.id } },
-            { vicon: 'trash', style: 'outline' }) : hidden
+            { vicon: 'trash', style: 'outline' }) : hidden,
+        edit: sourceActions(s).edit ? button(tr("Edit"), { do: 'open', page: { name: 'edit', id: s.id } }, { vicon: 'wrench', style: 'outline' }) : hidden
+    };
+}
+
+/* A source's name, address and channel, each changed on its own. */
+function editView(m, id) {
+    const s = find(sources(m), id);
+    const row = (what, title, sub, vicon) => ({ id: what, title, sub, plain: true, vicon, iconColor: 'text', right: 'chevron', act: { do: `source-${what}`, id } });
+    return {
+        rows: { items: s ? [row('name', tr("Name"), s.name || tr("None"), 'tag'), row('address', tr("Address"), sourceLabel(s), 'wrench'),
+            s.type === 'github' && row('channel', tr("Channel"), sourceChannel(s), 'branch')].filter(Boolean) : [], empty: '' },
+        note: { text: m.note || '' }
     };
 }
 
@@ -1061,6 +1074,7 @@ function view(m) {
     case 'app': values = appView(m, page); break;
     case 'confirm': values = confirmView(m, page); break;
     case 'source': values = sourceView(m, page.id); break;
+    case 'edit': values = editView(m, page.id); break;
     case 'offer': {
         // a code unlocked it: the component's page in its place
         const c = !offerOf(m, page) && unlockedOf(m, page);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A saved source can be edited: its repository, address or channel, without removing it, and a display name for it in Sources. On the phone page, tap it in Settings → Sources.
+
 ## 0.8.97
 
 - Update all is faster: while one component installs, the next ones are downloaded and built, so an install finds its package ready. What is prepared ahead stays in RAM, and Cancel stops it.

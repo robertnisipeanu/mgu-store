@@ -78,6 +78,7 @@ st['components'] += [copy.deepcopy(BACK),
     text('codeNote', 2140, 652, 660, 60, '', 30, 'label', '#ffb020', wrap=True),
     comp('addCode', 'vbutton', 2140, 724, 660, 96, {'text': 'Add licence code', 'vicon': 'plus', 'style': 'outline', 'hidden': True}, 'event:addCode'),
     comp('remove', 'vbutton', 480, 720, 520, 106, {'text': 'Remove', 'vicon': 'trash', 'style': 'outline'}, 'event:remove'),
+    comp('edit', 'vbutton', 1030, 720, 520, 106, {'text': 'Edit', 'vicon': 'wrench', 'style': 'outline', 'hidden': True}, 'event:edit'),
 ]
 screens.append(st)
 # an offer: an app a source lists without a download; Scan to buy over its buyUrl's QR code, and Enter licence code, in the panel

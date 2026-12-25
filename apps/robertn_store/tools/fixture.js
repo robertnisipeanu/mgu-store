@@ -142,6 +142,11 @@ function screens() {
         ['confirm-restart', { tab: 'settings', stack: main.concat([{ name: 'confirm', kind: 'restart' }]), focus: 0 }, idleSt(st)],
         ['source', { tab: 'sources', stack: main.concat([{ name: 'source', id: 'idrive7-apps' }]) }],
         ['source-install-app', { tab: 'sources', stack: main.concat([{ name: 'source', id: 'car-apps' }]) }],
+        ['sources-named', { tab: 'sources', stack: main }, namedSt(st)],
+        ['source-named', { tab: 'sources', stack: main.concat([{ name: 'source', id: 'shop' }]) }, namedSt(st)],
+        ['edit', { tab: 'sources', stack: main.concat([{ name: 'source', id: 'idrive7-apps' }, { name: 'edit', id: 'idrive7-apps' }]) }, namedSt(st)],
+        ['edit-refused', { tab: 'sources', stack: main.concat([{ name: 'source', id: 'shop' }, { name: 'edit', id: 'shop' }]),
+            note: 'Edit source failed: Remove its licence codes before changing its server' }, namedSt(st)],
         ['accounts', { tab: 'settings', stack: main.concat([{ name: 'accounts' }]) }],
         ['confirm-account', { tab: 'settings', stack: main.concat([{ name: 'accounts' },
             { name: 'confirm', kind: 'account-remove', id: '3f9a01c2' }]), focus: 1 }],
@@ -241,6 +246,11 @@ function offersSt(st) {
                 status: 'Your licence is being prepared for this car. This page shows the app once it is ready to install.',
                 source: 'shop', from: 'https://apps.example.com/catalog.json' }]
     };
+}
+
+/* State overrides: an updater that edits sources, its https source named. */
+function namedSt(st) {
+    return { sources: offersSt(st).sources.map((s) => Object.assign({ name: s.id === 'shop' ? 'Example shop' : null }, s)) };
 }
 
 /* State overrides: nothing installing or waiting. */

@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Kan ikke koble til GitHub",
     "Save logs": "Lagre logger",
     "Saving": "Lagrer",
-    "Logs saved": "Logger lagret"
+    "Logs saved": "Logger lagret",
+    "Edit": "Rediger",
+    "Edit source": "Rediger kilde",
+    "Name": "Navn"
   }
 }

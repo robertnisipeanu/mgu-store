@@ -126,6 +126,9 @@ func checkStored(s O) (O, error) {
 			out[k] = v
 		}
 	}
+	if n := str(s, "name"); n != "" && labelRe.MatchString(n) {
+		out["name"] = n
+	}
 	if truthy(s["builtin"]) {
 		out["builtin"] = true
 	}
@@ -178,7 +181,7 @@ func saveSources(file string, list []O) error {
 	return writePrivate(file, []byte(storedJSON(out)+"\n"), true)
 }
 
-// storedJSON: the sources file in its fields' order (id, type, repo, channel, url, path, builtin).
+// storedJSON: the sources file in its fields' order (id, type, repo, channel, url, path, name, builtin).
 func storedJSON(list []O) string {
 	var b strings.Builder
 	b.WriteString("{\n  \"schema\": 1,\n  \"sources\": [")
@@ -188,7 +191,7 @@ func storedJSON(list []O) string {
 		}
 		b.WriteString("\n    {")
 		first := true
-		for _, k := range []string{"id", "type", "repo", "channel", "url", "path", "builtin"} {
+		for _, k := range []string{"id", "type", "repo", "channel", "url", "path", "name", "builtin"} {
 			v, ok := s[k]
 			if !ok {
 				continue

@@ -151,7 +151,8 @@ function compact(W, H) {
         list('codes', qx + 12, M + 12, QR_PW - 24, codeNoteY - 8 - M - 12, { empty: '' }),
         text('codeNote', qx + 20, codeNoteY, QR_PW - 40, 56, '', 21, 'label', AMBER, { wrap: true }),
         button('addCode', qx + 20, B - BTN_H - 14, QR_PW - 40, BTN_H, 'Add licence code', 'outline', 28, { vicon: 'plus', hidden: true }),
-        button('remove', X, B - BTN_H, 420, BTN_H, 'Remove', 'outline', 29, { vicon: 'trash' })
+        button('remove', X, B - BTN_H, 330, BTN_H, 'Remove', 'outline', 29, { vicon: 'trash' }),
+        button('edit', X + 346, B - BTN_H, 330, BTN_H, 'Edit', 'outline', 29, { vicon: 'wrench', hidden: true })
     ]);
     // an offer: what it is on the left, Scan to buy over its buyUrl's QR code, and Enter licence code, in the panel on the right
     const offer = screen('offer', 0, [
@@ -311,6 +312,10 @@ function management(x, y, w, h, nav, wide) {
         back(), heading('Network options', true), list('rows', x, top, w, body, 4)
     ]);
 
+    const edit = page('edit', 2, [
+        back(), heading('Edit source', true), note(x + head + 7 * title, right), list('rows', x, top, w, body, 4)
+    ]);
+
     const bar = Math.round(body * 0.23);
     const wifi = page('wifi', 3, [
         back(), heading('Wi-Fi', true),
@@ -338,7 +343,7 @@ function management(x, y, w, h, nav, wide) {
         button('prev', x, y + h - head, (w - gap) / 2, head, '', 'tinted', size),
         button('next', x + (w + gap) / 2, y + h - head, (w - gap) / 2, head, '', 'tinted', size)
     ]);
-    return [sources, settings, network, storage, system, wifi, pick, branches];
+    return [sources, settings, network, storage, system, wifi, pick, branches, edit];
 }
 
 

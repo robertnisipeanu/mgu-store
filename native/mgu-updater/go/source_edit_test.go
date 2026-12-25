@@ -1,0 +1,143 @@
+package main
+
+// source-edit: a stored source's name and where it is read; its id, and with
+// it what is installed from it, stay.
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestSourceEdit(t *testing.T) {
+	dir := t.TempDir()
+	conf := map[string]string{"state_dir": filepath.Join(dir, "state"), "credentials_dir": filepath.Join(dir, "cred"),
+		"sources": filepath.Join(dir, "sources.json"), "lease": filepath.Join(dir, "no-lease")}
+	if err := os.WriteFile(conf["sources"], []byte(`{"schema":1,"sources":[
+		{"id":"mgu-store","type":"github","repo":"robertnisipeanu/mgu-store","builtin":true},
+		{"id":"o_typo","type":"github","repo":"o/typo","channel":"releases"},
+		{"id":"shop","type":"https","url":"https://example.org/catalog.json","name":"two\nlines"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(conf["state_dir"], "sources"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listing := filepath.Join(conf["state_dir"], "sources", "o_typo.json")
+	if err := os.WriteFile(listing, []byte(`{"from":"github:o/typo","components":[{"id":"app"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(conf["state_dir"], "origins.json"),
+		[]byte(`{"app":{"source":"o_typo"},"old":{"source":"o_apps","removed":"O/apps"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newCodes(conf["credentials_dir"]).add("shop", "abcd-1234"); err != nil {
+		t.Fatal(err)
+	}
+	u := testUpdater(t, conf)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	at := func(id string) O {
+		for _, s := range u.stored {
+			if s["id"] == id {
+				return s
+			}
+		}
+		return nil
+	}
+	if at("shop") == nil || at("shop")["name"] != nil {
+		t.Errorf("a name that is not one line is left out, not the source: %v", at("shop"))
+	}
+
+	for _, c := range []struct {
+		req  O
+		want string
+	}{
+		{O{"id": "none", "name": "x"}, "no source none"},
+		{O{"id": "mgu-store", "name": "x"}, "the Store's own source cannot be edited"},
+		{O{"id": "shop", "name": "a\nb"}, "a name is up to 64 characters on one line"},
+		{O{"id": "shop", "name": 5.0}, "a name is up to 64 characters on one line"},
+		{O{"id": "o_typo", "type": "github", "repo": "robertnisipeanu/MGU-store"}, "robertnisipeanu/MGU-store is already a source"},
+		{O{"id": "o_typo", "type": "https", "url": "https://example.org/catalog.json"}, "https://example.org/catalog.json is already a source"},
+		{O{"id": "o_typo", "type": "https", "url": "https://mgu-store.com/catalog.json"}, "mgu-store.com is blocked"},
+		{O{"id": "o_typo", "type": "https", "url": "http://example.org/x"}, "url must be https://"},
+		{O{"id": "shop", "type": "https", "url": "https://example.com/catalog.json"}, "Remove its licence codes before changing its server"},
+		{O{"id": "shop", "type": "github", "repo": "o/r"}, "Remove its licence codes before changing its server"},
+	} {
+		if got := u.sourceEdit(c.req); got != c.want {
+			t.Errorf("%s: %v, want %q", toJSON(c.req), got, c.want)
+		}
+	}
+
+	// a name is only shown: the runtime and what was read stay
+	rt := u.src["o_typo"]
+	if got := u.sourceEdit(O{"id": "o_typo", "name": " My/apps "}); got != nil {
+		t.Fatal(got)
+	}
+	if s := u.sourceState(at("o_typo")); s["name"] != "My/apps" || s["label"] != "o/typo" || u.src["o_typo"] != rt || !exists(listing) {
+		t.Errorf("named: %s", toJSON(s))
+	}
+
+	// another repository: the id and the name stay, what was read goes, and
+	// what a removed source of that repository installed is this one's
+	if got := u.sourceEdit(O{"id": "o_typo", "type": "github", "repo": "o/apps", "channel": "tags"}); got != nil {
+		t.Fatal(got)
+	}
+	if got := toJSON(at("o_typo")); got != `{"channel":"tags","id":"o_typo","name":"My/apps","repo":"o/apps","type":"github"}` {
+		t.Errorf("moved: %s", got)
+	}
+	if u.src["o_typo"] == rt || len(u.src["o_typo"].components) != 0 || exists(listing) {
+		t.Error("moved: the old listing goes")
+	}
+	if obj(u.origins["app"])["source"] != "o_typo" || obj(u.origins["old"])["source"] != "o_typo" || obj(u.origins["old"])["removed"] != nil {
+		t.Errorf("origins: %s", toJSON(u.origins))
+	}
+
+	// the same server: its codes stay
+	if got := u.sourceEdit(O{"id": "shop", "type": "https", "url": "https://example.org/v2/catalog.json"}); got != nil {
+		t.Fatal(got)
+	}
+	if len(u.codes.of("shop")) != 1 {
+		t.Error("codes: kept on the same server")
+	}
+	saved, err := loadSources(conf["sources"])
+	if err != nil || len(saved) != 3 || saved[1]["name"] != "My/apps" || saved[2]["url"] != "https://example.org/v2/catalog.json" {
+		t.Errorf("sources.json: %v %v", saved, err)
+	}
+	if got := u.sourceEdit(O{"id": "o_typo", "name": ""}); got != nil || at("o_typo")["name"] != nil {
+		t.Errorf("an empty name: %v %v", got, at("o_typo"))
+	}
+}
+
+// slowReader: its listing waits for gate.
+type slowReader struct {
+	reader
+	began, gate chan struct{}
+}
+
+func (r *slowReader) isNetwork() bool { return false }
+func (r *slowReader) catalog([]string) (*listing, error) {
+	close(r.began)
+	<-r.gate
+	return &listing{Mode: "catalog", Components: []O{{"id": "old", "version": "1.0.0"}}}, nil
+}
+
+// A read under way when the address changes is not kept as the new one's.
+func TestSourceEditDuringRead(t *testing.T) {
+	r := &slowReader{began: make(chan struct{}), gate: make(chan struct{})}
+	a := newAheadUnit(t, r, map[string]string{"lease": filepath.Join(t.TempDir(), "no-lease")})
+	var read *future
+	a.locked(func() { read = a.checkSource("s", nil) })
+	<-r.began
+	a.locked(func() {
+		if got := a.sourceEdit(O{"id": "s", "type": "https", "url": "https://example.org/catalog.json"}); got != nil {
+			t.Error(got)
+		}
+	})
+	close(r.gate)
+	a.locked(func() {
+		a.await(read)
+		if exists(a.cacheFile("s")) || len(a.src["s"].components) != 0 {
+			t.Error("the old address's listing is kept for the new one")
+		}
+	})
+}

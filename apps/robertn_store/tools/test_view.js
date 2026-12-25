@@ -6,7 +6,7 @@
  *   node tools/test_view.js
  */
 const assert = require('assert');
-const { listed, sourceAuthor, sourceNames, withSources, rowState, rowAction, removable, undoable, groupState, statusLine, sourceLabel, sourceState, sourcesState, sourceActions,
+const { listed, sourceAuthor, sourceNames, withSources, rowState, rowAction, removable, undoable, groupState, statusLine, sourceLabel, sourceName, sourceState, sourcesState, sourceActions,
     sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode, phoneState, phoneAddress,
     parseSource, pickOptions, probeStatus, neededBy, actionRefusal, sourcesMessage, proxyUrlError, setClusterTime, clock } = require('../src/store_view.js');
 
@@ -234,10 +234,14 @@ const cases = [
     [sourcesState([src({ status: 'error' }), src({ id: 'b', status: 'auth-needed' })]), 'Sign in'],
     [sourcesState([src({}), src({ id: 'b', status: 'checking' })]), ''],
     [sourcesState([]), ''],
-    [JSON.stringify(sourceActions(src({}))), '{"remove":true}'],
-    [JSON.stringify(sourceActions(src({ id: 'mgu-store', builtin: true }))), '{"remove":false}'],
-    [JSON.stringify(sourceActions(src({ type: 'https' }))), '{"remove":true}'],
-    [JSON.stringify(sourceActions(src({ type: 'file', usb: true }))), '{"remove":false}'],
+    [JSON.stringify(sourceActions(src({}))), '{"remove":true,"edit":false}'],
+    [JSON.stringify(sourceActions(src({ name: null }))), '{"remove":true,"edit":true}'],
+    [JSON.stringify(sourceActions(src({ name: null, builtin: true }))), '{"remove":false,"edit":false}'],
+    [sourceName(src({ name: null })), 'someone/idrive7-apps'],
+    [sourceName(src({ name: 'Mine' })), 'Mine'],
+    [JSON.stringify(sourceActions(src({ id: 'mgu-store', builtin: true }))), '{"remove":false,"edit":false}'],
+    [JSON.stringify(sourceActions(src({ type: 'https' }))), '{"remove":true,"edit":false}'],
+    [JSON.stringify(sourceActions(src({ type: 'file', usb: true }))), '{"remove":false,"edit":false}'],
     [sourceChannel(src({ channel: 'releases' })), 'Releases'],
     [sourceChannel(src({ channel: 'branch:main' })), 'Branch main'],
     [sourceChannel(src({ channel: 'branch:feature/x' })), 'Branch feature/x'],

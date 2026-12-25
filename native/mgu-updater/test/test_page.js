@@ -9,7 +9,8 @@
  * and a catalog URL are added at once; an app's page sends its actions,
  * Remove through its confirm step; a switch shows what was asked until the
  * state says so; an icon is fetched once; Logs lists the archives the Store
- * saved, each downloaded by its name. Node 8+.
+ * saved, each downloaded by its name; a source's page edits its name,
+ * address and channel, sending only what was changed. Node 8+.
  *
  *   node test/test_page.js
  */
@@ -251,6 +252,104 @@ const picks = () => els.pickList.children.map((r) => r.textContent);
     await tick();
     assert.strictEqual(sent.length, 0);
     assert.strictEqual(els.addNote.textContent, 'Not owner/repo or https://host/path');
+
+    // Edit source: a name alone leaves the address out, whatever the repository could be asked about
+    const edits = () => sent.filter((b) => b.op === 'source-edit');
+    const save = () => els.srcForm.onsubmit({ preventDefault() {} });
+    const open = async (text) => {
+        els['tab-settings'].onclick();
+        tap('Sources');
+        await settle();
+        sent.length = 0;
+        tap(text);
+        await settle();
+    };
+    state = Object.assign({}, state, { sources: [
+        { id: 'mgu-store', type: 'github', label: 'r/store', name: null, builtin: true, usb: false, channel: 'releases', status: 'ok' },
+        { id: 'o_r', type: 'github', label: 'o/r', name: null, builtin: false, usb: false, channel: 'branch:main', status: 'ok' },
+        { id: 's-1', type: 'https', label: 'https://example.org/catalog.json', name: 'Shop', builtin: false, usb: false, channel: null, status: 'ok' }] });
+    await pollNow();
+    await open('o/r');
+    assert.strictEqual(els.barTitle.textContent, 'Edit source');
+    assert.strictEqual(els['tab-settings'].className, 'tab on');
+    assert.deepStrictEqual(sent, [{ op: 'source-probe', repo: 'o/r', id: 'o_r' }]);
+    assert.deepStrictEqual([els.srcName.value, els.srcAddress.value, els.srcChannel.value], ['', 'o/r', 'branch:main']);
+    pending.shift().j(new Error('offline'));
+    await settle();
+    els.srcName.value = ' Mine ';
+    save();
+    await settle();
+    assert.deepStrictEqual(edits(), [{ op: 'source-edit', id: 'o_r', name: 'Mine' }]);
+    // its channel, once picked
+    await open('o/r');
+    pending.shift().r({ repo: 'o/r', name: 'o/r', status: 'ok', releases: true, tags: false, defaultBranch: 'main', branches: ['main', 'dev'] });
+    await settle();
+    assert.deepStrictEqual(els.srcChannel.children.map((o) => o.value), ['releases', 'branch:main', 'branch:dev']);
+    assert.strictEqual(els.srcChannel.value, 'branch:main');
+    els.srcChannel.value = 'releases';
+    els.srcChannel.onchange();
+    save();
+    await settle();
+    assert.deepStrictEqual(edits(), [{ op: 'source-edit', id: 'o_r', name: '', type: 'github', repo: 'o/r', channel: 'releases' }]);
+    // another repository: asked about, saved once the answer is in; one that cannot be read is not saved
+    await open('o/r');
+    pending.shift().r({ repo: 'o/r', name: 'o/r', status: 'ok', releases: true, branches: [] });
+    await settle();
+    els.srcAddress.value = 'o/gone';
+    els.srcAddress.oninput();
+    save();
+    await settle();
+    pending.shift().r({ repo: 'o/gone', status: 'auth-needed' });
+    await settle();
+    assert.deepStrictEqual([edits(), els.srcNote.textContent], [[], 'Not found or private']);
+    els.srcAddress.value = 'o/new';
+    els.srcAddress.oninput();
+    els.srcAddress.onchange();
+    save();
+    await settle();
+    assert.strictEqual(edits().length, 0);
+    pending.shift().r({ repo: 'o/new', name: 'O/new', status: 'ok', releases: false, tags: true, defaultBranch: 'main', branches: ['main'] });
+    await settle();
+    assert.deepStrictEqual(edits(), [{ op: 'source-edit', id: 'o_r', name: '', type: 'github', repo: 'O/new', channel: 'branch:main' }], 'the channel stays');
+    // one without its channel: chosen here before it is saved
+    await open('o/r');
+    pending.shift().r({ repo: 'o/r', name: 'o/r', status: 'ok', releases: true, branches: [] });
+    await settle();
+    els.srcAddress.value = 'o/other';
+    els.srcAddress.oninput();
+    save();
+    await settle();
+    pending.shift().r({ repo: 'o/other', name: 'o/other', status: 'ok', releases: true, tags: true, defaultBranch: 'dev', branches: ['dev'] });
+    await settle();
+    save();
+    await settle();
+    assert.deepStrictEqual([edits(), els.srcNote.textContent], [[], 'Choose a channel']);
+    els.srcChannel.value = 'tags';
+    els.srcChannel.onchange();
+    save();
+    await settle();
+    assert.deepStrictEqual(edits(), [{ op: 'source-edit', id: 'o_r', name: '', type: 'github', repo: 'o/other', channel: 'tags' }]);
+    // a catalog: no channel, its address saved without asking
+    await open('Shop');
+    assert.deepStrictEqual([sent, els.srcChannelRow.hidden, els.srcName.value], [[], true, 'Shop']);
+    els.srcAddress.value = 'https://example.org/v2.json';
+    els.srcAddress.oninput();
+    els.srcAddress.onchange();
+    save();
+    await settle();
+    assert.deepStrictEqual(edits(), [{ op: 'source-edit', id: 's-1', name: 'Shop', type: 'https', url: 'https://example.org/v2.json' }]);
+    // Remove, through its confirm step, which names both
+    await open('Shop');
+    tap('Remove');
+    assert.strictEqual(els.sheetText.textContent, 'Shop\nhttps://example.org/catalog.json');
+    tap('Remove', els.sheetBtns);
+    await settle();
+    assert.deepStrictEqual(sent, [{ op: 'source-remove', id: 's-1' }]);
+    // the Store's own source opens nothing
+    els['tab-settings'].onclick();
+    tap('Sources');
+    await settle();
+    assert(!byText('r/store'));
 
     els['tab-settings'].onclick();
     tap('App slots');

@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-var privileged = []string{"home-list", "home-preview", "home-queue", "home-cancel", "reboot", "safe-mode-off", "uninstall", "rollback", "setup", "cancel", "source-add", "source-probe", "source-remove", "login-start",
+var privileged = []string{"home-list", "home-preview", "home-queue", "home-cancel", "reboot", "safe-mode-off", "uninstall", "rollback", "setup", "cancel", "source-add", "source-probe", "source-edit", "source-remove", "login-start",
 	"login-cancel", "token-add", "token-remove", "web", "logs", "logs-save", "logs-read", "code-add", "code-remove", "uplink-prefer", "usb-phone", "wifi-enable", "wifi-5ghz",
 	"wifi-scan", "wifi-connect", "wifi-forget", "proxy-set", "dns-set", "dns-test", "stats"}
 
@@ -140,6 +140,8 @@ func (u *updater) handle(req O, reply replyFn, c *client) any {
 		return u.sourceAdd(req, "")
 	case "source-probe":
 		return u.sourceProbe(req, reply)
+	case "source-edit":
+		return u.sourceEdit(req)
 	case "source-remove":
 		return u.sourceRemove(jsStr(req["id"]))
 	case "login-start":
@@ -191,44 +193,57 @@ func (u *updater) saveSources(list []O) error {
 	return nil
 }
 
-// sourceAdd: want: the id to give it when that is free (else a random one).
-func (u *updater) sourceAdd(req O, want string) any {
-	var def O
+// sourceAddress: where a request's source is read (type, repo and channel, or
+// url), or why it is refused. except: the source being edited, which may keep
+// its own.
+func (u *updater) sourceAddress(req O, except string) (O, string) {
 	switch req["type"] {
 	case "github":
 		repo, _ := req["repo"].(string)
 		if !sourceRepoRe.MatchString(repo) {
-			return "repo must be <owner>/<repo>"
+			return nil, "repo must be <owner>/<repo>"
 		}
 		if ch := req["channel"]; ch != nil && !(isStr(ch) && channelRe.MatchString(ch.(string))) {
-			return "channel must be releases, tags, branch or branch:<name>"
+			return nil, "channel must be releases, tags, branch or branch:<name>"
 		}
 		for _, s := range u.stored {
-			if s["type"] == "github" && strings.EqualFold(str(s, "repo"), repo) {
-				return repo + " is already a source"
+			if s["id"] != except && s["type"] == "github" && strings.EqualFold(str(s, "repo"), repo) {
+				return nil, repo + " is already a source"
 			}
 		}
-		def = O{"id": u.freeSourceID(repoID(repo), repo), "type": "github", "repo": repo}
+		def := O{"type": "github", "repo": repo}
 		if truthy(req["channel"]) {
 			def["channel"] = req["channel"]
 		}
+		return def, ""
 	case "https":
-		d, err := checkStored(O{"id": u.freeSourceID(want, jsStr(req["url"])), "type": "https", "url": req["url"]})
-		if err != nil {
-			return "url must be https://"
+		def := O{"type": "https", "url": req["url"]}
+		if _, err := checkStored(merged(def, O{"id": "new"})); err != nil {
+			return nil, "url must be https://"
 		}
-		if b := blockedHost(d); b != "" {
-			return b + " is blocked"
+		if b := blockedHost(def); b != "" {
+			return nil, b + " is blocked"
 		}
 		for _, s := range u.stored {
-			if s["url"] == req["url"] {
-				return jsStr(req["url"]) + " is already a source"
+			if s["id"] != except && s["url"] == req["url"] {
+				return nil, jsStr(req["url"]) + " is already a source"
 			}
 		}
-		def = d
-	default:
-		return "type must be github or https"
+		return def, ""
 	}
+	return nil, "type must be github or https"
+}
+
+// sourceAdd: want: the id to give it when that is free (else a random one).
+func (u *updater) sourceAdd(req O, want string) any {
+	def, why := u.sourceAddress(req, "")
+	if why != "" {
+		return why
+	}
+	if def["type"] == "github" {
+		want = repoID(str(def, "repo"))
+	}
+	def["id"] = u.freeSourceID(want, sourceLabel(def))
 	if err := u.saveSources(append(append([]O(nil), u.stored...), def)); err != nil {
 		return err.Error()
 	}
@@ -243,14 +258,105 @@ func (u *updater) sourceAdd(req O, want string) any {
 	return nil
 }
 
-// sourceProbe: what a GitHub repo offers to be added on.
+// sourceEdit: a stored source's display name (name, "" for none), and with a
+// type where it is read. It keeps its id, so what is installed from it stays
+// its own.
+func (u *updater) sourceEdit(req O) any {
+	id := jsStr(req["id"])
+	at := -1
+	for i, s := range u.stored {
+		if s["id"] == id {
+			at = i
+		}
+	}
+	if at < 0 {
+		return "no source " + id
+	}
+	def := u.stored[at]
+	if truthy(def["builtin"]) {
+		return "the Store's own source cannot be edited"
+	}
+	next := merged(def)
+	if v, has := req["name"]; has {
+		name, ok := v.(string)
+		if name = strings.TrimSpace(name); !ok || !labelRe.MatchString(name) {
+			return "a name is up to 64 characters on one line"
+		}
+		next["name"] = name
+	}
+	if req["type"] != nil {
+		address, why := u.sourceAddress(req, id)
+		if why != "" {
+			return why
+		}
+		next = merged(address, O{"id": id, "name": next["name"]})
+	}
+	next, err := checkStored(next)
+	if err != nil {
+		return err.Error()
+	}
+	// a code goes only to the server it was entered for
+	if len(u.codes.of(id)) > 0 && sourceHost(next) != sourceHost(def) {
+		return "Remove its licence codes before changing its server"
+	}
+	list := append([]O(nil), u.stored...)
+	list[at] = next
+	if err := u.saveSources(list); err != nil {
+		return err.Error()
+	}
+	if sourceLabel(next) == sourceLabel(def) && next["type"] == def["type"] && next["channel"] == def["channel"] {
+		u.src[id].def = next
+		u.changed()
+		return nil
+	}
+	u.dropListing(id)
+	u.adoptOrigins(next)
+	u.addRuntime(next)
+	ch := ""
+	if c := str(next, "channel"); c != "" {
+		ch = ", " + c
+	}
+	u.log(fmt.Sprintf("source %s: %s is %s%s", id, sourceLabel(def), sourceLabel(next), ch))
+	u.checkSource(id, nil)
+	u.prepareAhead()
+	return nil
+}
+
+// adoptOrigins: what is installed from a removed source of def's repo or URL
+// is def's.
+func (u *updater) adoptOrigins(def O) {
+	changed := false
+	for _, c := range u.origins {
+		o := obj(c)
+		if r, ok := o["removed"].(string); ok && strings.EqualFold(r, sourceLabel(def)) {
+			o["source"] = def["id"]
+			delete(o, "removed")
+			changed = true
+		}
+	}
+	if changed {
+		u.saveOrigins()
+	}
+}
+
+// sourceHost: the server an https source is read from, or "".
+func sourceHost(def O) string {
+	p, err := url.Parse(str(def, "url"))
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(p.Host)
+}
+
+// sourceProbe: what a GitHub repo offers to be added on, or, with the id of
+// the source being edited, changed to.
 func (u *updater) sourceProbe(req O, reply replyFn) any {
 	repo, _ := req["repo"].(string)
 	if !sourceRepoRe.MatchString(repo) {
 		return "repo must be <owner>/<repo>"
 	}
 	for _, s := range u.stored {
-		if s["type"] == "github" && strings.EqualFold(str(s, "repo"), repo) {
+		if s["id"] != req["id"] && s["type"] == "github" && strings.EqualFold(str(s, "repo"), repo) {
 			return repo + " is already a source"
 		}
 	}
@@ -325,22 +431,27 @@ func (u *updater) sourceRemove(id string) any {
 	return nil
 }
 
+// dropListing: a source's runtime and what was read from its address.
+func (u *updater) dropListing(id string) {
+	delete(u.src, id)
+	u.tokenIDs.Delete(id)
+	os.Remove(u.cacheFile(id))
+	os.Remove(u.checkedFile(id))
+	_ = exec.Command("rm", "-rf", filepath.Join(u.ctx.cacheDir, id)).Run() // a cache left behind is read again by no source
+	u.ctx.batch.drop()
+}
+
 // forgetSource: what the updater keeps for a source no longer stored: its
 // runtime, codes, cached listing and files, and the origins it gave. An
 // installed component stays, its origin marked removed.
 func (u *updater) forgetSource(def O) {
 	id := str(def, "id")
-	delete(u.src, id)
-	u.tokenIDs.Delete(id)
+	u.dropListing(id)
 	u.withCodes(func() {
 		if err := u.codes.removeSource(id); err != nil {
 			u.log(fmt.Sprintf("source %s: codes not removed: %s", id, err.Error()))
 		}
 	})
-	os.Remove(u.cacheFile(id))
-	os.Remove(u.checkedFile(id))
-	_ = exec.Command("rm", "-rf", filepath.Join(u.ctx.cacheDir, id)).Run() // a cache left behind is read again by no source
-	u.ctx.batch.drop()
 	for c, v := range u.origins {
 		o := obj(v)
 		if o["source"] == id && u.installedOf(c, "", false) == nil {

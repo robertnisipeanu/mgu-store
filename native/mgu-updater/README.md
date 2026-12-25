@@ -48,6 +48,8 @@ Store and the phone page add and remove them:
   its source lists, or, where the source names none (release assets, repo
   trees), its sha256 is taken on download.
 - A source that cannot be read keeps the components it listed last.
+- `name`: what the Store's and the phone page's Sources show a source as,
+  up to 64 characters. Nothing else uses it.
 - **Blocked hosts** (`blockedHosts`, go/sources.go): `mgu-store.com` and
   its subdomains. Adding an https source there is refused (`mgu-store.com
   is blocked`), and one stored there is removed at start with its codes
@@ -393,7 +395,8 @@ goes back a page:
   details. Check for updates, and Update all on Installed.
 - **Settings**: Sources (add a GitHub repo, `owner/repo` or its address,
   picking Releases, Tags or a branch from what the repo has, or a catalog
-  URL; remove one), GitHub accounts (a pasted token, or Sign in with
+  URL; a source's page edits its name, address and channel, or removes
+  it), GitHub accounts (a pasted token, or Sign in with
   GitHub), the uplink's Wi-Fi (Use Wi-Fi, Allow 5 GHz, Scan, join a network
   with its password, Forget), the connection tried first and Phone over
   USB, the proxy, usage statistics, and Logs: the updater's log, the
@@ -728,7 +731,7 @@ whenever it changes (at most every
   "allProviders": { "renderer": [ { "id": "mgu-render", "version": "0.2.0" }, { "id": "mgu-renderd", "version": "1.1.2" } ] },
   "providers": { "renderer": { "id": "mgu-render", "version": "0.2.0" } },
   "catalog": { "commit": "…", "checkedAt": 1792620000000, "checking": false, "error": null },
-  "sources": [ { "id": "idrive7-apps", "type": "github", "label": "cauliflowermossgrape/idrive7-apps",
+  "sources": [ { "id": "idrive7-apps", "type": "github", "label": "cauliflowermossgrape/idrive7-apps", "name": null,
     "builtin": false, "usb": false, "channel": "branch:main", "status": "ok", "error": null,
     "auth": { "kind": "github", "token": "3f9a01c2", "login": "someone" }, "checkedAt": 1792620000000, "components": 7 } ],
   "tokens": [ { "id": "3f9a01c2", "kind": "github", "label": "someone", "login": "someone",
@@ -860,7 +863,8 @@ sends it the state again.
 | `{"op":"cancel","id"}`, `{"op":"cancel","all":true}` | takes the `cancellable` requests waiting for that component (or every one) off the queue, with the queued installs that need one of them and the tool removals queued with one; the running one goes on |
 | `{"op":"rollback","id"}` | Undo update: a component whose row has `previous` back to that version |
 | `{"op":"source-add","type":"github","repo":"o/r","channel"?}`, `{"op":"source-add","type":"https","url"}` | adds a source (id: a removed source's of the same repo or URL, else `<owner>_<repo>` lowercased, else `s-<hex>`) and reads it |
-| `{"op":"source-probe","repo":"o/r"}` | `{"type":"probe","repo",status}`: what a GitHub repo can be added on. `ok` with `name` (the repo as GitHub spells it), `releases` (it has a release), `tags` (an x.y.z tag), `defaultBranch`, `branches` (at most 300) and `more` (there are more); `auth-needed`, `offline`, `rate-limited`, or `error` with `error`. A repo that is already a source is refused |
+| `{"op":"source-edit","id","name"?,"type"?,…}` | a stored source's (not the built-in one's) display name (`""`: none) and, with a `type`, where it is read (the fields of `source-add`). It keeps its id, so what is installed from it stays its own, and a new address or channel is read at once. Refused while an https source has codes and its server would change |
+| `{"op":"source-probe","repo":"o/r","id"?}` | `{"type":"probe","repo",status}`: what a GitHub repo can be added on. `ok` with `name` (the repo as GitHub spells it), `releases` (it has a release), `tags` (an x.y.z tag), `defaultBranch`, `branches` (at most 300) and `more` (there are more); `auth-needed`, `offline`, `rate-limited`, or `error` with `error`. A repo that is already a source other than `id` is refused |
 | `{"op":"source-remove","id"}` | removes a source (not the built-in one); what it installed keeps it as its origin |
 | `{"op":"token-add","token","label"?}` | stores a token GitHub accepts, labelled (else with its account), and reads the sources that need one |
 | `{"op":"token-remove","id"}` | removes a token; its sources are read with another one, else need one |
