@@ -1646,6 +1646,13 @@ class Store extends OnlineApp {
         if (this._hmi === 'ID8' && this._drawnUi()) {
             return this._type(Object.assign({ title }, opts)).then((text) => (seq === this._spellSeq ? text : undefined));
         }
+        // the HMI's speller types the letter in focus when the push that opened it is let go
+        const released = this._drawn.released();
+        const open = () => (seq === this._spellSeq ? this._hmiSpell(seq, title, note, opts) : undefined);
+        return released ? released.then(open) : open();
+    }
+
+    _hmiSpell(seq, title, note, opts) {
         // the HMI gives the focus back to a page once the speller has closed (_showPick)
         this._focusedPage = null;
         // the speller is the HMI's: the renderer's layer is not drawn over it

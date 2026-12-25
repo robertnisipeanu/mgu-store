@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A source can be edited: its page has Edit, where its repository or address and its channel are changed without removing it. A name given there is what Sources shows it as.
+- iDrive 7: opening text entry with the controller no longer types a first letter by itself.
 - iDrive 7: text entry for the proxy's and the DNS server's address opens with the current one.
 
 ## 0.9.64

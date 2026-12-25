@@ -225,6 +225,7 @@ class Drawn extends EventEmitter {
         this.visibleHosts = new Set();      // depths whose host state is visible
         this.focusLost = false;             // the top host state lost the HMI focus (a popup)
         this.suspended = false;             // the HMI's speller is up
+        this.onRelease = [];                // called when the controller is let go (released)
         this.closedHide = false;
         this.on_ = false;
         this.dirty = false;
@@ -487,6 +488,11 @@ class Drawn extends EventEmitter {
     suspend(on) {
         this.suspended = on;
         this._updateShow();
+    }
+
+    /* While the controller is pushed: resolves once it is let go. Else null. */
+    released() {
+        return this.fccu && this.fccu.press ? new Promise((resolve) => this.onRelease.push(resolve)) : null;
     }
 
     /* The HMI showed or hid a host state. */
@@ -1125,6 +1131,9 @@ class Drawn extends EventEmitter {
             seq: PUSHED.indexOf(push) >= 0 ? seq : last && last.seq,
             tilt
         };
+        if (!this.fccu.press) {
+            this.onRelease.splice(0).forEach((fn) => fn());
+        }
         if (this.mode === 'embed' && !this.controller && !this.embedProxies && !this.focusLost) {
             if (last) {
                 this._dial(last.knob, this.fccu.knob, PUSHED.indexOf(push) >= 0 &&

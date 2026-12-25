@@ -871,6 +871,20 @@ function run() {
         eq(sent.map(secretless), [{ op: 'source-add', type: 'https', url: 'https://example.org/repo/catalog.json' }]);
         eq(states, [], 'no chooser for https');
 
+        // pressed with the controller, the HMI's speller opens once it is let go
+        reset();
+        app._drawn.frontCcu({ frontRotaryEncoderPushButton: 'DREHGEBER_KURZ_GEDRUECKT' });
+        spellerAnswers.push('https://example.org/held.json');
+        app._addSource();
+        return tick();
+    }).then(() => {
+        eq([spellerTitles, sent], [[], []], 'held');
+        app._drawn.frontCcu({ frontRotaryEncoderPushButton: 'KEINE_BETAETIGUNG' });
+        return tick();
+    }).then(() => {
+        eq([spellerTitles, sent.map(secretless)], [['Add source'], [{ op: 'source-add', type: 'https', url: 'https://example.org/held.json' }]], 'let go');
+        app._drawn.fccu = null;
+
         // Edit source: the speller opens with what the source has; a name goes as it is, emptied it goes away
         reset();
         spellerAnswers.push(' My apps ');
