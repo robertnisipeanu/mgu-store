@@ -704,12 +704,9 @@ func (u *updater) codeAdd(req O, reply replyFn) any {
 			}
 			return
 		}
-		still := false
-		for _, d := range u.stored {
-			still = still || d["id"] == sid
-		}
-		if !still {
-			fail("no source " + sid)
+		// the answer is from the address the source had: a code goes to no other
+		if u.src[sid] != rt {
+			fail("the source was changed or removed")
 			return
 		}
 		u.withCodes(func() { _, err = u.codes.add(sid, code) })

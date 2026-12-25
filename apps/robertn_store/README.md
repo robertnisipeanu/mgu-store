@@ -266,7 +266,8 @@ the drawn screens' lists of sources show it as; its page then also shows
 its label), **Address** and, for a GitHub repo, **Channel**. Name and
 Address open the speller with what the source has. An address is taken as
 Add source takes one, and a repo's channel is picked on the repo's page.
-The refusal of the last change shows beside the title.
+The refusal of the last change shows beside the title, or on the source's
+page after the repo's page.
 
 **Accounts** are the updater's tokens, which belong to no source: the
 updater reads each source with whichever one reaches it, so one account

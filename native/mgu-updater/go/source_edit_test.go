@@ -121,6 +121,40 @@ func (r *slowReader) catalog([]string) (*listing, error) {
 	return &listing{Mode: "catalog", Components: []O{{"id": "old", "version": "1.0.0"}}}, nil
 }
 
+// A code being checked when the address changes is not stored for the new one.
+func TestSourceEditDuringCodeAdd(t *testing.T) {
+	r := &slowReader{began: make(chan struct{}), gate: make(chan struct{})}
+	lease := filepath.Join(t.TempDir(), "lease")
+	if err := os.WriteFile(lease, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := newAheadUnit(t, r, map[string]string{"lease": lease})
+	a.rt.def = O{"id": "s", "type": "https", "url": "https://example.org/catalog.json"}
+	answer := make(chan O, 1)
+	a.locked(func() {
+		a.stored = []O{a.rt.def}
+		if got := a.codeAdd(O{"source": "s", "code": "abcd-1234"}, func(o O) { answer <- o }); got != answeredLater {
+			t.Fatal(got)
+		}
+	})
+	<-r.began
+	a.locked(func() {
+		_ = os.Remove(lease)
+		if got := a.sourceEdit(O{"id": "s", "type": "https", "url": "https://example.com/catalog.json"}); got != nil {
+			t.Error(got)
+		}
+	})
+	close(r.gate)
+	if got := <-answer; got["error"] != "the source was changed or removed" {
+		t.Errorf("answer: %s", toJSON(got))
+	}
+	a.locked(func() {
+		if len(a.codes.of("s")) != 0 {
+			t.Error("the code is stored for another server")
+		}
+	})
+}
+
 // A read under way when the address changes is not kept as the new one's.
 func TestSourceEditDuringRead(t *testing.T) {
 	r := &slowReader{began: make(chan struct{}), gate: make(chan struct{})}

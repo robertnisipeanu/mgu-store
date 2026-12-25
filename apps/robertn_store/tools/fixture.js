@@ -144,6 +144,8 @@ function screens() {
         ['source-install-app', { tab: 'sources', stack: main.concat([{ name: 'source', id: 'car-apps' }]) }],
         ['sources-named', { tab: 'sources', stack: main }, namedSt(st)],
         ['source-named', { tab: 'sources', stack: main.concat([{ name: 'source', id: 'shop' }]) }, namedSt(st)],
+        ['source-refused', { tab: 'sources', stack: main.concat([{ name: 'source', id: 'shop' }]),
+            note: 'Edit source failed: Remove its licence codes before changing its server' }, namedSt(st)],
         ['edit', { tab: 'sources', stack: main.concat([{ name: 'source', id: 'idrive7-apps' }, { name: 'edit', id: 'idrive7-apps' }]) }, namedSt(st)],
         ['edit-refused', { tab: 'sources', stack: main.concat([{ name: 'source', id: 'shop' }, { name: 'edit', id: 'shop' }]),
             note: 'Edit source failed: Remove its licence codes before changing its server' }, namedSt(st)],

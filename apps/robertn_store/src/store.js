@@ -1062,6 +1062,7 @@ class Store extends OnlineApp {
                 this._sourceId = act.page.id;
                 this._removingSource = null;
                 this._removalRefused = false;
+                this._sourcesNote = '';
             } else if (act.page.name === 'edit') {
                 this._sourcesNote = '';
             } else if (act.page.name === 'confirm' && act.page.kind === 'account-remove') {
