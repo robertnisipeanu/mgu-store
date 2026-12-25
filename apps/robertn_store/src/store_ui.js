@@ -653,7 +653,7 @@ function sourceView(m, id) {
         state: { text: sourceState(s), color: r.subColor },
         facts: { items: [sourceChannel(s) && { text: sourceChannel(s) }, sourceAccount(s) && { text: sourceAccount(s) },
             typeof s.components === 'number' && { text: plural(s.components, 'component') }].filter(Boolean) },
-        // m.note: a change picked on the repo's page that was refused
+        // m.note: the Sources status line, where a change picked on the repo's page is refused
         desc: { text: [m.note, s.name && sourceLabel(s), s.error && String(s.error)].filter(Boolean).join(' · '), color: m.note || s.error ? AMBER : DIM },
         panel: { hidden: !installUrl && !codes },
         appLabel: { text: installUrl ? tr("Install on GitHub") : '' },
