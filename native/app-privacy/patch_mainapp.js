@@ -126,6 +126,17 @@ function helperJs(preinstalledDir) {
 }
 const HELPER_JS = helperJs(PREINSTALLED_DIR);
 
+const LEGACY_PACKAGE_MARKED =
+    'function packageMarked(file){var t,o=0;' +
+    'try{t=require("zlib").gunzipSync(fs.readFileSync(file));' +
+    'while(o+512<=t.length&&t[o]!==0){' +
+    'var name=field(o,100).replace(/^\\.\\//,""),size=parseInt(field(o+124,12).trim(),8)||0;' +
+    'if(name==="package.json"||name==="package/package.json")' +
+    'return JSON.parse(t.toString("utf8",o+512,o+512+size)).' + MARKER_KEY + '===!0;' +
+    'o+=512+Math.ceil(size/512)*512}}catch(e){}return!1;' +
+    'function field(at,len){var s=t.toString("latin1",at,at+len),' +
+    'end=s.indexOf(String.fromCharCode(0));return end<0?s:s.slice(0,end)}}';
+
 // Single-helper predicate shipped by 1.7.6 (for EARLIER_PATCH_SETS).
 function helperJs176(preinstalledDir) {
     return HELPER_DEF + '(function(){' +
@@ -137,15 +148,7 @@ function helperJs176(preinstalledDir) {
         'function cached(file,load){var k=sig(fs.statSync(file)),c=cache[file];' +
         'if(c&&c.k===k)return c.v;var v=load(file);cache[file]={k:k,v:v};return v}' +
         'function readJson(file){return JSON.parse(fs.readFileSync(file,"utf8"))}' +
-        'function packageMarked(file){var t,o=0;' +
-        'try{t=require("zlib").gunzipSync(fs.readFileSync(file));' +
-        'while(o+512<=t.length&&t[o]!==0){' +
-        'var name=field(o,100).replace(/^\\.\\//,""),size=parseInt(field(o+124,12).trim(),8)||0;' +
-        'if(name==="package.json"||name==="package/package.json")' +
-        'return JSON.parse(t.toString("utf8",o+512,o+512+size)).' + MARKER_KEY + '===!0;' +
-        'o+=512+Math.ceil(size/512)*512}}catch(e){}return!1;' +
-        'function field(at,len){var s=t.toString("latin1",at,at+len),' +
-        'end=s.indexOf(String.fromCharCode(0));return end<0?s:s.slice(0,end)}}' +
+        LEGACY_PACKAGE_MARKED +
         'return function(appId){' +
         'try{var listed=cached(ov,function(f){var l=readJson(f);return Array.isArray(l)?l:null});' +
         'if(listed&&listed.indexOf(appId)>=0)return!0}catch(e){delete cache[ov]}' +
@@ -184,15 +187,7 @@ function helperJs175(preinstalledDir) {
         'var m=/^(.+)[@-](\\d+\\..+)\\.tgz$/.exec(file);if(!m||m[1]!==appId)return!1;' +
         'var st=fs.statSync(dir+file),key=file+":"+st.size+":"+st.mtime.getTime();' +
         'if(!(key in read))read[key]=packageMarked(dir+file);return read[key]})}catch(e){return!1}' +
-        'function packageMarked(file){var t,o=0;' +
-        'try{t=require("zlib").gunzipSync(fs.readFileSync(file));' +
-        'while(o+512<=t.length&&t[o]!==0){' +
-        'var name=field(o,100).replace(/^\\.\\//,""),size=parseInt(field(o+124,12).trim(),8)||0;' +
-        'if(name==="package.json"||name==="package/package.json")' +
-        'return JSON.parse(t.toString("utf8",o+512,o+512+size)).' + MARKER_KEY + '===!0;' +
-        'o+=512+Math.ceil(size/512)*512}}catch(e){}return!1;' +
-        'function field(at,len){var s=t.toString("latin1",at,at+len),' +
-        'end=s.indexOf(String.fromCharCode(0));return end<0?s:s.slice(0,end)}}}';
+        LEGACY_PACKAGE_MARKED + '}';
 }
 const HELPER_JS_1_7_5 = helperJs175(PREINSTALLED_DIR);
 
@@ -697,21 +692,29 @@ const HELPERS_8_3_2 = [
     'class CorruptAppsHandler{', 'class AppsAutoupdater{', 'class MainApp{', 'class DiagOapProvider{'
 ];
 const HELPERS_APPMGMT = ['class AppManager{', 'class NpmPackageManager{'];
-const MAIN_PATCHES_1_7_6 = v176Set(MAIN_PATCHES, 'class CorruptAppsHandler{', HELPER_JS_1_7_6);
-const APPMANAGEMENT_PATCHES_1_7_6 = v176Set(APPMANAGEMENT_PATCHES, 'class AppManager{', HELPER_JS_1_7_6);
-const MAIN_PATCHES_1_7_5 = legacySet(MAIN_PATCHES, HELPERS_8_3_2, HELPER_JS_1_7_5);
-const APPMANAGEMENT_PATCHES_1_7_5 = legacySet(APPMANAGEMENT_PATCHES, HELPERS_APPMGMT, HELPER_JS_1_7_5);
+
+// MainApp releases sharing AppManagement also share its two sets of historical edits.
+function history17(appmanagement, appAnchors, mainAnchor, helper176, helper175) {
+    const app176 = v176Set(appmanagement, 'class AppManager{', helper176);
+    const app175 = legacySet(appmanagement, appAnchors, helper175);
+    return (main, mainAnchors) => [
+        { version: '1.7.6', main: v176Set(main, mainAnchor, helper176), appmanagement: app176 },
+        { version: '1.7.5', main: legacySet(main, mainAnchors, helper175), appmanagement: app175 }
+    ];
+}
+const history832 = history17(APPMANAGEMENT_PATCHES, HELPERS_APPMGMT, 'class CorruptAppsHandler{',
+    HELPER_JS_1_7_6, HELPER_JS_1_7_5);
+const SETS_1_7 = history832(MAIN_PATCHES, HELPERS_8_3_2);
+const MAIN_PATCHES_1_7_5 = SETS_1_7[1].main;
 const APPMANAGEMENT_PATCHES_1_4_0 = legacySet(APPMANAGEMENT_PATCHES_BASE, HELPERS_APPMGMT, HELPER_JS_1_7_5);
 const MAIN_PATCHES_1_2_2 = MAIN_PATCHES_1_7_5.filter((p) => p[0] !== CRASH_EDITS[1][0]).map((p) => p[0] === CRASH_EDITS[0][0] ?
     ins('Corruption:0});', 'isLocalOnlyApp(appId)||', 'buildAnalyticsService()', 1) : p);
-const EARLIER_PATCH_SETS = [
-    { version: '1.7.6', main: MAIN_PATCHES_1_7_6, appmanagement: APPMANAGEMENT_PATCHES_1_7_6 },
-    { version: '1.7.5', main: MAIN_PATCHES_1_7_5, appmanagement: APPMANAGEMENT_PATCHES_1_7_5 },
+const EARLIER_PATCH_SETS = SETS_1_7.concat([
     { version: '1.4.0', main: MAIN_PATCHES_1_7_5, appmanagement: APPMANAGEMENT_PATCHES_1_4_0 },
     { version: '1.2.2', main: MAIN_PATCHES_1_2_2, appmanagement: APPMANAGEMENT_PATCHES_1_4_0 },
     { version: '1.1.0', main: withHelper(MAIN_PATCHES_1_2_2, HELPER_JS_1_1_0),
         appmanagement: withHelper(APPMANAGEMENT_PATCHES_1_4_0, HELPER_JS_1_1_0) }
-];
+]);
 
 // oap-mainapp 8.1.1 (HU software 16.20.4). It has no platform analytics, no
 // update-availability sweep and no DiagOap provider, so those edits have no
@@ -745,18 +748,9 @@ const MAIN_PATCHES_8_1_1 = [
 const APPMANAGEMENT_PATCHES_8_1_1 = APPMANAGEMENT_PATCHES_BASE.concat([certEdit(1)]);
 const PATCH_SETS_8_1_1 = withFixes({ main: MAIN_PATCHES_8_1_1, appmanagement: APPMANAGEMENT_PATCHES_8_1_1 }, FIX_EDITS);
 const HELPERS_8_1_1 = ['class AppManagementFfProviderImpl{', 'class CorruptAppsHandler{', 'class AppsAutoupdater{', 'class MainApp{'];
-const EARLIER_PATCH_SETS_8_1_1 = [
-    {
-        version: '1.7.6',
-        main: v176Set(MAIN_PATCHES_8_1_1, 'class CorruptAppsHandler{', HELPER_JS_1_7_6),
-        appmanagement: v176Set(APPMANAGEMENT_PATCHES_8_1_1, 'class AppManager{', HELPER_JS_1_7_6)
-    },
-    {
-        version: '1.7.5',
-        main: legacySet(MAIN_PATCHES_8_1_1, HELPERS_8_1_1, HELPER_JS_1_7_5),
-        appmanagement: legacySet(APPMANAGEMENT_PATCHES_8_1_1, HELPERS_APPMGMT, HELPER_JS_1_7_5)
-    }
-];
+const history811 = history17(APPMANAGEMENT_PATCHES_8_1_1, HELPERS_APPMGMT, 'class CorruptAppsHandler{',
+    HELPER_JS_1_7_6, HELPER_JS_1_7_5);
+const EARLIER_PATCH_SETS_8_1_1 = history811(MAIN_PATCHES_8_1_1, HELPERS_8_1_1);
 
 // oap-mainapp 6.5.5. Its main.js and AppManagement.js are bytecode-loader
 // stubs that run main.bundle.js and AppManagement.bundle.js; its bundles
@@ -811,18 +805,7 @@ const MAIN_PATCHES_6_4_8 = [
 const PATCH_SETS_6_4_8 = { main: MAIN_PATCHES_6_4_8.concat([PKG_FOLDER_RETRY_EDIT]), appmanagement: PATCH_SETS_8_1_1.appmanagement };
 const HELPERS_6_4_8 = ['class AppManagementFfProviderImpl{', 'class AppManagementProviderImpl{',
     'class CorruptAppsHandler{', 'class AppsAutoupdater{', 'class MainApp{'];
-const EARLIER_PATCH_SETS_6_4_8 = [
-    {
-        version: '1.7.6',
-        main: v176Set(MAIN_PATCHES_6_4_8, 'class CorruptAppsHandler{', HELPER_JS_1_7_6),
-        appmanagement: EARLIER_PATCH_SETS_8_1_1[0].appmanagement
-    },
-    {
-        version: '1.7.5',
-        main: legacySet(MAIN_PATCHES_6_4_8, HELPERS_6_4_8, HELPER_JS_1_7_5),
-        appmanagement: EARLIER_PATCH_SETS_8_1_1[1].appmanagement
-    }
-];
+const EARLIER_PATCH_SETS_6_4_8 = history811(MAIN_PATCHES_6_4_8, HELPERS_6_4_8);
 
 // oap-mainapp 8.2.10. Its update-availability sweep is
 // AppsAutoupdater._areUpdatesAvailable, which reads the registry as
@@ -835,18 +818,7 @@ const MAIN_PATCHES_8_2_10 = MAIN_PATCHES.map((p) => p[0] === 'this.appRegistry.g
     edit('update-availability-sweep', 'helper:AppsAutoupdater',
         ins('this._appRegistry.getAll()', KEEP_APP, ',app=>{const appId', 1)) : p);
 const PATCH_SETS_8_2_10 = withFixes({ main: MAIN_PATCHES_8_2_10, appmanagement: APPMANAGEMENT_PATCHES }, UPDATE_FIXES);
-const EARLIER_PATCH_SETS_8_2_10 = [
-    {
-        version: '1.7.6',
-        main: v176Set(MAIN_PATCHES_8_2_10, 'class CorruptAppsHandler{', HELPER_JS_1_7_6),
-        appmanagement: APPMANAGEMENT_PATCHES_1_7_6
-    },
-    {
-        version: '1.7.5',
-        main: legacySet(MAIN_PATCHES_8_2_10, HELPERS_8_3_2, HELPER_JS_1_7_5),
-        appmanagement: APPMANAGEMENT_PATCHES_1_7_5
-    }
-];
+const EARLIER_PATCH_SETS_8_2_10 = history832(MAIN_PATCHES_8_2_10, HELPERS_8_3_2);
 
 // oap-mainapp 8.2.0. It has no platform analytics and no
 // AppManagementController sweep; its update-availability sweep is
@@ -871,18 +843,7 @@ const MAIN_PATCHES_8_2_0 = MAIN_PATCHES.filter((p) => ['analytics-install', 'hel
     .map((p) => MAIN_EDITS_8_2_0[EDIT_INFO.get(p).id] || p);
 const PATCH_SETS_8_2_0 = withFixes({ main: MAIN_PATCHES_8_2_0, appmanagement: APPMANAGEMENT_PATCHES }, UPDATE_FIXES);
 const HELPERS_8_2_0 = HELPERS_8_3_2.filter((h) => h !== 'class AppManagementController{');
-const EARLIER_PATCH_SETS_8_2_0 = [
-    {
-        version: '1.7.6',
-        main: v176Set(MAIN_PATCHES_8_2_0, 'class CorruptAppsHandler{', HELPER_JS_1_7_6),
-        appmanagement: APPMANAGEMENT_PATCHES_1_7_6
-    },
-    {
-        version: '1.7.5',
-        main: legacySet(MAIN_PATCHES_8_2_0, HELPERS_8_2_0, HELPER_JS_1_7_5),
-        appmanagement: APPMANAGEMENT_PATCHES_1_7_5
-    }
-];
+const EARLIER_PATCH_SETS_8_2_0 = history832(MAIN_PATCHES_8_2_0, HELPERS_8_2_0);
 
 // MainApp-21 (iDrive 8). Its predicate decides an app MainApp-21 is
 // installing by MainApp-21's own preinstalled_apps; registry, app folders
@@ -1000,18 +961,9 @@ const HELPERS_21 = [
     'let AnalyticsAppStartStopEvents=class', 'let AppReleaseNotesControl=class'
 ];
 const HELPERS_APPMGMT_21 = ['class AppManager{'];
-const EARLIER_PATCH_SETS_21 = [
-    {
-        version: '1.7.6',
-        main: v176Set(MAIN_PATCHES_21, 'let CorruptAppsHandler=class', HELPER_JS_21_1_7_6),
-        appmanagement: v176Set(APPMANAGEMENT_PATCHES_21, 'class AppManager{', HELPER_JS_21_1_7_6)
-    },
-    {
-        version: '1.7.5',
-        main: legacySet(MAIN_PATCHES_21, HELPERS_21, HELPER_JS_21_1_7_5),
-        appmanagement: legacySet(APPMANAGEMENT_PATCHES_21, HELPERS_APPMGMT_21, HELPER_JS_21_1_7_5)
-    }
-];
+const history21 = history17(APPMANAGEMENT_PATCHES_21, HELPERS_APPMGMT_21, 'let CorruptAppsHandler=class',
+    HELPER_JS_21_1_7_6, HELPER_JS_21_1_7_5);
+const EARLIER_PATCH_SETS_21 = history21(MAIN_PATCHES_21, HELPERS_21);
 
 // oap-mainapp 9.2.15-pr-867.1, an earlier iDrive 8 release. Its bundles are
 // minified without parentheses around a lone arrow parameter; its crash
@@ -1043,18 +995,7 @@ const PATCH_SETS_21_9_2_15 = {
         edit(EDIT_INFO.get(p).id, EDIT_INFO.get(p).helper, MAIN_EDITS_21_9_2_15[p[0]]) : p)),
     appmanagement: APPMANAGEMENT_PATCHES_21
 };
-const EARLIER_PATCH_SETS_21_9_2_15 = [
-    {
-        version: '1.7.6',
-        main: v176Set(PATCH_SETS_21_9_2_15.main, 'let CorruptAppsHandler=class', HELPER_JS_21_1_7_6),
-        appmanagement: EARLIER_PATCH_SETS_21[0].appmanagement
-    },
-    {
-        version: '1.7.5',
-        main: legacySet(PATCH_SETS_21_9_2_15.main, HELPERS_21, HELPER_JS_21_1_7_5),
-        appmanagement: EARLIER_PATCH_SETS_21[1].appmanagement
-    }
-];
+const EARLIER_PATCH_SETS_21_9_2_15 = history21(PATCH_SETS_21_9_2_15.main, HELPERS_21);
 
 function bundlePaths(root) {
     return { main: root + '/src/main.js', appmanagement: root + '/src/AppManagement/AppManagement.js' };
@@ -1129,27 +1070,6 @@ function count(text, sub) {
     return n;
 }
 
-/* Every non-overlapping occurrence of from, left to right; text itself
- * when there is none. */
-function replaceAll(text, from, to) {
-    let i = text.indexOf(from);
-    if (i < 0) {
-        return text;
-    }
-    const parts = [];
-    let last = 0;
-    for (; i >= 0; i = text.indexOf(from, last)) {
-        parts.push(text.slice(last, i));
-        last = i + from.length;
-    }
-    parts.push(text.slice(last));
-    if (!Buffer.isBuffer(text)) {
-        return parts.join(to);
-    }
-    const sep = Buffer.from(to, 'latin1');
-    return Buffer.concat(parts.reduce((all, part, k) => (k ? all.concat([sep, part]) : [part]), []));
-}
-
 function same(a, b) {
     return a === b || (Buffer.isBuffer(a) && Buffer.isBuffer(b) && a.equals(b));
 }
@@ -1207,7 +1127,7 @@ function classify(text, patches) {
 }
 
 /* Applies pairs of [from, to] in a single concat pass when matches are
- * non-overlapping, falling back to sequential replaceAll otherwise. */
+ * non-overlapping. Matches of a single anchor never overlap. */
 function replaceBatch(text, pairs) {
     const edits = [];
     for (let k = 0; k < pairs.length; k += 1) {
@@ -1223,10 +1143,7 @@ function replaceBatch(text, pairs) {
     edits.sort((a, b) => a.start - b.start);
     for (let i = 1; i < edits.length; i += 1) {
         if (edits[i].start < edits[i - 1].end) {
-            pairs.forEach((p) => {
-                text = replaceAll(text, p[0], p[1]);
-            });
-            return text;
+            return pairs.reduce((result, pair) => replaceBatch(result, [pair]), text);
         }
     }
     const isBuf = Buffer.isBuffer(text);
@@ -1247,7 +1164,7 @@ function replaceBatch(text, pairs) {
 }
 
 function applyPatches(text, patches) {
-    return replaceBatch(text, patches.map((p) => [p[0], p[1]]));
+    return replaceBatch(text, patches);
 }
 
 /* Removes exactly this tool's edits, leaving any other change to the file

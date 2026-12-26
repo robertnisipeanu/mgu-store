@@ -118,17 +118,22 @@ int main(void)
 {
     /* nft: a script that logs its arguments and the file it is given; while <dir>/gone exists, `nft list table`
      * finds no table (nftables 0.7 given a script on "-": it reports the load done, and nothing went in) */
-    char dir[] = "/tmp/mgu-touch-XXXXXX", nft_path[300], path[1200], gone[300], slow[300], fail[300];
+    char dir[] = "/tmp/mgu-touch-XXXXXX", nft_path[300], path[1200], gone[300], slow[300], fail[300], tables[300];
     if (!mkdtemp(dir)) { perror("mkdtemp"); return 1; }
     snprintf(nft_log, sizeof nft_log, "%s/nft.log", dir);
     snprintf(nft_path, sizeof nft_path, "%s/nft", dir);
     snprintf(gone, sizeof gone, "%s/gone", dir);
     snprintf(slow, sizeof slow, "%s/slow", dir);
     snprintf(fail, sizeof fail, "%s/fail", dir);
+    snprintf(tables, sizeof tables, "%s/tables", dir);
     FILE *f = fopen(nft_path, "w");
     fprintf(f, "#!/bin/sh\n[ -e %s ] && sleep $(cat %s)\n[ -e %s ] && exit 1\n"
                "{ echo \"nft $*\"; [ \"$1\" = -f ] && cat \"$2\"; } >> %s\n"
-               "[ \"$1 $2\" != \"list table\" ] || [ ! -e %s ]\n", slow, slow, fail, nft_log, gone);
+               "if [ -e %s ]; then\n"
+               "  [ \"$1\" = delete ] && exit 1\n"
+               "  if [ \"$1 $2\" = 'list tables' ]; then cat %s; exit $?; fi\n"
+               "fi\n"
+               "[ \"$1 $2\" != \"list table\" ] || [ ! -e %s ]\n", slow, slow, fail, nft_log, tables, tables, gone);
     fclose(f); chmod(nft_path, 0755);
     snprintf(path, sizeof path, "%s:%s", dir, getenv("PATH") ? getenv("PATH") : "/usr/bin:/bin");
     setenv("PATH", path, 1);
@@ -367,6 +372,31 @@ int main(void)
     failed -= RETRY_MS;
     settle(1);
     CHECK(loaded, "a load whose table is there counted as failed");
+    /* A failed delete and a failing query both leave the guard armed until removal is confirmed. */
+    close(beat);
+    int pipefd[2];
+    if (pipe2(pipefd, O_NONBLOCK | O_CLOEXEC)) return 1;
+    beat = pipefd[1];
+    char beats[64];
+    f = fopen(tables, "w"); fputs("table ip filter\ntable ip mgu_render\n", f); fclose(f);
+    before = outs();
+    settle(0);
+    ssize_t nbeats = read(pipefd[0], beats, sizeof beats);
+    CHECK(nbeats > 0 && beats[nbeats - 1] == '1' && outs() == before + 1, "failed delete disarmed the guard");
+    settle(0);
+    CHECK(outs() == before + 1, "failed delete retried before RETRY_MS");
+    fclose(fopen(fail, "w"));
+    remove_failed -= RETRY_MS;
+    settle(0);
+    nbeats = read(pipefd[0], beats, sizeof beats);
+    CHECK(nbeats > 0 && beats[nbeats - 1] == '1', "failed table query disarmed the guard");
+    unlink(fail);
+    remove_failed -= RETRY_MS;
+    f = fopen(tables, "w"); fputs("table ip filter\ntable ip mgu_render_other\n", f); fclose(f);
+    settle(0);
+    nbeats = read(pipefd[0], beats, sizeof beats);
+    CHECK(nbeats > 0 && beats[nbeats - 1] == '0' && outs() == before + 2, "absent table still guarded after retry");
+    close(pipefd[0]); close(beat);
     CHECK(count(slurp(), "nft -f /tmp/mgu-render-nft-") == count(slurp(), "nft -f "), "a script not given in a file");
     CHECK(system("ls /tmp/mgu-render-nft-* >/dev/null 2>&1") != 0, "a script file left in /tmp");
 

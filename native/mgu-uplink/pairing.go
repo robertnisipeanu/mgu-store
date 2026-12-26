@@ -32,6 +32,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -79,7 +80,9 @@ func loadHostIdentity(dir string) (*hostIdentity, error) {
 		if json.Unmarshal(b, &id) == nil && id.valid() {
 			return &id, nil
 		}
-		logf("pairing: %s is unreadable, making a new host identity", hostIdentityFile(dir))
+		logf("pairing: %s is damaged, making a new host identity", hostIdentityFile(dir))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 	nid, err := newHostIdentity()
 	if err != nil {
@@ -99,7 +102,11 @@ func (id *hostIdentity) valid() bool {
 	if id.HostID == "" || id.SystemBUID == "" {
 		return false
 	}
-	_, _, err := id.root()
+	root, key, err := id.root()
+	if err != nil || !key.PublicKey.Equal(root.PublicKey) {
+		return false
+	}
+	_, err = tls.X509KeyPair([]byte(id.HostCertificate), []byte(id.HostPrivateKey))
 	return err == nil
 }
 

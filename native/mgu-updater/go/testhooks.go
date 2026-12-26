@@ -203,58 +203,22 @@ func testGet(u *updater, name string) any {
 		return mapOfO(u.setup)
 	case "lost":
 		return orOList(u.lost)
-	case "own":
-		return arr(u.own)
-	case "ownApps":
-		return arr(u.ownApps)
-	case "boot":
-		return u.boot
 	case "guard":
 		return u.guard
 	case "safeMode":
 		return u.safeMode
 	case "privacy":
 		return u.privacy
-	case "refreshedAt":
-		return u.refreshedAt
 	case "iconFailed":
 		return nilO(u.iconFailed)
 	case "webEnabled":
 		return u.webEnabled
 	case "uplink":
 		return u.uplink
-	case "storeSecretUids":
-		return u.storeSecretUs
 	case "version":
 		return u.version
 	case "tokens":
 		return orOList(u.tokens.all())
-	case "tried":
-		o := O{}
-		for k, v := range u.tried {
-			o[k] = v
-		}
-		return o
-	case "repairs":
-		o := O{}
-		for k, v := range u.repairs {
-			o[k] = v
-		}
-		return o
-	case "relayOnFail":
-		o := O{}
-		for k, v := range u.relayOnFail {
-			o[k] = v
-		}
-		return o
-	case "lastApply":
-		f := O{}
-		for k, v := range u.lastApply.failed {
-			f[k] = v
-		}
-		return O{"at": u.lastApply.at, "failed": f, "installed": arr(u.lastApply.installed)}
-	case "applySeen":
-		return u.applySeen
 	case "stats":
 		return O{"d": toJSONValue(u.stats.d), "written": u.stats.written}
 	case "fetcher":
@@ -266,14 +230,6 @@ func testGet(u *updater, name string) any {
 		return len(u.building) > 0
 	case "uidsPending":
 		return u.uidsPending
-	case "checking":
-		return u.checking != nil
-	case "lastSentState":
-		return nilO(u.lastSent)
-	case "clients":
-		return len(u.clients)
-	case "running":
-		return u.running
 	case "deployError":
 		return u.deployError
 	case "changedCount":
@@ -286,8 +242,6 @@ func testGet(u *updater, name string) any {
 			ids = append(ids, id)
 		}
 		return ids
-	case "login":
-		return u.login.state()
 	case "webStubCalls":
 		if u.web.stub == nil {
 			return []O{}
@@ -371,8 +325,6 @@ func testSet(u *updater, name string, v any) {
 		}
 	case "nextStart":
 		u.nextStart = objMapS(v)
-	case "refreshedAt":
-		u.refreshedAt = numOf(v)
 	case "iconFailed":
 		u.iconFailed = obj(v)
 	case "webEnabled":
@@ -404,13 +356,6 @@ func testSet(u *updater, name string, v any) {
 		u.lost = objList(v)
 	case "guard":
 		u.guard = v
-	case "own":
-		u.own = strList(v)
-	case "srcStatus":
-		o := obj(v)
-		if rt := u.src[str(o, "id")]; rt != nil {
-			rt.status = str(o, "status")
-		}
 	case "src":
 		next := map[string]*runtime{}
 		for id, x := range obj(v) {
@@ -436,11 +381,6 @@ func testSet(u *updater, name string, v any) {
 			u.stub.installedOf = func(string) *installedComp { return nil }
 		} else {
 			u.stub.installedOf = nil
-		}
-	case "srcComponents":
-		o := obj(v)
-		if rt := u.src[str(o, "id")]; rt != nil {
-			rt.components = objList(o["components"])
 		}
 	case "srcRuntime":
 		o := obj(v)
@@ -477,8 +417,6 @@ func testSet(u *updater, name string, v any) {
 		}
 	case "setup":
 		u.setup = objMapS(v)
-	case "boot":
-		u.boot = obj(v)
 	case "webStub":
 		if o := obj(v); o != nil {
 			if u.web.stub == nil {
@@ -487,12 +425,6 @@ func testSet(u *updater, name string, v any) {
 			u.web.stub.urls, u.web.stub.units = strList(o["urls"]), strList(o["units"])
 		} else {
 			u.web.stub = nil
-		}
-	case "lastApply":
-		o := obj(v)
-		u.lastApply = applyInfo{at: o["at"], failed: map[string]O{}, installed: strList(o["installed"])}
-		for k, x := range obj(o["failed"]) {
-			u.lastApply.failed[k] = obj(x)
 		}
 	default:
 		panic("cannot set " + name)
@@ -560,23 +492,12 @@ func testCall(u *updater, req O) any {
 		if out != nil {
 			return out
 		}
-	case "run":
-		u.locked(func() {
-			if err := u.run(); err != nil {
-				out = O{"error": err.Error()}
-			}
-		})
-		if out != nil {
-			return out
-		}
 	case "check":
 		u.locked(func() { wait = u.check(b(0), b(1), b(2)) })
 	case "refresh":
 		u.locked(func() { u.refresh(b(0)) })
 	case "checkSource":
 		u.locked(func() { wait = u.checkSource(s(0), nil) })
-	case "checkSourceNoWait":
-		u.locked(func() { u.checkSource(s(0), nil) })
 	case "scanUsb":
 		u.locked(func() { out = u.scanUsb() })
 	case "scanTokens":
@@ -618,44 +539,15 @@ func testCall(u *updater, req O) any {
 		u.locked(func() { out = arr(u.requiredAlone(s(0), u.resolved())) })
 	case "installedStamp":
 		u.locked(func() { out = u.installedStamp() })
-	case "installedNow":
-		u.locked(func() { out = u.installedNow() })
-	case "repairStale":
-		u.locked(func() { u.repairStale() })
-	case "repairLost":
-		u.locked(func() { u.repairLost() })
-	case "takeOver":
-		u.locked(func() { u.takeOver() })
-	case "takeQueue":
-		u.locked(func() { u.takeQueue() })
-	case "next":
-		u.locked(func() { u.next() })
-	case "changed":
-		u.locked(func() { u.changed() })
-	case "keptBy":
-		u.locked(func() { out = u.keptBy(s(0), u.resolved(), strList(arg(1))) })
-	case "undoTo":
-		u.locked(func() { out = u.undoTo(s(0)) })
 	case "pruneIcons":
 		u.locked(func() { u.pruneIcons() })
-	case "fetchIcons":
-		u.locked(func() {
-			if rt := u.src[s(0)]; rt != nil {
-				wait = u.fetchIcons(rt)
-			}
-		})
-	case "iconFile":
-		u.locked(func() { out = u.iconFile(s(0), obj(arg(1))) })
 	case "installedIcon":
 		u.locked(func() { out = u.installedIcon(s(0)) })
 	case "requirementMet":
 		u.locked(func() { out = u.requirementMet(s(0), s(1)) })
 	case "statsInfo":
 		u.locked(func() { out = u.statsInfo() })
-	case "ping", "pinged":
-		if name == "ping" {
-			u.locked(func() { u.ping() })
-		}
+	case "pinged":
 		for i := 0; i < 200; i++ {
 			done := false
 			u.locked(func() { done = !u.pinging })
@@ -666,8 +558,6 @@ func testCall(u *updater, req O) any {
 		}
 	case "setProxy":
 		u.locked(func() { out = u.setProxy(arg(0)) })
-	case "setWeb":
-		u.locked(func() { out = u.setWeb(b(0)) })
 	case "resolved":
 		u.locked(func() {
 			o := O{}
@@ -679,10 +569,6 @@ func testCall(u *updater, req O) any {
 			}
 			out = O{"rows": o, "order": order}
 		})
-	case "sourceAdd":
-		u.locked(func() { out = u.sourceAdd(obj(arg(0)), s(1)) })
-	case "sourceRemove":
-		u.locked(func() { out = u.sourceRemove(s(0)) })
 	case "tokensUpdate":
 		u.locked(func() { u.tokens.update(s(0), obj(arg(1))) })
 	case "tokensAdd":
@@ -694,55 +580,12 @@ func testCall(u *updater, req O) any {
 				out = O{"id": id, "added": added}
 			}
 		})
-	case "tokensScan":
-		u.locked(func() { out = u.tokens.scan() })
 	case "tokensText":
 		u.locked(func() { out = u.tokens.text(s(0)) })
-	case "commitTrial":
-		u.locked(func() { u.commitTrial(s(0)) })
-	case "armStoreTrial":
-		u.locked(func() { u.running = true; u.armStoreTrial() })
 	case "startStoreTrial":
 		u.locked(func() { u.startStoreTrial(s(0), b(1)) })
-	case "hello":
-		u.locked(func() { u.hello(obj(arg(0)), nil) })
-	case "setLocalConf":
-		if err := setLocalConf(s(0), s(1), s(2)); err != nil {
-			return O{"error": err.Error()}
-		}
-	case "idle":
-		// until nothing runs: no install, no queue, no source read, no check
-		deadline := time.Now().Add(time.Duration(numOf(arg(0))) * time.Millisecond)
-		for time.Now().Before(deadline) {
-			idle := false
-			u.locked(func() {
-				idle = u.busy == nil && len(u.queue) == 0 && u.checking == nil
-				for _, rt := range u.src {
-					idle = idle && rt.checking == nil && rt.icons == nil
-				}
-			})
-			if idle {
-				break
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	case "exit":
-		go func() { time.Sleep(50 * time.Millisecond); os.Exit(0) }()
-	case "pid":
-		out = os.Getpid()
 	case "cacheFile":
 		out = u.cacheFile(s(0))
-	case "checkedFile":
-		out = u.checkedFile(s(0))
-	case "uidsEnsure":
-		u.locked(func() {
-			var l []any
-			for _, c := range u.uids.ensure() {
-				l = append(l, O{"role": c.role, "from": c.from})
-			}
-			u.setConf(u.uids.conf)
-			out = l
-		})
 	case "checkUids":
 		u.locked(func() { u.checkUids() })
 	case "offersScenario":
@@ -836,68 +679,18 @@ func testCall(u *updater, req O) any {
 		u.locked(func() { u.changed(); u.syncWebURL() })
 	case "install":
 		u.locked(func() { out = u.install(obj(arg(0))) })
-	case "uninstall":
-		u.locked(func() { out = u.uninstall(obj(arg(0))) })
 	case "rollback":
 		u.locked(func() { out = u.rollback(obj(arg(0))) })
-	case "setUpTool":
-		u.locked(func() { out = u.setUpTool(obj(arg(0))) })
-	case "restore":
-		u.locked(func() { out = u.restore(obj(arg(0))) })
-	case "adopt":
-		u.locked(func() { out = u.adopt() })
 	case "request":
 		u.locked(func() { out = u.request(s(0), b(1)) })
 	case "requestUninstall":
 		u.locked(func() { out = u.requestUninstall(s(0), arg(1)) })
-	case "requestRollback":
-		u.locked(func() { out = u.requestRollback(s(0)) })
-	case "requestSetup":
-		u.locked(func() { out = u.requestSetup(s(0)) })
 	case "enqueue":
 		u.locked(func() { out = u.enqueue(obj(arg(0))) })
 	case "deployTool":
 		u.locked(func() { out = u.deployTool(strList(arg(0))) })
-	case "installPlan":
-		u.locked(func() {
-			r, ok := u.resolved().get(s(0))
-			if !ok {
-				out = O{"error": "no row"}
-				return
-			}
-			steps, err := u.installPlan(r, nil)
-			if err != nil {
-				out = O{"error": err.Error()}
-				return
-			}
-			l := []any{}
-			for _, st := range steps {
-				l = append(l, O{"id": st.id, "source": st.source})
-			}
-			out = l
-		})
-	case "online":
-		u.locked(func() { out = u.online(numOf(arg(0))) })
-	case "leaveSafeMode":
-		u.locked(func() { out = u.leaveSafeMode() })
-	case "noteHiddenTiles":
-		u.locked(func() { u.noteHiddenTiles(arg(0)) })
-	case "putAside":
-		u.locked(func() { u.putAside(s(0)) })
 	case "applyError":
 		u.locked(func() { out = nilO(u.applyError(s(0))) })
-	case "verifyError":
-		u.locked(func() { out = u.verifyError(s(0)) })
-	case "placed":
-		u.locked(func() { out = u.placed(s(0), s(1)) })
-	case "uplinkRequest":
-		got := make(chan O, 2)
-		var res any
-		u.locked(func() { res = u.uplinkRequest(obj(arg(0)), func(m O) { got <- m }) })
-		if res != answeredLater {
-			return O{"value": res}
-		}
-		return O{"value": nil, "reply": <-got}
 	default:
 		return O{"error": "no method " + name}
 	}

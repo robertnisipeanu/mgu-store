@@ -2062,6 +2062,18 @@ test('a bundle with all of an earlier release\'s edits is named as patched by it
     assert.strictEqual(b.read('main'), stockWithAll);
 }));
 
+test('nested anchors apply in order and revert in reverse order for strings and bytes', () => {
+    const patches = [['abc', 'bc', 2], ['bc', 'qbc', 2]];
+    const stock = 'abc\xffabc';
+    const patched = 'qbc\xffqbc';
+    assert.strictEqual(patcher.applyPatches(stock, patches), patched);
+    assert.strictEqual(patcher.removePatches(patched, patches), stock);
+    const bytes = Buffer.from(stock, 'latin1');
+    const changed = Buffer.from(patched, 'latin1');
+    assert.deepStrictEqual(patcher.applyPatches(bytes, patches), changed);
+    assert.deepStrictEqual(patcher.removePatches(changed, patches), bytes);
+});
+
 test('each release injects lazily-shared global.__mguLocalOnly per module and reuses one instance regardless of order', () => {
     Object.keys(patcher.UNITS).forEach((unit) => {
         patcher.UNITS[unit].mainapps.forEach((m) => {

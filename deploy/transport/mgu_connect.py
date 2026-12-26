@@ -411,7 +411,7 @@ class Armed:
     def _disarm(self):
         with self.lock:
             try:
-                self.hz.request(bytes.fromhex("3102A0FD"))
+                self.deps.op.expect(self.hz.request(bytes.fromhex("3102A0FD")), "71 02 A0 FD", "A0FD")
                 log("[+] debug disarmed (31 02 A0 FD)")
             except Exception as e:
                 log(f"[!] disarm (31 02 A0 FD) failed ({e}); debug may still be armed")

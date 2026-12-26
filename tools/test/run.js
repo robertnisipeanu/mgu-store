@@ -95,7 +95,11 @@ function sourceApp(extra) {
         modules: ['src/app.js', 'lib/view.js'], sdk: ['oap-sdk/src/core/OnlineApp.js'] }, extra);
     write(path.join(dir, 'mgu-app.json'), JSON.stringify(m));
     write(path.join(dir, 'src', 'app.js'), "'use strict';\nconst { OnlineApp } = require('oap-sdk/src/core/OnlineApp.js');\n" +
-        "const view = require('./view.js');\nprocess.stdout.write(view.text(new OnlineApp('demo')));\n");
+        "// require('ignored')\n/* require('ignored') */\nconst example = \"require('ignored')\";\n" +
+        "const pattern = /require('ignored')/; const quote = /'/;\n" +
+        'const mock = { require() {} }; mock. /* method */ require("ignored");\n' +
+        'const view = { ...require /* sibling */ ( "./view.js" ) };\n' +
+        "process.stdout.write(view.text(new OnlineApp('demo')));\n");
     write(path.join(dir, 'lib', 'view.js'), "'use strict';\nconst EventEmitter = require('events');\n" +
         "exports.text = (app) => `${app.name} ${typeof app.log.info} ${typeof EventEmitter}`;\n");
     write(path.join(dir, m.tree, 'package.json'), JSON.stringify({ name: m.id, version: m.version, files: ['javascript', 'package.json'] }));
@@ -190,8 +194,13 @@ function testOnDemand() {
     const plain = members(link.build(app({ onDemand: undefined }), path.join(tmp('out'), 'p.tgz'), { donors: [donorTgz], epoch: 1700000000 }).file);
     check('on demand: without onDemand the module is linked as any other', !plain['javascript/later.js'] &&
         plain['javascript/app.js'].toString().indexOf('exports.word') >= 0);
+    const duplicate = app({ modules: ['src/app.js', 'lib/view.js', 'other/view.js'], onDemand: ['other/view.js'] });
+    write(path.join(duplicate, 'other', 'view.js'), 'module.exports = {};');
+    const collision = throws(() => link.readManifest(duplicate));
+    check('on demand: a linked module cannot shadow a sibling with the same name',
+        collision && collision.message.includes('two app modules are named ./view.js'));
     const uses = app();
-    write(path.join(uses, 'lib', 'later.js'), "'use strict';\nrequire('./view.js');\n");
+    write(path.join(uses, 'lib', 'later.js'), 'const text = `require("ignored") ${ // Look up the view.\nrequire ( "./view.js" )}`;\n');
     const e = throws(() => link.build(uses, path.join(tmp('out'), 'u.tgz'), { donors: [donorTgz] }));
     check('on demand: one that requires anything but Node builtins is refused',
         e && e.message.indexOf('lib/later.js is loaded on demand and requires "./view.js"') >= 0, e && e.message);

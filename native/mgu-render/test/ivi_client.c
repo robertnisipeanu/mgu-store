@@ -89,7 +89,10 @@ int main(void) {
         } else if (!strcmp(cmd, "destroy") && n) {
             for (int i = 0; i < nl; i++) if (L[i].id == a[0]) { ivi_controller_layer_destroy(L[i].l, 1); L[i] = L[--nl]; break; }
         } else if (!strcmp(cmd, "commit")) ivi_controller_commit_changes(ctl);
-        else if (!strcmp(cmd, "sync")) { wl_display_roundtrip(dpy); printf("synced\n"); }
+        else if (!strcmp(cmd, "sync")) {
+            if (wl_display_roundtrip(dpy) < 0) return 1;
+            printf("synced\n");
+        }
     }
     wl_display_disconnect(dpy);
     return 0;

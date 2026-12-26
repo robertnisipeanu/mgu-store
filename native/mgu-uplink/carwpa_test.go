@@ -41,11 +41,13 @@ type fakeCar struct {
 	autoStart    []string             // calls sent without NO_AUTO_START
 	slowGet      time.Duration        // a BSS's Frequency answers this late
 	bssAge       map[int]uint32       // optional Age property per BSS index
-	owner        string               // the supplicant's unique bus name ("" :1.7)
-	starting     bool                 // systemd: the unit's start-up is not over
-	handshake    bool                 // a network in range with another password stays in its 4-way handshake
-	signals      []dbusProps          // property changes not sent yet, to connections subscribed to the interface's path
-	refuseMatch  bool                 // AddMatch answers with an error
+	owner        string               // the supplicant's unique bus name
+	restartOnTag bool
+	failEnabled  int         // fail the nth Enabled write
+	starting     bool        // systemd: the unit's start-up is not over
+	handshake    bool        // a network in range with another password stays in its 4-way handshake
+	signals      []dbusProps // property changes not sent yet, to connections subscribed to the interface's path
+	refuseMatch  bool        // AddMatch answers with an error
 	// connman's P2P technology: "on", "starting" (Powered reads true, its
 	// groups are not up), "off", "absent", "busy" (connman does not answer),
 	// "" no connman on the bus. Powered is signalled when "on" comes or goes.
@@ -202,7 +204,7 @@ func (f *fakeCar) reply(m dbusMsg) (string, string, []any) {
 	switch {
 	case m.iface == "org.freedesktop.DBus" && m.member == "GetNameOwner":
 		if f.owner == "" {
-			return "", "s", []any{":1.7"}
+			return "org.freedesktop.DBus.Error.NameHasNoOwner", "", nil
 		}
 		return "", "s", []any{f.owner}
 	case m.path == "/org/freedesktop/systemd1":
@@ -228,6 +230,9 @@ func (f *fakeCar) reply(m dbusMsg) (string, string, []any) {
 			return "org.freedesktop.DBus.Error.UnknownMethod", "", nil
 		}
 		return "", "a{sv}", []any{dbusProps{{"Powered", dbusVariant{"b", f.p2p == "on" || f.p2p == "starting"}}, {"Type", dbusVariant{"s", "p2p"}}}}
+	}
+	if strings.HasPrefix(m.dest, ":") && m.dest != f.owner {
+		return "org.freedesktop.DBus.Error.ServiceUnknown", "", nil
 	}
 	if m.flags&dbusNoAutoStart == 0 {
 		f.autoStart = append(f.autoStart, m.member)
@@ -266,6 +271,10 @@ func (f *fakeCar) reply(m dbusMsg) (string, string, []any) {
 			for k, v := range f.nets[m.path] {
 				props = append(props, dbusProp{k, dbusVariant{"s", v}})
 			}
+			if f.restartOnTag {
+				f.owner, f.restartOnTag = ":1.99", false
+				f.nets[m.path] = map[string]string{"disabled": "1"}
+			}
 			return "", "a{sv}", []any{dbusProps{
 				{"Properties", dbusVariant{"a{sv}", props}},
 				{"Enabled", dbusVariant{"b", f.nets[m.path]["disabled"] != "1"}},
@@ -294,6 +303,12 @@ func (f *fakeCar) reply(m dbusMsg) (string, string, []any) {
 			return unknown()
 		}
 		if m.body[1] == "Enabled" {
+			if f.failEnabled > 0 {
+				f.failEnabled--
+				if f.failEnabled == 0 {
+					return wpaDBus + ".InvalidArgs", "", nil
+				}
+			}
 			n["disabled"] = map[bool]string{true: "0", false: "1"}[m.body[2].(dbusVariant).val == true]
 		}
 		if m.body[1] == "Properties" {
@@ -558,7 +573,7 @@ func carProvider(t *testing.T) (*wifiProvider, config, *fakeCar) {
 	}
 	p.iftype = func(string) (uint32, error) { return nl80211Station, nil }
 	p.dbusHas = func(string) (bool, error) { t.Error("asked about the D-Bus supplicant as a user"); return false, nil }
-	f := &fakeCar{iface: "wlanc0", path: "/fi/w1/wpa_supplicant1/Interfaces/13", has: true, nets: map[objPath]map[string]string{},
+	f := &fakeCar{owner: ":1.7", iface: "wlanc0", path: "/fi/w1/wpa_supplicant1/Interfaces/13", has: true, nets: map[objPath]map[string]string{},
 		bss: []fakeBSS{{"Robert’s iPhone", -44, "rightpass1", 0}, {"Cafe", -60, "", 0}, {"DIGI-m8Yj", -84, "x", 0}}}
 	f.serve(t)
 	return p, c, f
@@ -716,6 +731,110 @@ func TestCarWiFiTimedOut(t *testing.T) {
 	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" && st.SSID == "Robert’s iPhone" })
 	if n := f.called("AddMatch"); n != 1 {
 		t.Fatalf("%d AddMatch, want the one refused", n)
+	}
+}
+
+func TestCarWiFiOwnerRequired(t *testing.T) {
+	p, _, f := carProvider(t)
+	defer p.car.stop()
+	f.do(func() {
+		f.owner = ""
+		f.add(map[string]any{"id_str": dbusVariant{"s", carTag}})
+	})
+	if err := p.car.writeSaved([]savedNet{{ssid: "Cafe", open: true}}); err != nil {
+		t.Fatal(err)
+	}
+	removeCarNetworks(p.carIf)
+	if err := p.car.ensure(p.proc); err == nil || f.called("GetInterface") != 0 {
+		t.Fatalf("used an unpinned supplicant: %v, %v", err, f.calls)
+	}
+	f.do(func() { f.owner = ":1.8" })
+	if err := p.car.ensure(p.proc); err != nil || f.called("RemoveNetwork") != 1 || f.called("AddNetwork") != 1 {
+		t.Fatalf("retry: %v, %v", err, f.calls)
+	}
+}
+
+func TestCarWiFiCleanupAcrossRestart(t *testing.T) {
+	p, _, f := carProvider(t)
+	f.do(func() {
+		f.add(map[string]any{"id_str": dbusVariant{"s", carTag}})
+		f.restartOnTag = true
+	})
+	removeCarNetworks(p.carIf)
+	if ours, theirs := f.count(); ours != 0 || theirs != 1 || f.called("RemoveNetwork") != 1 {
+		t.Fatalf("cleanup on a reused path: ours %d, theirs %d, calls %v", ours, theirs, f.calls)
+	}
+}
+
+func TestCarWiFiReversePartialHold(t *testing.T) {
+	p, _, f := carProvider(t)
+	defer p.car.stop()
+	if err := p.car.writeSaved([]savedNet{{ssid: "A", open: true}, {ssid: "B", open: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.car.ensure(p.proc); err != nil {
+		t.Fatal(err)
+	}
+	for _, paused := range []bool{false, true} {
+		p.car.hold(scanHold{idle: true, other: paused})
+		f.do(func() { f.failEnabled = 2 })
+		p.car.hold(scanHold{idle: true, other: !paused})
+		if on, all := f.enabledOurs(); on != 1 || all != 2 {
+			t.Fatalf("partial hold: %d of %d enabled", on, all)
+		}
+		p.car.hold(scanHold{idle: true, other: paused})
+		if on, all := f.enabledOurs(); all != 2 || paused && on != 0 || !paused && on != all {
+			t.Fatalf("paused %v: %d of %d enabled", paused, on, all)
+		}
+	}
+}
+
+func TestCarWiFiSaveRetry(t *testing.T) {
+	p, c, f := carProvider(t)
+	defer p.release(errors.New("stopped"), false)
+	const name = `Home\nNet`
+	f.do(func() { f.bss[0].ssid = name })
+	p.enabled = true
+	p.tick()
+	if err := p.connect(name, "rightpass1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(c.wpaConf(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p.tick()
+	if st := p.status(); st.Link != "connected" || st.SSID != name || st.Error == nil || len(st.Saved) != 0 {
+		t.Fatalf("save failed: %+v", st)
+	}
+	if err := os.Remove(c.wpaConf()); err != nil {
+		t.Fatal(err)
+	}
+	p.saveRetry = time.Now().Add(-time.Second)
+	p.tick()
+	if st := p.status(); st.Error != nil || st.SSID != name || !reflect.DeepEqual(p.car.saved(), map[string]int{name: 0}) || f.called("SelectNetwork") != 1 {
+		t.Fatalf("save retry: %+v, saved %v", st, p.car.saved())
+	}
+}
+
+func TestCarWiFiSupersededSave(t *testing.T) {
+	p, _, f := carProvider(t)
+	defer p.release(errors.New("stopped"), false)
+	p.enabled = true
+	p.tick()
+	if err := p.connect("Robert’s iPhone", "rightpass1"); err != nil {
+		t.Fatal(err)
+	}
+	f.do(func() { f.failEnabled = 1 })
+	p.tick()
+	if st := p.status(); st.Link != "connected" || st.Error == nil {
+		t.Fatalf("enable failed: %+v", st)
+	}
+	if err := p.connect("Cafe", ""); err != nil {
+		t.Fatal(err)
+	}
+	p.tick()
+	if st := p.status(); st.Error != nil || st.SSID != "Cafe" || !reflect.DeepEqual(p.car.saved(), map[string]int{"Cafe": 0}) {
+		t.Fatalf("replacement join: %+v, saved %v", st, p.car.saved())
 	}
 }
 

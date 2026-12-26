@@ -12,7 +12,7 @@
 #   vm-gadget.sh setup                 modules, phone netns, dnsmasq, usbipd
 #   vm-gadget.sh plug ecm|ncm|rndis|rndis-e0|iphone [udc 0-3]
 #   vm-gadget.sh unplug [udc]          detach and remove the gadget on that UDC
-#   vm-gadget.sh replug [udc]          unplug and plug the same gadget
+#   vm-gadget.sh replug [udc]          unplug and plug the same gadget (except rndis-e0)
 #   vm-gadget.sh hostdrivers on|off    allow or keep off the host's cdc_ether, rndis_host,
 #                                      cdc_ncm and ipheth (off: mgu-uplink drives the devices)
 #
@@ -98,6 +98,23 @@ phone_netdev() {
     echo $name > "$2/phone-ifname"
 }
 
+# Wait for host enumeration, including the class that the driver sees.
+check_rndis() {
+    for i in $(seq 50); do
+        for iface in /sys/bus/usb/devices/*:1.0; do
+            dev=${iface%:1.0}
+            [ "$(cat "$dev/serial" 2>/dev/null)" = "000$udc" ] || continue
+            [ "$(cat "$dev/product" 2>/dev/null)" = "fake rndis-e0" ] || continue
+            [ "$(cat "$iface/bInterfaceClass" 2>/dev/null)" = e0 ] &&
+                [ "$(cat "$iface/bInterfaceSubClass" 2>/dev/null)" = 01 ] &&
+                [ "$(cat "$iface/bInterfaceProtocol" 2>/dev/null)" = 03 ] && return 0
+        done
+        sleep 0.1
+    done
+    echo "UDC $udc did not enumerate as RNDIS e0/01/03" >&2
+    return 1
+}
+
 plug() {
     kind=$1 udc=${2:-0}
     g=$CFG/g$udc
@@ -157,6 +174,7 @@ plug() {
         echo $! > $st/rewrite.pid
         sleep 0.5
         usbip --tcp-port $port attach -r 127.0.0.1 -d usbip-vudc.$udc
+        check_rndis
     fi
     echo "plugged $kind on UDC $udc"
 }
@@ -186,6 +204,11 @@ unplug() {
 
 replug() {
     udc=${1:-0}
+    kind=$(cat "/run/mgu-gadget/$udc/kind")
+    if [ "$kind" = rndis-e0 ]; then
+        echo "For rndis-e0 use unplug $udc and plug rndis-e0 $udc to reconnect through USB/IP" >&2
+        exit 1
+    fi
     echo "" > $CFG/g$udc/UDC
     sleep 2
     echo dummy_udc.$udc > $CFG/g$udc/UDC

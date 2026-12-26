@@ -55,12 +55,16 @@ function cutWords(texts, words) {
 }
 
 const only = process.argv.slice(2);
+const selected = LOCALES.filter((l) => l.drawn !== false && (!only.length || only.includes(l.code)));
+const unmatched = only.filter((code) => !selected.some((l) => l.code === code));
+assert(!unmatched.length, `unknown or non-drawable locale(s): ${unmatched.join(', ')}`);
+assert(selected.length, 'no drawable locales');
 const english = drawn();
 const enWords = {};
-LOCALES[0] && Object.keys(LOCALES[0].words).forEach((k) => { enWords[k] = k; });
+Object.keys(selected[0].words).forEach((k) => { enWords[k] = k; });
 const problems = [];
 const authors = fixture.state().sources.map(sourceAuthor);
-LOCALES.filter((l) => l.drawn !== false && (!only.length || only.indexOf(l.code) >= 0)).forEach((l) => {
+selected.forEach((l) => {
     i18n.setHmiLanguage(l.hmiLanguages[0]);
     i18n.useDrawn(true);
     const shown = drawn();
@@ -82,4 +86,4 @@ LOCALES.filter((l) => l.drawn !== false && (!only.length || only.indexOf(l.code)
 });
 i18n.setHmiLanguage(null);
 assert.deepStrictEqual(problems, [], `words cut where English fits:\n${problems.join('\n')}`);
-console.log(`fit: ${LOCALES.length} locale(s), ${Object.keys(english).length} screens, nothing cut that English shows whole`);
+console.log(`fit: ${selected.length} locale(s), ${Object.keys(english).length} screens, nothing cut that English shows whole`);

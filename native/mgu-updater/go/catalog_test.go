@@ -34,6 +34,11 @@ func parses(mut func(O)) *parsedCatalog {
 func comp(c O, i int) O { return obj(arr(c["components"])[i]) }
 
 func TestCatalog(t *testing.T) {
+	for _, suffix := range []string{"}", "]more", " {}"} {
+		if _, err := parseCatalog([]byte(toJSON(goodCatalog()) + suffix)); err == nil || err.Error() != "catalog is not JSON" {
+			t.Errorf("catalog ending in %q: %v", suffix, err)
+		}
+	}
 	if p := parses(func(O) {}); p == nil || len(p.components) != 2 {
 		t.Error("a well-formed catalog parses")
 	}

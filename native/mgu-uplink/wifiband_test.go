@@ -219,6 +219,40 @@ func TestCarWiFiBandSaved(t *testing.T) {
 	}
 }
 
+func TestBandWaitPerSSID(t *testing.T) {
+	p, _, _ := carProvider(t)
+	p.wpa = p.car
+	if err := p.car.writeSaved([]savedNet{{ssid: "A", open: true, band24: true}, {ssid: "B", open: true, band24: true}}); err != nil {
+		t.Fatal(err)
+	}
+	review := func(held bool) {
+		p.reviewBands(&wifiStatus{Link: "idle"}, map[string]string{"wpa_state": "INACTIVE"}, projSession{}, held)
+	}
+	p.bands["A"] = bit24
+	review(false)
+	expired := time.Now().Add(-2 * joinTimeout)
+	p.stuckSince["A"] = expired
+	p.bands["B"] = bit24
+	review(false)
+	if l := p.car.limited(); l["A"] || !l["B"] {
+		t.Fatalf("B inherited A's wait: %v", l)
+	}
+	p.stuckSince["B"] = expired
+	delete(p.bands, "B")
+	review(false)
+	p.bands["B"] = bit24
+	review(false)
+	if !p.car.limited()["B"] {
+		t.Fatal("time out of range counted")
+	}
+	p.stuckSince["B"] = expired
+	review(true)
+	review(false)
+	if !p.car.limited()["B"] {
+		t.Fatal("time while held counted")
+	}
+}
+
 func dualBandProvider(t *testing.T) (*wifiProvider, config, func() int) {
 	t.Helper()
 	scan := filepath.Join(t.TempDir(), "scan")

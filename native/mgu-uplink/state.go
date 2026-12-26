@@ -41,12 +41,18 @@ type Lease struct {
 // resolveUIDsWith maps the configured and dropped-in app names through the OAP
 // manager's uids.txt ("<uid>=<app>" per line; a reinstall can assign a new
 // uid) and adds the static and dropped-in uids. Names not installed yet are
-// returned as missing.
-func resolveUIDsWith(c config, dUIDs []int, dApps []string) (uids []int, byApp map[string]int, missing []string) {
+// returned as missing. On a read error only explicit UIDs are safe to grant.
+func resolveUIDsWith(c config, dUIDs []int, dApps []string) (uids []int, byApp map[string]int, missing []string, readErr error) {
 	c.Apps = union(c.Apps, dApps)
 	c.UIDs = union(c.UIDs, dUIDs)
 	byApp = map[string]int{}
-	b, _ := os.ReadFile(c.uidsFile())
+	b, readErr := os.ReadFile(c.uidsFile())
+	if readErr != nil {
+		b = nil
+		if errors.Is(readErr, os.ErrNotExist) {
+			readErr = nil
+		}
+	}
 	for _, line := range strings.Split(string(b), "\n") {
 		kv := strings.SplitN(strings.TrimSpace(line), "=", 2)
 		if len(kv) != 2 {
@@ -80,7 +86,7 @@ func resolveUIDsWith(c config, dUIDs []int, dApps []string) (uids []int, byApp m
 		}
 	}
 	sort.Ints(uids)
-	return uids, byApp, missing
+	return uids, byApp, missing, readErr
 }
 
 func marshalJSON(v interface{}) []byte {

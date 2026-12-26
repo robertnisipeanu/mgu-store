@@ -46,6 +46,33 @@ ok('the layouts and the widget each one\'s page names', () => assert.deepStrictE
     [['page', 0, 'LT_State_A4A_WelcomeApp'], ['wide', 1, 'LT_State_A4A_StockExchange'],
         ['wide-noback', 2, 'LT_State_A4A_NewsDetailsPlayer'], ['wide-noback-tall', 3, 'LT_State_A4A_WeatherOverviewPlayer']]));
 
+ok('a reconnect forgets a partial event, a placement change keeps the current stream', () => {
+    const net = require('net'), create = net.createConnection, EventEmitter = require('events');
+    const c = client();
+    net.createConnection = () => Object.assign(new EventEmitter(), { setNoDelay() {}, destroy() {} });
+    try {
+        c.connect();
+        c.sock.emit('connect');
+        c.sock.emit('data', u32([X_STATE]));
+        c.sock.emit('close');
+        clearTimeout(c.retry);
+        c.connect();
+        c.sock.emit('connect');
+        const x = ready(8, null);
+        c.sock.emit('data', Buffer.concat([u32([X_READY, x.length]), x, u32([E_READY, E_READY_MSG.length]), E_READY_MSG]));
+        assert(c.ready && c.native);
+        let state;
+        c.on('state', (s) => { state = s; });
+        c.sock.emit('data', u32([X_STATE]));
+        app(c);
+        c.sock.emit('data', u32([12, 2, 1, 1]));
+        assert.strictEqual(state.layout, 'page');
+    } finally {
+        net.createConnection = create;
+        c.close();
+    }
+});
+
 ok('X_READY: the layouts offered and their boxes', () => {
     const c = client();
     connect(c, ready(8 | 512, 7));
@@ -136,6 +163,43 @@ ok('a fallback in the ready handler to a renderer without the layout (an older o
     });
     assert.deepStrictEqual(modeMsgs(c), [[1]]);
     assert.deepStrictEqual(types(c), [X_MODE, PLACE, CLAIM, SHOW]);
+});
+
+ok('page embed waits for a fallback on a layer-only reconnect, including older offers', () => {
+    for (const layouts of [null, 1]) {
+        const c = client({ mode: 'embed' });
+        connect(c, ready(8, null), () => app(c));
+        assert.deepStrictEqual(modeMsgs(c), [[2]]);
+        connect(c, ready(8, layouts, 1), () => {
+            assert.deepStrictEqual(c.out, []);
+            c.mode('layer');
+        });
+        assert.deepStrictEqual(modeMsgs(c), [[1]]);
+        assert.deepStrictEqual(types(c), [X_MODE, PLACE, CLAIM, SHOW]);
+    }
+});
+
+ok('an unavailable live layout hides and releases input once, then restores only the requested state', () => {
+    const GRAB = 0x4d520002, FINGERS = 0x4d520006;
+    const c = client();
+    connect(c, ready(8, 1), () => app(c));
+    try {
+        c.grab(true, 'knob'); c.fingers(true);
+        c.out = [];
+        c.mode('embed', 'wide');
+        c.mode('embed', 'wide-noback');
+        assert.deepStrictEqual(types(c), [SHOW, CLAIM, GRAB, FINGERS]);
+        assert.deepStrictEqual(c.out.map((b) => b.readUInt32LE(8)), [0, 0, 0, 0]);
+        c.out = [];
+        c.mode('embed', 'page');
+        assert.deepStrictEqual(types(c), [X_MODE, PLACE, CLAIM, SHOW, GRAB, FINGERS]);
+        assert.deepStrictEqual(c.out.slice(2).map((b) => b.readUInt32LE(8)), [1, 1, 1, 1]);
+        c.mode('embed', 'wide');
+        c.out = [];
+        c.show(false); c.claim([]); c.grab(false); c.fingers(false);
+        c.mode('layer');
+        assert.deepStrictEqual(types(c), [X_MODE, PLACE]);
+    } finally { c.close(); }
 });
 
 ok('reconnecting after using a wide layout to a renderer without it: nothing sent again until the app picks', () => {

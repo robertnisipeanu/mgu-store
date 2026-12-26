@@ -12,7 +12,7 @@ struct rl {
     struct wl_output *outputs[16];
     int noutputs;
     struct { uint32_t id; struct ivi_controller_screen *s; } screens[16];
-    int nscreens;
+    int nscreens, error;
 };
 
 static void rl_screen(void *d, struct ivi_controller *c, uint32_t id, struct ivi_controller_screen *s) {
@@ -22,7 +22,9 @@ static void rl_screen(void *d, struct ivi_controller *c, uint32_t id, struct ivi
 }
 static void rl_id(void *d, struct ivi_controller *c, uint32_t id) { (void)d, (void)c, (void)id; }
 static void rl_error(void *d, struct ivi_controller *c, int32_t oid, int32_t ot, int32_t code, const char *t) {
-    (void)d, (void)c;
+    (void)c;
+    struct rl *r = d;
+    r->error = 1;
     log_error("relist: ivi error object %d type %d code %d: %s", oid, ot, code, t ? t : "");
 }
 static const struct ivi_controller_listener rl_listener = { rl_screen, rl_id, rl_id, rl_error };
@@ -60,7 +62,7 @@ int relist_put(const char *display, uint32_t screen_id, uint32_t layer_id, int w
         l = ivi_controller_layer_create(r.ctl, layer_id, w, h);   /* the existing layer */
         ivi_controller_screen_add_layer(scr, l);
         ivi_controller_commit_changes(r.ctl);
-        ok = wl_display_roundtrip(dpy) >= 0;
+        ok = wl_display_roundtrip(dpy) >= 0 && !r.error;
     } else {
         log_error("relist: %s", ok ? "no screen to put the layer on" : "no ivi controller");
         ok = 0;

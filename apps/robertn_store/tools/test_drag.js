@@ -15,31 +15,14 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const cp = require('child_process');
+const { UNITS, session, replay } = require('./replay.js');
 
 const HERE = path.join(__dirname, '..');
-const RENDER = path.join(HERE, '..', '..', 'native', 'mgu-render');
-const { RenderClient } = require(path.join(HERE, 'lib', 'mgu_render_client.js'));
 const kit = require(path.join(HERE, 'src', 'kit_record.js'));
 const { frame, dragOf, dragFrame, placement } = require(path.join(HERE, 'src', 'store_frame.js'));
 const fixture = require('./fixture.js');
 
-const UNITS = [{ name: 'id7', w: 1796, h: 632 }, { name: 'id8', w: 2880, h: 764 }];
 const SOFT = 0.02;
-
-function session(file, unit, send) {
-    return new Promise((resolve) => {
-        const gpu = new RenderClient('robertn_store', { warn() {}, info() {} }, { file, kit, mode: 'embed' });
-        gpu.on('ready', () => {
-            const p = placement(unit.w, unit.h);
-            gpu.place({ x: 0, y: 0, w: unit.w, h: unit.h, scale: p.scale, ox: p.ox, oy: p.oy });
-            send(gpu, p);
-            gpu.close();
-            resolve();
-        });
-        gpu.connect();
-    });
-}
 
 function pixels(file) {
     const pam = fs.readFileSync(file);
@@ -80,13 +63,7 @@ async function main() {
             }
         }
     }
-    const script = jobs.map((b) => ['whole', 'drag'].map((k) =>
-        `build/host/mgu-render --replay /out/${b}-${k}.bin --out /out/${b}-${k}.pam`).join(' && ')).join(' && ');
-    const r = cp.spawnSync('docker', ['run', '--rm', '-v', `${RENDER}:/w`, '-v', `${out}:/out`, '-w', '/w', '-u',
-        `${process.getuid()}:${process.getgid()}`, 'mgu-render-test', 'sh', '-c', script], { stdio: ['ignore', 'ignore', 'inherit'] });
-    if (r.status !== 0) {
-        throw new Error('mgu-render --replay failed');
-    }
+    replay(out, jobs.flatMap((b) => [`${b}-whole`, `${b}-drag`]));
     const near = (a, i, c, j) => Math.abs(a[i] - c[j]) <= 8 && Math.abs(a[i + 1] - c[j + 1]) <= 8 && Math.abs(a[i + 2] - c[j + 2]) <= 8;
     let bad = 0;
     jobs.forEach((b) => {

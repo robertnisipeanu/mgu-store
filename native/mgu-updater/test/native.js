@@ -57,9 +57,8 @@ function live(value, save) {
 }
 
 const FIELDS = ['origins', 'aliases', 'stored', 'usb', 'queue', 'busy', 'errors', 'rebooting', 'rebootError', 'secret', 'adopted',
-    'storeTrial', 'unit', 'providers', 'nextStart', 'pending', 'previous', 'stale', 'setup', 'lost', 'own', 'ownApps', 'boot', 'guard',
-    'safeMode', 'privacy', 'refreshedAt', 'iconFailed', 'webEnabled', 'uplink', 'version', 'tried', 'repairs', 'relayOnFail',
-    'lastApply', 'applySeen', 'building', 'uidsPending', 'lastSentState', 'running', 'deployError', 'appmanager'];
+    'storeTrial', 'unit', 'providers', 'nextStart', 'pending', 'previous', 'stale', 'setup', 'lost', 'guard',
+    'safeMode', 'privacy', 'iconFailed', 'webEnabled', 'uplink', 'version', 'building', 'uidsPending', 'deployError', 'appmanager'];
 
 class Updater {
     constructor(conf) {
@@ -272,10 +271,8 @@ class Updater {
         const self = this;
         return {
             all: () => self._get('tokens'),
-            get: (id) => self._get('tokens').find((t) => t.id === id) || null,
             update: (id, fields) => self._call({ call: 'tokensUpdate', args: [id, fields] }),
             add: (text, fields) => self._call({ call: 'tokensAdd', args: [text, fields] }).value,
-            scan: () => self._call({ call: 'tokensScan' }).value,
             text: (id) => self._call({ call: 'tokensText', args: [id] }).value,
             remove: (id) => self._call({ call: 'tokensRemove', args: [id] }),
             removeLegacy: () => self._call({ call: 'tokensRemoveLegacy' })
@@ -368,7 +365,6 @@ class Updater {
     }
 
     serve() { return this._async({ call: 'serve' }); }
-    run() { return this._async({ call: 'run' }); }
     check(auto, force, light) { return this._async({ call: 'check', args: [!!auto, !!force, !!light] }); }
     refresh(force) { return this._async({ call: 'refresh', args: [!!force] }); }
     checkSource(id) { return this._async({ call: 'checkSource', args: [id] }); }
@@ -390,26 +386,13 @@ class Updater {
     freeSourceId(want, from) { return this._call({ call: 'freeSourceId', args: [want, from] }).value; }
     requiredAlone(id) { return this._call({ call: 'requiredAlone', args: [id] }).value; }
     installedStamp() { return this._call({ call: 'installedStamp' }).value; }
-    installedNow() { return this._call({ call: 'installedNow' }).value; }
-    repairStale() { return this._call({ call: 'repairStale' }).value; }
-    repairLost() { return this._call({ call: 'repairLost' }).value; }
-    takeOver() { return this._call({ call: 'takeOver' }).value; }
-    takeQueue() { return this._call({ call: 'takeQueue' }).value; }
-    next() { return this._call({ call: 'next' }).value; }
-    changed() { return this._call({ call: 'changed' }).value; }
-    keptBy(id, all, along) { return this._call({ call: 'keptBy', args: [id, along] }).value || null; }
-    undoTo(id) { return this._call({ call: 'undoTo', args: [id] }).value || null; }
     pruneIcons() { return this._call({ call: 'pruneIcons' }).value; }
-    fetchIcons(id) { return this._async({ call: 'fetchIcons', args: [typeof id === 'string' ? id : id.def.id] }); }
-    iconFile(source, entry) { return this._call({ call: 'iconFile', args: [source, entry] }).value; }
     installedIcon(id) { return this._call({ call: 'installedIcon', args: [id] }).value || null; }
     requirementMet(dep, min) { return this._call({ call: 'requirementMet', args: [dep, min] }).value; }
     statsInfo() { return this._call({ call: 'statsInfo' }).value; }
-    ping() { return this._async({ call: 'ping' }); }
     /* a promise of the usage ping under way, if one is */
     get pinging() { return this._async({ call: 'pinged' }); }
     setProxy(url) { return this._call({ call: 'setProxy', args: [url] }).value; }
-    setWeb(on) { return this._call({ call: 'setWeb', args: [!!on] }).value; }
     resolved() {
         const r = this._call({ call: 'resolved' }).value;
         const m = new Map();
@@ -426,18 +409,12 @@ class Updater {
             throw new Error(r.error);
         }
     }
-    sourceAdd(req, want) { return this._call({ call: 'sourceAdd', args: [req, want || ''] }).value; }
-    sourceRemove(id) { return this._call({ call: 'sourceRemove', args: [id] }).value; }
-    commitTrial(trial) { return this._call({ call: 'commitTrial', args: [trial] }).value; }
-    armStoreTrial() { return this._call({ call: 'armStoreTrial' }).value; }
     startStoreTrial(version, auto) { return this._call({ call: 'startStoreTrial', args: [version, !!auto] }).value; }
-    hello(req) { return this._call({ call: 'hello', args: [req] }).value; }
     tokensChanged() { return this._call({ call: 'tokensChanged' }).value; }
     addRuntime(def) { this._call({ call: 'addRuntime', args: [def] }); }
     storeHello(req) { return this._call({ call: 'storeHello', args: [req] }).value; }
     providerIds(cap) { return this._call({ call: 'providerIds', args: [cap] }).value; }
     cacheFile(id) { return this._call({ call: 'cacheFile', args: [id] }).value; }
-    checkedFile(id) { return this._call({ call: 'checkedFile', args: [id] }).value; }
     checkUids() {
         return this._async({ call: 'checkUids' }).then((v) => {
             this._syncUids();
@@ -445,41 +422,12 @@ class Updater {
         });
     }
     install(item) { return this._async({ call: 'install', args: [item] }); }
-    uninstall(item) { return this._async({ call: 'uninstall', args: [item] }); }
     rollback(item) { return this._async({ call: 'rollback', args: [item] }); }
-    setUpTool(item) { return this._async({ call: 'setUpTool', args: [item] }); }
-    restore(item) { return this._async({ call: 'restore', args: [item] }); }
-    adopt() { return this._async({ call: 'adopt' }); }
     request(id, auto) { const v = this._call({ call: 'request', args: [id, !!auto] }).value; return v === undefined ? null : v; }
     requestUninstall(id, tools) { const v = this._call({ call: 'requestUninstall', args: [id, tools === undefined ? null : tools] }).value; return v === undefined ? null : v; }
-    requestRollback(id) { const v = this._call({ call: 'requestRollback', args: [id] }).value; return v === undefined ? null : v; }
-    requestSetup(id) { const v = this._call({ call: 'requestSetup', args: [id] }).value; return v === undefined ? null : v; }
     enqueue(item) { return this._call({ call: 'enqueue', args: [item] }).value || null; }
     deployTool(args) { return this._async({ call: 'deployTool', args: [args] }); }
-    installPlan(id) { return this._call({ call: 'installPlan', args: [id] }).value; }
-    online(ms) { return this._async({ call: 'online', args: [ms] }); }
-    leaveSafeMode() { const v = this._call({ call: 'leaveSafeMode' }).value; return v === undefined ? null : v; }
-    noteHiddenTiles(b) { return this._call({ call: 'noteHiddenTiles', args: [b === undefined ? null : b] }).value; }
-    putAside(id) { return this._call({ call: 'putAside', args: [id] }).value; }
     applyError(id) { return this._call({ call: 'applyError', args: [id] }).value; }
-    verifyError(id) { return this._call({ call: 'verifyError', args: [id] }).value || null; }
-    placed(id, kind) { return this._call({ call: 'placed', args: [id, kind] }).value; }
-    uplinkRequest(req, reply) {
-        const r = this._call({ call: 'uplinkRequest', args: [req] });
-        if (r.reply) {
-            setImmediate(() => reply(r.reply));
-            return undefined;
-        }
-        return r.value;
-    }
-    /* until nothing is under way: no install or queue, no check or source read */
-    idle(ms) { return this._async({ call: 'idle', args: [ms || 60000] }); }
-    get pid() { return this._call({ call: 'pid' }).value; }
-    stop() {
-        try {
-            this._child.kill('SIGKILL');
-        } catch (e) { /* gone */ }
-    }
 }
 
 /* updater.conf, then the unit's overrides (MGU_UPDATER_CONF). */

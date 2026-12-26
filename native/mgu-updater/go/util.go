@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -209,12 +210,8 @@ func closeRead(c interface{ Close() error }) { _ = c.Close() }
 
 func parseJSON(b []byte) (any, error) {
 	var v any
-	d := json.NewDecoder(bytes.NewReader(b))
-	if err := d.Decode(&v); err != nil {
+	if err := json.Unmarshal(b, &v); err != nil {
 		return nil, err
-	}
-	if d.More() {
-		return nil, errors.New("trailing data")
 	}
 	return v, nil
 }
@@ -374,15 +371,10 @@ func readSmall(file string, max int64) ([]byte, error) {
 		return nil, fmt.Errorf("%s: not a small file", file)
 	}
 	buf := make([]byte, st.Size())
-	n := 0
-	for n < len(buf) {
-		k, err := f.ReadAt(buf[n:], int64(n))
-		n += k
-		if err != nil || k == 0 {
-			break
-		}
+	if _, err := io.ReadFull(f, buf); err != nil {
+		return nil, err
 	}
-	return buf[:n], nil
+	return buf, nil
 }
 
 func readAppJSON(file string) (any, error) {

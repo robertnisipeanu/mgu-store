@@ -37,6 +37,14 @@ deploy="var STORE_APP = 'robertn_store';"
 store=robertn_store@1.0.0.tgz
 
 unit "$own" "$deploy" "$store"; expect "the Store's own tools" left
+padded=$(printf 'store_app = robertn_store \r\n\tbuiltin_repo\t=\trobertnisipeanu/mgu-store\r\n builtin_url = \t\r')
+unit "$padded" "$deploy" "$store"
+expect "the Store's own tools with whitespace and CRLF" left
+unit "$own
+    store_app = other_store" "$deploy" "$store"; expect "an indented final override" called
+unit "$own
+builtin_url = https://example.com/catalog.json
+    builtin_url = " "$deploy" "$store"; expect "an indented empty override" left
 unit "store_app = other_store
 builtin_repo = robertnisipeanu/mgu-store" "$deploy" "$store"; expect "another Store's updater" called
 for a in mgu-deploy mgu-updater; do

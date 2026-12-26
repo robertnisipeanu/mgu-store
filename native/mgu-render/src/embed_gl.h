@@ -29,7 +29,7 @@ void embed_gl_end(int gpu, uint8_t *px, int w, int h);
 /* a picture made on the CPU (opaque RGBA, pw x ph, rows top-down) into dmabuf gpu (w x h): scaled by GL to the
    nearest pixel into img (x, y, w, h), black around it; kept as image 1 of the app's g. 0, or -1 */
 int embed_gl_picture(gfx_client *g, int gpu, const uint8_t *rgba, int pw, int ph, const int img[4], int w, int h);
-void embed_gl_resolve(void);                /* a started readback into its px: before that buffer is committed */
+int embed_gl_resolve(void);                 /* before commit: 0, or -1 to discard the frame and redraw */
 void embed_gl_cancel(void);                 /* a started readback's frame is not to be shown */
 const char *embed_gl_readback_mode(void);   /* how a readback reads, for the log */
 

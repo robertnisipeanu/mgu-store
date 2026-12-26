@@ -185,12 +185,37 @@ function readOr(ext, dflt) {
         return dflt;
     }
 }
+function registeredUids(dir) {
+    return (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((n) => /\.json$/.test(n)).map((n) => {
+        try {
+            return JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')).userId;
+        } catch (e) {
+            return null;
+        }
+    }).filter((uid) => uid != null);
+}
+function freeAppUid(dir) {
+    const used = new Set(registeredUids(dir).map(Number));
+    let uid = 13000;
+    while (used.has(uid) || fs.existsSync(path.join(process.env.OAP_ROOT, `oap_${uid}`))) {
+        uid++;
+    }
+    return uid;
+}
+function older(version, installed) {
+    const valid = /^\d+\.\d+\.\d+$/;
+    if (!valid.test(version) || !valid.test(installed)) return false;
+    const a = version.split('.').map(Number), b = installed.split('.').map(Number);
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return a[i] < b[i];
+    }
+    return false;
+}
 /* Every app MainApp's registry names, as the deploy tool's status lists them. */
 function apps() {
     const dir = path.join(process.env.OAP_ROOT, 'oap_12201', 'data', 'apps');
-    return (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((n) => /\.json$/.test(n)).map((n) => {
+    return registeredUids(dir).map((uid) => {
         try {
-            const uid = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')).userId;
             const p = JSON.parse(fs.readFileSync(path.join(process.env.OAP_ROOT, `oap_${uid}`, 'source', 'package.json'), 'utf8'));
             return { id: p.name, kind: 'app', version: p.version, uid, previous: readOr('previous', {})[p.name] || null,
                 tile_visible: [false, 'withheld'].indexOf(readOr('tiles', {})[p.name]) < 0, tile_withheld: readOr('tiles', {})[p.name] === 'withheld' };
@@ -252,8 +277,7 @@ if (cmd === 'status') {
     const pending = (process.env.FAKE_PENDING || '').split(',').filter(Boolean).concat(pendingIds());
     console.log(JSON.stringify({ unit: { hmi: process.env.FAKE_UNIT_HMI || 'ID7', firmware: 'test firmware' },
         components: tools().map((c) => ({ id: c.id, kind: 'tool', version: c.version, provides: c.mguProvides || null,
-            previous: fs.readdirSync(path.join(process.env.TOOL_ROOT, c.id, 'versions')).filter((v) => v !== c.version &&
-                v.split('.').map(Number).reduce((d, n, i) => d || n - Number(c.version.split('.')[i]), 0) < 0)[0] || null })).concat(apps()).map(withStale),
+            previous: fs.readdirSync(path.join(process.env.TOOL_ROOT, c.id, 'versions')).find((v) => older(v, c.version)) || null })).concat(apps()).map(withStale),
         pending_reboot: pending.map((p) => ({ id: p.split('=')[0], reason: p.split('=')[1] || 'test' })), appmanager: readAm(),
         last_apply: process.env.FAKE_LAST_APPLY ? JSON.parse(process.env.FAKE_LAST_APPLY) : null,
         last_verify: process.env.FAKE_LAST_VERIFY ? JSON.parse(process.env.FAKE_LAST_VERIFY) : null,
@@ -315,11 +339,10 @@ if (fs.existsSync(path.join(tmp, 'component.json'))) {
     const apps = path.join(oap, 'oap_12201', 'data', 'apps');
     mkdirp(apps);
     const reg = path.join(apps, `${pkg.name}.json`);
-    const uid = fs.existsSync(reg) ? JSON.parse(fs.readFileSync(reg, 'utf8')).userId : 13000 + fs.readdirSync(apps).length;
+    const uid = fs.existsSync(reg) ? JSON.parse(fs.readFileSync(reg, 'utf8')).userId : freeAppUid(apps);
     // an older version only with --older, as the deploy tool
     const had = fs.existsSync(reg) && JSON.parse(fs.readFileSync(path.join(oap, `oap_${uid}`, 'source', 'package.json'), 'utf8')).version;
-    const num = (v) => v.split('.').reduce((n, x) => n * 1000 + Number(x), 0);
-    if (had && num(pkg.version) < num(had) && process.argv.indexOf('--older') < 0) {
+    if (had && older(pkg.version, had) && process.argv.indexOf('--older') < 0) {
         process.stderr.write(`mgu-deploy: ${pkg.name} ${had} is installed; ${pkg.version} is a downgrade, uninstall first\n`);
         process.exit(2);
     }

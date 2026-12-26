@@ -586,12 +586,30 @@ function supplyEntry(work, main, files) {
 
 /* ---- linking ----------------------------------------------------------------- */
 
+/* Each module already passed nodeCheck. Replacing the identifier with an
+ * invalid token breaks real calls, but leaves examples in comments, text
+ * and regex literals parseable. Let the unit's parser handle interpolation
+ * and the distinction between division and a regex. */
 function requiresOf(source) {
     const names = new Set();
-    const re = /require\('([^']+)'\)/g;
+    const gap = String.raw`(?:\s|\/\*(?:(?!\*\/)[\s\S])*\*\/|\/\/[^\r\n]*[\r\n])*`;
+    const call = new RegExp(String.raw`\brequire${gap}\(${gap}(['"])([^'"\r\n]+)\1${gap}\)`, 'g');
     let m;
-    while ((m = re.exec(source)) !== null) {
-        names.add(m[1]);
+    while ((m = call.exec(source)) !== null) {
+        const name = m[2];
+        if (names.has(name) || source[m.index - 1] === '$') continue;
+        const before = source.slice(0, m.index);
+        const after = source.slice(m.index + 'require'.length);
+        try {
+            nodeCheck('module.js', before + '(require)' + after);
+        } catch (e) {
+            continue; // A member name cannot be parenthesized.
+        }
+        try {
+            nodeCheck('module.js', before + '@' + after);
+        } catch (e) {
+            names.add(name);
+        }
     }
     return [...names];
 }
@@ -622,9 +640,6 @@ function moduleEntry(donor, id) {
 function link(donor, modules, sdk, external, fast) {
     const ids = {};
     modules.forEach((m, i) => {
-        if (ids[m.name] !== undefined) {
-            throw new Error(`two app modules are named ${m.name}`);
-        }
         ids[m.name] = ENTRY_ID + i;
     });
     const app = modules.map((m, i) => {
@@ -1021,6 +1036,12 @@ function readManifest(srcDir) {
     if (!Array.isArray(m.modules) || !m.modules.length || !m.modules.every((f) => safeRel(f) &&
         /\.js$/.test(f) && fs.existsSync(path.join(srcDir, f)))) {
         throw bad('modules must name the app\'s .js files, the entry first');
+    }
+    const names = new Set();
+    for (const file of m.modules) {
+        const name = path.basename(file);
+        if (names.has(name)) throw bad(`two app modules are named ./${name}`);
+        names.add(name);
     }
     if (!Array.isArray(m.sdk) || !m.sdk.length || !m.sdk.every((n) => typeof n === 'string' && n)) {
         throw bad('sdk must list the require names the donor resolves');

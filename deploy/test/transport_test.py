@@ -6,7 +6,7 @@ relay against servers on 127.0.0.1. No car address is contacted.
 
 Prints one "ok <name>" / "not ok <name>" line per check; deploy/test/run.js collects them.
 """
-import os, socket, sys, tempfile, threading, time, traceback
+import contextlib, io, os, socket, sys, tempfile, threading, time, traceback
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "transport"))
@@ -232,7 +232,6 @@ def test_cli_usage():
     with open(fakes, "w") as f:
         f.write(f"open({marker!r}, 'w').write('x')\n")
     os.environ["MGU_CONNECT_FAKES"] = fakes
-    import contextlib, io
     for args in (["open", "--arm-debug", "--wifi"], ["open", "--arm-debug", "--hu-ip", "1.2.3.4"], ["open", "--keep-armed"]):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
@@ -363,6 +362,24 @@ def test_armed():
         mc.HU_SSH_PORT = saved
 
 
+def test_disarm():
+    for reply, message in [
+        ("7102a0fd", "debug disarmed"),
+        ("7f3122", "negative response"),
+        ("7101a0fd", "unexpected response"),
+    ]:
+        op = FakeOp(answers={"3102a0fd": reply})
+        session = mc.Armed(None, 0, "/assets", cache(), False, mc.Deps(op=op))
+        session.hz = op.Hsfz(op.gateway)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            session.close()
+        result = err.getvalue()
+        success = reply == "7102a0fd"
+        check(f"arm: disarm reply {reply} reports {message}",
+              message in result and ("debug disarmed" in result) == success and
+              ("debug may still be armed" in result) != success, result)
+
+
 def test_armed_exit():
     from unittest.mock import patch
 
@@ -413,7 +430,8 @@ def test_netif_ip_fallback():
         netif.subprocess.check_output = orig
 
 
-for t in (test_selection, test_cli_usage, test_banner_relay, test_direct_enet, test_armed, test_armed_exit, test_netif_ip_fallback):
+for t in (test_selection, test_cli_usage, test_banner_relay, test_direct_enet, test_armed, test_disarm, test_armed_exit,
+          test_netif_ip_fallback):
     try:
         t()
     except Exception:

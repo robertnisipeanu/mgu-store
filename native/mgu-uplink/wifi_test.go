@@ -285,7 +285,7 @@ func TestWiFiJoinFailure(t *testing.T) {
 func TestWiFiEscapes(t *testing.T) {
 	fastWiFi(t)
 	scan := filepath.Join(t.TempDir(), "scan")
-	name, psk := `Mario’s "Hot\spot"`, `pa"ss"#word1`
+	name, psk := `Mario’s "Hot\nspot"`, `pa"ss"#word1`
 	quoted := `Joe's "Cafe" #2` // written between quotes, not as hex
 	writeScan(t, scan, "0a:3c:ff:5b:bc:a7\t2437\t-40\t[WPA2-PSK-CCMP][ESS]\t"+name+"\t"+psk,
 		"0a:3c:ff:5b:bc:a8\t2437\t-50\t[WPA2-PSK-CCMP][ESS]\t"+quoted+"\tcafe#pass1")
@@ -321,6 +321,36 @@ func TestWiFiEscapes(t *testing.T) {
 	p.reqMu.Unlock()
 	waitWiFi(t, p, "joined after a restart", func(st wifiStatus) bool {
 		return st.Link == "connected" && st.SSID == quoted && len(st.Saved) == 2
+	})
+}
+
+func TestWiFiSaveRetry(t *testing.T) {
+	fastWiFi(t)
+	p, c, _ := dualBandProvider(t)
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "idle", func(st wifiStatus) bool { return st.Link == "idle" && len(st.Networks) == 1 })
+	// Fail SAVE_CONFIG after the network is in memory.
+	if err := os.Rename(c.wpaConf(), c.wpaConf()+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(c.wpaConf(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.connect("Dual", "duallpass"); err != nil {
+		t.Fatal(err)
+	}
+	waitWiFi(t, p, "connected but not saved", func(st wifiStatus) bool {
+		return st.Link == "connected" && st.SSID == "Dual" && st.Error != nil &&
+			*st.Error == "Could not save Wi-Fi settings." && len(st.Saved) == 0
+	})
+	if err := os.Remove(c.wpaConf()); err != nil {
+		t.Fatal(err)
+	}
+	waitWiFi(t, p, "saved", func(st wifiStatus) bool {
+		b, _ := os.ReadFile(c.wpaConf())
+		return st.Link == "connected" && st.Error == nil && strings.Contains(string(b), "duallpass")
 	})
 }
 
@@ -528,6 +558,20 @@ func TestRestoreWiFiToCar(t *testing.T) {
 		v, _ := readSysctl(ipv6Sysctl(name))
 		if up := l.Attrs().Flags&net.FlagUp != 0; up != toCar || v != ls.IPv6 || exists(record) != toCar {
 			t.Fatalf("toCar %v: up %v ipv6 %q (was %q)", toCar, up, v, ls.IPv6)
+		}
+		// The driver reused the name while this record still names the old index.
+		if ls.IPv6 == "0" {
+			ls.Index = 1 << 30
+			if err := writeJSON(record, wifiRecord{Link: ls, KeepAdmin: true}, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := disableIPv6(name); err != nil {
+				t.Fatal(err)
+			}
+			restoreWiFi(record, toCar)
+			if v, err := readSysctl(ipv6Sysctl(name)); err != nil || v != "1" {
+				t.Fatalf("toCar %v: changed the replacement's IPv6 setting: %q, %v", toCar, v, err)
+			}
 		}
 	}
 }
