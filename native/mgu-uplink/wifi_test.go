@@ -195,11 +195,13 @@ func TestWiFiProvider(t *testing.T) {
 
 	// The uplink's lease on the interface makes it online.
 	p.setOnline("172.20.10.2", "")
-	waitWiFi(t, p, "online", func(st wifiStatus) bool { return st.Link == "online" && st.IP == "172.20.10.2" })
-	if b, _ := os.ReadFile(c.statusFile()); !strings.Contains(string(b), `"link": "online"`) ||
-		!strings.Contains(string(b), `"ssid": "Home"`) {
-		t.Fatalf("status.json: %s", b)
-	}
+	waitWiFi(t, p, "online in status.json", func(st wifiStatus) bool {
+		if st.Link != "online" || st.IP != "172.20.10.2" {
+			return false
+		}
+		b, _ := os.ReadFile(c.statusFile())
+		return strings.Contains(string(b), `"link": "online"`) && strings.Contains(string(b), `"ssid": "Home"`)
+	})
 
 	p.setEnabled(false)
 	waitWiFi(t, p, "off again", func(st wifiStatus) bool { return st.Link == "off" })

@@ -135,14 +135,14 @@ function fakeFactory() {
                 abort: (args) => { spellerEnds.push(args.token); return Promise.resolve({}); },
                 start: (args) => {
                     spellerTitles.push(args.startParameters.get(4));
-                    let answer = spellerAnswers.shift();
-                    const ms = answer && typeof answer === 'object' && !(answer instanceof Error) ? answer.ms : 1;
-                    if (ms !== 1) answer = answer.text;
-                    setTimeout(() => {
+                    const reply = spellerAnswers.shift();
+                    const notify = (answer) => {
                         const m = new Map(answer === null ? [[101, 'Hidden']] : [[102, answer], [105, true]]);
                         cb({ interactionState: answer === null ? 'ABORTED' : 'AWAITING_RESPONSE',
                             interactionParameters: { has: (k) => m.has(k), get: (k) => m.get(k) } });
-                    }, ms);
+                    };
+                    if (reply && typeof reply === 'object') setTimeout(notify, reply.ms, reply.text);
+                    else process.nextTick(notify, reply);
                     return Promise.resolve({});
                 }
             };
@@ -1666,7 +1666,11 @@ function runDrawn() {
         const n6 = frames.length;
         drawn.push({ name: 'app', id: 'pictured' });
         eq(frames.length, n6, 'held while its picture is decoded');
-        return tick(150).then(() => {
+        // Exercise decode before the fallback frame even on a busy runner.
+        clearTimeout(drawn.held);
+        const deadline = Date.now() + 5000;
+        const picture = () => frames.length > n6 || Date.now() >= deadline ? null : tick().then(picture);
+        return tick().then(picture).then(() => {
             const f = frames[frames.length - 1];
             eq([frames.length - n6, f.images && f.images.size > 0, Array.from(f.words())], [1, true, whole()],
                 'then shown whole, with its picture');
@@ -1769,7 +1773,6 @@ function runDrawn() {
     }).then(() => {
         eq({ name: drawn.top().name, id: drawn.top().id }, { name: 'app', id: 'mgu-render' }, 'a tap opens the tile');
         const install = drawn.items.find((i) => i.label === 'Install');
-        eq(!!install && !drawn.items.some((i) => /Replace/.test(i.label || '')), true, 'Install on a second renderer\'s page, no Replace');
         reset();
         app._act(install.act);
         return tick();

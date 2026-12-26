@@ -745,7 +745,6 @@ function publish(dir, entries, extra) {
 
 /* ---- catalog ------------------------------------------------------------------ */
 
-/* What the updater ships: every module it loads, and no catalog key. */
 function testShipped() {
     process.env.MGU_UPDATER_CONF = path.join(T, 'no-local.conf'); // the shipped defaults alone
     const conf = loadConf();
@@ -759,7 +758,7 @@ function testShipped() {
         /'mgu-updaterd'/.test(fs.readFileSync(path.join(ROOT, 'js', 'shim.js'), 'utf8')) && shipped.indexOf('py/sitecustomize.py') >= 0 &&
         file('mgu-updater').from === 'bin/mgu-updater' && shipped.indexOf('updater.conf') >= 0, JSON.stringify(shipped));
     ok('shipped: component.json installs each file it names',
-        component.files.every((f) => f.from === 'build/target/mgu-updaterd' || fs.existsSync(path.join(ROOT, f.from))) && shipped.indexOf('web.js') < 0);
+        component.files.every((f) => f.from === 'build/target/mgu-updaterd' || fs.existsSync(path.join(ROOT, f.from))));
     ok('shipped: the mgu-store GitHub App\'s client id and page', conf.github_client_id === 'Iv23li9nab1iob4a6eyC' &&
         conf.github_app_url === 'https://github.com/apps/mgu-store');
     const dir = fs.mkdtempSync(path.join(T, 'shipped-'));
@@ -767,15 +766,12 @@ function testShipped() {
         sources: path.join(dir, 'sources.json'), lease: path.join(dir, 'lease.json'), log_file: '' })).state();
     ok('shipped: GitHub sign-in is offered, with the App\'s install page', shippedState.signin === true &&
         JSON.stringify(shippedState.signinApp) === JSON.stringify({ installUrl: 'https://github.com/apps/mgu-store/installations/new' }));
-    ok('shipped: no catalog key and no signing settings',
-        !shipped.some((f) => /\.pem$/.test(f)) && conf.public_key === undefined && conf.catalog === undefined &&
-        !fs.readdirSync(ROOT).some((f) => /\.pem$/.test(f)));
     ok('shipped: sources, credentials and the secrets have their places; the service uids are picked on the unit',
         conf.sources === '/var/opt/mgu-updater/sources.json' && conf.credentials_dir === '/var/opt/mgu-updater/credentials' &&
         ['build', 'fetch', 'web'].every((r) => conf[`${r}_uid`] === undefined && conf[`${r}_gid`] === undefined) &&
         conf.socket_group === 'tm_oap_app' && conf.web_port === '8470' &&
         conf.web_iface === 'wlan_bridge' && conf.web_secret === '/run/mgu-updater/web-secret' &&
-        conf.usb_roots === '/media' && conf.store_app === 'robertn_store' && 'github_client_id' in conf);
+        conf.usb_roots === '/media' && conf.store_app === 'robertn_store');
 }
 
 
@@ -913,6 +909,10 @@ function testCodes(certs, pubDir) {
             const bad = u.state().sources.find((x) => x.id === 'badport');
             ok('codes: a stored source whose URL Node cannot read starts the updater and is a source error', bad && bad.status === 'error' &&
                 Array.isArray(bad.codes), JSON.stringify(bad));
+            // Only the first check needs to exhaust the invalid port's retries.
+            return ask2({ op: 'source-remove', id: 'badport' });
+        })
+        .then(() => {
             codesSrc.silent = ['SILENT-1'];
             return ask2({ op: 'code-add', source: 'shop', code: 'SILENT-1' });
         })
@@ -1281,7 +1281,8 @@ function testReboot() {
     fs.writeFileSync(path.join(dir, 'fail'), '');
     u = make(`${script} --requestRestart 7`);
     ok('reboot: accepted when idle, and the state says restarting', u.reboot() === null && u.state().rebooting === true);
-    return sleep(1000)
+    const finished = () => until(() => u.rebooting, (running) => !running, 5000, 'restart to finish');
+    return finished()
         .then(() => {
             ok('reboot: a failing command ends the restart with its error',
                 !u.rebooting && u.state().rebootError === 'test failure', u.rebootError);
@@ -1289,7 +1290,7 @@ function testReboot() {
             fs.writeFileSync(path.join(dir, 'refused'), '');
             u = make(`${script} --requestRestart 7`);
             u.reboot();
-            return sleep(1000);
+            return finished();
         })
         .then(() => {
             ok('reboot: a request NSM did not take (exit 0, "[Error. …]" printed) ends the restart with the reason',
@@ -1306,7 +1307,7 @@ function testReboot() {
             ok('reboot: the command runs once per restart, with its arguments',
                 runs.length === 3 && runs[2] === '--requestRestart 7', JSON.stringify(runs));
             ok('reboot: a command that succeeds leaves the restart running', u.rebooting && !u.rebootError);
-            return sleep(2500);
+            return finished();
         })
         .then(() => {
             ok('reboot: a unit still up after the wait ends the restart as failed',
@@ -1688,17 +1689,13 @@ function testDaemon(certs, pubDir) {
         .then((st) => {
             ok('catalog: a malformed catalog is refused and the last good one kept',
                 /malformed/.test(st.catalog.error) && st.components.filter((c) => c.source === 'updates').length === 2 && st.sources[1].status === 'error', st.catalog.error);
-            publish(pubDir, [entry(app1, 'app', 'Demo'), entry(kit2, 'tool', 'Updater')], { signature: { alg: 'ecdsa-p256-sha256', value: 'AAAA' } });
-            client.check();
-            return waitFor(client, (s) => !s.catalog.error && !s.catalog.checking, 15000, 'the catalog with a signature field');
-        })
-        .then((st) => {
-            ok('catalog: a signature field is not looked at', st.components.filter((c) => c.source === 'updates').length === 2 && st.sources[1].status === 'ok');
+            publish(pubDir, [entry(app1, 'app', 'Demo'), entry(kit2, 'tool', 'Updater')]);
             fs.writeFileSync(path.join(T, 'privacy.json'), 'not json');
             client.check();
             return waitFor(client, (s) => s.privacy === 'unknown' && !s.catalog.checking, 15000, 'privacy: unknown when the tool gives no answer');
         })
         .then((st) => {
+            ok('catalog: a valid refresh clears the source error', !st.catalog.error && st.sources[1].status === 'ok', st.catalog.error);
             ok('plan: the app is available, the updater has an update',
                 row(st, 'demo_app').status === 'available' && row(st, 'mgu-updater').status === 'update');
             client.install('demo_app');

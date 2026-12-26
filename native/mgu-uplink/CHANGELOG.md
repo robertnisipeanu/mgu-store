@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Account for scheduling delays in the Wi-Fi status and USB retry tests.
+
 ## 0.7.35
 
 - Handle Wi-Fi connection replies that include information elements before the first association. Check imported library versions in the head unit build.

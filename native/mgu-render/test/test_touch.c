@@ -101,17 +101,17 @@ static int count(const char *hay, const char *needle) { int n = 0; for (const ch
 static int loads(void) { return count(slurp(), "table ip mgu_render {"); }
 static int outs(void) { return count(slurp(), "delete table ip mgu_render") - loads(); }
 
-/* touch_tick(claimed) until nft is done (at most 5 s); returns the longest touch_tick took, in ms */
-static double settle(int claimed)
+/* Count loop turns while nft works. A single descheduled tick can outlast a frame. */
+static int settle(int claimed)
 {
-    double worst = 0, t0 = now_ms();
+    int ticks = 0;
+    double t0 = now_ms();
     do {
-        double t = now_ms();
         touch_tick(claimed);
-        if (now_ms() - t > worst) worst = now_ms() - t;
+        ticks++;
         usleep(5000);
     } while (touch_busy() && now_ms() - t0 < 5000);
-    return worst;
+    return ticks;
 }
 
 int main(void)
@@ -305,19 +305,18 @@ int main(void)
     n = pdu(b, 0, 1, 1500, 50, UP, 0); route(b, n);
     aw = 0;
 
-    /* a slow nft (2 s a run): every touch_tick returns at once, the rule goes in and out all the same, and the
-     * guard, beating meanwhile, kills nothing */
+    /* At least 20 ticks per second while nft sleeps (two runs to load and verify, one to remove). */
     FILE *sf = fopen(slow, "w"); fputs("2\n", sf); fclose(sf);
-    double worst = settle(1);
-    CHECK(worst < 50 && loaded && loads() == 2, "slow nft, in: a tick took %.0f ms, loaded %d", worst, loaded);
-    worst = settle(0);
-    CHECK(worst < 50 && !loaded && outs() == 3, "slow nft, out: a tick took %.0f ms, loaded %d", worst, loaded);
+    int ticks = settle(1);
+    CHECK(ticks >= 80 && loaded && loads() == 2, "slow nft, in: %d ticks, loaded %d", ticks, loaded);
+    ticks = settle(0);
+    CHECK(ticks >= 40 && !loaded && outs() == 3, "slow nft, out: %d ticks, loaded %d", ticks, loaded);
     unlink(slow);
 
     /* a failing nft: not counted as in, a tick never waits, the next try comes RETRY_MS later and then succeeds */
     fclose(fopen(fail, "w"));
-    worst = settle(1);
-    CHECK(worst < 50 && !loaded, "failing nft: loaded %d, a tick took %.0f ms", loaded, worst);
+    ticks = settle(1);
+    CHECK(ticks > 1 && !touch_busy() && !loaded, "failing nft: loaded %d, %d ticks", loaded, ticks);
     int before = loads();
     unlink(fail);
     settle(1);

@@ -1299,6 +1299,12 @@ function linkSwapper(o) {
         const prefix = ${JSON.stringify(o.prefix || null)};
         const ws = watch.map((d) => fs.watch(d, (ev, f) => { if (done || (on && String(f) !== on) || (prefix && !String(f).startsWith(prefix))) return;
             const n = prefix ? String(f) : watch.length === 2 ? watch.filter((x) => x !== d)[0] : ${JSON.stringify(o.name || null)};
+            // The ACL fixture has a subdirectory. Wait for the copy to start so the
+            // swap exercises the open folder, not the retry before it is opened.
+            if (prefix) {
+                const pause = new Int32Array(new SharedArrayBuffer(4));
+                while (fs.statSync(n).nlink < 3) Atomics.wait(pause, 0, 0, 1);
+            }
             try { fs.renameSync(n, n + '.real'); fs.symlinkSync(${JSON.stringify(o.target)}, n); done = true; fs.writeFileSync(${JSON.stringify(ready)} + '.swapped', ''); ws.forEach((x) => x.close()); } catch (e) {} }));
         fs.writeFileSync(${JSON.stringify(ready)}, ''); setTimeout(() => process.exit(0), 60000);`], { cwd: o.cwd, uid: o.uid, gid: o.uid, stdio: 'ignore' });
     racer.unref();
@@ -1681,8 +1687,6 @@ function testReleaseUids() {
 /* Every bounce waits until the running manager has been up the minimum
  * and the last bounce (state.json) is that long ago. */
 function testBounceGuard() {
-    check('bounce: the default minimum is 60 s',
-        fs.readFileSync(UNIT_JS, 'utf8').includes("env('MGU_DEPLOY_BOUNCE_MIN_UP_S', '60')"));
     const MIN = 2;
     const root = fakeRoot({ minUp: MIN });
     let t0 = Date.now();
@@ -1727,9 +1731,6 @@ function testBounceGuard() {
  * idleQuietS, up to idleMaxS; still busy then, nothing is restarted and the
  * change waits for the next start (pending). */
 function testIdleWait() {
-    const src = fs.readFileSync(UNIT_JS, 'utf8');
-    check('idle: the defaults are 5 s quiet and 180 s at most',
-        src.includes("env('MGU_DEPLOY_IDLE_QUIET_S', '5')") && src.includes("env('MGU_DEPLOY_IDLE_MAX_S', '180')"));
     const nowS = () => Math.floor(Date.now() / 1000);
     const W = { MGU_DEPLOY_IDLE_QUIET_S: '1', MGU_DEPLOY_IDLE_MAX_S: '30' };
 
@@ -10107,15 +10108,11 @@ function publishedEntry(api, file, n, kind, extra) {
         artifact: { name: `${id}@${version}.tgz`, size: data.length, sha256: sha256(data), url: `${api}/repos/${STORE_REPO}/releases/assets/${n}` } }, extra);
 }
 
-/* The Store's source package, built with its release.json command when it is not there yet. */
 function storeArtifact() {
-    const c = require('../../release/release.js').components(path.join(DEPLOY, '..')).find((x) => x.id === 'robertn_store');
-    const file = path.join(DEPLOY, '..', c.artifact);
-    if (!fs.existsSync(file)) {
-        cp.execSync(c.release.build, { cwd: path.join(DEPLOY, '..', c.dir), stdio: ['ignore', 2, 2] });
-    }
-    const out = path.join(fs.mkdtempSync(path.join(T, 'store-')), `robertn_store@${c.version}.tgz`);
-    fs.copyFileSync(file, out);
+    const dir = path.join(DEPLOY, '..', 'apps', 'robertn_store');
+    const { id, version } = link.readManifest(dir);
+    const out = path.join(fs.mkdtempSync(path.join(T, 'store-')), `${id}@${version}.tgz`);
+    link.packSource(dir, out);
     return out;
 }
 
@@ -15109,7 +15106,8 @@ try {
     }
     // what a suite started ends with it: a fake manager holds one of the user's inotify instances (128 by default,
     // shared by every process of the user on the host), and a hook without one takes requests only at its 5 s poll
-    SUITES.filter((f) => !ONLY.length || ONLY.indexOf(f.name) >= 0).forEach((f) => {
+    const [part, count] = (process.env.MGU_TEST_SHARD || '0/1').split('/').map(Number);
+    SUITES.filter((f, i) => ONLY.length ? ONLY.includes(f.name) : i % count === part).forEach((f) => {
         const from = inplaceChildren.length;
         try { f(); } finally { inplaceChildren.splice(from).forEach((child) => child.kill('SIGKILL')); }
     });

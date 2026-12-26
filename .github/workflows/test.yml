@@ -103,7 +103,10 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: 1.27.2
+          cache-dependency-path: native/mgu-updater/go/go.sum
       - run: sh native/mgu-updater/test/run.sh
+        env:
+          GOFLAGS: -count=1
 
   uplink:
     needs: changes
@@ -116,7 +119,10 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: 1.27.2
+          cache-dependency-path: native/mgu-uplink/go.sum
       - run: make -C native/mgu-uplink test
+        env:
+          GOFLAGS: -count=1
 
   render:
     needs: changes

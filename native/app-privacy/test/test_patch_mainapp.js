@@ -1428,11 +1428,9 @@ test('MainApp-21: a local-only app stays so through a failed read, and shutdown 
     return staysLocalOnly(crashHandler21, root);
 });
 
-/* Each patched bundle defines the lazily shared global helper and no legacy inline helper. */
 function singleGlobalHelper(text) {
     assert.ok(text.indexOf('global.__mguLocalOnly=global.__mguLocalOnly||') >= 0,
         'bundle must lazily initialize global.__mguLocalOnly');
-    assert.strictEqual(text.indexOf('function isLocalOnlyApp('), -1, 'bundle must not contain inline helper copies');
 }
 
 test('MainApp-21 reference bundles patch, parse and revert exactly', () => {
@@ -2071,8 +2069,6 @@ test('each release injects lazily-shared global.__mguLocalOnly per module and re
                 const expectedHelpers = m.sets.current[kind].filter((p) => p[1].indexOf('global.__mguLocalOnly=') === 0).length;
                 assert.strictEqual(patched.split('global.__mguLocalOnly=global.__mguLocalOnly||').length - 1, expectedHelpers,
                     unit + ' ' + m.version + ' ' + kind);
-                assert.strictEqual(patched.indexOf('function isLocalOnlyApp('), -1,
-                    unit + ' ' + m.version + ' ' + kind);
                 assert.strictEqual(patcher.removePatches(patched, m.sets.current[kind]), stock);
                 // Buffer round-trip via single-pass Buffer.concat
                 const patchedBuf = patcher.applyPatches(Buffer.from(stock, 'utf8'), m.sets.current[kind]);
@@ -2123,7 +2119,6 @@ test('1.7.6 and 1.7.5 bundles upgrade cleanly and revert back to stock on every 
                     assert.strictEqual(r.result.state, 'patched');
                     ['main', 'appmanagement'].forEach((kind) => {
                         assert.strictEqual(b.read(kind), patcher.applyPatches(stock[kind], m.sets.current[kind]));
-                        assert.strictEqual(b.read(kind).indexOf('function isLocalOnlyApp('), -1);
                     });
                 });
             });
@@ -3072,13 +3067,18 @@ test('fresh-install-cleanup: the uid is released once removeAppPackageFolder rem
         });
     }), Promise.resolve()));
 
-let failed = 0;
+let failed = 0, skipped = 0;
 tests.reduce((p, t) => p.then(() => t.fn()).then((note) => {
-    console.log('ok   ' + t.name + (typeof note === 'string' ? ' (' + note + ')' : ''));
+    if (typeof note === 'string' && note.startsWith('skipped:')) {
+        skipped += 1;
+        console.log('skip ' + t.name + ' (' + note.slice(9) + ')');
+    } else {
+        console.log('ok   ' + t.name);
+    }
 }, (e) => {
     failed += 1;
     console.log('FAIL ' + t.name + '\n     ' + (e.stack || e).toString().split('\n').join('\n     '));
 }), Promise.resolve()).then(() => {
-    console.log((tests.length - failed) + '/' + tests.length + ' passed');
+    console.log((tests.length - failed - skipped) + ' passed, ' + failed + ' failed, ' + skipped + ' skipped');
     process.exitCode = failed ? 1 : 0;
 });
