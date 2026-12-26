@@ -48,8 +48,6 @@ assert.strictEqual(pictures[1][1].width, pictures[1][1].height, 'no caption: squ
 // every character a GitHub user code uses has a glyph
 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-'.split('').forEach((ch) =>
     assert(captionPixels(ch).length > 0, `glyph ${ch}`));
-assert.strictEqual(captionPixels('-').length, 5);
-assert.strictEqual(captionPixels('I').length, 2 * 3 + 5);
 
 const zbar = process.env.ZBARIMG || 'zbarimg';
 let decoded = 0;

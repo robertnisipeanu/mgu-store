@@ -24,7 +24,22 @@ run_tests() {
             exec node deploy/test/run.js'
 }
 
-if [ "${MGU_TEST_ONLY:-}" != testId8Mounts ]; then
+# Separate containers give each worker its own process table, mounts and fake unit.
+if [ -z "${MGU_TEST_ONLY:-}" ]; then
+    set --
+    workers=4
+    i=0
+    while [ "$i" -lt "$workers" ]; do
+        run_tests -e MGU_TEST_SHARD="$i/$workers" -e MGU_TEST_INSTALL_EXE &
+        set -- "$@" "$!"
+        i=$((i + 1))
+    done
+    failed=0
+    for pid do
+        wait "$pid" || failed=1
+    done
+    [ "$failed" = 0 ] || exit 1
+elif [ "$MGU_TEST_ONLY" != testId8Mounts ]; then
     run_tests -e MGU_TEST_ONLY -e MGU_TEST_INSTALL_EXE
 fi
 case ,${MGU_TEST_ONLY:-}, in
