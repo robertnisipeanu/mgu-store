@@ -26,7 +26,7 @@
  * to /var/opt/mgu-deploy/inplace/request.json; the manager answers in
  * mgu-deploy-inplace.json beside custom_apps.json. On iDrive 7 it also
  * takes several updates in one request and makes BATCH_AT_ONCE of them at
- * a time (batchHook).
+ * a time, one more while their permissions go through one helper process (batchHook, aclHelper).
  *
  * Both fallback anchors must occur exactly once in the stock file. Any
  * other count refuses the build: exit 3, nothing written, so the boot unit
@@ -190,8 +190,9 @@ var HOOK = 'if(!__mguDeployGuard.on);else if(isMainapp&&section===mainAppSection
  * reached the app (batchHook's enabled), which MainApp refuses before as that
  * of a disabled app, and fails as NOT_PROVISIONED after ENABLE_WAIT_S.
  *
- * On iDrive 7 the status file's batch says how many updates the hook makes
- * at once (0: it takes none together), for a request {id, action: "batch",
+ * On iDrive 7 the status file's batch says that the hook takes several updates
+ * in one request (0: it takes none): how many it makes at once by itself, one
+ * more while its permissions helper works. The request is {id, action: "batch",
  * apps: [...], pid, notAfter, boot, up} of registered apps, whose own answer
  * is under apps in the status file (batchHook). */
 /* iDrive 7: the AppManagerStub is the controller's appManager, or on
@@ -312,8 +313,84 @@ function tracerSource(s) {
         'stub.' + s + 'forkPromise&&(tr.fork={t:Date.now(),early:!0},end(tr.fork,stub.' + s + 'forkPromise))}';
 }
 
-/* How many apps the hook updates at once (iDrive 7). */
+/* How many apps the hook updates at once (iDrive 7); one more while its permissions helper works (aclHelper). */
 var BATCH_AT_ONCE = 2;
+
+/* For each app it updates, MainApp's AppManagement child starts BMW's
+ * scripts/aclManager.js twice (uninstall, install), each time a new Node
+ * process that loads 1 MB of code to send the app's joynr and then its
+ * SOME/IP permissions. While several updates run, this program does it: one
+ * process that keeps BMW's script loaded and runs the whole of it for each
+ * call, with the arguments, user, folder and CPU group the child's own start
+ * would give it.
+ *   node helper.js <aclManager.js> <folder> [<oapcontrollergrouphelper.sh>]
+ * It starts in MainApp's CPU group, the foreground's. With the third argument
+ * it first moves itself to the background's with that script, as the child of
+ * MainApp 8.1.1 and later does at its start, and ends when it cannot.
+ * Each run has its own process.argv and process.exit, whose code is the
+ * answer, and its own global, so calls for several apps go side by side. A
+ * run's "exit" listeners are left out: the script has shut joynr down by then.
+ * It says "acl ready" and "acl <code> <ms>" for each call on stdout, takes
+ * "<pid> <action> <app> <uid>" from the FIFO req and answers in the FIFO
+ * a.<pid> (ACL_CLIENT). It ends as stdin does: the updates are over, or
+ * MainApp or its child is gone, and nobody waits for a call still under way.
+ * Whoever goes on, MainApp's next start or the deploy tool, gives the app its
+ * permissions anew, and a call finished later could take them away again. */
+function aclHelper(script, dir, group) {
+    if (group && 0 !== require("child_process").spawnSync("uidrun", ["-u", "0", "-g", "0", "-c", group, "--", String(process.pid), "background.slice"],
+        { stdio: "ignore" }).status) process.exit(1);
+    const fs = require("fs"), path = require("path"), Module = require("module");
+    const load = new (require("vm").Script)("(function (exports, require, module, __filename, __dirname, process, global) { " +
+        fs.readFileSync(script, "utf8").replace(/^#!.*/, "") + "\n})", { filename: script }).runInThisContext();
+    const call = args => new Promise(resolve => {
+        const own = new Proxy(process, { get: (p, k) => "exit" === k ? resolve : "argv" === k ? [p.execPath, script].concat(args) :
+            "on" === k ? (e, f) => { "exit" === e || p.on(e, f); return own; } : "function" === typeof p[k] ? p[k].bind(p) : p[k] });
+        const scope = Object.create(global), m = new Module(script, null);
+        const give = (k, value) => Object.defineProperty(scope, k, { value: value, writable: true, enumerable: true, configurable: true });
+        Object.keys(global).forEach(k => give(k, global[k]));
+        give("process", own);
+        give("global", scope);
+        m.filename = script;
+        m.paths = Module._nodeModulePaths(path.dirname(script));
+        load.call(m.exports, m.exports, id => m.require(id), m, script, path.dirname(script), own, scope);
+    }).catch(() => 1);
+    let rest = "";
+    const take = line => {
+        const args = line.split(" "), to = args.shift(), from = Date.now();
+        ("check" === args[0] ? Promise.resolve(0) : call(args)).then(code => {
+            /* "r+": opened for reading too, it does not wait for a client that is gone */
+            try { const fd = fs.openSync(path.join(dir, "a." + to), "r+"); fs.writeSync(fd, code + "\n"); fs.closeSync(fd); } catch (e) { /* gone */ }
+            "check" === args[0] || console.log("acl " + code + " " + (Date.now() - from));
+        });
+    };
+    process.stdout.on("error", () => {});
+    process.stdin.on("error", () => {}).on("end", () => process.kill(process.pid, "SIGKILL")).resume();
+    new (require("net").Socket)({ fd: fs.openSync(path.join(dir, "req"), "r+") }).on("data", d => {
+        const lines = (rest + d).split("\n");
+        rest = lines.pop();
+        lines.forEach(take);
+    });
+    fs.writeFileSync(path.join(dir, "pid"), process.pid + "\n");
+    console.log("acl ready");
+}
+/* What the child starts instead of BMW's script while the helper runs, with
+ * the same arguments: asks the helper and exits 0 once it answers 0. In every
+ * other case it becomes BMW's script, and notes that in bmw.<pid>. A helper
+ * that has not answered in ACL_WAIT_S (BMW's script takes about 1 s, a few on
+ * a busy head unit) is killed first, so it cannot take an app's permissions
+ * away after BMW's script gave them. "check" asks for an answer alone. When
+ * the child that asked is gone, BMW's script is not started: nobody waits for
+ * it, and the deploy tool gives the app its permissions as it puts it back. A
+ * process that ended and is not collected yet has an empty command line.
+ * SCRIPT: BMW's script. A redirection that fails in exec or ":" would end the
+ * shell before it gets there, so there is none. */
+var ACL_WAIT_S = 10;
+var ACL_CLIENT = ['#!/bin/sh', 'd=${0%/src/scripts/*} r=', 'ours() { grep -qF "$d" "/proc/$p/cmdline"; }',
+    '{', 'if read p <"$d/pid" && ours && mkfifo -m 600 "$d/a.$$"; then', '{',
+    'echo "$$ $*" 1<>"$d/req"', 'n=0', 'while ! read -t 1 r <&3; do n=$((n+1)); [ $n -lt ' + ACL_WAIT_S + ' ] && ours || break; done',
+    '} 3<>"$d/a.$$"', 'rm -f "$d/a.$$"', '[ -n "$r" ] || { ours && kill -9 "$p"; }', 'fi',
+    '[ "$r" = 0 ] && exit 0', '[ "$1" = check ] && exit 1', 'grep -q . "/proc/$PPID/cmdline" || exit 1', 'echo "$*" >"$d/bmw.$$"', '} 2>/dev/null',
+    "exec 'SCRIPT' \"$@\"", ''].join('\n');
 /* Several updates in one slot of the AppManagerStub's own queue (iDrive 7).
  * In the copy as its source text, called with the stub, the _callMethod its
  * queue runs, the registry, the hook's manager and its log. size: how many
@@ -347,8 +424,18 @@ var BATCH_AT_ONCE = 2;
  * provisioning has not reached after WAIT_S with no other to begin.
  *
  * Once the child is gone, no other app begins: those it was updating failed.
- * wanted(): whether the deploy tool still waits for the rest. */
-function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
+ * wanted(): whether the deploy tool still waits for the rest.
+ *
+ * aclHelp ({helper, client}: aclHelper's program, ACL_CLIENT): the child asks
+ * MainApp for the folder its scripts are in before each start of one. While the
+ * helper works, the answer for aclManager.js is the helper's folder, where that
+ * name is the client. For CertificateManager.js, asked for right after the
+ * app's security folder, it is always MainApp's: uidrun runs that script from
+ * there alone. A child whose code asks in any other way gets no helper. The
+ * helper is not MainApp's own child, whose CPU and memory oapcontroller adds to
+ * MainApp's: a shell starts it and ends. After the second call BMW's script
+ * had to make in its place it is not asked again. */
+function batchHook(stub, callMethod, registry, mgr, log, atOnce, aclHelp) {
     const fs = require("fs"), path = require("path"), TRS = "trigger_service", WAIT_S = 30, ENABLE_WAIT_S = 300;
     const fn = (o, m) => !!o && "function" === typeof o[m];
     const text = f => fs.readFileSync(f, "latin1");
@@ -369,12 +456,77 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
         o[k] = v;
         return () => { own ? o[k] = was : delete o[k]; };
     };
-    /* whether the child looks at trigger_service at each install; true when its code cannot be read */
-    const childUpdatesTrs = () => {
+    /* the child's code; null when it cannot be read */
+    const childCode = () => {
         try {
             const dir = path.join(path.dirname(process.argv[1]), "AppManagement");
-            return fs.readdirSync(dir).some(n => /\.js$/.test(n) && text(path.join(dir, n)).indexOf("_updateTriggerServiceIfNecessary") >= 0);
-        } catch (e) { return true; }
+            return fs.readdirSync(dir).filter(n => /\.js$/.test(n)).map(n => text(path.join(dir, n))).join("\n");
+        } catch (e) { return null; }
+    };
+    /* the permissions helper, started; null where the child's code or MainApp has not what it needs */
+    const startHelper = code => {
+        const has = s => code.split(s).length - 1, folders = stub._appFolderControl;
+        const h = { works: false, calls: 0, bmw: 0, slowestMs: 0 };
+        let dir = null, over = false, rest = "";
+        if (!code || !fn(folders, "getMainAppFolder") || has('path.join(mainappPath,"src/scripts/aclManager.js"),aclManager=spawn(scriptPath,[action,appId,userId],') !== 1 ||
+            has("getMainAppFolder()") !== 1 + has("getValidAppSecurityFolder(userId),this._appFolderControl.getMainAppFolder()])")) return null;
+        /* the child's move to the background's CPU group, which its scripts start in; MainApp 6.4.8's makes none */
+        const moves = has("oapcontrollergrouphelper");
+        if (moves && (moves !== 1 || has('"src/scripts/oapcontrollergrouphelper.sh"),[`${process.pid}`,"background.slice"],0,[0])') !== 1)) return null;
+        try {
+            const cp = require("child_process"), script = path.join(folders.getMainAppFolder(), "src/scripts/aclManager.js");
+            if (!/^[\w./-]+$/.test(script)) return null;
+            fs.accessSync(script, fs.constants.X_OK);
+            dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "mgu-acl-"));
+            const client = path.join(dir, "src/scripts/aclManager.js");
+            fs.mkdirSync(path.join(dir, "src"));
+            fs.mkdirSync(path.dirname(client));
+            fs.writeFileSync(client, aclHelp.client.replace("SCRIPT", script), { mode: 0o700 });
+            fs.writeFileSync(path.join(dir, "helper.js"), aclHelp.helper);
+            /* pipe 3 ends the helper; at the end of pipe 4 the shell left in the background removes the folder, which the child
+             * may use until then. A pipe each: the helper makes its own non-blocking, on which cat fails. Not stdin: Node closes a
+             * child's as the child exits, and this shell does at once. MainApp may be gone when it says so, hence the trap */
+            const sh = cp.spawn("/bin/sh", ["-c", 'mkfifo -m 600 "$1/req"; { "$0" "$1/helper.js" "$2" "$1" "$3" <&3 3<&- 4<&-; trap "" PIPE; echo "acl gone"; ' +
+                'cat <&4 >/dev/null && rm -rf "$1"; } &', process.execPath, dir, script,
+                moves ? path.join(path.dirname(script), "oapcontrollergrouphelper.sh") : ""], { stdio: ["ignore", "pipe", "ignore", "pipe", "pipe"] }), life = sh.stdio.slice(3);
+            const bmws = () => fs.readdirSync(dir).filter(n => /^bmw\./.test(n)).length;
+            sh.on("error", () => {});
+            life.forEach(p => p.on("error", () => {}));
+            sh.stdout.on("error", () => {}).on("data", d => {
+                const lines = (rest + d).split("\n");
+                rest = lines.pop();
+                lines.forEach(l => {
+                    const c = /^acl 0 (\d+)$/.exec(l);
+                    if (c) { h.calls++; h.slowestMs = Math.max(h.slowestMs, Number(c[1])); }
+                    else if ("acl gone" === l) { over = true; h.works = false; }
+                    /* the way there, as the child will go it */
+                    else if ("acl ready" === l) cp.execFile(client, ["check"], e => { h.works = !e && !over; });
+                });
+            });
+            h.usable = () => {
+                try { if (h.works && bmws() > 1) h.works = false; if (h.works) fs.accessSync(client, fs.constants.X_OK); } catch (e) { h.works = false; }
+                return h.works;
+            };
+            let last = null;
+            h.folders = own => new Proxy(own, { get: (o, k) => "function" !== typeof o[k] ? o[k] : (...a) => {
+                const forCert = "getValidAppSecurityFolder" === last;
+                last = k;
+                if ("getMainAppFolder" !== k || forCert) return o[k](...a);
+                if (h.usable()) return dir;
+                h.bmw++;
+                return o[k](...a);
+            } });
+            h.end = () => {
+                over = true;
+                h.works = false;
+                try { h.bmw += bmws(); } catch (e) { /* the folder is gone */ }
+                life.forEach(p => p.end());
+            };
+            return h;
+        } catch (e) {
+            if (dir) try { require("child_process").execFile("rm", ["-rf", dir], () => {}); } catch (e2) { /* RAM */ }
+            return null;
+        }
     };
     const load = () => {
         const heap = /--max_old_space_size=(\d+)/.exec(process.execArgv.join(" ")), limitKb = heap ? 1024 * heap[1] : 0;
@@ -419,7 +571,10 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
     };
     const run = (r, wanted, said, at) => new Promise(resolve => {
         const left = r.apps.slice(), apps = {}, undo = [];
-        const state = { apps: apps, atOnce: 0, waitedS: 0, enabledS: null, slow: null, stopped: null, load: at.top };
+        /* MainApp 8.2.0's child and later look at trigger_service at each install; so does one whose code cannot be read */
+        const code = childCode(), trs = null === code || code.indexOf("_updateTriggerServiceIfNecessary") >= 0;
+        const acl = size > 1 ? startHelper(code) : null;
+        const state = { apps: apps, atOnce: 0, waitedS: 0, enabledS: null, slow: null, stopped: null, load: at.top, acl: null };
         let most = size, running = 0, ready = false, over = false, since = null, idleSince = null, armed = null, uids = Promise.resolve();
         left.forEach(a => { apps[a] = { state: "waiting" }; });
         const oneByOne = why => { most = 1; state.slow = state.slow || why; };
@@ -437,6 +592,7 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
             armed = ipc;
             if (fn(ipc, "ping")) undo.push(put(ipc, "ping", () => Promise.resolve()));
             else oneByOne("no ping to answer");
+            if (acl && app && ipc._instances.appFolderControl) undo.push(put(ipc._instances, "appFolderControl", acl.folders(ipc._instances.appFolderControl)));
             if (!trs) return;
             if (!fn(app, "isEnabled")) return oneByOne("trigger_service is not settled");
             const was = app.isEnabled;
@@ -464,6 +620,7 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
         const end = () => {
             over = true;
             clearInterval(timer);
+            if (acl) { acl.end(); state.acl = { calls: acl.calls, slowestMs: acl.slowestMs, bmw: acl.bmw }; }
             left.forEach(id => { apps[id].state = "left"; });
             const status = {}, ended = r.apps.filter(id => "left" !== apps[id].state);
             Promise.all(ended.map(id => Promise.resolve().then(() => registry.getById(id).getSettings()).then(s => s.version, () => undefined).then(version => {
@@ -491,7 +648,8 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
             }
             if (!left.length || state.stopped) { running || end(); return; }
             idleSince = null;
-            if (running >= most) return;
+            const room = () => running < (most > 1 && acl && acl.usable() ? most + 1 : most);
+            if (!room()) return;
             const why = most > 1 ? at.why() : null;
             if (why) {
                 since = since === null ? now : since;
@@ -499,12 +657,11 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
                 oneByOne(why);
             }
             if (since !== null) { state.waitedS += now - since; since = null; }
-            if (running < most) { left.splice(left.indexOf(next), 1); begin(next); }
+            if (room()) { left.splice(left.indexOf(next), 1); begin(next); }
         };
         const timer = setInterval(() => { at.sample(); step(); }, 1e3);
         /* pinged as ever: an idle child that does not answer is replaced before the updates. What
          * makes them go one at a time is known before the first. */
-        const trs = childUpdatesTrs();
         Promise.resolve().then(() => trs && registry.getById(TRS) && callMethod.call(stub, "update", TRS, "PLATFORM")).catch(() => {})
             .then(() => { if (trs && !registry.getById(TRS)) oneByOne("trigger_service is not settled"); return arm(); })
             .catch(() => {}).then(() => { ready = true; step(); });
@@ -534,7 +691,8 @@ function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
 var BATCH_SOURCE = 'const boot=(()=>{try{return fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim()}catch(e){return null}})(),' +
     'born=(()=>{try{const s=fs.readFileSync("/proc/self/stat","latin1");return Number(s.slice(s.lastIndexOf(")")+2).split(" ")[19])/100}catch(e){return 0}})(),' +
     'off=(()=>{try{const s=JSON.parse(fs.readFileSync(OUT,"utf8"));return s.boot===boot&&s.pid!==process.pid&&!!(s.batchOff||"batch"===s.action&&"running"===s.state)}catch(e){return!1}})(),' +
-    'B=(' + batchHook + ')(stub,stub&&stub._callMethod,registry,mgr,log,off?0:' + BATCH_AT_ONCE + ');';
+    'B=(' + batchHook + ')(stub,stub&&stub._callMethod,registry,mgr,log,off?0:' + BATCH_AT_ONCE + ',' +
+    JSON.stringify({ helper: '(' + aclHelper + ')(process.argv[2], process.argv[3], process.argv[4]);\n', client: ACL_CLIENT }) + ');';
 var SLOT_SOURCE = 'if(B.size){const run=stub._callMethod;stub._callMethod=function(m,app){return app===B.mark?B.take():run.apply(this,arguments)}}';
 var SEVERAL_SOURCE = 'several=r=>{const bad=a=>"string"!=typeof a||!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(a)||"trigger_service"===a,' +
     'why=!B.size?"no batch":!Array.isArray(r.apps)||!r.apps.length||r.apps.some(bad)||new Set(r.apps).size!==r.apps.length?"malformed":' +

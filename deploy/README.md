@@ -386,7 +386,7 @@ command lists `install-batch` under `can` in `status --json`.
   rollback puts back the tool's own files and takes out only its own names
   from the lists the tools share.
 - **Apps** go to the app manager one at a time, but for updates on iDrive 7,
-  which run two at once (below).
+  which run several at once (below).
 - `--needs a=b`: `a` is begun only once `b` of the same run is installed.
 - `--cancellable`: each artifact has an empty file `<artifact>.queued`
   beside it, which the run takes away as it begins that artifact. The caller
@@ -905,13 +905,14 @@ The next install that goes through as a whole (of any app or tool) leaves
 safe mode, as does `safe-mode off --yes` (the Store's **Leave safe mode**).
 Our tools start again at the next start of the head unit.
 
-#### Two app updates at once (iDrive 7)
+#### Several app updates at once (iDrive 7)
 
 The in-place hook (`deploy/unit/fallback_build.js`, `batchHook`) takes up to
-eight updates in one request and makes two at once. For all of them it holds
-one place in the app manager's own install queue: what BMW or the owner
-starts meanwhile waits, then runs. The status file's `batch` says how many
-the running hook makes at once; without it (an earlier copy still running
+eight updates in one request and makes two at once, or three while its
+permissions helper works (below). For all of them it holds one place in the
+app manager's own install queue: what BMW or the owner starts meanwhile
+waits, then runs. The status file's `batch` (2) says that the running hook
+takes updates together; without it (an earlier copy still running
 until the next start, or an app manager that lacks something the batch
 needs) each app is its own request, as in `install`. By themselves always:
 fresh installs, and apps whose SOME/IP manifest names `wodInstances`.
@@ -928,6 +929,13 @@ fresh installs, and apps whose SOME/IP manifest names `wodInstances`.
   for: up to 30 s together with the others, then by itself for up to 5
   minutes, and else it is `later` (`install` says to try again); never a
   restart. The second is updated by itself, as in `install`.
+- **Permissions:** for each update the app manager starts its script
+  `aclManager.js` twice, each time a new Node process. Meanwhile one helper
+  process, started for the request, runs that same script for all of them, in
+  the background CPU group the app manager's installer runs its scripts in. A
+  call it fails, or does not answer within 10 s, is made by the app manager's
+  own script; after two of those, or where the app manager lacks something
+  the helper needs, that script makes them all and two apps go at once.
 - **One app fails:** it is put back when all have ended, with one restart of
   the app manager for those it had unregistered.
 - **The installer or the app manager stops:** no other app begins; the rest
@@ -939,7 +947,8 @@ fresh installs, and apps whose SOME/IP manifest names `wodInstances`.
   those not begun, before the app manager runs.
 - The report names one app at work at a time. The run's output, which the
   updater's log keeps, says for each request how many ran at once, the seconds
-  of each app, and the highest load.
+  of each app, the highest load, and how many permission calls the helper and
+  the app manager's own script made.
 
 A tool that restarts the head unit itself writes the start's boot id
 (`/proc/sys/kernel/random/boot_id`) to

@@ -58,6 +58,12 @@
  * says is busy, whatever the host does: "none", or "cpu", "manager" or
  * "memory". The hook's seconds pass 20 times as fast with those, or with
  * $FAKE_INPLACE_FAST.
+ * $FAKE_ACL: a folder. The child starts the manager's src/scripts/aclManager.js
+ * (fake_acl.js, whose permissions are kept there) for each app's uninstall and install, as MainApp's
+ * does: an uninstall's failure is ignored, an install's fails the update with
+ * the app unregistered. It asks for the scripts' folder before each, and for the
+ * certificate script as well, which only the manager's own folder may answer. The helper's client
+ * runs in BusyBox's sh, as on the head unit.
  * $FAKE_ACL_LATE, "<ms>:own" or "<ms>:child": as the child stops, the
  * manager's aclManager.js is still taking that app's permissions away, for ms
  * more; left alone, or waited for by a child that lives.
@@ -76,6 +82,7 @@ const path = require('path');
 const fake = require('./fake_manager.js');
 
 const env = process.env;
+const cp = require('child_process');
 const allMode = env.FAKE_INPLACE || '';
 const modeFor = (m) => (!env.FAKE_INPLACE_FOR || env.FAKE_INPLACE_FOR.split(',').indexOf(m) >= 0 ? allMode : '');
 let mode = allMode;
@@ -208,6 +215,26 @@ function cutAt(id, step) {
     }
     return null;
 }
+/* The child's start of the permissions script, by the folder MainApp's side of the channel answers. */
+const ACL_SCRIPT = 'src/scripts/aclManager.js';
+const folders = { getMainAppFolder: () => env.MGU_DEPLOY_MAINAPP, getValidAppSecurityFolder: () => 'security' };
+const inSh = (file, args) => (file.startsWith(env.MGU_DEPLOY_MAINAPP) ? [process.execPath, [file].concat(args)] : ['busybox', ['sh', file].concat(args)]);
+if (env.FAKE_ACL) {
+    process.argv[1] = path.join(env.MGU_DEPLOY_MAINAPP, 'src/main.js');
+    const execFile = cp.execFile;
+    cp.execFile = (file, args, ...more) => (file.endsWith(ACL_SCRIPT) ? execFile(...inSh(file, args), ...more) : execFile(file, args, ...more));
+}
+function permissions(action, id, uid) {
+    if (!env.FAKE_ACL) return Promise.resolve();
+    const ask = (m) => Promise.resolve().then(() => stub._ipc._instances.appFolderControl[m](uid));
+    const cert = Promise.all([ask('getValidAppSecurityFolder'), ask('getMainAppFolder')])
+        .then(([, dir]) => dir !== env.MGU_DEPLOY_MAINAPP && fake.log(`the certificate script from ${dir}`));
+    return cert.then(() => ask('getMainAppFolder')).then((dir) => new Promise((resolve, reject) => {
+        const child = cp.spawn(...inSh(path.join(dir, ACL_SCRIPT), [action, id, String(uid)]), { stdio: 'ignore' });
+        child.on('error', reject);
+        child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`_processPermissions ${action} permissions for ${id} failed. Exit code ${code}.`))));
+    }));
+}
 /* An update in MainApp's steps; rejected with the child. */
 function stepped(id) {
     const ms = Number(env.FAKE_INPLACE_STEP_MS);
@@ -226,13 +253,15 @@ function stepped(id) {
                         `AppManager::update (${id}, PLATFORM, false) ${id} has been disabled (enabled = null / allowed = false)..`);
                 }
                 if (ids('FAKE_INPLACE_BAD').indexOf(id) >= 0) throw rejected(`${id} has no main file`);
-                fake.takePermissions(id);
-                return Promise.resolve(cutAt(id, 'gone')).then(live).then(() => fake.unregister(id));
-            }).then((was) => {
+                const uid = JSON.parse(fs.readFileSync(entry(id), 'utf8')).userId;
+                return (env.FAKE_ACL ? permissions('uninstall', id, uid).catch(() => {}) : Promise.resolve(fake.takePermissions(id)))
+                    .then(live).then(() => cutAt(id, 'gone')).then(live).then(() => [uid, fake.unregister(id)]);
+            }).then(([uid, was]) => {
                 return appRegistry.writeUidAppNameMappingFile().then(() => delay(ms)).then(live).then(() => cutAt(id, 'half')).then(live).then(() => {
                     if (ids('FAKE_INPLACE_REJECT').indexOf(id) >= 0) throw rejected(`${id} asks for an unknown interface`);
                     if (ids('FAKE_INPLACE_HANG').indexOf(id) >= 0) return new Promise(() => {});
-                    fake.givePermissions(id);
+                    return env.FAKE_ACL ? permissions('install', id, uid) : fake.givePermissions(id);
+                }).then(live).then(() => {
                     fake.registerAgain(id, was);
                     return appRegistry.writeUidAppNameMappingFile();
                 });
@@ -279,7 +308,7 @@ stub[`${u}fork`] = function () {
             this[`${u}childProcess`] = {};
             if (batch) {
                 this._ipc = { ping() { fake.log('ping'); return Promise.resolve(); },
-                    _instances: { app: { isEnabled: () => Promise.resolve(true) } } };
+                    _instances: { app: { isEnabled: () => Promise.resolve(true) }, appFolderControl: folders } };
             }
             this[`${u}forkPromise`] = null;
         });
@@ -308,6 +337,7 @@ stub[`${u}callMethod`] = function (m, id, ...args) {
     };
 });
 if (batch) stub._appRegistry = appRegistry;
+if (env.FAKE_ACL) stub._appFolderControl = folders;
 if (env.FAKE_INPLACE_QUEUE_MS) stubQueue = delay(Number(env.FAKE_INPLACE_QUEUE_MS));
 /* The controller: $FAKE_INPLACE_AHEAD_MS puts another app's operation
  * ahead of the first request in the installer's queue. */

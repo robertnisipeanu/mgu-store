@@ -6500,30 +6500,35 @@ function managerIds() {
     });
     return found;
 }
-/* The processes that set app id's permissions: MainApp's aclManager.js with
- * that app. Only MainApp's user's: any process can have that command line.
- * [{ pid, installers: whether MainApp's installer, still there, started it }] */
+/* The processes that set app id's permissions, or may: MainApp's
+ * aclManager.js with that app, the client the updates made together start in
+ * its place, and their helper, whose arguments name no app (fallback_build.js
+ * aclHelper, ACL_CLIENT). Only MainApp's user's: any process can have that
+ * command line. [{ pid, helper, installers: whether MainApp's installer,
+ * still there, started it }] */
 function permissionCalls(id) {
     var args = function (pid) { try { return fs.readFileSync(path.join(CFG.aclProc, pid, 'cmdline'), 'utf8').split('\0'); } catch (e) { return []; } };
     return fs.readdirSync(CFG.aclProc).filter(function (n) { return /^\d+$/.test(n); }).map(function (n) {
         var a = args(n), at = a.findIndex(function (x) { return /\/src\/scripts\/aclManager\.js$/.test(x); }), parent;
-        if (at < 0 || a[at + 2] !== id) return null;
+        var helper = a.some(function (x) { return /\/mgu-acl-[^/]*\/helper\.js$/.test(x); });
+        if (at < 0 || !(helper || a[at + 2] === id)) return null;
         try {
             var status = fs.readFileSync(path.join(CFG.aclProc, n, 'status'), 'utf8');
             if (!FAKE && Number(/^Uid:\s*(\d+)/m.exec(status)[1]) !== MGR_UID) return null;
             parent = /^PPid:\s*(\d+)/m.exec(status)[1];
         } catch (e) { return null; }
-        return { pid: Number(n), installers: args(parent).some(function (x) { return /\/AppManagement\/AppManagement(\.js)?$/.test(x); }) };
+        return { pid: Number(n), helper: helper, installers: args(parent).some(function (x) { return /\/AppManagement\/AppManagement(\.js)?$/.test(x); }) };
     }).filter(Boolean);
 }
 /* Waits for them, as one an update cut short left could take away what is
  * given now; what does not end is ended, but for one MainApp's installer
- * waits for. Why it must not go on, or null. */
+ * waits for, the helper last: its client would run MainApp's script without
+ * it. Why it must not go on, or null. */
 function permissionsQuiet(id) {
     var until = monoMs() + CFG.aclSettleMs, left;
     while ((left = permissionCalls(id)).length && monoMs() < until) sleepMs(100);
     if (left.some(function (p) { return p.installers; })) return 'the app manager is still setting them';
-    left.forEach(function (p) {
+    left.sort(function (x, y) { return x.helper - y.helper; }).forEach(function (p) {
         warn('ending what still sets permissions of an update cut short (pid ' + p.pid + ')');
         try { process.kill(p.pid, 'SIGKILL'); } catch (e) { /* gone */ }
     });
@@ -11010,8 +11015,10 @@ function togetherFrom(state, work, i) {
     }
     return out;
 }
-/* How many updates the running manager's hook makes at once; 0 when it takes
- * them only one at a time (an earlier copy still running, say). */
+/* The status file's batch of the running manager's hook: more than 1 when it
+ * takes several updates in one request (how many it makes at once is its own
+ * matter: one more while its permissions helper works); 0 when it takes them
+ * only one by one (an earlier copy still running, say). */
 function hookBatch() {
     var h = hookNow(), st = h.pid ? readJsonOrNull(inplaceStatusFile()) : null;
     return st && st.pid === h.pid && st.batch > 1 ? st.batch : 0;
@@ -11882,6 +11889,10 @@ function sayLoad(st, ids, secs) {
     limit = l.limitKb ? ' of ' + Math.round(l.limitKb / 1024) : '';
     say('the app manager with its installer took at most ' + Math.round(l.cpu) + ' % of all cores, 25 % or more for at most ' + Math.round(l.hotS) +
         's, and at most ' + Math.round(l.memKb / 1024) + limit + ' MB of private memory; at least ' + Math.round(l.idle) + ' % of the CPU was idle');
+    if (st.acl) {
+        say('permissions: ' + st.acl.calls + ' calls by the helper, up to ' + (st.acl.slowestMs / 1000).toFixed(1) + 's each; ' +
+            st.acl.bmw + ' by the app manager\'s own script');
+    }
 }
 /* What an app install may leave behind: app homes the manager created,
  * the fallback app list and the fallback itself; for an update, the app's

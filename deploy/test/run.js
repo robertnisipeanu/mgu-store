@@ -2795,7 +2795,7 @@ const versionIn = (file) => (/\/\*privacy ([\d.]+)\*\//.exec(fs.readFileSync(fil
 function pairRoot(opts) {
     const root = bindRoot(false);
     root.app = root.p('usr/lib/oap-mainapp/src/AppManagement/AppManagement.js');
-    write(root.app, '// AppManagement "installationSource"\nclass AppManager{}\n');
+    write(root.app, `// AppManagement "installationSource"\nclass AppManager{}\n${(opts || {}).child || ''}`);
     root.env.MGU_DEPLOY_PRIVACY = '';
     root.env.MGU_PAIR_NO_WATCH = '1';
     root.env.PAIR_REFUSE = `${root.R}.refuse`;
@@ -5580,7 +5580,7 @@ function groupApp(id, version, manifest) {
 }
 /* A unit with GROUP at 1.0.0, each with data, and a manager that updates in steps, on the pair recorded. */
 function groupRoot(env, opts) {
-    const root = pairRoot();
+    const root = pairRoot(opts);
     root.env.MGU_DEPLOY_BOUNCE_MIN_UP_S = String((Object.assign({ minUp: 1 }, opts)).minUp);
     const r = root.run(GROUP.reduce((all, id) => all.concat('--artifact', groupApp(id, '1.0.0')), ['install']).concat('--yes'));
     if (r.status !== 0) throw new Error(r.out);
@@ -6111,6 +6111,153 @@ function testGroupAlone() {
     const b = r.log.indexOf('begin g_b');
     check('group: one MainApp has as disabled is not begun with the others; it gets through by itself, with one restart', r.status === 0 && !r.twice &&
         !groupWrong(root, ['1.1.0']) && root.bounces() === 1 && !(b >= 0 && b < r.log.indexOf('end g_e')), `${groupWrong(root, ['1.1.0'])}\n${r.out}\n${r.log.join('\n')}`);
+    stopHooked(root);
+}
+
+/* ---- the permissions helper of the updates made together ---- */
+/* What MainApp's AppManagement.js does with its scripts' folder, as in MainApp 8.3.2 (fake_inplace.js does it). */
+const ACL_CHILD = 'this._appFolderControl.getMainAppFolder().then(mainappPath=>new Promise((resolve,reject)=>{const scriptPath=path.join(mainappPath,"src/scripts/aclManager.js"),' +
+    'aclManager=spawn(scriptPath,[action,appId,userId],{stdio:"inherit",cwd:process.cwd()});}))\n' +
+    'Promise.all([this._appFolderControl.getValidAppSecurityFolder(userId),this._appFolderControl.getMainAppFolder()]).then()\n';
+/* Its move to the background's CPU group, from MainApp 8.1.1 on. */
+const ACL_MOVE = 'return uidrun.runCommand(path.join(mainAppSourceFolder,"src/scripts/oapcontrollergrouphelper.sh"),[`${process.pid}`,"background.slice"],0,[0])\n';
+/* GROUP with permissions, and a manager that sets them as MainApp does; its folder for the helper's files is root.tmp.
+ * uidrun, which only notes its call, ends with env.UIDRUN. */
+function aclRoot(env, childCode) {
+    const code = childCode === undefined ? ACL_CHILD + ACL_MOVE : childCode;
+    const root = groupRoot({}, { child: code.split('\n').map((l) => `// ${l}`).join('\n') });
+    stopHooked(root);
+    root.acl = root.p('acl');
+    root.tmp = root.p('tmp-acl');
+    fs.mkdirSync(root.acl);
+    fs.mkdirSync(root.tmp);
+    Object.assign(root.env, { FAKE_ACL: root.acl, MGU_DEPLOY_ACL_PROC: '/proc', MGU_DEPLOY_ACL_SETTLE_MS: '4000' });
+    root.script = root.p('usr/lib/oap-mainapp/src/scripts/aclManager.js');
+    write(root.script, fs.readFileSync(path.join(HERE, 'fake_acl.js'), 'utf8').replace(/^#!.*/, `#!${process.execPath}`), 0o755);
+    write(root.p('bin-acl/uidrun'), `#!/bin/sh\n[ -e ${root.tmp}/mgu-acl-*/pid ] && late=late\necho "$* $late" >> ${root.p('uidrun.log')}\nexit ${(env || {}).UIDRUN || 0}\n`, 0o755);
+    root.moves = () => (fs.existsSync(root.p('uidrun.log')) ? fs.readFileSync(root.p('uidrun.log'), 'utf8').split('\n').filter(Boolean) : []);
+    root.aclLog = () => (fs.existsSync(path.join(root.acl, 'log')) ? fs.readFileSync(path.join(root.acl, 'log'), 'utf8').split('\n').filter(Boolean) : []);
+    root.startAcl = (more) => { root.mgr = startInplace(root, '', Object.assign({ FAKE_ACL: root.acl, TMPDIR: root.tmp, FAKE_INPLACE_STEP_MS: '30',
+        PATH: `${root.p('bin-acl')}:${process.env.PATH}` }, env, more)); };
+    root.startAcl();
+    let v = 1;
+    /* the updates to the next version; fail: fake_acl.js's lines */
+    root.next = (fail, runEnv) => {
+        v += 1;
+        fs.rmSync(path.join(root.acl, 'log'), { force: true });
+        fs.writeFileSync(path.join(root.acl, 'fail'), (fail || []).join('\n'));
+        const r = root.group([], runEnv, `1.${v}.0`);
+        r.version = `1.${v}.0`;
+        r.acl = root.aclLog();
+        r.said = (/^permissions: (\d+) calls by the helper, up to [\d.]+s each; (\d+) by the app manager's own script$/m.exec(r.out) || []).slice(1).map(Number);
+        return r;
+    };
+    return root;
+}
+/* Why not every app of GROUP is at version v with its permissions, or something of the helper is left; ''. */
+function aclWrong(root, r) {
+    const t0 = Date.now(), left = () => fs.readdirSync(root.tmp).filter((f) => f.startsWith('mgu-acl-'));
+    while (left().length && Date.now() - t0 < 3000) sleep(20);
+    return [r.status === 0 ? '' : `exit ${r.status}`, groupWrong(root, [r.version]), root.bounces() ? 'the app manager was restarted' : '',
+        r.log.some((l) => /the certificate script from/.test(l)) ? 'the certificate script from the helper\'s folder' : '',
+        left().length ? `left: ${left()}` : ''].filter(Boolean).join('; ');
+}
+const callsOf = (r, by) => r.acl.filter((l) => l.endsWith(` ${by}`)).length;
+
+function testGroupAcl() {
+    const root = aclRoot();
+    let r = root.next();
+    check('group acl: every call by the helper, three updates at once', !aclWrong(root, r) && callsOf(r, 'helper') === 10 && callsOf(r, 'own') === 0 &&
+        mostAtOnce(r.log) === 3 && r.said.join() === '10,0', `${aclWrong(root, r)}\n${r.acl.join('\n')}\n${r.out}`);
+    check('group acl: each app is taken off before it is given its permissions again, under its uid', GROUP.every((id, i) =>
+        r.acl.filter((l) => l.includes(` ${id} `)).join() === `uninstall ${id} ${root.uids[i]} helper,install ${id} ${root.uids[i]} helper`), r.acl.join('\n'));
+    const group = root.p('usr/lib/oap-mainapp/src/scripts/oapcontrollergrouphelper.sh').replace(/[.]/g, '\\$&');
+    check('group acl: the helper moves itself to the background\'s CPU group before anything else, as the child does', root.moves().length === 1 &&
+        new RegExp(`^-u 0 -g 0 -c ${group} -- \\d+ background\\.slice $`).test(root.moves()[0]), root.moves().join('\n'));
+    // one call it fails or dies at: the manager's own script does it
+    const bad = [];
+    ['fail', 'die'].forEach((how) => ['uninstall', 'install'].forEach((action) => ['g_a', 'g_c', 'g_e'].forEach((id) => {
+        const x = root.next([`${how}:${action}:${id}`]), own = x.acl.filter((l) => l.startsWith(`${action} ${id} `)).map((l) => l.split(' ')[3]).join();
+        const wrong = aclWrong(root, x);
+        if (wrong || own !== 'helper,own' || (how === 'fail' && callsOf(x, 'own') !== 1)) bad.push(`${how} ${action} ${id}: ${wrong}\n${x.acl.join('\n')}\n${x.out}`);
+    })));
+    check('group acl: a call the helper fails or dies at, the first, a middle and the last app\'s, is made by the manager\'s own script', !bad.length, bad.join('\n'));
+    // after the second it is left out
+    r = root.next(['fail:uninstall:g_a', 'fail:install:g_a']);
+    const second = r.acl.findIndex((l) => /^install g_a \d+ own$/.test(l)), late = r.acl.slice(second + 3);
+    check('group acl: after the second such call the helper is not asked again', second > 0 && !aclWrong(root, r) && late.every((l) => l.endsWith(' own')) &&
+        r.said[1] >= 2, `${aclWrong(root, r)}\n${r.acl.join('\n')}\n${r.out}`);
+    r = root.next();
+    check('group acl: the next updates have a helper again', !aclWrong(root, r) && callsOf(r, 'helper') === 10, `${aclWrong(root, r)}\n${r.acl.join('\n')}`);
+    stopHooked(root);
+}
+
+/* One that does not answer is ended before the manager's own script runs: its late change never comes. */
+function testGroupAclHangs() {
+    const root = aclRoot(), r = root.next(['hang:uninstall:g_b'], { MGU_DEPLOY_WATCH_TIMEOUT_MS: '30000' }), t0 = Date.now();
+    const wrong = aclWrong(root, r);
+    while (Date.now() - t0 < 4000) sleep(100);
+    check('group acl: a helper that hangs is ended, and the calls it had are made by the manager\'s own script', !wrong && !aclWrong(root, r) &&
+        r.acl.filter((l) => l.startsWith('uninstall g_b ')).map((l) => l.split(' ')[3]).join() === 'helper,own', `${wrong}\n${aclWrong(root, r)}\n${r.acl.join('\n')}\n${r.out}`);
+    stopHooked(root);
+}
+
+/* Where the helper cannot be had: the manager's own script for all, two at once. */
+function testGroupAclNone() {
+    const cases = [['the child asks for the folder in another way', {}, `${ACL_CHILD}this._appFolderControl.getMainAppFolder().then(x=>x)\n`],
+        ['the child\'s code names no such script', {}, ''],
+        ['the helper cannot move to the background\'s CPU group', { UIDRUN: '1' }],
+        ['the child moves to another CPU group', {}, ACL_CHILD + ACL_MOVE.replace('background', 'standard')],
+        ['no folder for its files', { TMPDIR: '/nonexistent' }],
+        // a name of its own where the helper gives it one: it runs by itself alone
+        ['the script does not load in the helper', {}, undefined, "const process = require('process');"]];
+    cases.forEach(([what, env, code, head]) => {
+        const root = aclRoot(env, code);
+        if (head) fs.writeFileSync(root.script, fs.readFileSync(root.script, 'utf8').replace("'use strict';", `$&\n${head}`));
+        const r = root.next();
+        check(`group acl: ${what}: the manager's own script makes every call, two updates at once`, !aclWrong(root, r) && callsOf(r, 'own') === 10 &&
+            callsOf(r, 'helper') === 0 && mostAtOnce(r.log) === 2, `${aclWrong(root, r)}\n${r.acl.join('\n')}\n${r.out}`);
+        stopHooked(root);
+    });
+    // MainApp 6.4.8's child stays in MainApp's group, and so do its scripts
+    const root = aclRoot({}, ACL_CHILD), r = root.next();
+    check('group acl: a child that moves to no CPU group: neither does the helper', !aclWrong(root, r) && callsOf(r, 'helper') === 10 && !root.moves().length,
+        `${aclWrong(root, r)}\n${root.moves().join('\n')}\n${r.out}`);
+    stopHooked(root);
+}
+
+/* The AppManagement child stops while the helper takes an app's permissions away: they are given only once that is
+ * over (testGroupPermissionsLate: the same with the manager's own script). */
+function testGroupAclChildStops() {
+    [['', 2500], [' and does not end', 9000]].forEach(([what, ms]) => {
+        const root = aclRoot({ FAKE_INPLACE_CUT: 'child:g_b:gone', FAKE_MGR_HOOK: '1' }), t0 = Date.now();
+        const r = root.next([`slow${ms}:uninstall:g_a`], { FAKE_MGR_HOOK: '1' });
+        const slow = r.acl.find((l) => l.startsWith('uninstall g_a ')), wrong = groupWrong(root, ['1.0.0']);
+        while (Date.now() - t0 < ms + 3000) sleep(100);
+        check(`group acl: the child stops while the helper takes some away${what}: those put back have their permissions, then and later`, r.status === 1 && slow && slow.endsWith(' helper') &&
+            !wrong && !groupWrong(root, ['1.0.0']) && r.acl.concat(root.aclLog()).some((l) => /^install g_a \d+ own$/.test(l)), `${wrong}\n${groupWrong(root, ['1.0.0'])}\n${r.acl.join('\n')}\n${r.out}`);
+        stopHooked(root);
+    });
+}
+
+/* The manager dies while the helper hangs: its client does not start the manager's script for nobody. */
+function testGroupAclOrphan() {
+    const root = aclRoot({ FAKE_INPLACE_CUT: 'power:g_b:gone' }), r = root.next(['hang:uninstall:g_a']), t0 = Date.now();
+    while (Date.now() - t0 < 11500) sleep(100);
+    check('group acl: the manager is killed while the helper hangs: nothing sets permissions afterwards', r.acl.some((l) => /^uninstall g_a \d+ helper$/.test(l)) &&
+        !root.aclLog().some((l) => l.endsWith(' own')), root.aclLog().join('\n'));
+    stopHooked(root);
+}
+
+/* The manager dies while the helper runs: the helper ends too, with nothing left. */
+function testGroupAclManagerDies() {
+    const root = aclRoot({ FAKE_INPLACE_CUT: 'power:g_b:half' });
+    const r = root.next(), t0 = Date.now();
+    const ours = () => fs.readdirSync('/proc').filter((p) => { try { return /^\d+$/.test(p) && fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').includes(root.tmp); } catch (e) { return false; } });
+    const had = r.acl.some((l) => l.endsWith(' helper'));
+    while (Date.now() - t0 < 5000 && (ours().length || fs.readdirSync(root.tmp).length)) sleep(50);
+    check('group acl: the manager is killed: the helper ends and its folder goes', had && !ours().length && !fs.readdirSync(root.tmp).length,
+        `${ours().map((p) => fs.readFileSync(`/proc/${p}/cmdline`, 'utf8'))}\n${fs.readdirSync(root.tmp).map((d) => fs.readdirSync(path.join(root.tmp, d)))}\n${r.acl.join('\n')}`);
     stopHooked(root);
 }
 
@@ -15922,6 +16069,12 @@ const SUITES = [
     testGroupDisabled,
     testGroupAlone,
     testGroupHook,
+    testGroupAcl,
+    testGroupAclHangs,
+    testGroupAclNone,
+    testGroupAclManagerDies,
+    testGroupAclChildStops,
+    testGroupAclOrphan,
     testBatchId8,
     testPairInstallCutSync,
     testPairInstallCutUnits,
