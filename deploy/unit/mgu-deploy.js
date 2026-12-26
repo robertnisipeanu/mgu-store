@@ -2985,7 +2985,7 @@ function foreignStore(a) {
     if (a.id === 'mgu-updater') {
         var conf = {};
         text('updater.conf').split('\n').forEach(function (l) {
-            var m = /^(\w+)\s*=\s*(.*?)\s*$/.exec(l);
+            var m = /^[ \t\r\f]*([a-z_]+)[ \t\r\f]*=[ \t\r\f]*(.*?)[ \t\r\f]*$/.exec(l);
             if (m) conf[m[1]] = m[2];
         });
         if (conf.store_app && conf.store_app !== STORE_APP) why = conf.store_app;

@@ -8304,6 +8304,7 @@ function testForeignStore() {
     const updater = (conf) => packed('mgu-updater', 'updater.conf', conf);
     const others = {
         'another Store': updater(own.replace('robertn_store', 'other_store')),
+        'indented override': updater(own + '  store_app = other_store \r\n'),
         'another repository': updater(own.replace('robertnisipeanu/', 'other/')),
         'another built-in address': updater(`${own}builtin_url = https://example.com/catalog.json\n`)
     };

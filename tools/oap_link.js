@@ -586,19 +586,25 @@ function supplyEntry(work, main, files) {
 
 /* ---- linking ----------------------------------------------------------------- */
 
-/* Scan direct literal calls without treating examples in strings and
- * comments as dependencies. Source modules target the unit's Node 8. */
+/* Each module already passed nodeCheck. Replacing the identifier with an
+ * invalid token breaks real calls, but leaves examples in comments, text
+ * and regex literals parseable. Let the unit's parser handle interpolation
+ * and the distinction between division and a regex. */
 function requiresOf(source) {
     const names = new Set();
-    const tokens = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"|`(?:\\[\s\S]|[^`\\])*`|[\w$]+|\S/g;
-    let prev, call, literal, m;
-    while ((m = tokens.exec(source)) !== null) {
-        const token = m[0];
-        if (token.startsWith('//') || token.startsWith('/*')) continue;
-        if (call && token === ')' && literal) names.add(literal);
-        literal = call && /^['"]/.test(token) ? token.slice(1, -1) : null;
-        call = (prev === 'require' && token === '(') || !!literal;
-        prev = prev === '.' && token === 'require' ? null : token;
+    const gap = String.raw`(?:\s|\/\*(?:(?!\*\/)[\s\S])*\*\/|\/\/[^\r\n]*[\r\n])*`;
+    const call = new RegExp(String.raw`\brequire${gap}\(${gap}(['"])([^'"\r\n]+)\1${gap}\)`, 'g');
+    let m;
+    while ((m = call.exec(source)) !== null) {
+        const name = m[2];
+        if (names.has(name) || source[m.index - 1] === '$') continue;
+        const before = source.slice(0, m.index);
+        if (/\.\s*$/.test(before) && !/\.\.\.\s*$/.test(before)) continue;
+        try {
+            nodeCheck('module.js', before + '@' + source.slice(m.index + 7));
+        } catch (e) {
+            names.add(name);
+        }
     }
     return [...names];
 }

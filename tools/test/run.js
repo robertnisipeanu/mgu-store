@@ -96,7 +96,8 @@ function sourceApp(extra) {
     write(path.join(dir, 'mgu-app.json'), JSON.stringify(m));
     write(path.join(dir, 'src', 'app.js'), "'use strict';\nconst { OnlineApp } = require('oap-sdk/src/core/OnlineApp.js');\n" +
         "// require('ignored')\n/* require('ignored') */\nconst example = \"require('ignored')\";\n" +
-        'const view = require /* sibling */ ( "./view.js" );\n' +
+        "const pattern = /require('ignored')/; const quote = /'/;\n" +
+        'const view = { ...require /* sibling */ ( "./view.js" ) };\n' +
         "process.stdout.write(view.text(new OnlineApp('demo')));\n");
     write(path.join(dir, 'lib', 'view.js'), "'use strict';\nconst EventEmitter = require('events');\n" +
         "exports.text = (app) => `${app.name} ${typeof app.log.info} ${typeof EventEmitter}`;\n");
@@ -198,7 +199,7 @@ function testOnDemand() {
     check('on demand: a linked module cannot shadow a sibling with the same name',
         collision && collision.message.includes('two app modules are named ./view.js'));
     const uses = app();
-    write(path.join(uses, 'lib', 'later.js'), 'require ( "./view.js" );\n');
+    write(path.join(uses, 'lib', 'later.js'), 'const text = `require("ignored") ${require ( "./view.js" )}`;\n');
     const e = throws(() => link.build(uses, path.join(tmp('out'), 'u.tgz'), { donors: [donorTgz] }));
     check('on demand: one that requires anything but Node builtins is refused',
         e && e.message.indexOf('lib/later.js is loaded on demand and requires "./view.js"') >= 0, e && e.message);
