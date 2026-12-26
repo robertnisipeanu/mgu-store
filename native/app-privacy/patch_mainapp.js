@@ -1494,9 +1494,7 @@ function writeInPlace(file, data, touched) {
 
 const USER_HZ = 100;
 
-/* Whether argv runs MainApp: node with mainJs as its script (the first
- * argument that is not a node option or a module -r preloads), relative
- * to cwd. */
+/* A module preloaded with -r can precede the script in Node's arguments. */
 function runsMainapp(argv, cwd, mainJs) {
     let script;
     for (let i = 1; i < argv.length && script === undefined; i += 1) {

@@ -41,6 +41,34 @@ func TestRetryTokenConversion(t *testing.T) {
 	}
 }
 
+func TestLegacyTokenMetadata(t *testing.T) {
+	dir := t.TempDir()
+	token := filepath.Join(dir, "repo")
+	if err := os.WriteFile(token, []byte("ghu_valid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sources := []O{{"id": "repo", "type": "github"}}
+	log := func(s string) { t.Log(s) }
+	if err := os.Mkdir(token+".json", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store := newTokens(dir)
+	store.convert(sources, log)
+	store.removeLegacy(log)
+	if !exists(token) || len(store.all()) != 0 {
+		t.Fatal("an unreadable metadata file must leave the token for retry")
+	}
+	if err := os.Remove(token + ".json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(token+".json", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if id := store.convert(sources, log)["repo"]; id == "" || store.text(id) != "ghu_valid" {
+		t.Fatal("a corrupt sidecar must not block a known GitHub token")
+	}
+}
+
 func TestDisableWebSaveFailure(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "web.json"), []byte(`{"enabled":true}`), 0o600); err != nil {

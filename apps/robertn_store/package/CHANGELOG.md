@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Simplify the Store’s page rendering and request handling and consolidate the checks for both iDrive layouts.
+- With an updater that reports a failed save, Phone access warns when the setting may change back after a restart.
 
 ## 0.9.64
 

@@ -8534,8 +8534,7 @@ function removeId8Records(id, log, undo) {
         if (changed) edit(f, JSON.stringify(j));
     });
 }
-/* Each das file with the app's two lines added (add) or taken out:
- * [{ path, text, st }] of the files that change. */
+/* Keep the original text to undo a partially applied update. */
 function dasEdits(id, add) {
     var out = [];
     DAS.forEach(function (d) {
@@ -8594,7 +8593,13 @@ function applyId8(c, bin, log) {
     edits = dasEdits(c.id, install);
     var entry = readJsonOrNull(appEntryFile(c.id)), uid = entry && Number(entry.userId) > 0 ? entry.userId : null;
     var paths = [appEntryFile(c.id)].concat(uid ? id8AppFolders(uid) : [], preinstalledFor(c.id)), undo = [];
-    if (install && uid) kept = keepPreviousId8(c, uid, bin);
+    var recovery;
+    if (install && uid) {
+        kept = keepPreviousId8(c, uid, bin);
+        // If undo also fails, this can be the only copy of the user's data.
+        recovery = path.join(bin, '.recover-' + c.id);
+        writeAtomic(recovery, JSON.stringify(kept) + '\n', 0o600);
+    }
     function move(p) { trashPath(p, bin, ops, log, moved); }
     try {
         /* Leave the registry and user data in place until the package reads
@@ -8618,6 +8623,7 @@ function applyId8(c, bin, log) {
             var changed = edits.filter(function (d) { return fs.readFileSync(d.path, 'utf8') !== d.before; });
             changed.forEach(function (d) { d.text = d.before; });
             rootfsWindow(back.concat(dasOps(changed)));
+            fs.unlinkSync(recovery);
         }
         throw e;
     }
@@ -8784,9 +8790,16 @@ function cmdApplyPending() {
     if (results.length) writeAtomic(ID8_LAST, JSON.stringify({ at: new Date().toISOString(), results: results }, null, 2) + '\n', 0o644);
     changes.forEach(function (c) { if (c.file && waiting.indexOf(c) < 0) rmrf(c.file); });
     writePending(waiting, kept);
+    kept.forEach(function (k) {
+        try { fs.unlinkSync(path.join(bin, '.recover-' + k.id)); } catch (e) { warn(e.message); }
+    });
     if (fs.existsSync(ID8_TRASH)) {
         var keep = kept.map(function (k) { return path.basename(k.bin); });
-        var old = fs.readdirSync(ID8_TRASH).sort().filter(function (n) { return keep.indexOf(n) < 0; });
+        var old = fs.readdirSync(ID8_TRASH).sort().filter(function (n) {
+            var dir = path.join(ID8_TRASH, n);
+            return keep.indexOf(n) < 0 && fs.lstatSync(dir).isDirectory() &&
+                !fs.readdirSync(dir).some(function (f) { return f.indexOf('.recover-') === 0; });
+        });
         old.slice(0, Math.max(0, old.length - 3)).forEach(function (n) { rmrf(path.join(ID8_TRASH, n)); });
     }
     var ok = results.every(function (r) { return r.ok; });

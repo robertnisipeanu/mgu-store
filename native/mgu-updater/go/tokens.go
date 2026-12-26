@@ -267,7 +267,6 @@ func (t *tokens) remove(id string) error {
 
 type legacyToken struct {
 	source, file, text string
-	meta               O
 }
 
 func (t *tokens) legacy() []legacyToken {
@@ -276,11 +275,7 @@ func (t *tokens) legacy() []legacyToken {
 		if !idRe.MatchString(n) || n == "tokens.json" || strings.HasPrefix(n, "token-") {
 			continue
 		}
-		meta, err := readJSONObj(filepath.Join(t.dir, n+".json"))
-		if err != nil && !os.IsNotExist(err) {
-			continue
-		}
-		l := legacyToken{source: n, file: filepath.Join(t.dir, n), text: readText(filepath.Join(t.dir, n)), meta: meta}
+		l := legacyToken{source: n, file: filepath.Join(t.dir, n), text: readText(filepath.Join(t.dir, n))}
 		if l.text != "" {
 			out = append(out, l)
 		}
@@ -299,12 +294,21 @@ func (t *tokens) convert(stored []O, log func(string)) map[string]string {
 				def = s
 			}
 		}
-		kind := str(l.meta, "kind")
+		m, err := readJSONObj(l.file + ".json")
+		if err != nil && !os.IsNotExist(err) {
+			log(fmt.Sprintf("tokens: could not read metadata for %s: %s", l.source, err))
+			// A temporary read error may hide refresh data. With malformed JSON
+			// only a configured GitHub source identifies the token as GitHub's.
+			var pathErr *os.PathError
+			if errors.As(err, &pathErr) || def == nil {
+				continue
+			}
+		}
+		kind := str(m, "kind")
 		if (def != nil && def["type"] != "github") || (def == nil && kind != "" && kind != "github") {
 			t.retire[l.source] = true
 			continue
 		}
-		m := l.meta
 		fields := O{}
 		if truthy(m["login"]) {
 			fields["login"], fields["label"] = m["login"], m["login"]

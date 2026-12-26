@@ -13941,6 +13941,7 @@ function testId8RejectedUpdate() {
     write(shim, `const fs = require('fs'), rename = fs.renameSync;
 fs.renameSync = function (from, to) {
     if (from === ${JSON.stringify(personal)} && !fs.existsSync(${JSON.stringify(root.home(13001))})) throw new Error('personal move failed');
+    if (process.env.BLOCK_UNDO && to === ${JSON.stringify(root.home(13001))}) throw new Error('undo failed');
     return rename.apply(fs, arguments);
 };
 `);
@@ -13997,6 +13998,19 @@ fs.renameSync = function (from, to) {
         !fs.existsSync(root.home(13003)) && !fs.existsSync(root.pre21('oap-cardash', '1.1.6')) &&
         !fs.existsSync(root.pre21('oap-cardash', '1.1.7')) &&
         JSON.stringify(root.status().last_apply.results.map((r) => r.action)) === '["restore","remove"]', e.out);
+
+    mainAppInstalls(13001, '1.1.4');
+    write(path.join(root.home(13001), 'data/x'), 'only copy');
+    write(path.join(personal, 'x'), 'p');
+    root.run(['install', '--artifact', art('1.1.8'), '--yes']);
+    const trash = root.p('var/opt/mgu-deploy/id8/trash');
+    for (const n of ['z1', 'z2', 'z3']) fs.mkdirSync(path.join(trash, n));
+    const failed = root.run(['apply-pending'], { NODE_OPTIONS: `-r ${shim}`, BLOCK_UNDO: '1' });
+    check('id8 rejected: a second failure during rollback keeps the only copy out of trash rotation',
+        failed.status === 1 && failed.out.includes('undo failed') && fs.readdirSync(trash).some((n) => {
+            const saved = path.join(trash, n, root.home(13001), 'data/x');
+            return fs.existsSync(saved) && fs.readFileSync(saved, 'utf8') === 'only copy';
+        }), failed.out);
 }
 
 /* Under the backend's provisioning, with a builder of the next start's
