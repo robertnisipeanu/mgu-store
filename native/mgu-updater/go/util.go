@@ -440,7 +440,7 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-func sortedKeys(o O) []string {
+func sortedKeys[T any](o map[string]T) []string {
 	keys := make([]string, 0, len(o))
 	for k := range o {
 		keys = append(keys, k)
@@ -472,8 +472,6 @@ func lastLine(s string) string {
 	}
 	return s
 }
-
-func errorsAs(err error, target any) bool { return errors.As(err, target) }
 
 // fileMs: a file time in ms as Node's fs.Stats gives it (Date of the time
 // plus half a ms), so stamps match the ones Node's tools wrote and read.

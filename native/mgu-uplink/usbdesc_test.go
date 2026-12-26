@@ -77,7 +77,7 @@ func TestParseECMHiLink(t *testing.T) {
 		t.Fatal("no ECM function found")
 	}
 	want := netFunction{kind: kindECM, config: 1, commIface: 0, dataIface: 1, dataAlt: 1,
-		bulkIn: 0x82, bulkOut: 0x02, inPacket: 512, outPacket: 512, notify: 0x83,
+		bulkIn: 0x82, bulkOut: 0x02, outPacket: 512, notify: 0x83,
 		macIndex: 3, maxSegment: 1514}
 	if fn != want {
 		t.Fatalf("got %+v, want %+v", fn, want)
@@ -246,7 +246,7 @@ func ncmGadgetDesc() []byte {
 func TestNCMFunction(t *testing.T) {
 	fn, ok := activeFunction(ncmGadgetDesc(), 1, kindNCM)
 	want := netFunction{kind: kindNCM, config: 1, commIface: 0, dataIface: 1, dataAlt: 1,
-		bulkIn: 0x82, bulkOut: 0x01, inPacket: 512, outPacket: 512, notify: 0x81,
+		bulkIn: 0x82, bulkOut: 0x01, outPacket: 512, notify: 0x81,
 		macIndex: 5, maxSegment: 1514, ncmCaps: 0x11}
 	if !ok || fn != want {
 		t.Fatalf("got %+v %v, want %+v", fn, ok, want)
@@ -279,10 +279,19 @@ func TestIPhoneFunction(t *testing.T) {
 	info := usbDeviceInfo{vidpid: "05ac:12a8", config: 1, configs: parseDescriptors(iphoneDesc(true))}
 	fn, ok := info.function(kindIPhone)
 	want := netFunction{kind: kindIPhone, config: 4, commIface: 2, dataIface: 2, dataAlt: 1,
-		bulkIn: 0x86, bulkOut: 0x07, inPacket: 512, outPacket: 512,
+		bulkIn: 0x86, bulkOut: 0x07, outPacket: 512,
 		muxIface: 1, muxIn: 0x85, muxOut: 0x04, muxOutPacket: 512}
 	if !ok || fn != want {
 		t.Fatalf("got %+v %v, want %+v", fn, ok, want)
+	}
+	// The later configuration wins a tie. Use its first hotspot pair,
+	// without borrowing the earlier configuration's mux.
+	alt := func(n byte) []byte { return []byte{9, 4, n, 0, 2, 0xff, 0xfd, 0x01, 0} }
+	extra := configDesc(4, alt(3), endpointDesc(0x81, 64), endpointDesc(0x02, 64),
+		alt(4), endpointDesc(0x83, 64), endpointDesc(0x04, 64))
+	info.configs = parseDescriptors(append(iphoneDesc(true), extra...))
+	if got, ok := info.function(kindIPhone); !ok || got.dataIface != 3 || got.bulkIn != 0x81 || got.bulkOut != 0x02 || got.muxIface != -1 {
+		t.Fatalf("tied hotspot configurations: %+v %v", got, ok)
 	}
 	info.configs = parseDescriptors(iphoneDesc(false))
 	if _, ok := info.function(kindIPhone); ok {

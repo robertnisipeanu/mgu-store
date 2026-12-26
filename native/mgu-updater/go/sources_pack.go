@@ -10,10 +10,8 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -112,7 +110,7 @@ func packComponent(entry O, files []tarFile) ([]byte, error) {
 	}
 	mo, _ := parseOrdered(own.data)
 	manifest := mo.(ordObj).copy()
-	var fl []any
+	fl := []any{}
 	for _, x := range arr(c["files"]) {
 		f := obj(x)
 		if f == nil || !safeRel(f["path"]) || !fileModeRe.MatchString(str(f, "mode")) {
@@ -130,11 +128,8 @@ func packComponent(entry O, files []tarFile) ([]byte, error) {
 		entries = append(entries, tarFile{"files/" + str(f, "path"), data, int(mode)})
 		fl = append(fl, ordObj{{"path", f["path"]}, {"mode", f["mode"]}, {"sha256", sha256hex(data)}})
 	}
-	if fl == nil {
-		fl = []any{}
-	}
 	manifest = manifest.set("files", fl)
-	var ul []any
+	ul := []any{}
 	for _, x := range arr(c["units"]) {
 		u := obj(x)
 		name := str(u, "name")
@@ -155,9 +150,6 @@ func packComponent(entry O, files []tarFile) ([]byte, error) {
 		} else {
 			ul = append(ul, ordObj{{"name", name}})
 		}
-	}
-	if ul == nil {
-		ul = []any{}
 	}
 	manifest = manifest.set("units", ul)
 	if d, has := c["dropins"]; has {
@@ -648,6 +640,3 @@ func buildPaths(entry O) []string {
 	}
 	return out
 }
-
-var _ = errors.New
-var _ = sort.Strings

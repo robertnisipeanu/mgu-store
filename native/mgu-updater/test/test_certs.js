@@ -33,6 +33,7 @@ const net = require('net');
 const https = require('https');
 const dgram = require('dgram');
 const crypto = require('crypto');
+const readline = require('readline');
 
 const ROOT = path.join(__dirname, '..');
 // the native part (go/), built by test/run.sh
@@ -237,12 +238,24 @@ function serve(c) {
     });
 }
 
-function runFetch(job) {
+const sum = (b) => crypto.createHash('sha256').update(b).digest('hex');
+
+function runFetch(job, onEvent) {
     return new Promise((resolve) => {
+        const t0 = Date.now();
         const child = cp.spawn(NATIVE, ['fetch'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
-        let out = '';
-        child.stdout.on('data', (d) => { out += d; });
-        child.on('close', (code) => resolve({ code, events: out.split('\n').filter(Boolean).map((l) => JSON.parse(l)) }));
+        const events = [];
+        readline.createInterface({ input: child.stdout }).on('line', (line) => {
+            if (line) {
+                const ev = JSON.parse(line);
+                events.push(ev);
+                if (onEvent) {
+                    onEvent(ev);
+                }
+            }
+        });
+        child.on('close', (code) => resolve({ code, events, ms: Date.now() - t0, last: events[events.length - 1] || {},
+            file: fs.existsSync(job.dest) ? fs.readFileSync(job.dest) : null }));
         child.stdin.end(JSON.stringify(job));
     });
 }
@@ -282,7 +295,7 @@ function testDirect() {
 function testFetch() {
     const ca = pem('root');
     return CASES.reduce((p, c, i) => p.then(() => fetchCase(c, i, ca)).then((r) => {
-        const last = r.events[r.events.length - 1] || {};
+        const last = r.last;
         const dates = r.events.filter((e) => e.certDates);
         if (c.accept) {
             ok(`fetch: ${c.name}: downloaded`, last.done && r.requests === 1, JSON.stringify(r.events));
@@ -417,7 +430,6 @@ function cutServer(leaf, chain, payload) {
 
 function testCuts() {
     const payload = crypto.randomBytes(200000);
-    const sum = (b) => crypto.createHash('sha256').update(b).digest('hex');
     const ca = pem('root');
     let a;
     let b;
@@ -427,8 +439,7 @@ function testCuts() {
         server.seen.length = 0;
         return runFetch(Object.assign({ url: `https://localhost:${server.address().port}${p}`, headers: { 'User-Agent': 't' },
             dest, ca, dns: [], maxBytes: payload.length, retryMs: 50, idleMs: 1000 }, extra || {}))
-            .then((r) => Object.assign(r, { last: r.events[r.events.length - 1] || {}, file: fs.existsSync(dest) ? fs.readFileSync(dest) : null,
-                seen: server.seen.slice() }));
+            .then((r) => Object.assign(r, { seen: server.seen.slice() }));
     };
     return cutServer('now', ['inter'], payload).then((s) => {
         a = s;
@@ -508,34 +519,11 @@ function testCuts() {
  * lease it finds then, and a download that cannot go on ends at once. */
 function testStalls() {
     const payload = crypto.randomBytes(200000);
-    const sum = (b) => crypto.createHash('sha256').update(b).digest('hex');
     const ca = pem('root');
     const lease = path.join(T, 'lease.json');
     let i = 0;
-    // job's events, with onEvent(ev) told each as it comes; ms: how long it took
-    const run = (job, onEvent) => new Promise((resolve) => {
-        const dest = path.join(T, `stall-${i++}`);
-        const t0 = Date.now();
-        const child = cp.spawn(NATIVE, ['fetch'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
-        const events = [];
-        let buf = '';
-        child.stdout.on('data', (d) => {
-            buf += d;
-            let nl;
-            while ((nl = buf.indexOf('\n')) >= 0) {
-                const ev = JSON.parse(buf.slice(0, nl));
-                buf = buf.slice(nl + 1);
-                events.push(ev);
-                if (onEvent) {
-                    onEvent(ev);
-                }
-            }
-        });
-        child.on('close', (code) => resolve({ code, events, ms: Date.now() - t0, last: events[events.length - 1] || {},
-            file: fs.existsSync(dest) ? fs.readFileSync(dest) : null }));
-        child.stdin.end(JSON.stringify(Object.assign({ headers: { 'User-Agent': 't' }, dest, ca, dns: [], maxBytes: payload.length,
-            retryMs: 50, connectMs: 1000, idleMs: 1000 }, job)));
-    });
+    const run = (job, onEvent) => runFetch(Object.assign({ headers: { 'User-Agent': 't' }, dest: path.join(T, `stall-${i++}`),
+        ca, dns: [], maxBytes: payload.length, retryMs: 50, connectMs: 1000, idleMs: 1000 }, job), onEvent);
     const tries = (r) => JSON.stringify(r.events.filter((e) => e.progress === undefined));
     let web;
     let quiet;

@@ -43,7 +43,7 @@
 static EGLDisplay dpy;
 static EGLSurface surf;
 static EGLContext ctx;
-static int want_pbo, want_finish, read_bgra, inited;
+static int want_finish, read_bgra;
 
 /* readback */
 static GLuint rb_tex, rb_fbo, pbo;
@@ -72,24 +72,17 @@ static struct gset *gset_of(int w, int h) { return G.n && G.w == w && G.h == h ?
 
 static void current(void) { eglMakeCurrent(dpy, surf, surf, ctx); }
 
-static void setup(void)
+void embed_gl_init(EGLDisplay d, EGLSurface s, EGLContext c, int use_pbo, int finish)
 {
-    if (inited) return;
-    inited = 1;
+    dpy = d; surf = s; ctx = c; want_finish = finish;
+    current();
     const char *ext = (const char *)glGetString(GL_EXTENSIONS);
     const char *ver = (const char *)glGetString(GL_VERSION);
     read_bgra = ext && strstr(ext, "GL_EXT_read_format_bgra") != NULL;
-    if (want_pbo && ver && !strncmp(ver, "OpenGL ES 3", 11)) {
+    if (use_pbo && ver && !strncmp(ver, "OpenGL ES 3", 11)) {
         map_range = (void *(*)(GLenum, GLintptr, GLsizeiptr, GLbitfield))eglGetProcAddress("glMapBufferRange");
         unmap = (GLboolean (*)(GLenum))eglGetProcAddress("glUnmapBuffer");
     }
-}
-
-void embed_gl_init(EGLDisplay d, EGLSurface s, EGLContext c, int use_pbo, int finish)
-{
-    dpy = d; surf = s; ctx = c; want_pbo = use_pbo; want_finish = finish;
-    current();
-    setup();
 }
 
 const char *embed_gl_readback_mode(void) { return map_range && unmap ? "pixel buffer" : "glReadPixels"; }
@@ -213,7 +206,6 @@ int embed_gl_buffers(int n, int w, int h, int fd[], uint32_t stride[], char *why
     if (!gset_of(w, h)) free_gpu();             /* another size's */
     struct gset *g = &G;
     current();
-    setup();
     for (int i = g->n; i < n; i++) {
         struct gbuf *b = &g->B[i];
         b->fd = -1;
@@ -265,9 +257,7 @@ static int readback_target(int w, int h)
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         log_error("embed: framebuffer incomplete");
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glDeleteFramebuffers(1, &rb_fbo); rb_fbo = 0;
-        glDeleteTextures(1, &rb_tex); rb_tex = 0;
-        free(rb_px); rb_px = NULL;
+        free_readback();
         return -1;
     }
     if (map_range && unmap) {
@@ -282,7 +272,6 @@ static int readback_target(int w, int h)
 int embed_gl_begin(int gpu, int w, int h)
 {
     current();
-    setup();
     struct gset *g = gset_of(w, h);
     if (g && gpu >= 0 && gpu < g->n) glBindFramebuffer(GL_FRAMEBUFFER, g->B[gpu].fbo);
     else if (readback_target(w, h) < 0) return -1;
@@ -337,7 +326,6 @@ int embed_gl_picture(gfx_client *g, int gpu, const uint8_t *rgba, int pw, int ph
     struct gset *gs = gset_of(w, h);
     if (!gs || gpu < 0 || gpu >= gs->n) return -1;
     current();
-    setup();
     for (int k = 0; k < 8 && glGetError() != GL_NO_ERROR; k++) {}   /* only this picture's errors count below */
     g->upstream_ops = 1;
     if (gfx_image_upstream(g, 1, pw, ph, rgba) < 0) { log_warn("embed: %s", gfx_error()); return -1; }

@@ -48,7 +48,5 @@ void pools_refresh(struct pools *p, struct pools_app *const *apps, int n, uint64
 /* 1: disconnect apps[i] now, so it sends its resources again (then pools_left) */
 int pools_recover(const struct pools *p, struct pools_app *const *apps, int n, int i, uint64_t now);
 void pools_left(struct pools *p, const struct pools_app *a, uint32_t uid, const char *app, uint64_t now);
-/* a dropped app keeps what it shows and takes nothing new on screen (the HMI's box): 1 when g may */
-int pools_may_take_screen(const gfx_client *g);
 
 #endif

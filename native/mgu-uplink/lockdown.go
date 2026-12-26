@@ -255,7 +255,6 @@ func (l *lockdownClient) Close() {
 		l.session = ""
 	}
 	l.conn.Close()
-	l.raw.Close()
 }
 
 // call sends a request and returns the answer; an answer with "Error" is

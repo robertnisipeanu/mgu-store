@@ -143,10 +143,8 @@ func newScanUplink(c config) *scanUplink {
 func (u *scanUplink) String() string { return "auto" }
 
 func (u *scanUplink) pokeLocked() {
-	if u.changed != nil {
-		close(u.changed)
-		u.changed = make(chan struct{})
-	}
+	close(u.changed)
+	u.changed = make(chan struct{})
 }
 
 func (u *scanUplink) poke() {
@@ -158,9 +156,6 @@ func (u *scanUplink) poke() {
 func (u *scanUplink) changedCh() <-chan struct{} {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.changed == nil {
-		u.changed = make(chan struct{})
-	}
 	return u.changed
 }
 
@@ -229,7 +224,7 @@ func (u *scanUplink) candidates() []candidate {
 		if ssid, ok := u.wifi.associated(); ok {
 			key := "wifi:" + ssid
 			presentKeys[key] = true
-			out = append(out, candidate{kind: kindWiFi, key: key, netdev: u.wifi.ifname(),
+			out = append(out, candidate{kind: kindWiFi, key: key,
 				dev: statusDevice{Kind: kindWiFi, Name: ssid}})
 		}
 	}
@@ -286,16 +281,8 @@ func (u *scanUplink) candidates() []candidate {
 				} else if wait {
 					continue
 				}
-			} else {
-				var held []string
-				for _, n := range []int{fn.commIface, fn.dataIface} {
-					if d := info.ifaceDriver(n); d != "" {
-						held = append(held, fmt.Sprintf("%d=%s", n, d))
-					}
-				}
-				if len(held) > 0 {
-					continue // a kernel driver runs it: a kernel adapter if it is one
-				}
+			} else if info.ifaceDriver(fn.commIface) != "" || info.ifaceDriver(fn.dataIface) != "" {
+				continue // a kernel driver runs it
 			}
 			out = append(out, c)
 			break
@@ -448,12 +435,7 @@ func (u *scanUplink) Open(ctx context.Context) (Link, error) {
 		case <-uevCh:
 		case <-t.C:
 		}
-		if !t.Stop() {
-			select {
-			case <-t.C:
-			default:
-			}
-		}
+		t.Stop()
 	}
 }
 

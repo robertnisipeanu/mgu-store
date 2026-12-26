@@ -230,13 +230,13 @@ function screenOf(v, scroll, layout) {
 
 /* record()'s options for a layout (null: the iDrive 8 design). */
 const recordOpts = (layout, textScale) => (layout ? { textScale: textScale || 1, design: layout.design,
-    area: { x: 0, y: 0, w: layout.design.w, h: layout.design.h } } : { textScale: textScale || 1, view: 'id8' });
+    area: { x: 0, y: 0, w: layout.design.w, h: layout.design.h } } : { textScale: textScale || 1 });
 
 /* A drag of grid or list key, so a drag frame moves its rows without the
  * frame built again: rec, the frame as it is without the grid's or list's
  * rows (what is behind them shows between them); box, step (a row's
  * height), rows (their count), shown (rows the box holds), max (the
- * largest scroll); bar, the scroll bar colour (null: no bar); and
+ * largest scroll); bar, the scroll bar colour; and
  * draw(from, n): rows from..from+n drawn from 0, 0, n * step
  * high. null when key is not on the screen or has nothing to scroll. */
 function dragOf(m, opts, key) {
@@ -278,9 +278,7 @@ function dragFrame(d, baseLayer, rowsLayer, from, top, textScale) {
     r.clip(b.x, b.y, b.w, b.h);
     r.blit(rowsLayer, b.x, b.y + (from - top) * d.step);
     r.noclip();
-    if (d.bar) {
-        scrollBar(r, b, d.shown, d.rows, top, d.bar);
-    }
+    scrollBar(r, b, d.shown, d.rows, top, d.bar);
     return r;
 }
 
@@ -300,7 +298,7 @@ function layoutOf(m, opts) {
         st = screenOf(v, scroll, layout);
         laid = itemsOf(st, page);
     }
-    return { st, screen: v.screen, items: laid.items, regions: laid.regions, icons: icons(v, st), values: v.values };
+    return { st, screen: v.screen, items: laid.items, regions: laid.regions, icons: icons(st), values: v.values };
 }
 
 function frame(m, opts) {
@@ -352,7 +350,7 @@ function toward(items, i, dir) {
         const side = across ? Math.abs(dy) : Math.abs(dx);
         const inLine = across ? it.y < cur.y + cur.h && cur.y < it.y + it.h : it.x < cur.x + cur.w && cur.x < it.x + it.w;
         const s = inLine ? ahead * 1e4 + side : 1e12 + ahead + 2 * side;
-        if (k !== i && ahead > 4 && (inLine || side <= ahead) && s < score) {
+        if (ahead > 4 && (inLine || side <= ahead) && s < score) {
             score = s;
             best = k;
         }

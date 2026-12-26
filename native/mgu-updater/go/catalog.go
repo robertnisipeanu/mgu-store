@@ -85,7 +85,7 @@ func textsOf(t any, withStatus bool) any {
 		return nil
 	}
 	out := O{}
-	keys := jsKeys(o)
+	keys := sortedKeys(o)
 	if len(keys) > 64 {
 		keys = keys[:64]
 	}
@@ -115,11 +115,6 @@ func textsOf(t any, withStatus bool) any {
 	}
 	return out
 }
-
-// jsKeys: an object's keys in the order JavaScript lists them as far as
-// it matters here (integer-like first, then the rest sorted; JSON objects
-// read in Go have no order of their own).
-func jsKeys(o O) []string { return sortedKeys(o) }
 
 // checkExtras: an entry's schema-2 fields checked and given their defaults.
 func checkExtras(c O) (O, error) {
@@ -191,19 +186,13 @@ func checkExtras(c O) (O, error) {
 	if s, ok := c["description"].(string); ok {
 		desc = s
 	}
-	orNil := func(v any) any {
-		if truthy(v) {
-			return v
-		}
-		return nil
-	}
 	c["icon"] = icon
 	c["author"] = author
 	c["mguHmi"] = hmiAny(hmi)
-	c["mguProvides"] = orNil(c["mguProvides"])
-	c["mguNeeds"] = orNil(c["mguNeeds"])
-	c["service"] = orNil(c["service"])
-	c["build"] = orNil(c["build"])
+	c["mguProvides"] = orNull(c["mguProvides"])
+	c["mguNeeds"] = orNull(c["mguNeeds"])
+	c["service"] = orNull(c["service"])
+	c["build"] = orNull(c["build"])
 	c["requires"] = req
 	c["optional"] = truthy(c["optional"])
 	c["uninstallable"] = truthy(c["uninstallable"])

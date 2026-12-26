@@ -308,7 +308,7 @@ func (u *updater) packageFor(item O, rt *runtime, entry, own O) (*preparedPackag
 			if p.err != nil {
 				why = p.err.Error()
 			}
-			u.log(fmt.Sprintf("%s: prepared ahead: %s; again", itemUnit(item), why))
+			logLine(fmt.Sprintf("%s: prepared ahead: %s; again", itemUnit(item), why))
 			p.pkg = nil
 		} else {
 			u.giveUp(p)
@@ -365,7 +365,7 @@ func (u *updater) startPrep(item O, rt *runtime, entry, own O, ahead bool) *prep
 	if size != 0 {
 		sz = fmt.Sprintf(" (%s bytes)", jsNum(size))
 	}
-	u.log(fmt.Sprintf("%s@%s: download from %s%s%s", str(entry, "id"), str(entry, "version"), str(item, "source"), at, sz))
+	logLine(fmt.Sprintf("%s@%s: download from %s%s%s", str(entry, "id"), str(entry, "version"), str(item, "source"), at, sz))
 	go u.locked(func() {
 		p.err = safeCall("package of "+str(entry, "id"), func() (err error) {
 			p.pkg, err = u.makePackage(p)
@@ -454,7 +454,7 @@ func (u *updater) makePackage(p *prep) (*preparedPackage, error) {
 		return nil, err
 	}
 	if g.resumed && !matches(g) {
-		u.log(fmt.Sprintf("%s@%s: the resumed download does not match the catalog; downloading it again whole", id, version))
+		logLine(fmt.Sprintf("%s@%s: the resumed download does not match the catalog; downloading it again whole", id, version))
 		vmu.Lock()
 		drop()
 		vmu.Unlock()
@@ -463,7 +463,7 @@ func (u *updater) makePackage(p *prep) (*preparedPackage, error) {
 		}
 	}
 	u.showPhase(p, O{"phase": "verify"})
-	u.log(fmt.Sprintf("%s@%s: verify", id, version))
+	logLine(fmt.Sprintf("%s@%s: verify", id, version))
 	if !matches(g) {
 		return nil, errors.New("download does not match the catalog (size or sha256)")
 	}
@@ -537,7 +537,7 @@ func (u *updater) artifact(p *prep, opts artOpts) (*got, error) {
 		fe := asFetchErr(err)
 		if fe.tooBig && scripted && !reader.isNetwork() {
 			narrowed = fmt.Sprintf("%s; the build gets %s", err.Error(), strings.Join(buildPaths(own), ", "))
-			u.log(fmt.Sprintf("%s: %s", str(entry, "id"), narrowed))
+			logLine(fmt.Sprintf("%s: %s", str(entry, "id"), narrowed))
 			first, partial, err = files(buildPaths(own))
 		}
 	}
@@ -609,7 +609,7 @@ func (u *updater) artifact(p *prep, opts artOpts) (*got, error) {
 			err = fmt.Errorf("%s (%s)", err.Error(), narrowed)
 		}
 		if partial {
-			u.log(fmt.Sprintf("%s: the build failed with its own and its shared files (%s); again with the whole repo", str(entry, "id"), err.Error()))
+			logLine(fmt.Sprintf("%s: the build failed with its own and its shared files (%s); again with the whole repo", str(entry, "id"), err.Error()))
 			p.net = true
 			u.showPhase(p, O{"phase": "download", "progress": 0, "total": nil})
 			var whole []tarFile
@@ -849,7 +849,7 @@ func (u *updater) buildIn(p *prep, rm room, size buildRoom, made *madeOver, dono
 		var err error
 		u.unlocked(func() {
 			g, err = runBuild(buildOpts{conf: conf, entry: made.entry, files: made.files, donor: donor.path, sdk: donor.module, lease: l,
-				log: u.log, base: slot.dir, maxBytes: max, room: slot, to: to, pyDir: filepath.Join(jsDir(), "py"), stop: p.stop})
+				log: logLine, base: slot.dir, maxBytes: max, room: slot, to: to, pyDir: filepath.Join(jsDir(), "py"), stop: p.stop})
 		})
 		return g, err
 	}
@@ -886,7 +886,7 @@ func (u *updater) buildIn(p *prep, rm room, size buildRoom, made *madeOver, dono
 		if i+1 < len(rooms) && rooms[i+1] == 0 {
 			next = "again in " + u.conf["state_dir"]
 		}
-		u.log(fmt.Sprintf("build %s: %s in RAM; %s", str(made.entry, "id"), err.Error(), next))
+		logLine(fmt.Sprintf("build %s: %s in RAM; %s", str(made.entry, "id"), err.Error(), next))
 	}
 	return nil, errors.New(internalError) // a build in state_dir is never short of room
 }

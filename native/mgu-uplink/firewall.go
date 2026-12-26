@@ -96,40 +96,24 @@ func execNFT(stdin string, args ...string) (string, error) {
 	return out.String(), nil
 }
 
-func (c config) nft(stdin string, args ...string) (string, error) {
-	return runNFT(stdin, args...)
-}
-
 // applyFirewall installs both parts for the given interfaces and uids.
-func applyFirewall(c config, ifnames []string, uids []int, page pageAccess) error {
-	if _, err := c.nft(nftRuleset(ifnames, uids, page), "-f", "-"); err != nil {
+func applyFirewall(ifnames []string, uids []int, page pageAccess) error {
+	if _, err := runNFT(nftRuleset(ifnames, uids, page), "-f", "-"); err != nil {
 		return err
 	}
-	return ensureUnitAccept(c, ifnames)
+	return ensureUnitAccept(ifnames)
 }
 
-func firewallPresent(c config) bool {
-	_, err := c.nft("", "list", "table", "inet", nftTable)
+func firewallPresent() bool {
+	_, err := runNFT("", "list", "table", "inet", nftTable)
 	return err == nil
-}
-
-// unitAcceptHandles returns the handles of this tool's rules in the unit's
-// ip filter output chain.
-func unitAcceptHandles(c config) []string {
-	have, _ := unitAccepts(c)
-	var hs []string
-	for h := range have {
-		hs = append(hs, h)
-	}
-	sort.Strings(hs)
-	return hs
 }
 
 // unitAccepts maps the handles of this tool's rules in the unit's ip
 // filter output chain to the interface each accepts. ok is false when the
 // chain is absent.
-func unitAccepts(c config) (map[string]string, bool) {
-	out, err := c.nft("", "-a", "list", "chain", "ip", "filter", "output")
+func unitAccepts() (map[string]string, bool) {
+	out, err := runNFT("", "-a", "list", "chain", "ip", "filter", "output")
 	if err != nil {
 		return nil, false
 	}
@@ -154,8 +138,8 @@ func parseUnitAccepts(listing string) map[string]string {
 
 // ensureUnitAccept makes this tool's rules in the unit's chain accept
 // exactly ifnames.
-func ensureUnitAccept(c config, ifnames []string) error {
-	have, ok := unitAccepts(c)
+func ensureUnitAccept(ifnames []string) error {
+	have, ok := unitAccepts()
 	if !ok {
 		return nil
 	}
@@ -169,16 +153,9 @@ func ensureUnitAccept(c config, ifnames []string) error {
 	if strings.Join(got, " ") == strings.Join(want, " ") {
 		return nil
 	}
-	handles := make([]string, 0, len(have))
-	for h := range have {
-		handles = append(handles, h)
-	}
-	sort.Strings(handles)
-	for _, h := range handles {
-		c.nft("", "delete", "rule", "ip", "filter", "output", "handle", h)
-	}
+	deleteUnitAccepts(have)
 	for _, n := range ifnames {
-		if _, err := c.nft("", "insert", "rule", "ip", "filter", "output",
+		if _, err := runNFT("", "insert", "rule", "ip", "filter", "output",
 			"oifname", fmt.Sprintf("%q", n), "accept", "comment", fmt.Sprintf("%q", nftComment)); err != nil {
 			return err
 		}
@@ -186,9 +163,19 @@ func ensureUnitAccept(c config, ifnames []string) error {
 	return nil
 }
 
-func deleteFirewall(c config) {
-	c.nft("", "delete", "table", "inet", nftTable)
-	for _, h := range unitAcceptHandles(c) {
-		c.nft("", "delete", "rule", "ip", "filter", "output", "handle", h)
+func deleteUnitAccepts(have map[string]string) {
+	handles := make([]string, 0, len(have))
+	for h := range have {
+		handles = append(handles, h)
 	}
+	sort.Strings(handles)
+	for _, h := range handles {
+		runNFT("", "delete", "rule", "ip", "filter", "output", "handle", h)
+	}
+}
+
+func deleteFirewall() {
+	runNFT("", "delete", "table", "inet", nftTable)
+	have, _ := unitAccepts()
+	deleteUnitAccepts(have)
 }

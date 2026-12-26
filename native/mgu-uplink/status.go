@@ -72,10 +72,11 @@ func status(c config) {
 		fmt.Printf("  %s\n", routeString(r))
 	}
 	fw := "absent"
-	if firewallPresent(c) {
+	if firewallPresent() {
 		fw = "present"
 	}
-	fmt.Printf("firewall: table inet %s %s, %d accept rule(s) in ip filter output\n", nftTable, fw, len(unitAcceptHandles(c)))
+	accepts, _ := unitAccepts()
+	fmt.Printf("firewall: table inet %s %s, %d accept rule(s) in ip filter output\n", nftTable, fw, len(accepts))
 	fmt.Printf("route to %s:\n", statusProbe)
 	for _, uid := range uids {
 		u := uid
@@ -119,7 +120,7 @@ func routeString(r netlink.Route) string {
 	if r.Type == unix.RTN_UNREACHABLE {
 		b.WriteString("unreachable ")
 	}
-	if r.Dst == nil || dstString(r.Dst) == anyDst.String() {
+	if dstString(r.Dst) == anyDst.String() {
 		b.WriteString("default")
 	} else {
 		b.WriteString(r.Dst.String())

@@ -43,7 +43,7 @@
 /* the list helper's answer; with REAP_MS after it, well within oapcontroller's 60 s watchdog */
 #define LIST_TIMEOUT_MS 15000
 #define REAP_MS 1000
-#define MAX_APPS 64
+#define MAX_APPS (12700 - 12203 + 1) /* one per eligible uid in wipe_guard.js */
 #define LOG_MAX 65536
 
 /* The symbols this library defines, each also in libOapControllerLib.so */
@@ -214,12 +214,13 @@ static int is_our_home(const char *n)
 /* Our apps, from `wipe_guard.js list` run as MainApp-21's uid through
  * uidrun (the stock policy lets oapcontroller run node as that uid): lines
  * "<uid> <app id>", then "end". 0 when the list arrived whole. */
-static int load_apps(void)
+static int load_apps(char *uidrun, int timeout_ms)
 {
-    char *argv[] = { UIDRUN, "-u", MAINAPP_UID, "-g", MAINAPP_UID, "12202", "903", "905", "-c", NODE, "--",
+    char *argv[] = { uidrun, "-u", MAINAPP_UID, "-g", MAINAPP_UID, "12202", "903", "905", "-c", NODE, "--",
                      helper, "list", NULL };
     char *envp[] = { "HOME=/var/opt/public/oap/", NULL };
-    char buf[MAX_APPS * 160], *line, *next;
+    static char buf[MAX_APPS * 160];
+    char *line, *next;
     posix_spawn_file_actions_t fa;
     struct timespec t0, t, nap = { 0, 20 * 1000000 };
     size_t len = 0;
@@ -230,7 +231,7 @@ static int load_apps(void)
     if (pipe2(fd, O_CLOEXEC) < 0) return -1;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, fd[1], 1);
-    if (posix_spawn(&pid, UIDRUN, &fa, NULL, argv, envp) != 0) {
+    if (posix_spawn(&pid, uidrun, &fa, NULL, argv, envp) != 0) {
         posix_spawn_file_actions_destroy(&fa);
         close(fd[0]);
         close(fd[1]);
@@ -242,12 +243,14 @@ static int load_apps(void)
     for (;;) {
         struct pollfd p = { fd[0], POLLIN, 0 };
         long left;
+        int events;
         ssize_t r;
         clock_gettime(CLOCK_MONOTONIC, &t);
-        left = LIST_TIMEOUT_MS - ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
+        left = timeout_ms - ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
         if (left <= 0 || len >= sizeof buf - 1) break;
-        if (poll(&p, 1, (int)left) < 0) {
-            if (errno == EINTR) continue;
+        events = poll(&p, 1, (int)left);
+        if (events <= 0) {
+            if (events < 0 && errno == EINTR) continue;
             break;
         }
         r = read(fd[0], buf + len, sizeof buf - 1 - len);
@@ -274,7 +277,8 @@ static int load_apps(void)
         if (!next) break; /* a cut line */
         *next++ = 0;
         if (strcmp(line, "end") == 0) { complete = 1; break; }
-        if (napps < MAX_APPS && sscanf(line, "%u %127s", &uid, id) == 2) {
+        if (sscanf(line, "%u %127s", &uid, id) == 2) {
+            if (napps == MAX_APPS) break;
             apps[napps].uid = uid;
             strcpy(apps[napps].id, id);
             napps++;
@@ -327,7 +331,7 @@ static int arm(const char *what)
     char names[400] = "";
     int i;
     armed = 0;
-    if (load_apps() < 0) {
+    if (load_apps(UIDRUN, LIST_TIMEOUT_MS) < 0) {
         say("%s: our apps could not be read; the wipe runs stock", what);
         return -1;
     }

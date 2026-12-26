@@ -5,8 +5,6 @@ package main
 // apps put back, and taking over from IterioDev's App Manager.
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -38,9 +36,9 @@ func (u *updater) freshTokens() {
 				u.unlocked(func() { token, meta = u.login.refresh(t) })
 				if token != "" {
 					if err := u.tokens.setText(str(t, "id"), token, merged(meta, O{"rejected": false})); err != nil {
-						u.log(fmt.Sprintf("token %s: not renewed: %s", str(t, "id"), err.Error()))
+						logLine(fmt.Sprintf("token %s: not renewed: %s", str(t, "id"), err.Error()))
 					} else {
-						u.log(fmt.Sprintf("token %s: renewed", str(t, "id")))
+						logLine(fmt.Sprintf("token %s: renewed", str(t, "id")))
 					}
 				}
 			}
@@ -226,7 +224,7 @@ func (u *updater) checkSource(id string, read *readWith) *future {
 			if errors.As(err, &ae) && rt.def["type"] == "github" {
 				extra = fmt.Sprintf("; %d GitHub API requests", ae.requests)
 			}
-			u.log(fmt.Sprintf("source %s: %s: %s%s", id, rt.status, err.Error(), extra))
+			logLine(fmt.Sprintf("source %s: %s: %s%s", id, rt.status, err.Error(), extra))
 		}
 		rt.checking = nil
 		u.changed()
@@ -280,7 +278,7 @@ func (u *updater) sourceRead(id string, rt *runtime, cat *listing, used string) 
 		listingText := func(at any) string {
 			var m any
 			if rt.memo != nil {
-				m = O{"key": rt.memo.key, "skipped": orSkips(cat.Skipped), "version": u.version}
+				m = O{"key": rt.memo.key, "skipped": orStrings(cat.Skipped), "version": u.version}
 			}
 			return toJSON(O{"mode": rt.mode, "channel": rt.channel, "commit": rt.commit, "components": rt.components, "offers": rt.offers,
 				"codes": nilO(rt.codeAnswers), "checkedAt": at, "token": rt.tokenID, "public": rt.public, "memo": m, "from": defKey(rt.def)})
@@ -294,7 +292,7 @@ func (u *updater) sourceRead(id string, rt *runtime, cat *listing, used string) 
 			}
 		}
 		if err := mkdirp(filepath.Dir(u.cacheFile(id)), 0o700); err != nil {
-			u.log(fmt.Sprintf("source %s: listing not kept: %s", id, err.Error()))
+			logLine(fmt.Sprintf("source %s: listing not kept: %s", id, err.Error()))
 		} else {
 			if !truthy(was) || prevText != listingText(was) {
 				u.save(u.cacheFile(id), listingText(rt.checkedAt), false)
@@ -326,7 +324,7 @@ func (u *updater) sourceRead(id string, rt *runtime, cat *listing, used string) 
 	if cat.hasAPI {
 		api = fmt.Sprintf("; %d GitHub API requests", cat.apiRequests)
 	}
-	u.log(fmt.Sprintf("source %s%s%s: %s%s, %s%s%s", id, ch, tok, jsStr(rt.mode), commit, listed, errText, api))
+	logLine(fmt.Sprintf("source %s%s%s: %s%s, %s%s%s", id, ch, tok, jsStr(rt.mode), commit, listed, errText, api))
 	u.fetchIcons(rt)
 	u.recordRequires(id, rt)
 	u.recordPublished(id, rt)
@@ -425,7 +423,7 @@ func (u *updater) recordContents(id string, rt *runtime) {
 				if fe.status == 404 || fe.status == 422 || fe.permanent {
 					content = "-"
 				} else {
-					u.log(fmt.Sprintf("source %s: %s at %s: no content: %s", id, str(t.c, "id"), commit[:min(7, len(commit))], terr.Error()))
+					logLine(fmt.Sprintf("source %s: %s at %s: no content: %s", id, str(t.c, "id"), commit[:min(7, len(commit))], terr.Error()))
 					continue
 				}
 			} else {
@@ -552,7 +550,7 @@ func (u *updater) fetchIcons(rt *runtime) *future {
 				}
 				failed[u.iconFailureKey(sid, o.c)] = O{"at": nowMs(), "missing": o.missing}
 				anyFailed = true
-				u.log(fmt.Sprintf("source %s: icon of %s: %s", sid, str(o.c, "id"), o.err.Error()))
+				logLine(fmt.Sprintf("source %s: icon of %s: %s", sid, str(o.c, "id"), o.err.Error()))
 			}
 			if anyFailed {
 				u.saveIconFailures()
@@ -588,7 +586,7 @@ func (u *updater) iconFailures() O {
 func (u *updater) saveIconFailures() {
 	_ = mkdirp(u.conf["state_dir"], 0o755) // the write below says why it fails
 	if err := writeAtomic(filepath.Join(u.conf["state_dir"], "icon-failures.json"), toJSON(u.iconFailures())); err != nil {
-		u.log("icon-failures.json: " + err.Error())
+		logLine("icon-failures.json: " + err.Error())
 	}
 }
 
@@ -660,7 +658,7 @@ func (u *updater) installedIcon(id string) string {
 		file = filepath.Join(u.conf["state_dir"], "icons", sha256hex(b)+".png")
 		if !exists(file) {
 			if err := keepIcon(file, b); err != nil {
-				u.log(fmt.Sprintf("icon of %s not kept: %s", id, err.Error()))
+				logLine(fmt.Sprintf("icon of %s not kept: %s", id, err.Error()))
 				file = ""
 			}
 		}
@@ -740,7 +738,7 @@ func (u *updater) scanUsb() bool {
 	u.usb = found
 	for _, s := range found {
 		u.addRuntime(s)
-		u.log(fmt.Sprintf("usb: %s at %s", str(s, "id"), str(s, "root")))
+		logLine(fmt.Sprintf("usb: %s at %s", str(s, "id"), str(s, "root")))
 		u.checkSource(str(s, "id"), nil)
 	}
 	u.prepareAhead()
@@ -881,7 +879,7 @@ func (u *updater) installPlan(r resolvedRow, chain []string) ([]planStep, error)
 		if bad := u.incompatible(found.entry); bad != "" {
 			return nil, fmt.Errorf("needs %s, but %s", dep, bad)
 		}
-		sub, err := u.installPlan(*found, append(append([]string(nil), chain...), str(r.entry, "id")))
+		sub, err := u.installPlan(*found, append(chain, unitOr(r.entry)))
 		if err != nil {
 			return nil, err
 		}
@@ -1108,7 +1106,7 @@ func (u *updater) noteHiddenTiles(bounceBefore any) {
 	if !truthy(u.lastBounceAt) || u.lastBounceAt == bounceBefore || len(add) == 0 {
 		return
 	}
-	u.log(fmt.Sprintf("tile not showing after the app manager's restart: %s; shows after the next start", strings.Join(add, ", ")))
+	logLine(fmt.Sprintf("tile not showing after the app manager's restart: %s; shows after the next start", strings.Join(add, ", ")))
 	h := arr(u.boot["hidden"])
 	for _, a := range add {
 		h = append(h, a)
@@ -1154,7 +1152,7 @@ func (u *updater) repairLost() {
 	u.boot["restored"] = r
 	u.saveBoot()
 	for _, l := range todo {
-		u.log(fmt.Sprintf("%s: not registered any more; installed again from its kept package (%s)", str(l, "id"), str(l, "version")))
+		logLine(fmt.Sprintf("%s: not registered any more; installed again from its kept package (%s)", str(l, "id"), str(l, "version")))
 		u.enqueue(O{"op": "restore", "id": l["id"], "version": l["version"], "package": l["package"]})
 	}
 	u.changed()
@@ -1168,7 +1166,7 @@ func (u *updater) relistLost() {
 	if !u.fallbackLost || u.guard != nil || truthy(u.boot["relisted"]) || !mainappReady(u.conf) || u.asked(relistID) {
 		return
 	}
-	u.log("our apps' tiles are hidden, the provisioning fallback is off: listed again")
+	logLine("our apps' tiles are hidden, the provisioning fallback is off: listed again")
 	u.enqueue(O{"op": "relist", "id": relistID})
 	u.changed()
 	if u.busy == nil {
@@ -1215,8 +1213,8 @@ func (u *updater) watchLost() {
 // repairStale: a component the deploy tool says is not working, or a tool whose install step waits, at each check. Locked.
 func (u *updater) repairStale() {
 	online := readLeaseOnline(u.conf)
-	ids := sortedKeys(mapOfO(u.stale))
-	for _, id := range sortedKeysS(u.setup) {
+	ids := sortedKeys(u.stale)
+	for _, id := range sortedKeys(u.setup) {
 		if u.stale[id] == nil {
 			ids = append(ids, id)
 		}
@@ -1246,7 +1244,7 @@ func (u *updater) repairStale() {
 				if !truthy(s["setup"]) {
 					what = fmt.Sprintf("not working (%s)", jsStr(s["why"]))
 				}
-				u.log(fmt.Sprintf("%s: %s: updated to %s from its source", id, what, str(r.entry, "version")))
+				logLine(fmt.Sprintf("%s: %s: updated to %s from its source", id, what, str(r.entry, "version")))
 				continue
 			}
 			delete(u.relayOnFail, id)
@@ -1261,34 +1259,17 @@ func (u *updater) repairStale() {
 			continue
 		}
 		if s["kind"] == "tool" && truthy(s["kept"]) {
-			u.log(fmt.Sprintf("%s: not working (%s): its files laid again from the copy the deploy tool keeps", id, jsStr(s["why"])))
+			logLine(fmt.Sprintf("%s: not working (%s): its files laid again from the copy the deploy tool keeps", id, jsStr(s["why"])))
 			u.repairs[id] = jsStr(s["why"])
 			u.enqueue(O{"op": "relay", "id": id})
 			if u.busy == nil {
 				u.next()
 			}
 		} else if has && u.request(id, true) == nil {
-			u.log(fmt.Sprintf("%s: not working (%s): installed again from its source", id, jsStr(s["why"])))
+			logLine(fmt.Sprintf("%s: not working (%s): installed again from its source", id, jsStr(s["why"])))
 			u.repairs[id] = jsStr(s["why"])
 		}
 	}
-}
-
-func mapOfO(m map[string]O) O {
-	o := O{}
-	for k, v := range m {
-		o[k] = v
-	}
-	return o
-}
-
-func sortedKeysS(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 // takeOver: IterioDev's App Manager adopted once, then each app it installed given an origin. Locked.
@@ -1348,10 +1329,10 @@ func (u *updater) takeOver() {
 		if origin == "" {
 			origin = imported
 		}
-		u.log(fmt.Sprintf("appmanager: %s%s adopted, origin %s", str(app, "id"), v, origin))
+		logLine(fmt.Sprintf("appmanager: %s%s adopted, origin %s", str(app, "id"), v, origin))
 	}
 	u.saveOrigins()
-	var keptIDs []any
+	keptIDs := []any{}
 	for _, id := range strList(u.adopted["imported"]) {
 		if !contains(importedIDs, id) {
 			keptIDs = append(keptIDs, id)
@@ -1359,9 +1340,6 @@ func (u *updater) takeOver() {
 	}
 	for _, id := range importedIDs {
 		keptIDs = append(keptIDs, id)
-	}
-	if keptIDs == nil {
-		keptIDs = []any{}
 	}
 	u.adopted = O{"at": rec["at"], "imported": keptIDs}
 	u.saveAdopted()
@@ -1417,7 +1395,7 @@ func (u *updater) takeOverIdrive7() {
 		if listed {
 			origin = str(def, "id")
 		}
-		u.log(fmt.Sprintf("idrive7-apps: %s%s adopted, origin %s", str(app, "id"), v, origin))
+		logLine(fmt.Sprintf("idrive7-apps: %s%s adopted, origin %s", str(app, "id"), v, origin))
 	}
 	u.saveOrigins()
 	u.adopted = merged(u.adopted, O{"imported": append(append([]any{}, arr(u.adopted["imported"])...), newImported...)})
@@ -1450,9 +1428,6 @@ func (u *updater) indexSource(repo O) string {
 	if err != nil {
 		why = ": " + jsStr(err)
 	}
-	u.log(fmt.Sprintf("appmanager: %s not added as a source%s", jsStr(repo["url"]), why))
+	logLine(fmt.Sprintf("appmanager: %s not added as a source%s", jsStr(repo["url"]), why))
 	return ""
 }
-
-var _ = hex.EncodeToString
-var _ = sha256.New

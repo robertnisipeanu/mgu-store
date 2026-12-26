@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep account details available for retry when migration fails. Report a failure to save the phone access setting or to restore the deploy tool.
+- Reject circular dependencies across sources and stop building a package if its files cannot be read in full.
+
 ## 0.8.97
 
 - Update all is faster: while one component installs, the next ones are downloaded and built, so an install finds its package ready. What is prepared ahead stays in RAM, and Cancel stops it.

@@ -170,11 +170,7 @@ func TestIndexV1Cache(t *testing.T) {
 		}
 		return l
 	}
-	keptIn := func(dir string) string {
-		n := listDir(dir)
-		sort.Strings(n)
-		return strings.Join(n, " ")
-	}
+	keptIn := func(dir string) string { return strings.Join(listDir(dir), " ") }
 	kept := func() string { return keptIn(filepath.Join(cacheDir, "v1")) }
 	want := func(names ...string) string {
 		sort.Strings(names)
@@ -297,7 +293,7 @@ func TestBlobCap(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "blobcap")
 	data := func(c string) []byte { return []byte(strings.Repeat(c, 40)) }
 	a, b, c, d := data("a"), data("b"), data("c"), data("d")
-	kept := func() string { n := listDir(dir); sort.Strings(n); return strings.Join(n, ",") }
+	kept := func() string { return strings.Join(listDir(dir), ",") }
 	names := func(l ...[]byte) string {
 		var n []string
 		for _, x := range l {

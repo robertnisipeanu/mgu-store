@@ -61,7 +61,7 @@ function dropAtlases(fs) {
 let layerSeq = 0;
 const layerById = new Map();
 
-// pictures (png.js decode): kept here as straight RGBA, uploaded by the transport when a frame uses them
+// The transport uploads straight RGBA pixels when a frame first uses them.
 let imageSeq = 0;
 const imageById = new Map();
 function makeImage(w, h, data) {
@@ -97,20 +97,17 @@ class Recorder {
     constructor(w, h, opts) {
         this.w = w | 0; this.h = h | 0;
         this.textScale = (opts && opts.textScale) || 1;
-        this.buf = null;
         this.f = null;
         this.u = null;
         this.n = 0;
         this.layersUsed = null;      // Set of layer ids this recording draws
         this.atlases = new Set();    // glyph atlases and colour ramps it uses (uploaded once by the transport)
         this.ramps = new Set();
-        this.images = null;          // Set of picture ids it draws, and the word index of each OP.IMAGE
-        this.imageAt = null;
-        this.recording = true;
+        this.images = null;          // Set of picture ids it draws
     }
     reset() {
         this.n = 0; if (this.layersUsed) this.layersUsed.clear(); this.atlases.clear(); this.ramps.clear();
-        this.images = this.imageAt = null;
+        this.images = null;
         return this;
     }
     _grow(k) {
@@ -119,7 +116,7 @@ class Recorder {
         while (len < this.n + k) len *= 2;
         const nb = new ArrayBuffer(len * 4);
         if (this.n) new Uint32Array(nb).set(this.u.subarray(0, this.n));
-        this.buf = nb; this.f = new Float32Array(nb); this.u = new Uint32Array(nb);
+        this.f = new Float32Array(nb); this.u = new Uint32Array(nb);
     }
     /** the recorded words (a view, valid until the next draw call) */
     words() { return this.u ? this.u.subarray(0, this.n) : EMPTY_U32; }
@@ -160,17 +157,11 @@ class Recorder {
         this.n += 9; return this;
     }
     circle(cx, cy, r, c) { return this.arc(cx, cy, 0, r, 0, 360, c); }
-    arc(cx, cy, r0, r1, a0, a1, c, opts) {
+    arc(cx, cy, r0, r1, a0, a1, c) {
         this._grow(12); const f = this.f, i = this.n;
-        const ramp = opts && opts.ramp;
-        let flags = opts && opts.round ? 1 : 0, rf = 0, rt = 0, rid = 0;
-        if (ramp) {
-            flags |= 2; rid = rampId(ramp); this.ramps.add(rid);
-            rf = opts.rampFrom == null ? Math.min(a0, a1) : opts.rampFrom;
-            rt = opts.rampTo == null ? Math.max(a0, a1) : opts.rampTo;
-        }
         this.u[i] = OP.ARC; f[i + 1] = cx; f[i + 2] = cy; f[i + 3] = r0; f[i + 4] = r1; f[i + 5] = a0; f[i + 6] = a1;
-        this.u[i + 7] = pack(c || [0, 0, 0, 0]); this.u[i + 8] = flags; this.u[i + 9] = rid; f[i + 10] = rf; f[i + 11] = rt;
+        this.u[i + 7] = pack(c || [0, 0, 0, 0]);
+        this.u.fill(0, i + 8, i + 12);
         this.n += 12; return this;
     }
     line(xa, ya, xb, yb, width, c) {
@@ -193,13 +184,12 @@ class Recorder {
     }
     /** Append another recording (its fonts, ramps and layers come along). */
     append(r) {
-        const w = r.words(), at = this.n;
+        const w = r.words();
         if (w.length) { this._grow(w.length); this.u.set(w, this.n); this.n += w.length; }
         r.atlases.forEach((a) => this.atlases.add(a)); r.ramps.forEach((a) => this.ramps.add(a));
         if (r.layersUsed) r.layersUsed.forEach((id) => (this.layersUsed || (this.layersUsed = new Set())).add(id));
         if (r.images) {
             r.images.forEach((id) => (this.images || (this.images = new Set())).add(id));
-            r.imageAt.forEach((i) => (this.imageAt || (this.imageAt = [])).push(at + i));
         }
         return this;
     }
@@ -260,11 +250,9 @@ class Recorder {
     image(img, x, y, w, h, r) {
         if (!img || img.imageId === undefined || !(w > 0 && h > 0)) return this;
         this._grow(7); const f = this.f, i = this.n;
-        // same layout as OP.RRECT (x y w h r colour): for an older renderer the transport swaps in a plain tile
         this.u[i] = OP.IMAGE; f[i + 1] = x; f[i + 2] = y; f[i + 3] = w; f[i + 4] = h; f[i + 5] = r || 0; this.u[i + 6] = img.imageId;
         this.n += 7;
         (this.images || (this.images = new Set())).add(img.imageId);
-        (this.imageAt || (this.imageAt = [])).push(i);
         return this;
     }
 
@@ -287,7 +275,7 @@ function makeLayer(w, h, draw, textScale) {
     const r = new Recorder(Math.ceil(w), Math.ceil(h), { textScale });
     draw(r);
     const L = { layerId: ++layerSeq, w: r.w, h: r.h, words: r.words().slice(), sublayers: r.layersUsed, atlases: r.atlases, ramps: r.ramps,
-        images: r.images, imageAt: r.imageAt };
+        images: r.images };
     layerById.set(L.layerId, L);
     return L;
 }

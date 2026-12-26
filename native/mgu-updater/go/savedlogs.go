@@ -218,10 +218,10 @@ func (u *updater) logsSave() any {
 			u.logsSaving = false
 			u.savedLogList = savedLogs(dir)
 			if err != nil {
-				u.log("logs not saved: " + err.Error())
+				logLine("logs not saved: " + err.Error())
 				u.logsSaveState = O{"status": "error", "error": errCause(err)}
 			} else {
-				u.log("logs saved: " + filepath.Join(dir, name))
+				logLine("logs saved: " + filepath.Join(dir, name))
 				u.logsSaveState = O{"status": "saved", "name": name}
 			}
 			u.changed()

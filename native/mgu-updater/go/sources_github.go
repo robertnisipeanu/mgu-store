@@ -232,7 +232,7 @@ func (r *githubReader) raw(u, name string, max int64, onProgress progressFn, ano
 		h = gzipHeaders(h)
 	}
 	return r.counted(u, func() (*got, error) {
-		return r.ctx.net.get(req{url: u, headers: h, name: name, maxBytes: max, onProgress: onProgress, gunzip: gunzip, fresh: opts.fresh, work: opts.work, to: opts.to})
+		return r.ctx.net.request(req{url: u, headers: h, name: name, maxBytes: max, onProgress: onProgress, gunzip: gunzip, fresh: opts.fresh, work: opts.work, to: opts.to})
 	})
 }
 
@@ -242,7 +242,7 @@ func (r *githubReader) tarball(commit string, onProgress progressFn, anon bool, 
 		u = r.codeload + "/" + str(r.s, "repo") + "/tar.gz/" + commit
 	}
 	return r.counted(u, func() (*got, error) {
-		return r.ctx.net.get(req{url: u, headers: r.headers(u, "application/vnd.github+json", anon),
+		return r.ctx.net.request(req{url: u, headers: r.headers(u, "application/vnd.github+json", anon),
 			name: strings.Replace(str(r.s, "repo"), "/", "-", 1) + ".tgz", maxBytes: r.ctx.maxRepoBytes, onProgress: onProgress, work: w})
 	})
 }
@@ -268,7 +268,7 @@ func (r *githubReader) tokenOrNone(run func(anon bool) (*got, error)) (*got, err
 
 func (r *githubReader) content(u, name string, max int64) (*got, error) {
 	return r.counted(u, func() (*got, error) {
-		return r.ctx.net.get(req{url: u, headers: gzipHeaders(r.headers(u, "application/vnd.github.raw+json", false)), name: name, maxBytes: max, gunzip: true})
+		return r.ctx.net.request(req{url: u, headers: gzipHeaders(r.headers(u, "application/vnd.github.raw+json", false)), name: name, maxBytes: max, gunzip: true})
 	})
 }
 
@@ -749,9 +749,6 @@ func (r *githubReader) wholeRepo(commit string, onProgress progressFn, wk work) 
 	var total int64
 	for _, m := range members {
 		name := m.name[strings.IndexByte(m.name, '/')+1:]
-		if !strings.Contains(m.name, "/") {
-			name = m.name
-		}
 		skip := name == ""
 		for _, p := range strings.Split(name, "/") {
 			skip = skip || skipName(p)
@@ -1074,7 +1071,7 @@ func (r *githubReader) probe() (O, error) {
 	for i, x := range br {
 		brAny[i] = x
 	}
-	return O{"name": name, "releases": len(releases) > 0, "tags": hasTag, "defaultBranch": orNullStr(def), "branches": brAny, "more": more}, nil
+	return O{"name": name, "releases": len(releases) > 0, "tags": hasTag, "defaultBranch": nilIfEmpty(def), "branches": brAny, "more": more}, nil
 }
 
 func (r *githubReader) viaAPI() (*listing, error) {
@@ -1252,7 +1249,7 @@ func newReader(s O, ctx *sourceCtx) reader {
 	case "usb":
 		if truthy(s["loose"]) {
 			root := str(s, "root")
-			return &looseReader{root: root, ctx: ctx, folder: &folderReader{root: root, ctx: ctx}}
+			return &looseReader{&folderReader{root: root, ctx: ctx}}
 		}
 		return &folderReader{root: str(s, "root"), ctx: ctx}
 	}

@@ -15,7 +15,18 @@ for n in $needed; do
     *) echo "FAIL  needs $n"; fail=1 ;;
     esac
 done
-for v in $(objdump -T "$B" | grep -oE '(GLIBC_[0-9A-Z.]+|OPENSSL_[0-9]_[0-9a-z_]+|libnl_[0-9_]+)( |$)' | sort -u); do
+# GNU objdump encloses import versions in parentheses. Unversioned
+# imports have only the symbol size before the name.
+symbols=$(objdump -T "$B") || { echo "FAIL  cannot read dynamic symbols"; exit 1; }
+versions=$(printf '%s\n' "$symbols" | awk '
+    NF >= 5 {
+        v = $(NF-1)
+        sub(/^\(/, "", v)
+        sub(/\)$/, "", v)
+        if (v ~ /^(GLIBC_|OPENSSL_|libnl_)/ && !seen[v]++) print v
+    }')
+[ -n "$versions" ] || { echo "FAIL  no symbol versions found"; exit 1; }
+for v in $versions; do
     case $v in
     GLIBC_2.*) [ "$(printf '%s\n%s\n' "$v" GLIBC_2.27 | sort -V | tail -1)" = GLIBC_2.27 ] || { echo "FAIL  needs $v"; fail=1; } ;;
     libnl_3|libnl_3_2_2[6-9]) ;;

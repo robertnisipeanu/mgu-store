@@ -138,15 +138,6 @@ func parseConfig(conf []byte) usbConfig {
 	return c
 }
 
-func (c usbConfig) find(num, alt int) *usbAlt {
-	for i := range c.alts {
-		if c.alts[i].num == num && c.alts[i].alt == alt {
-			return &c.alts[i]
-		}
-	}
-	return nil
-}
-
 // dataAlt is the alternate setting of interface num with a bulk endpoint
 // in each direction, preferring the lowest.
 func (c usbConfig) dataAlt(num int, class byte) *usbAlt {
@@ -180,7 +171,6 @@ type netFunction struct {
 	dataAlt    int  // data alternate setting carrying the bulk endpoints
 	bulkIn     byte // device -> host endpoint address
 	bulkOut    byte // host -> device endpoint address
-	inPacket   int  // bulk IN wMaxPacketSize
 	outPacket  int  // bulk OUT wMaxPacketSize
 	notify     byte // control interface's interrupt IN endpoint, 0 if none
 	macIndex   int  // string index of the host-side MAC address, 0 if none
@@ -241,7 +231,7 @@ func cdcFunction(c usbConfig, kind string) (netFunction, bool) {
 		in, out, _ := data.bulkPair()
 		return netFunction{kind: kind, config: c.value,
 			commIface: ctl.num, dataIface: data.num, dataAlt: data.alt,
-			bulkIn: in.addr, bulkOut: out.addr, inPacket: in.maxPacket, outPacket: out.maxPacket,
+			bulkIn: in.addr, bulkOut: out.addr, outPacket: out.maxPacket,
 			notify: ctl.interruptIn(), macIndex: ctl.macIndex, maxSegment: ctl.maxSegment, ncmCaps: ctl.ncmCaps}, true
 	}
 	return netFunction{}, false
@@ -252,25 +242,29 @@ func cdcFunction(c usbConfig, kind string) (netFunction, bool) {
 // configuration that holds it: configuration 4 of an iPhone in its default
 // mode.
 func iphoneFunction(configs []usbConfig) (netFunction, bool) {
-	best := -1
+	var fn netFunction
+	var selected *usbConfig
 	for i, c := range configs {
-		if best >= 0 && configs[best].value > c.value {
+		if selected != nil && fn.config > c.value {
 			continue
 		}
 		for _, a := range c.alts {
-			if a.triple() == [3]byte{0xff, 0xfd, 0x01} {
-				if _, _, ok := a.bulkPair(); ok {
-					best = i
-				}
+			if a.triple() != [3]byte{0xff, 0xfd, 0x01} {
+				continue
+			}
+			if in, out, ok := a.bulkPair(); ok {
+				selected = &configs[i]
+				fn = netFunction{kind: kindIPhone, config: c.value, muxIface: -1,
+					commIface: a.num, dataIface: a.num, dataAlt: a.alt,
+					bulkIn: in.addr, bulkOut: out.addr, outPacket: out.maxPacket}
+				break
 			}
 		}
 	}
-	if best < 0 {
+	if selected == nil {
 		return netFunction{}, false
 	}
-	c := configs[best]
-	fn := netFunction{kind: kindIPhone, config: c.value, muxIface: -1}
-	for _, a := range c.alts {
+	for _, a := range selected.alts {
 		if a.triple() != [3]byte{0xff, 0xfe, 0x02} {
 			continue
 		}
@@ -279,19 +273,7 @@ func iphoneFunction(configs []usbConfig) (netFunction, bool) {
 			break
 		}
 	}
-	for _, a := range c.alts {
-		if a.triple() != [3]byte{0xff, 0xfd, 0x01} {
-			continue
-		}
-		in, out, ok := a.bulkPair()
-		if !ok {
-			continue
-		}
-		fn.commIface, fn.dataIface, fn.dataAlt = a.num, a.num, a.alt
-		fn.bulkIn, fn.bulkOut, fn.inPacket, fn.outPacket = in.addr, out.addr, in.maxPacket, out.maxPacket
-		return fn, true
-	}
-	return netFunction{}, false
+	return fn, true
 }
 
 // parseMACString decodes a USB string descriptor holding twelve hex digits
@@ -300,25 +282,16 @@ func parseMACString(desc []byte) ([]byte, error) {
 	if len(desc) < 2+24 || desc[1] != 3 { // STRING
 		return nil, fmt.Errorf("MAC string descriptor: %d bytes", len(desc))
 	}
+	var digits [12]byte
+	for i := range digits {
+		digits[i] = desc[2+2*i]
+	}
 	mac := make([]byte, 6)
-	for i := 0; i < 12; i++ {
-		c := desc[2+2*i]
-		var v byte
-		switch {
-		case '0' <= c && c <= '9':
-			v = c - '0'
-		case 'a' <= c && c <= 'f':
-			v = c - 'a' + 10
-		case 'A' <= c && c <= 'F':
-			v = c - 'A' + 10
-		default:
-			return nil, fmt.Errorf("MAC string: bad hex digit %q", c)
+	if _, err := hex.Decode(mac, digits[:]); err != nil {
+		if bad, ok := err.(hex.InvalidByteError); ok {
+			return nil, fmt.Errorf("MAC string: bad hex digit %q", byte(bad))
 		}
-		if i%2 == 0 {
-			mac[i/2] = v << 4
-		} else {
-			mac[i/2] |= v
-		}
+		return nil, err
 	}
 	return mac, nil
 }

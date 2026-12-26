@@ -10,8 +10,7 @@ const W = require('./am_widgets.js');
 const { t: tr } = require('./i18n.js');
 
 const GREEN = '#35d07f', BLUE = '#3d9bff', AMBER = '#ffb020';
-const C = (t, c, d) => (c ? t[c] || c : d);
-const mid = (cv, s, x, cy, size, c, opts) => cv.text(String(s), x, cy + size * 0.36, size, c, opts);
+const { C, mid } = W;
 const lines = (s) => String(s || '').split('\n').map((l) => l.split(',').map((x) => x.trim())).filter((l) => l[0]);
 const pair = (s, d) => { const p = String(s || '').split(',').map((x) => x.trim()).filter(Boolean); return p.length >= 2 ? p : d; };
 const BADGE = { installed: [GREEN, 'check'], update: [BLUE, 'arrowDown'], queued: [AMBER, 'clock'] };
@@ -144,8 +143,8 @@ function listView(b, o) {
     const gap = o.checkboxes ? 0 : Math.max(9, Math.round(rh * 0.13));
     return { rh, gap, all, n, max, top, first: Math.floor(top), end: Math.min(all.length, Math.ceil(top + n)) };
 }
-// the right-hand controls of a row ("toggle:on+trash": laid out from the right) -> [{ kind, arg, x, w }]
-const RIGHT_W = { chevron: 60, trash: 80, toggle: 150 };
+// the right-hand controls of a row -> [{ kind, arg, x, w }]
+const RIGHT_W = { chevron: 60, toggle: 150 };
 // (the Store: c scales the controls of a smaller row, o.ctlK)
 function rightBoxes(b, it, cv, c) {
     let x = b.x + b.w;
@@ -211,7 +210,6 @@ function appList(cv, t, b, o) {
         for (const rb of boxes) {
             const re = rb.x + rb.w - 24 * q;                // the control's right edge
             if (rb.kind === 'chevron') W.chevron(cv, re - 28 * q, cy, 22 * q, 'right', 4 * q, t.dim);
-            else if (rb.kind === 'trash') vicon(cv, 'trash', re - 66 * q, cy - 30 * q, 60 * q, t.dim);
             else if (rb.kind === 'toggle') {
                 const on = rb.arg === 'on', tw = 150 * q, th = 76 * q, tx0 = re - tw;
                 cv.roundRect(tx0, cy - th / 2, tw, th, th / 2, on ? GREEN : '#3a4352');
@@ -349,9 +347,8 @@ const shown = (k, o) => (k.kind === 'go' ? o.go || k.text : o.shift && !k.kind &
 // what a key says: Space, Delete and Shift in the display language (the key itself stays the English name)
 const keyLabel = (s) => ({ Space: tr("Space"), Delete: tr("Delete"), Shift: tr("Shift") })[s] || s;
 function keyboard(cv, t, b, o) {
-    keyBoxes(b, o).forEach((k, i) => {
-        const press = i === o.pressed;
-        const fill = k.kind === 'go' ? [[0, '#5fb4ff'], [1, '#1f5fd0']] : press ? [[0, '#4a5568'], [1, '#3a4352']]
+    keyBoxes(b, o).forEach((k) => {
+        const fill = k.kind === 'go' ? [[0, '#5fb4ff'], [1, '#1f5fd0']]
             : k.kind === 'mod' ? (k.text === 'Shift' && o.shift ? [[0, '#3d4a5e'], [1, '#2e3949']] : [[0, '#232b38'], [1, '#18202b']]) : [[0, '#2a3341'], [1, '#1d2430']];
         cv.card(k.x, k.y, k.w, k.h, 18, fill);
         const label = keyLabel(shown(k, o));

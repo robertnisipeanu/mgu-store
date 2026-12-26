@@ -177,8 +177,8 @@ function startPending(c) {
     : !!c.pendingReboot && c.kind === 'app' && (c.status === 'update' || c.status === 'available');
 }
 function isBusy(c, busy) { return !!(busy && busy.id === c.id); }
-function setupable(c, busy) {
-  return !!c.installed && !!c.needsSetup && c.status !== 'update' && !c.error && !c.queued && !c.blocked && c.compat !== 'no' && !isBusy(c, busy);
+function setupable(c, busy, retry) {
+  return !!c.installed && !!c.needsSetup && c.status !== 'update' && (retry || !c.error) && !c.queued && !c.blocked && c.compat !== 'no' && !isBusy(c, busy);
 }
 function removable(c, busy) {
   return c.uninstallable === true && (!!c.installed || c.nextStart === 'install' || !!c.applyFailed) &&
@@ -190,10 +190,7 @@ function undoable(c, busy) {
 function rowAction(c, busy) {
   if (isBusy(c, busy) || c.queued) { return null; }
   if (c.error && c.applyFailed === 'remove') { return null; }
-  var fresh = {};
-  for (var k in c) { if (Object.prototype.hasOwnProperty.call(c, k)) { fresh[k] = c[k]; } }
-  fresh.error = null;
-  if (c.error && setupable(fresh, busy)) { return 'setup'; }
+  if (c.error && setupable(c, busy, true)) { return 'setup'; }
   if (!notForUnit(c) && !c.blocked && (((c.status === 'update' || c.status === 'available') && !startPending(c)) || c.error)) { return 'install'; }
   return setupable(c, busy) ? 'setup' : null;
 }

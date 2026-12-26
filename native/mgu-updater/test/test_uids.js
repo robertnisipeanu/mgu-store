@@ -9,6 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const cp = require('child_process');
+const mkdirp = require('./mkdirp');
 
 const BIN = path.join(__dirname, '..', 'build', 'test', 'mgu-updaterd');
 
@@ -36,14 +37,7 @@ class ServiceUids {
     }
 }
 
-/* retireOld(conf, role, free): free(uid) asked of every uid there can be */
-function retireOld(conf, role, free) {
-    const freeUids = [];
-    for (let uid = 1; uid < 70000; uid++) {
-        if (free(uid)) {
-            freeUids.push(uid);
-        }
-    }
+function retireOld(conf, role, freeUids) {
     cp.execFileSync(BIN, ['test-retire', JSON.stringify({ conf, role, free: freeUids })]);
     return Promise.resolve();
 }
@@ -60,13 +54,6 @@ function ok(name, cond, detail) {
 function write(file, text) {
     mkdirp(path.dirname(file));
     fs.writeFileSync(file, text);
-}
-
-function mkdirp(dir) {
-    if (!fs.existsSync(dir)) {
-        mkdirp(path.dirname(dir));
-        fs.mkdirSync(dir);
-    }
 }
 
 function read(file) {
@@ -241,7 +228,7 @@ const dropIn = (u) => read(u.p('opt/mgu-uplink/uids.d/mgu-updater'));
         read(path.join(u.conf.state_dir, 'internet-uids')) === `${after.fetch}\n` && dropIn(u) === `${after.fetch}\n`);
     ok('re-pick: another component\'s drop-in is left alone', read(u.p('opt/mgu-uplink/uids.d/net-tool')) === `${before.fetch}\n`);
     if (process.getuid() === 0) {
-        later.push(() => retireOld(u.conf, 'fetch', () => false).then(() => {
+        later.push(() => retireOld(u.conf, 'fetch', []).then(() => {
             ok('retire: a download folder the old fetch uid left is removed as it, not chowned',
                 !fs.existsSync(left) && fs.statSync('/etc/hostname').uid === 0);
             ok('retire: the current build uid\'s folders are left to the build cleanup', fs.existsSync(path.join(build, 'repo', 'f')));
@@ -310,7 +297,7 @@ if (process.getuid() === 0) {
             }
         };
         return new Promise((r) => setTimeout(r, 200))
-            .then(() => retireOld(u.conf, 'build', (uid) => uid === 13101))
+            .then(() => retireOld(u.conf, 'build', [13101]))
             .then(() => new Promise((r) => setTimeout(r, 300)))
             .then(() => {
                 ok('retire: a build folder of an old build uid is removed, and the root folder holding it',
@@ -325,4 +312,7 @@ if (process.getuid() === 0) {
 later.reduce((p, f) => p.then(f), Promise.resolve()).then(() => {
     console.log(failures ? `${failures} failed` : 'all passed');
     process.exitCode = failures ? 1 : 0;
+}).catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
 });

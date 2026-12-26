@@ -1,10 +1,9 @@
 /* Glyph atlas pages shared by app clients, on Mesa EGL. */
-#include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "gfx.h"
+#include "test_egl.h"
 #include "proto.h"
 
 static int fails;
@@ -27,15 +26,7 @@ static int red(int x) { const uint8_t *p = px + (8 * 16 + x) * 4; return p[0] > 
 static int green(int x) { const uint8_t *p = px + (8 * 16 + x) * 4; return p[1] > 245 && p[0] < 10; }
 
 int main(void) {
-    EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    EGLint ca[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE }, n;
-    EGLint xa[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE }, pa[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
-    EGLConfig cfg;
-    if (!eglInitialize(d, NULL, NULL) || !eglChooseConfig(d, ca, &cfg, 1, &n) || n < 1) return 1;
-    eglBindAPI(EGL_OPENGL_ES_API);
-    EGLContext ctx = eglCreateContext(d, cfg, EGL_NO_CONTEXT, xa);
-    EGLSurface pb = eglCreatePbufferSurface(d, cfg, pa);
-    if (!eglMakeCurrent(d, pb, pb, ctx) || gfx_init() < 0) return 1;
+    setup_egl(16, 0);
 
     uint8_t *opaque = malloc(1024 * 4096), *holed = malloc(1024 * 4096), clear[512] = {0};
     memset(opaque, 255, 1024 * 4096);

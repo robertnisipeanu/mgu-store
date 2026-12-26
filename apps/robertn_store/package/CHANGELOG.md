@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- With an updater that reports a failed save, Phone access warns when the setting may change back after a restart.
+
 ## 0.9.64
 
 - Other Stores can no longer take over the updater and leave this Store failing with `forbidden`: the Store guard puts it back at the next start of the head unit.

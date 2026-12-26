@@ -29,7 +29,6 @@ const batchMark = "@batch "
 // batchItem: one install of a run.
 type batchItem struct {
 	item, entry O
-	rt          *runtime
 	pkg         *preparedPackage
 	prep        *prep // nil for the one at its turn
 	had         bool
@@ -129,7 +128,7 @@ func (u *updater) gather(lead *batchItem) *batch {
 			continue // it gave its RAM to another
 		}
 		delete(u.ahead, id)
-		b.items = append(b.items, &batchItem{item: q, entry: p.entry, rt: rt, pkg: p.pkg, prep: p,
+		b.items = append(b.items, &batchItem{item: q, entry: p.entry, pkg: p.pkg, prep: p,
 			had: u.installedVersion(unit, str(p.entry, "kind")) != ""})
 		brings[unit] = p.entry
 	}
@@ -183,7 +182,7 @@ func (u *updater) runBatch(b *batch) {
 	for _, it := range b.items {
 		it.before, _ = os.Readlink(filepath.Join(u.conf["tool_root"], itemUnit(it.item), "current"))
 		if err := os.WriteFile(it.mark(), nil, 0o600); err != nil {
-			u.log(fmt.Sprintf("%s: %s", itemUnit(it.item), err.Error())) // the run leaves it out
+			logLine(fmt.Sprintf("%s: %s", itemUnit(it.item), err.Error())) // the run leaves it out
 		}
 		args = append(args, "--artifact", it.pkg.g.file)
 		ids = append(ids, itemUnit(it.item)+"@"+str(it.entry, "version"))
@@ -192,7 +191,7 @@ func (u *updater) runBatch(b *batch) {
 	if truthy(lead.item["auto"]) {
 		args = append(args, "--keep-safe-mode")
 	}
-	u.log("one run for " + strings.Join(ids, ", "))
+	logLine("one run for " + strings.Join(ids, ", "))
 	u.batch = b
 	u.queue = append([]O{lead.item}, u.queue...)
 	u.busy = O{"id": lead.item["id"], "op": "install", "phase": "install"}
@@ -215,7 +214,7 @@ func (u *updater) runBatch(b *batch) {
 		u.canBatch, got = false, true
 	}
 	if known && code != 0 && why != "" {
-		u.log("the run ended with: " + why)
+		logLine("the run ended with: " + why)
 	}
 	for _, it := range b.items {
 		if it.ended {
@@ -286,7 +285,7 @@ func (u *updater) batchBegun(it *batchItem, phase string) {
 	if !it.begun {
 		it.begun = true
 		u.unqueue(it.item)
-		u.log(fmt.Sprintf("%s@%s: install (sha256 %s)", itemUnit(it.item), str(it.entry, "version"), it.pkg.g.sha256()[:12]))
+		logLine(fmt.Sprintf("%s@%s: install (sha256 %s)", itemUnit(it.item), str(it.entry, "version"), it.pkg.g.sha256()[:12]))
 	}
 	if phase != "check" {
 		phase = "install"

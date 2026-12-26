@@ -3,11 +3,9 @@ const i18n = require('./i18n.js');
 
 const tr = i18n.t;
 /**
- * The Store's texts, from mgu-updater's state (native/mgu-updater/js/updater.js
- * state()): the status line, each row's second column, what a press on a
- * row does, and the Sources, Accounts, sign-in and Phone access pages. No I/O, so
- * tools/test_view.js runs it offline. A field an older updater does not
- * report hides what depends on it.
+ * The Store derives its labels and row actions from the updater's state()
+ * in go/updater.go. Missing fields hide the controls that depend on them.
+ * tools/test_view.js exercises these functions offline.
  */
 
 const PHASE = { download: 'Downloading', verify: 'Verifying', build: 'Building', install: 'Installing',
@@ -189,7 +187,10 @@ function codeMessage(m) {
 /* The components, each titled with its source's name (sourceNames). */
 function withSources(rows, sources) {
     const name = sourceNames(rows, sources);
-    return (rows || []).map((r) => (name(r) ? Object.assign({}, r, { title: `${r.title} (${name(r)})` }) : r));
+    return (rows || []).map((r) => {
+        const source = name(r);
+        return source ? Object.assign({}, r, { title: `${r.title} (${source})` }) : r;
+    });
 }
 
 /* The second column of a component's row. */
@@ -279,6 +280,10 @@ function undoable(row, busy) {
         !row.nextStart && !(busy && busy.id === row.id);
 }
 
+function hasUpdate(row) {
+    return row.status === 'update' && !notForUnit(row) && !row.blocked && !startPending(row);
+}
+
 /* The second column of the start screen's Apps and Head-unit tools rows,
  * for the catalog rows of that kind: the running install, a failure, or
  * how many updates there are. */
@@ -290,7 +295,7 @@ function groupState(rows, busy) {
     if (rows.some((r) => r.error)) {
         return tr("Failed");
     }
-    const updates = rows.filter((r) => r.status === 'update' && !notForUnit(r) && !r.blocked && !startPending(r)).length;
+    const updates = rows.filter(hasUpdate).length;
     return updates ? (updates > 1 ? tr('{0} updates', updates) : tr('{0} update', updates)) : '';
 }
 
@@ -348,7 +353,7 @@ function statusLine(st, connected, secret, restartNote) {
     if (st.catalog.error) {
         return tr("Check failed: {0}", st.catalog.error);
     }
-    const updates = st.components.filter((c) => c.status === 'update' && !notForUnit(c) && !c.blocked && !startPending(c)).length;
+    const updates = st.components.filter(hasUpdate).length;
     return `${updates ? (updates > 1 ? tr('{0} updates', updates) : tr('{0} update', updates)) : tr("Up to date")}, ${checked}`;
 }
 
@@ -554,9 +559,7 @@ function probeStatus(probe) {
     }
 }
 
-/* Why text is not a proxy address the updater takes (its tunnel.js parse:
- * http:// or socks5://, a host, an optional port and user name and
- * password, nothing after them); null when it is one. */
+/* Match parseProxy in go/tunnel.go so the Store can flag invalid addresses before sending them. */
 function proxyUrlError(text) {
     const m = /^(?:http|socks5h?):\/\/(?:([^\s@/?#]*)@)?(\[[0-9a-f:.]+\]|[^\s:@/?#[\]]+)(?::(\d{1,5}))?\/?$/i.exec(String(text || '').trim());
     // a % in a user name or password starts an escape (%40 for @)
@@ -605,6 +608,6 @@ function sourcesMessage(m) {
     }
 }
 
-module.exports = { offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, actionRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, capacityWarning, statusLine, repositories, sourceLabel, sourceState,
+module.exports = { offersOf, offerFor, componentFor, codeLabel, codeState, codeMessage, setClusterTime, clock, setupable, proxyUrlError, localized, listed, hasUpdate, startPending, sourceAuthor, sourceNames, withSources, removable, requiredAlone, undoable, hmiNames, notForUnit, parseSource, pickOptions, probeStatus, neededBy, actionRefusal, sourcesMessage, tokenMessage, PHASE, percent, rowState, rowAction, groupState, capacityWarning, statusLine, repositories, sourceLabel, sourceState,
     sourcesState, sourceActions, sourceChannel, sourceAccount, tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode,
     phoneState, phoneAddress };

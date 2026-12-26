@@ -22,13 +22,14 @@
 # installed versions, the published copy and the results.
 set -euo pipefail
 
-KIT=$(cd "$(dirname "$0")" && pwd)
+KIT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$KIT/../../../.." && pwd)
 STATE=${MGU_CAR_TEST_DIR:-$HOME/.cache/mgu-store/car-test}
 TEST="$STATE/test"                       # present while a test install is in place
 RESULTS="$STATE/results"
 LPORT=${MGU_CAR_TEST_LPORT:-2224}
 DEPLOY=/var/opt/mgu-deploy/mgu-deploy.sh
+MARKER=/var/opt/mgu-deploy/car-test
 UNIT_TMP=/tmp/mgu-car-test
 UNIT_PROBE=/tmp/mgu-car-test-probe.js
 DROPIN_DIR=/run/systemd/system/mgu-render.service.d
@@ -174,14 +175,13 @@ cmd_install() {
 	(cd "$work/src" && MGU_RELEASE_LABELS=off node release/release.js stamp >/dev/null) || die "could not stamp the next versions; nothing installed" 2
 	node "$KIT/kit.js" plan "$work/src" "$work/before/status.json" "$pub/catalog.json" >"$work/plan.json" || exit 2
 	node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).notes.forEach((n) => console.log(n))' "$work/plan.json"
-	# an mgu-render this test replaces must be the published artifact byte for byte, or restore could
-	# not put it back
+	# The installed renderer manifest must match the published one.
 	local pub_render
 	pub_render=$(node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).restore.find((x) => x.id === "mgu-render"); console.log(r ? r.artifact : "")' "$work/plan.json")
 	if [ -n "$pub_render" ]; then
 		tar -xzOf "$pub/$pub_render" component.json >"$work/published-render.component.json"
 		cmp -s "$work/published-render.component.json" "$work/before/mgu-render.component.json" ||
-			die "the unit's mgu-render is not the published $pub_render; nothing installed" 2
+			die "the unit's mgu-render manifest differs from the one in $pub_render; nothing installed" 2
 	fi
 
 	say "== building HEAD ($head)"
@@ -204,11 +204,16 @@ cmd_install() {
 
 	# the record restore works from, kept before anything changes
 	mkdir -p "$STATE"
+	# A fresh marker survives reboots and distinguishes units reached at the same address.
+	local token
+	token=$(node -e 'console.log(require("crypto").randomBytes(16).toString("hex"))')
+	echo "$token" >"$work/before/token"
+	cp "$work/plan.json" "$work/before/plan.json"
+	echo "$head" >"$work/before/head"
+	date '+%Y-%m-%d %H:%M:%S' >"$work/before/at"
+	node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).install.forEach((a) => console.log(a.id + " " + a.version))' "$work/plan.json" >"$work/before/installed"
+	on_unit "touch $MARKER-$token" || die "could not mark the test install on the unit; nothing installed"
 	mv "$work/before" "$TEST"
-	cp "$work/plan.json" "$TEST/plan.json"
-	echo "$head" >"$TEST/head"
-	date '+%Y-%m-%d %H:%M:%S' >"$TEST/at"
-	node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).install.forEach((a) => console.log(a.id + " " + a.version))' "$work/plan.json" >"$TEST/installed"
 	rm -rf "$work"
 
 	say "== installing with the unit's deploy tool"
@@ -225,39 +230,40 @@ cmd_install() {
 	fi
 }
 
+check_restore() {
+	on_unit "test -f $MARKER-$1" || die "this unit has no marker for the recorded test install" 2
+	on_unit "sh $DEPLOY status --read-only --json" | node "$KIT/kit.js" restore "$TEST/plan.json"
+}
+
 cmd_restore() {
 	[ -d "$TEST" ] || die "no test install recorded in $TEST; nothing to restore" 2
 	local pub="$STATE/published/mgu-repo/mgu-store"
+	local token remove
+	token=$(cat "$TEST/token") || die "no token for the recorded test install" 2
+	[[ $token =~ ^[0-9a-f]{32}$ ]] || die "invalid test install token" 2
 	open_link
+	check_restore "$token" >/dev/null || die "cannot verify the test install; nothing changed" 2
 	say "== clearing the test settings"
 	ab_clear
 	on_unit "rm -f $STATS_FILE $STORE_STATS $RENDER_TRACE $STORE_TRACE"
 
 	say "== uploading the published versions"
 	on_unit "rm -rf $UNIT_TMP && mkdir -p $UNIT_TMP"
-	local flags="" a sha store=0
+	local flags="" a sha artifacts
+	artifacts=$(node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).restore.forEach((r) => console.log(r.artifact + " " + r.sha256))' "$TEST/plan.json")
 	while read -r a sha; do
 		[ -f "$pub/$a" ] || die "the published copy has no $a ($pub)"
 		[ "$(local_sha256 "$pub/$a")" = "$sha" ] || die "$pub/$a does not match the catalog"
 		upload "$pub/$a" "$UNIT_TMP/$a"
 		[ "$(unit_sha256 "$UNIT_TMP/$a")" = "$sha" ] || die "$a arrived damaged"
 		flags="$flags --artifact $UNIT_TMP/$a"
-		case "$a" in robertn_store@*) store=1 ;; esac
-	done < <(node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).restore.forEach((r) => console.log(r.artifact + " " + r.sha256))' "$TEST/plan.json")
+	done <<<"$artifacts"
 
-	if [ $store -eq 1 ]; then
-		# an app has no rollback and no downgrade: the test Store goes, then the published one installs. A restore
-		# that stopped after the uninstall finds no Store, or the published one: nothing to remove then.
-		local have want now
-		want=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).restore.filter((r) => r.id === "robertn_store")[0].version)' "$TEST/plan.json")
-		now=$(mktemp /tmp/mgu-car-test-now.XXXXXX)
-		on_unit "sh $DEPLOY status --json" >"$now" || { rm -f "$now"; die "could not read the unit's status; run restore again"; }
-		have=$(node "$KIT/kit.js" versions "$now" | sed -n 's/^robertn_store //p')
-		rm -f "$now"
-		if [ -n "$have" ] && [ "$have" != - ] && [ "$have" != "$want" ]; then
-			say "== removing the test Store ($have)"
-			on_unit "sh $DEPLOY uninstall robertn_store --yes" || die "the Store's uninstall failed; run restore again"
-		fi
+	# Check again after the upload, immediately before the downgrade.
+	remove=$(check_restore "$token") || die "cannot verify the test install; no components changed" 2
+	if [ -n "$remove" ]; then
+		say "== removing the test Store ($remove)"
+		on_unit "sh $DEPLOY uninstall robertn_store --yes" || die "the Store's uninstall failed; run restore again"
 	fi
 	say "== installing the published versions"
 	on_unit "sh $DEPLOY install$flags --yes" || die "the install of the published versions failed; run restore again"
@@ -269,15 +275,16 @@ cmd_restore() {
 	record_unit "$d" || die "could not read the unit's status after the restore"
 	node "$KIT/kit.js" verify "$TEST/status.json" "$d/status.json" || ok=0
 	if cmp -s "$TEST/mgu-render.component.json" "$d/mgu-render.component.json"; then
-		say "same     mgu-render files: the published manifest, every file's sha256"
+		say "same     mgu-render manifest: current/component.json matches the record"
 	else
-		say "DIFFERS  mgu-render files: current/component.json is not the one recorded before"; ok=0
+		say "DIFFERS  mgu-render manifest: current/component.json is not the one recorded before"; ok=0
 	fi
 	show_renderer
 	[ $ok -eq 1 ] || die "the unit does not match the record in $TEST; run restore again"
 	local done_dir
 	done_dir="$STATE/restored-$(date '+%Y%m%d-%H%M%S')"
 	mv "$TEST" "$done_dir"
+	on_unit "rm -f $MARKER-$token"
 	rm -rf "$d"
 	if grep -q '^mgu-render ' "$done_dir/installed"; then
 		say "Restored (record moved to $done_dir). The published mgu-render runs from its next start: with no app on screen, $0 restart --off-screen (after a readback run in this HMI run: $0 reboot --off-screen)"

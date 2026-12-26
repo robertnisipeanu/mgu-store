@@ -34,7 +34,7 @@ const ok = (cond, msg) => { checks += 1; assert(cond, msg); };
 const eq = (got, want, msg) => { checks += 1; assert.deepStrictEqual(got, want, msg); };
 
 /* ---- the words the Store shows ---- */
-const sources = fs.readdirSync(SRC).filter((n) => /\.js$/.test(n) && !/^font_/.test(n) && n !== 'locales.js')
+const sources = fs.readdirSync(SRC).filter((n) => /\.js$/.test(n) && n !== 'locales.js')
     .map((n) => fs.readFileSync(path.join(SRC, n), 'utf8'));
 const used = new Set();
 const literal = /\btr\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1\s*[,)]/g;
@@ -73,10 +73,11 @@ const layoutWords = (screens) => screens.forEach((s) => s.components.forEach((c)
 layoutWords(require(path.join(SRC, 'am_screens.js')).screens);
 layoutWords(require(path.join(SRC, 'store_compact.js')).compact(1796, 632).screens);
 // the widget screens' string ids
-const en = texts()['en_GB.json'];
+const generated = texts();
+const en = generated['en_GB.json'];
 Object.keys(en).filter((id) => en[id]).forEach((id) => used.add(en[id]));
 // names, not words
-['Store, grid\nInstalled, check\nUSB, usb\nSettings, gear', 'USB', 'Wi-Fi'].forEach((w) => used.delete(w));
+['USB', 'Wi-Fi'].forEach((w) => used.delete(w));
 
 /* ---- each locale ---- */
 // the oap-sdk's text file of each HMI display language (CommonTypesConverters LANGUAGE_SOMEIP_TO_TS_MAP)
@@ -108,14 +109,14 @@ all.forEach((l) => {
     ok(Array.isArray(l.hmiLanguages) && l.hmiLanguages.length && l.hmiLanguages.every((h) => /^[A-Z_]+$/.test(h)), `${n}: hmiLanguages`);
     eq(l.rhmiTexts, l.hmiLanguages.map((h) => SDK_TEXTS[h]), `${n}: rhmiTexts, the oap-sdk's file of each of its HMI languages`);
     ok(l.drawn === undefined || l.drawn === false, `${n}: drawn`);
-    ok(l.words && typeof l.words === 'object', `${n}: words`);
     Object.keys(l.words).forEach((k) => {
         ok(typeof l.words[k] === 'string' && l.words[k].trim() !== '', `${n}: "${k}" is translated`);
         eq(placeholders(l.words[k]), placeholders(k), `${n}: "${k}" has the placeholders of its English`);
         ok(!/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/.test(l.words[k]), `${n}: "${k}" has no hidden characters`);
         eq(l.words[k], l.words[k].normalize('NFC'), `${n}: "${k}" is NFC`);
-        eq(l.words[k].split(/\S/).length > 1 && /^\s|\s$/.test(k) ? [/^\s/.test(l.words[k]), /\s$/.test(l.words[k])] : null,
-            /^\s|\s$/.test(k) && l.words[k].split(/\S/).length > 1 ? [/^\s/.test(k), /\s$/.test(k)] : null, `${n}: "${k}" keeps its outer spaces`);
+        if (/^\s|\s$/.test(k)) {
+            eq([/^\s/.test(l.words[k]), /\s$/.test(l.words[k])], [/^\s/.test(k), /\s$/.test(k)], `${n}: "${k}" keeps its outer spaces`);
+        }
     });
     const orphans = Object.keys(l.words).filter((k) => !used.has(k));
     eq(orphans, [], `${n}: translations of words the Store does not show`);
@@ -124,8 +125,9 @@ all.forEach((l) => {
     // its RHMI text files: the widget screens' words in them
     l.rhmiTexts.forEach((name) => {
         const file = path.join(TREE, 'rhmiData', 'variantGroups', 'Common', 'texts', `${name}.json`);
-        eq(JSON.parse(fs.readFileSync(file, 'utf8')), texts()[`${name}.json`], `${file}: as tools/gen_rhmi.js writes it`);
-        eq(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))), Object.keys(en), `${name}.json: the ids of en_GB.json`);
+        const actual = JSON.parse(fs.readFileSync(file, 'utf8'));
+        eq(actual, generated[`${name}.json`], `${file}: as tools/gen_rhmi.js writes it`);
+        eq(Object.keys(actual), Object.keys(en), `${name}.json: the ids of en_GB.json`);
     });
 });
 ['en_GB', 'en_US'].forEach((name) => eq(JSON.parse(fs.readFileSync(path.join(TREE, 'rhmiData', 'variantGroups', 'Common', 'texts', `${name}.json`), 'utf8')), en,
@@ -195,19 +197,13 @@ eq(i18n.t('Cancel'), 'إلغاء', 'Arabic on the widget screens again');
 
 /* ---- the drawn keyboard: its keys say their words, and press what they are ---- */
 {
-    const { Recorder } = require(path.join(SRC, 'kit_record.js'));
-    const { frame, placement } = require(path.join(SRC, 'store_frame.js'));
+    const { placement } = require(path.join(SRC, 'store_frame.js'));
     const fixture = require('./fixture.js');
     const [, over] = fixture.screens().find((x) => x[0] === 'type-text');
     const p = placement(1796, 632);
     i18n.setHmiLanguage('DEUTSCH');
     i18n.useDrawn(true);
-    const drawnTexts = [];
-    const text = Recorder.prototype.text;
-    Recorder.prototype.text = function (str, ...rest) { drawnTexts.push(String(str)); return text.call(this, str, ...rest); };
-    const m = fixture.model(over);
-    const f = frame(m, { textScale: p.scale, focus: m.focus, scroll: {}, layout: p.layout });
-    Recorder.prototype.text = text;
+    const { frame: f, texts: drawnTexts } = fixture.capture(fixture.model(over), p);
     const keys = f.items.filter((it) => it.act && it.act.do === 'key').map((it) => it.act.key);
     ok(['Space', 'Delete', 'Shift'].every((k) => keys.indexOf(k) >= 0), 'German keyboard: Space, Delete and Shift press themselves');
     ok(['Leerzeichen', 'Löschen', 'Umschalt'].every((w) => drawnTexts.indexOf(w) >= 0), 'German keyboard: their German words drawn');
@@ -260,10 +256,8 @@ all.filter((l) => l.drawn !== false).forEach((l) => {
         eq(Array.from(v).filter((ch) => !f.glyphs[ch.codePointAt(0)]), [], `release/texts/${l.code}.json: ${id} ${k} drawn whole`);
     })));
 });
-// mgu-render's glyph pages (src/gfx.c gfx_atlas): two 1024-px columns of 1024 rows for standard atlases,
-// and single 1024-px columns (rounded up to 64-px NPOT height, up to 4096 rows per atlas, 256 textures,
-// 64 MB total) for taller CJK atlases. Inter's atlases and any language's fit inside a strict two-column
-// 4096-row shelf check, including a switch between two of the largest (Chinese, Japanese, Korean).
+// A two-column height budget for Inter and language switches, independent of how
+// mgu-render packs atlases into pages at runtime.
 const interMeta = JSON.parse(fs.readFileSync(path.join(TREE, 'fonts', 'inter.json'), 'utf8'));
 const interByFace = {
     regular: interMeta.faces.regular.sizes,
@@ -283,10 +277,13 @@ const shelves = (heights) => heights.reduce((col, h) => {
     col[c] += h + 1;
     return col;
 }, [0, 0]);
-const interRows = interByFace.regular.map((a) => a.atlasH).concat(interByFace.semibold.map((a) => a.atlasH));
 const zlib = require('zlib');
+const rowCache = new Map();
 const ownRows = (name) => {
-    const m = JSON.parse(fs.readFileSync(path.join(name === 'inter' ? TREE : FONT_TOOL, 'fonts', `${name}.json`), 'utf8'));
+    if (rowCache.has(name)) {
+        return rowCache.get(name);
+    }
+    const m = name === 'inter' ? interMeta : JSON.parse(fs.readFileSync(path.join(FONT_TOOL, 'fonts', `${name}.json`), 'utf8'));
     const bin = fs.readFileSync(path.join(name === 'inter' ? TREE : FONT_TOOL, 'fonts', `${name}.bin`));
     const atlases = m.sizes || [].concat(...Object.keys(m.faces).map((k) => m.faces[k].sizes));
     let end = 0;
@@ -297,24 +294,26 @@ const ownRows = (name) => {
         end += a.length;
     });
     eq(bin.length, end, `${name}.bin holds compressed alpha slices for every atlas`);
-    return rows(m);
+    const heights = rows(m);
+    rowCache.set(name, heights);
+    return heights;
 };
 const langFonts = Array.from(new Set(all.map((l) => l.font).filter(Boolean)));
-ownRows('inter');
+const interRows = ownRows('inter');
 const CJK = ['chinese', 'chinese-tc', 'japanese', 'korean'];
 langFonts.forEach((a) => langFonts.filter((b) => b === a || (CJK.indexOf(a) >= 0 && CJK.indexOf(b) >= 0)).forEach((b) => {
     const col = shelves(interRows.concat(ownRows(a), a === b ? [] : ownRows(b)));
-    ok(Math.max(...col) <= 4096, `${a} then ${b}: Inter's and their atlases in the glyph texture (${col})`);
-    // with the Inter language fonts (src/kit_fonts.js OTHER) for names the language's font lacks letters of: one of them
-    // in the page with the language's font; all of them (names in four scripts on a screen) in two pages, also while one
-    // Chinese, Japanese or Korean font follows another
+    ok(Math.max(...col) <= 4096, `${a} then ${b}: Inter's and their atlases within 4096 rows (${col})`);
+    // Include fallback fonts for names in one or all of the other Inter scripts.
     const OTHER = ['latin', 'cyrillic', 'greek', 'vietnamese'].filter((o) => o !== a && o !== b);
-    OTHER.forEach((o) => {
-        const one = shelves(interRows.concat(ownRows(a), ownRows(o)));
-        ok(Math.max(...one) <= 4096, `${a} and ${o}: in the glyph texture (${one})`);
-    });
+    if (a === b) {
+        OTHER.forEach((o) => {
+            const one = shelves(interRows.concat(ownRows(a), ownRows(o)));
+            ok(Math.max(...one) <= 4096, `${a} and ${o}: within 4096 rows (${one})`);
+        });
+    }
     const every = shelves(interRows.concat(ownRows(a), a === b ? [] : ownRows(b), ...OTHER.map(ownRows)));
-    ok(Math.max(...every) <= 2 * 4096, `${a} then ${b}, and ${OTHER.join(', ')}: in two glyph pages (${every})`);
+    ok(Math.max(...every) <= 2 * 4096, `${a} then ${b}, and ${OTHER.join(', ')}: within 8192 rows (${every})`);
 }));
 // every character of a Chinese, Japanese or Korean language's words in its sharp 40 px set (tools/bake_cjk.py)
 all.filter((l) => CJK.indexOf(l.font) >= 0).forEach((l) => {

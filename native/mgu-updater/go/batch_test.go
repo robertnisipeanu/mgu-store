@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // batchUnit: an ahead unit whose deploy tool takes several packages in one
@@ -57,6 +56,22 @@ func newBatchUnit(t *testing.T, r reader, comps ...O) *batchUnit {
 		return 0
 	}
 	return b
+}
+
+func (b *batchUnit) checkScratch(t *testing.T) {
+	t.Helper()
+	if n := b.scratch.usedNow(); n != 0 {
+		t.Errorf("%d bytes of RAM not given back", n)
+	}
+}
+
+func (b *batchUnit) row(id string) O {
+	for _, x := range arr(b.state()["components"]) {
+		if obj(x)["id"] == id {
+			return obj(x)
+		}
+	}
+	return O{}
 }
 
 func (b *batchUnit) say(format string, a ...any) { b.batchSaid(batchMark + fmt.Sprintf(format, a...)) }
@@ -133,9 +148,7 @@ func TestBatch(t *testing.T) {
 			t.Errorf("left: %v, %v", b.batch, b.ahead)
 		}
 	})
-	if n := b.scratch.usedNow(); n != 0 {
-		t.Errorf("%d bytes of RAM not given back", n)
-	}
+	b.checkScratch(t)
 }
 
 // A deploy tool that does not say it can gets one package a run.
@@ -267,9 +280,7 @@ func TestBatchFailures(t *testing.T) {
 				}
 			}
 		})
-		if n := b.scratch.usedNow(); n != 0 {
-			t.Errorf("%d bytes of RAM not given back", n)
-		}
+		b.checkScratch(t)
 	}
 }
 
@@ -316,17 +327,9 @@ func TestBatchCut(t *testing.T) {
 // The rows while a run lasts, and Cancel: what is begun goes on, the rest can go.
 func TestBatchCancel(t *testing.T) {
 	b := newBatchUnit(t, &stepReader{}, listedApp("a", "1.0.0"), listedApp("b", "1.0.0"), listedApp("c", "1.0.0"), listedApp("d", "1.0.0"), listedApp("e", "1.0.0"))
-	row := func(id string) O {
-		for _, x := range arr(b.state()["components"]) {
-			if obj(x)["id"] == id {
-				return obj(x)
-			}
-		}
-		return O{}
-	}
 	shows := func(id string, queued, can bool) {
 		t.Helper()
-		if r := row(id); r["queued"] != queued || r["cancellable"] != can {
+		if r := b.row(id); r["queued"] != queued || r["cancellable"] != can {
 			t.Errorf("%s: queued %v, cancellable %v", id, r["queued"], r["cancellable"])
 		}
 	}
@@ -363,9 +366,7 @@ func TestBatchCancel(t *testing.T) {
 		want(t, "d", b.installed["d"]+b.errors["d"], "")
 		want(t, "the others", b.installed["b"]+b.installed["c"]+b.installed["e"], "1.0.01.0.01.0.0")
 	})
-	if n := b.scratch.usedNow(); n != 0 {
-		t.Errorf("%d bytes of RAM not given back", n)
-	}
+	b.checkScratch(t)
 }
 
 // What the run leaves for another has not failed: no error (installEnded, which counts failures too),
@@ -398,9 +399,7 @@ func TestBatchLater(t *testing.T) {
 			t.Errorf("%s: read %d times", id, n)
 		}
 	}
-	if n := b.scratch.usedNow(); n != 0 {
-		t.Errorf("%d bytes of RAM not given back", n)
-	}
+	b.checkScratch(t)
 
 	// all of it later or cancelled, the one that led too
 	b = newBatchUnit(t, &stepReader{}, listedApp("a", "1.0.0"), listedApp("b", "1.0.0"), listedApp("c", "1.0.0"))
@@ -442,9 +441,7 @@ func TestBatchLeadKept(t *testing.T) {
 	if n := r.seen("b"); n != 1 {
 		t.Errorf("b: read %d times", n)
 	}
-	if n := b.scratch.usedNow(); n != 0 {
-		t.Errorf("%d bytes of RAM not given back", n)
-	}
+	b.checkScratch(t)
 }
 
 // --needs only where what is installed does not do.
@@ -464,20 +461,12 @@ func TestBatchNeedsUnmet(t *testing.T) {
 func TestBatchCancelLead(t *testing.T) {
 	for _, all := range []bool{false, true} {
 		b := newBatchUnit(t, &stepReader{}, listedApp("a", "1.0.0"), listedApp("lead", "1.0.0"), tool("t", "1.0.0", nil), listedApp("d", "1.0.0"))
-		row := func(id string) O {
-			for _, x := range arr(b.state()["components"]) {
-				if obj(x)["id"] == id {
-					return obj(x)
-				}
-			}
-			return O{}
-		}
 		b.play = func(f map[string]string) int {
-			if r := row("lead"); r["cancellable"] != true {
+			if r := b.row("lead"); r["cancellable"] != true {
 				t.Errorf("before anything is begun: %v", r["cancellable"])
 			}
 			b.begin(f["t"])
-			if r := row("lead"); r["queued"] != true || r["cancellable"] != true || b.busy["id"] != "t" {
+			if r := b.row("lead"); r["queued"] != true || r["cancellable"] != true || b.busy["id"] != "t" {
 				t.Errorf("behind a tool: queued %v, cancellable %v, busy %v", r["queued"], r["cancellable"], b.busy)
 			}
 			if all {
@@ -485,7 +474,7 @@ func TestBatchCancelLead(t *testing.T) {
 			} else {
 				b.requestCancel("lead", false)
 			}
-			if r := row("lead"); r["queued"] != false || r["cancellable"] != false {
+			if r := b.row("lead"); r["queued"] != false || r["cancellable"] != false {
 				t.Errorf("cancelled: queued %v, cancellable %v", r["queued"], r["cancellable"])
 			}
 			b.done(f["t"])
@@ -507,9 +496,7 @@ func TestBatchCancelLead(t *testing.T) {
 			want(t, "t", b.installed["t"], "1.0.0")
 			want(t, "d", b.installed["d"], exp)
 		})
-		if n := b.scratch.usedNow(); n != 0 {
-			t.Errorf("%d bytes of RAM not given back", n)
-		}
+		b.checkScratch(t)
 	}
 
 	// before the run began any: busy shows another; once begun it goes on
@@ -555,9 +542,7 @@ func TestBatchCancelAllEarly(t *testing.T) {
 			t.Errorf("errors: %v", b.errors)
 		}
 	})
-	if n := b.scratch.usedNow(); n != 0 {
-		t.Errorf("%d bytes of RAM not given back", n)
-	}
+	b.checkScratch(t)
 }
 
 // The report read from a real run's output, as it comes.
@@ -589,7 +574,6 @@ exit 1
 		t.Fatal(err)
 	}
 	b.idle(t)
-	time.Sleep(10 * time.Millisecond)
 	b.locked(func() {
 		want(t, "c", b.errors["c"], "bad; nothing changed")
 		if b.origins["b"] == nil || b.errors["b"] != "" {

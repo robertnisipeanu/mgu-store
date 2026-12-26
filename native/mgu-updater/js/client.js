@@ -60,12 +60,8 @@ class UpdaterClient extends EventEmitter {
                 } catch (e) {
                     continue;
                 }
-                if (msg.type === 'state') {
-                    this.emit('state', msg);
-                } else if (msg.type === 'probe') {
-                    this.emit('probe', msg);
-                } else if (msg.type === 'progress') {
-                    this.emit('progress', msg);
+                if (msg.type === 'state' || msg.type === 'probe' || msg.type === 'progress') {
+                    this.emit(msg.type, msg);
                 } else if (msg.type === 'error') {
                     this.emit('reply-error', msg.error, msg.op);
                 }

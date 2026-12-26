@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -213,18 +214,14 @@ func hostapdOn(args []string, iface string) bool {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
-		case a == "-i" && i+1 < len(args):
-			i++
-			for _, n := range strings.Split(args[i], ",") {
-				if n == iface {
-					return true
-				}
-			}
 		case strings.HasPrefix(a, "-i"):
-			for _, n := range strings.Split(a[2:], ",") {
-				if n == iface {
-					return true
-				}
+			list := a[2:]
+			if list == "" && i+1 < len(args) {
+				i++
+				list = args[i]
+			}
+			if slices.Contains(strings.Split(list, ","), iface) {
+				return true
 			}
 		case len(a) == 2 && strings.IndexByte("PfeEgGbSz", a[1]) >= 0 && a[0] == '-':
 			i++ // an option's value

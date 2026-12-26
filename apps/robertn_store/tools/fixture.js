@@ -270,10 +270,26 @@ function wifiSt(st, w) {
 }
 
 function model(over, stOver) {
-    const st = state();
-    return Object.assign({ st: stOver && stOver.type ? stOver : Object.assign(st, stOver || {}), connected: true, secret: true,
+    const st = stOver && stOver.type ? stOver : Object.assign(state(), stOver);
+    return Object.assign({ st, connected: true, secret: true,
         version: '0.7.0', stack: [{ name: 'main' }], tab: 'store', filter: 'all', focus: -1, scroll: {}, note: '',
         login: { waiting: false, refusal: null }, webText: '', accountsNote: { text: '', error: false } }, over);
 }
 
-module.exports = { state, screens, model, LONG_ERROR };
+function capture(m, p, focus = m.focus) {
+    const { Recorder } = require('../src/kit_record.js');
+    const { frame } = require('../src/store_frame.js');
+    const texts = [];
+    const draw = Recorder.prototype.text;
+    Recorder.prototype.text = function (str, ...rest) {
+        texts.push(String(str));
+        return draw.call(this, str, ...rest);
+    };
+    try {
+        return { frame: frame(m, { textScale: p.scale, focus, scroll: {}, layout: p.layout }), texts };
+    } finally {
+        Recorder.prototype.text = draw;
+    }
+}
+
+module.exports = { state, screens, model, capture, LONG_ERROR };

@@ -142,32 +142,21 @@ async function testOrder() {
     check('find: no hotspot and no link-local interface -> none', u === null && d.log.join('|') === 'banner 172.16.222.97:22', d.log);
 
     d = fakeNet({});
-    let err = null;
-    await mi.reach(mi.parse(['first-install']), d).catch((e) => {
-        err = e;
-    });
+    const reachError = (net) => mi.reach(mi.parse(['first-install']), net).then(() => null, (err) => err);
+    let err = await reachError(d);
     check('reach: nothing found says what to check', err && err.message.startsWith('no head unit answered SSH. Join the car\'s Wi-Fi hotspot') &&
         /ENET/.test(err.message) && /--host/.test(err.message), err && err.message);
 
     d = fakeNet({ platform: 'linux' });
-    err = null;
-    await mi.reach(mi.parse(['first-install']), d).catch((e) => {
-        err = e;
-    });
+    err = await reachError(d);
     check('reach: on Linux without a link-local interface, says how to give the ENET adapter one',
         err && /nmcli con mod <its connection> ipv4\.method link-local/.test(err.message), err && err.message);
     d = fakeNet({ platform: 'linux', ifaces: [EN, { name: 'eth2', address: '169.254.5.5' }] });
-    err = null;
-    await mi.reach(mi.parse(['first-install']), d).catch((e) => {
-        err = e;
-    });
+    err = await reachError(d);
     check('reach: on Linux with several link-local interfaces, names them and says to unplug the others or give --host',
         err && /en7, eth2: unplug the others, or give --host/.test(err.message) && !/nmcli/.test(err.message), err && err.message);
     d = fakeNet({ platform: 'darwin', ifaces: [EN, { name: 'en9', address: '169.254.5.5' }] });
-    err = null;
-    await mi.reach(mi.parse(['first-install']), d).catch((e) => {
-        err = e;
-    });
+    err = await reachError(d);
     check('reach: elsewhere neither Linux line', err && !/Linux/.test(err.message), err && err.message);
 
     for (const args of [['--host', '10.0.0.9'], ['--port', '2222']]) {
@@ -201,10 +190,7 @@ async function testOrder() {
         u && u.host === '169.254.9.9' && !d.log.some((l) => l.startsWith('banner 0.0.0.0')), `${JSON.stringify(u)} ${d.log}`);
 
     d = fakeNet({ ifaces: [EN], gateways: { [EN.address]: '169.254.0.8' }, dids: { [EN.address]: EN.address }, last: '169.254.9.9' });
-    err = null;
-    await mi.reach(mi.parse(['first-install']), d).catch((e) => {
-        err = e;
-    });
+    err = await reachError(d);
     check('reach: nothing answered names the ENET addresses tried and --host <address>; never the computer\'s own address',
         err && /Tried over ENET: 169\.254\.9\.9\./.test(err.message) && /--host <address>/.test(err.message) &&
         !d.log.some((l) => l.startsWith(`banner ${EN.address}`)), err && err.message);

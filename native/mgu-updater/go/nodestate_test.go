@@ -164,15 +164,8 @@ func TestNodeState(t *testing.T) {
 func TestNodeUids(t *testing.T) {
 	dir, _ := nodeUnit(t)
 	p := func(rel string) string { return filepath.Join(dir, "unit", rel) }
-	for rel, text := range map[string]string{"etc/passwd": "root:x:0:0::/root:/bin/sh\n", "etc/group": "root:x:0:\ntm_oap_app:x:12202:\n",
-		"mainapp/config/base.json": `{"usableUidsAndGids":{"min":12203,"max":12450},"mainAppUids":[12201]}`} {
-		if err := os.MkdirAll(filepath.Dir(p(rel)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p(rel), []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeFiles(t, p(""), map[string]string{"etc/passwd": "root:x:0:0::/root:/bin/sh\n", "etc/group": "root:x:0:\ntm_oap_app:x:12202:\n",
+		"mainapp/config/base.json": `{"usableUidsAndGids":{"min":12203,"max":12450},"mainAppUids":[12201]}`})
 	for _, d := range []string{"proc", "oap/oap_12201/data/apps"} {
 		if err := os.MkdirAll(p(d), 0o755); err != nil {
 			t.Fatal(err)

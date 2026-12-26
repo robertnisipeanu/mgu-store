@@ -19,4 +19,6 @@ gcc -shared -fPIC -o "$work/libfwd.so" test/fixture_fwd.c
 gcc -o "$work/hooks" test/hooks.c -L"$work" -lfwd -ldl -Wl,-rpath,"$work"
 calls=$(LD_PRELOAD="$work/guard.so" "$work/hooks") || { echo "FAIL hooks: $calls"; exit 1; }
 echo "ok   hooks: outside oapcontroller each hook calls the function it interposes ($calls of 4), a missing one is never called"
+gcc -O2 -Wall -Werror -o "$work/load_apps" test/load_apps.c -ldl
+"$work/load_apps"
 FIXTURES=$work node test/test_wipe_guard.js

@@ -332,8 +332,9 @@ bool find_interface(const std::vector<std::string> &files, const std::string &ap
     for (auto &n : names) {
         std::string f = apps_dir + "/" + n + "/someipInterfaces/" + ID7_INTERFACE;
         Json c;
-        if (read_json(f, MAX_INTERFACE_JSON, c) && instance_count(c) > best) {
-            best = instance_count(c);
+        size_t count = read_json(f, MAX_INTERFACE_JSON, c) ? instance_count(c) : 0;
+        if (count > best) {
+            best = count;
             file = f;
             config = std::move(c);
         }
@@ -440,11 +441,6 @@ static std::map<std::string, uint32_t> read_apps(const std::string &dir, const L
         }
     }
     return apps;
-}
-
-std::map<std::string, uint32_t> read_apps(const std::string &dir, const Log &log)
-{
-    return AppsReader(dir, log)();
 }
 
 const std::map<std::string, uint32_t> &AppsReader::operator()()
@@ -638,7 +634,7 @@ static const Json *path(const Json &j, std::initializer_list<const char *> keys)
 {
     const Json *p = &j;
     for (const char *k : keys)
-        if (!p || !(p = p->get(k)))
+        if (!(p = p->get(k)))
             return nullptr;
     return p;
 }
@@ -670,7 +666,8 @@ bool Hmi::load(const Json &c, std::string &error)
     }
     major = (uint8_t)v;
     minor = 0;
-    if (path(c, {"version", "minor"}) && !get_id(path(c, {"version", "minor"}), 0xffffffffu, minor)) {
+    const Json *minor_version = path(c, {"version", "minor"});
+    if (minor_version && !get_id(minor_version, 0xffffffffu, minor)) {
         error = "bad version.minor";
         return false;
     }
@@ -680,7 +677,7 @@ bool Hmi::load(const Json &c, std::string &error)
         return false;
     }
     for (auto &m : in->members) {
-        if (!get_id(c.get("instances")->get(m.first), 0xffff, v)) {
+        if (!get_id(in->get(m.first), 0xffff, v)) {
             error = "bad instance " + m.first;
             return false;
         }
@@ -701,10 +698,8 @@ bool Hmi::load(const Json &c, std::string &error)
     }
     stack_event = (uint16_t)v;
     /* without a notify event the app in front is still reported; what covers it is not */
-    if (!path(c, {"events", "notify"})) {
-        notify_schema = nullptr;
+    if (!path(c, {"events", "notify"}))
         return true;
-    }
     if (!get_id(path(c, {"events", "notify", "id"}), 0xffff, v) || !notify_schema ||
         !groups(path(c, {"events", "notify", "groups"}), notify_groups)) {
         error = "no notify event";
@@ -758,8 +753,7 @@ void Gate::report()
     for (auto &s : shown)
         in.push_back(s.first);
     std::string l = line("foreground", uids_of(in));
-    if (!reported || l != last) {
-        reported = true;
+    if (l != last) {
         last = l;
         write(l + "\n");
     }
@@ -777,9 +771,8 @@ void Gate::report_covered(bool settled)
             covered.push_back(s.first);
     }
     std::set<uint32_t> uids = uids_of(covered);
-    std::string l = line("covered", uids);
     arm(-1);
-    if (l == last_covered)
+    if (uids == last_covered_set)
         return;
     if (!settled)
         for (uint32_t uid : uids)
@@ -787,9 +780,8 @@ void Gate::report_covered(bool settled)
                 arm(COVER_SETTLE_MS);
                 return;
             }
-    last_covered = l;
     last_covered_set = uids;
-    write(l + "\n");
+    write(line("covered", uids) + "\n");
 }
 
 void Gate::start()

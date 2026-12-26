@@ -27,6 +27,7 @@ package main
 // (stockUse) is not taken (link "unavailable").
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -924,12 +925,7 @@ func (p *wifiProvider) publish(st wifiStatus) {
 	if st.Link == "connected" && p.ip != "" {
 		st.Link, st.IP = "online", p.ip
 	}
-	if st.Error == nil && p.err != "" && st.Enabled {
-		msg := p.err
-		st.Error = &msg
-	}
-	if st.Error == nil && p.note != "" && st.Enabled {
-		msg := p.note
+	if msg := cmp.Or(p.err, p.note); st.Enabled && st.Error == nil && msg != "" {
 		st.Error = &msg
 	}
 	old := p.st
@@ -1043,14 +1039,19 @@ func (p *wifiProvider) own() error {
 // wifiLinkKeep turns IPv6 off on the interface and returns how it was,
 // leaving it up or down.
 func wifiLinkKeep(iface string) (linkState, error) {
+	_, st, err := prepareWiFiLink(iface)
+	return st, err
+}
+
+func prepareWiFiLink(iface string) (netlink.Link, linkState, error) {
 	link, err := netlink.LinkByName(iface)
 	if err != nil {
-		return linkState{}, err
+		return nil, linkState{}, err
 	}
 	a := link.Attrs()
 	st := linkState{Index: a.Index, Name: iface, OrigName: iface, WasUp: a.Flags&net.FlagUp != 0}
 	st.IPv6, _ = readSysctl(ipv6Sysctl(iface))
-	return st, disableIPv6(iface)
+	return link, st, disableIPv6(iface)
 }
 
 // restoreLink puts the interface back as ls says; keepAdmin: only its IPv6
@@ -1061,19 +1062,15 @@ func restoreLink(ls linkState, keepAdmin bool) {
 		return
 	}
 	if ls.IPv6 != "" {
-		writeSysctl(ipv6Sysctl(ls.OrigName), ls.IPv6)
+		if link, err := netlink.LinkByIndex(ls.Index); err == nil && link.Attrs().Name == ls.OrigName {
+			writeSysctl(ipv6Sysctl(ls.OrigName), ls.IPv6)
+		}
 	}
 }
 
 func wifiLinkUp(iface string) (linkState, error) {
-	link, err := netlink.LinkByName(iface)
+	link, st, err := prepareWiFiLink(iface)
 	if err != nil {
-		return linkState{}, err
-	}
-	a := link.Attrs()
-	st := linkState{Index: a.Index, Name: iface, OrigName: iface, WasUp: a.Flags&net.FlagUp != 0}
-	st.IPv6, _ = readSysctl(ipv6Sysctl(iface))
-	if err := disableIPv6(iface); err != nil {
 		return st, err
 	}
 	if err := netlink.LinkSetUp(link); err != nil {
@@ -1136,9 +1133,7 @@ func restoreWiFi(record string, toCar bool) {
 	case json.Unmarshal(b, &rec) != nil || rec.Link.Index <= 0:
 	case rec.GivenBack:
 	case toCar:
-		if rec.Link.IPv6 != "" {
-			writeSysctl(ipv6Sysctl(rec.Link.OrigName), rec.Link.IPv6)
-		}
+		restoreLink(rec.Link, true)
 		rec.GivenBack = true
 		if writeJSON(record, rec, 0644) == nil {
 			return

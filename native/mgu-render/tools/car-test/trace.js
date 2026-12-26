@@ -45,7 +45,7 @@ function analyse(render, store) {
     };
     const S = { start: by(store, 'build-start'), end: by(store, 'build-end'), send: by(store, 'send'), touch: by(store, 'touch') };
     const R = { rx: by(render, 'frame-rx'), ds: by(render, 'draw-start'), de: by(render, 'draw-end'), commit: by(render, 'commit'),
-        cb: by(render, 'callback'), same: by(render, 'frame-same'), tin: by(render, 'touch-in'), tfwd: by(render, 'touch-fwd') };
+        cb: by(render, 'callback'), same: by(render, 'frame-same'), tin: by(render, 'touch-in') };
     const ticks = store.filter((e) => e.step === 'tick');
     const touches = store.filter((e) => e.step === 'touch');
     const steps = [

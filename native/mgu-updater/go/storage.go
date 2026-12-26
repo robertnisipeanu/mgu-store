@@ -407,10 +407,7 @@ func (m *mountTable) resolve(id string, lower bool) string {
 	return m.resolve(best, false)
 }
 
-// cgroupUnit: the systemd service a process runs in, from its
-// /proc/<pid>/cgroup: the systemd hierarchy's path (cgroup v1's
-// name=systemd, else v2's), its innermost .service; "" for none.
-func cgroupUnit(lines []string) string {
+func cgroupPath(lines []string) string {
 	path := ""
 	for _, l := range lines {
 		f := strings.SplitN(l, ":", 3)
@@ -418,13 +415,20 @@ func cgroupUnit(lines []string) string {
 			continue
 		}
 		if f[1] == "name=systemd" {
-			path = f[2]
-			break
+			return f[2]
 		}
 		if f[0] == "0" && f[1] == "" {
 			path = f[2]
 		}
 	}
+	return path
+}
+
+// cgroupUnit: the systemd service a process runs in, from its
+// /proc/<pid>/cgroup: the systemd hierarchy's path (cgroup v1's
+// name=systemd, else v2's), its innermost .service; "" for none.
+func cgroupUnit(lines []string) string {
+	path := cgroupPath(lines)
 	parts := strings.Split(path, "/")
 	for i := len(parts) - 1; i >= 0; i-- {
 		if strings.HasSuffix(parts[i], ".service") {

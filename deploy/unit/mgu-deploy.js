@@ -2022,13 +2022,9 @@ function bootListsPlan() {
 /* Shared lock, snapshot and rootfs window for status's upkeep steps. */
 var statusBatch = null;
 function statusAcquireLock() {
-    if (!statusBatch) return statusLock();
     if (statusBatch.locked) return true;
     if (statusLock()) { statusBatch.locked = true; return true; }
     return false;
-}
-function statusReleaseLock(hadLock) {
-    if (!statusBatch && hadLock) releaseLock();
 }
 function queueStatusRootfs(snapName, paths, ops, result, reload, onCommit, onError) {
     statusBatch.paths = statusBatch.paths.concat(paths);
@@ -2037,7 +2033,7 @@ function queueStatusRootfs(snapName, paths, ops, result, reload, onCommit, onErr
     return result;
 }
 function flushStatusBatch(reloadBy) {
-    if (!statusBatch || !statusBatch.ops.length) return;
+    if (!statusBatch.ops.length) return;
     var steps = statusBatch.steps, paths = statusBatch.paths, ops = statusBatch.ops;
     statusBatch.steps = []; statusBatch.paths = []; statusBatch.ops = [];
     var out = process.stdout.write;
@@ -2069,7 +2065,7 @@ function flushStatusBatch(reloadBy) {
  * per list it changes or does not. Returns { state: ok | changed |
  * pending | error, reason }: pending is tried again at the next status. */
 function syncBootLists() {
-    var out = process.stdout.write, locked = false;
+    var out = process.stdout.write;
     function failed(errors, done) {
         errors.forEach(function (m) { process.stderr.write('mgu-deploy: restart lists not updated: ' + m + '\n'); });
         return { state: 'error', reason: done.concat(errors).join('; ') };
@@ -2087,8 +2083,7 @@ function syncBootLists() {
         if (statusReadOnly) return { state: 'pending', reason: 'read-only' };
         var busy = plan.ops.length && rootBusy();
         if (busy) return { state: 'pending', reason: busy };
-        locked = statusAcquireLock();
-        if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
+        if (!statusAcquireLock()) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
         plan = bootListsPlan();
         if (!plan.ops.length && !plan.record) return idle();
         if (!plan.ops.length) {
@@ -2108,27 +2103,18 @@ function syncBootLists() {
             return { state: 'changed', reason: line && !plan.rec ? line : lines.join('; ') };
         };
         var paths = [CFG.crashList, CFG.recmgr, CRASH_OWNED, RECMGR_OWNED];
-        if (statusBatch) {
-            var res = { state: 'changed', reason: '' };
-            return queueStatusRootfs('crash-list', paths, plan.ops, res, false, function (remounts) {
-                var r = finish(remounts);
-                res.state = r.state; res.reason = r.reason;
-            }, function (e) {
-                process.stderr.write('mgu-deploy: restart lists not updated: ' + e.message + '\n');
-                res.state = 'error'; res.reason = e.message;
-            });
-        }
-        takeSnapshot('crash-list', paths);
-        var remounts = rootMountMode() === 'ro';
-        rootfsWindow(plan.ops);
-        var done = finish(remounts);
-        pruneBackups();
-        return done;
+        var res = { state: 'changed', reason: '' };
+        return queueStatusRootfs('crash-list', paths, plan.ops, res, false, function (remounts) {
+            var r = finish(remounts);
+            res.state = r.state; res.reason = r.reason;
+        }, function (e) {
+            process.stderr.write('mgu-deploy: restart lists not updated: ' + e.message + '\n');
+            res.state = 'error'; res.reason = e.message;
+        });
     } catch (e) {
         process.stderr.write('mgu-deploy: restart lists not updated: ' + e.message + '\n');
         return { state: 'error', reason: e.message };
     } finally {
-        statusReleaseLock(locked);
         process.stdout.write = out;
     }
 }
@@ -2141,7 +2127,7 @@ function syncBootLists() {
  * daemon-reload, and a service takes it at its next start. Returns
  * { state: ok | changed | pending | error, reason }. */
 function syncLimits() {
-    var out = process.stdout.write, locked = false;
+    var out = process.stdout.write;
     process.stdout.write = function () { return true; };
     try {
         if (!FAKE && process.getuid() !== 0) return { state: 'pending', reason: 'status not run as root' };
@@ -2151,8 +2137,7 @@ function syncLimits() {
         if (statusReadOnly) return { state: 'pending', reason: 'read-only' };
         var busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
-        locked = statusAcquireLock();
-        if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
+        if (!statusAcquireLock()) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
         var plan = limitsPlan(installedTools(), null), guard = safeModePlan(false), wipe = wipeGuardPlan(false);
         if (!plan.ops.length && !guard.changed && !wipe.changed) return { state: 'ok', reason: 'up to date' };
         busy = rootBusy();
@@ -2161,26 +2146,17 @@ function syncLimits() {
             guard.changed ? 'safe mode guard ' + SAFE_MODE_UNIT : '',
             wipe.changed ? 'crash wipe guard ' + WIPE_GUARD_UNIT : ''].filter(Boolean).join('; ');
         var paths = plan.paths.concat(guard.paths, wipe.paths), ops = guard.ops.concat(wipe.ops, plan.ops);
-        if (statusBatch) {
-            var res = { state: 'changed', reason: line };
-            return queueStatusRootfs('service-limits', paths, ops, res, true, function () {
-                process.stderr.write('service limits: ' + line + '\n');
-            }, function (e) {
-                process.stderr.write('mgu-deploy: service limits not updated: ' + e.message + '\n');
-                res.state = 'error'; res.reason = e.message;
-            });
-        }
-        takeSnapshot('service-limits', paths);
-        rootfsWindow(ops);
-        daemonReload();
-        process.stderr.write('service limits: ' + line + '\n');
-        pruneBackups();
-        return { state: 'changed', reason: line };
+        var res = { state: 'changed', reason: line };
+        return queueStatusRootfs('service-limits', paths, ops, res, true, function () {
+            process.stderr.write('service limits: ' + line + '\n');
+        }, function (e) {
+            process.stderr.write('mgu-deploy: service limits not updated: ' + e.message + '\n');
+            res.state = 'error'; res.reason = e.message;
+        });
     } catch (e) {
         process.stderr.write('mgu-deploy: service limits not updated: ' + e.message + '\n');
         return { state: 'error', reason: e.message };
     } finally {
-        statusReleaseLock(locked);
         process.stdout.write = out;
     }
 }
@@ -2200,7 +2176,7 @@ function syncLimits() {
 var ID8_LIVE_RECORD = path.join(DEPLOY_DIR, 'id8-live.json');
 function syncLiveId8(reloadBy) {
     if (!isId8()) return null;
-    var out = process.stdout.write, locked = false, rec = readJsonOrNull(ID8_LIVE_RECORD) || {};
+    var out = process.stdout.write, rec = readJsonOrNull(ID8_LIVE_RECORD) || {};
     var key = [shaOrNull(mainJs()), VERSION, shaOrNull(privacyTool())].join(' ');
     var done = function (why) { writeAtomic(ID8_LIVE_RECORD, JSON.stringify({ on: new Date().toISOString() }) + '\n', 0o644); return why; };
     process.stdout.write = function () { return true; };
@@ -2213,8 +2189,7 @@ function syncLiveId8(reloadBy) {
         if (!runningInstalled() && !FAKE) return { state: 'pending', reason: 'this deploy tool is not the installed one' };
         var busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
-        locked = statusAcquireLock();
-        if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
+        if (!statusAcquireLock()) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
         if (fallbackPresent()) return { state: 'ok', reason: done('on') };
         try { preflightFallback(); } catch (e) {
             if (!isRefusal(e)) throw e;
@@ -2224,7 +2199,7 @@ function syncLiveId8(reloadBy) {
         busy = rootBusy();
         if (busy) return { state: 'pending', reason: busy };
         // ensureFallback reads CFG.recmgr, so commit any queued boot-list edit first
-        if (statusBatch && statusBatch.ops.some(function (op) { return op.path === CFG.recmgr; })) {
+        if (statusBatch.ops.some(function (op) { return op.path === CFG.recmgr; })) {
             flushStatusBatch(reloadBy);
         }
         var state = loadState();
@@ -2238,7 +2213,6 @@ function syncLiveId8(reloadBy) {
         process.stderr.write('mgu-deploy: live app installs not turned on: ' + e.message + '\n');
         return { state: 'error', reason: e.message };
     } finally {
-        statusReleaseLock(locked);
         process.stdout.write = out;
     }
 }
@@ -3072,16 +3046,13 @@ function validateTool(file, dir, c) {
         throw refuse(file + ': mguProvides is one lower-case name, e.g. "renderer"');
     }
     if (c.keepRunning !== undefined && typeof c.keepRunning !== 'boolean') throw refuse(file + ': keepRunning is true or false');
-    if (c.postInstall !== undefined && (!Array.isArray(c.postInstall) || !c.postInstall.length ||
-        !c.postInstall.every(function (x) { return typeof x === 'string'; }) ||
-        !c.files.some(function (f) { return f.path === c.postInstall[0]; }))) {
-        throw refuse(file + ': postInstall is a list: one of its files, then its arguments');
-    }
-    if (c.check !== undefined && (!Array.isArray(c.check) || !c.check.length ||
-        !c.check.every(function (x) { return typeof x === 'string'; }) ||
-        !c.files.some(function (f) { return f.path === c.check[0]; }))) {
-        throw refuse(file + ': check is a list: one of its files, then its arguments');
-    }
+    ['postInstall', 'check'].forEach(function (k) {
+        var cmd = c[k];
+        if (cmd !== undefined && (!Array.isArray(cmd) || !cmd.length || !cmd.every(function (x) { return typeof x === 'string'; }) ||
+            !c.files.some(function (f) { return f.path === cmd[0]; }))) {
+            throw refuse(file + ': ' + k + ' is a list: one of its files, then its arguments');
+        }
+    });
     ['activate', 'deactivate'].forEach(function (k) {
         if (c[k] !== undefined && !hookOk(c, k)) throw refuse(file + ': ' + k + ' ' + HOOK_SHAPE);
     });
@@ -5680,7 +5651,7 @@ function releaseUids(uids) {
 }
 /* <id>@<version>.tgz and <id>-<version>.tgz: every package of this app. */
 function isPackageOf(id, name) {
-    return name.indexOf(id) === 0 && /^[@-]\d+\.\d+\.\d+.*\.tgz$/.test(name.slice(id.length));
+    return name.indexOf(id) === 0 && /^[@-]\d+\.\d+\.\d+[^@]*\.tgz$/.test(name.slice(id.length));
 }
 function preinstalledFor(id) {
     var d = preinstalledDir(), out = [];
@@ -6844,7 +6815,7 @@ function appStale(app) {
 }
 /* For a current app a: { why, artifact: the package to install } when the
  * app manager waits for its update, else null. */
-function setUpElsewhere(a, existing, stage) {
+function setUpElsewhere(a, existing) {
     var why = appStale(existing);
     return why ? { why: why, artifact: a.prepare ? prepareApp(a) : a } : null;
 }
@@ -7452,22 +7423,19 @@ function touchedForUninstall(id) {
 /* ---- iDrive 8: app changes at the next start ------------------------------------------ */
 /* MainApp-21 (iDrive 8) installs an app it finds in its preinstalled_apps
  * when provisioning, the six das files under /usr/share/tm/prov, lists it,
- * at its start. It does not update a preinstalled app in place, and nothing
- * of an app is removed while it runs. So an app install or uninstall on
- * iDrive 8 is queued (id8/pending.json, the package in id8/queue/) and
- * applied at the next start by mgu-deploy-apply.service, before
+ * at its start. Queued changes (id8/pending.json, packages in id8/queue/)
+ * that do not wait for the live hook run via mgu-deploy-apply.service before
  * oapcontroller, the way IterioDev's App Manager does
  * (github.com/IterioDev/mgu-app-store, appmanager-service/oap.js):
- *   install    the installed version uninstalled first, the package as
- *              preinstalled_apps/<id>@<version>.tgz, the app's two lines
- *              in every das file; the uninstalled version comes back at
+ *   install    preinstalled_apps/<id>@<version>.tgz and the app's two
+ *              lines in every das file, then the installed version moved
+ *              aside. The uninstalled version comes back at
  *              the start after, should MainApp-21 not have installed the
  *              new one (confirmId8);
- *   uninstall  its registry entry, home and personal copies, vsomeip
- *              policy folder, uids.txt line and diag status entries; then
- *              its packages and das lines.
- * What goes is moved to id8/trash/<time>/ (the 3 newest kept). The
- * package is installed in npm format (files under package/), with what
+ *   uninstall  its packages, das lines, vsomeip policy folder, uids.txt
+ *              line, diag status entries, registry entry, home and personal copies.
+ * The three newest id8/trash/<time>/ folders and any with unfinished
+ * recovery are kept. Packages use npm format (files under package/), with what
  * MainApp-21 needs and it lacks added (id8Complete). */
 var ID8_DIR = path.join(DEPLOY_DIR, 'id8');
 var ID8_PENDING = path.join(ID8_DIR, 'pending.json');
@@ -8080,12 +8048,23 @@ function filledByManager() {
 function fallbackUnitOld() {
     return fallbackPresent() && !bytesEqualFile(fs.readFileSync(fallbackUnitSource()), path.join(CFG.systemd, FALLBACK_UNIT));
 }
+function queueListingUnit(ids, done) {
+    var busy = rootBusy();
+    if (busy) return { state: ids.length ? 'changed' : 'pending', reason: done.concat(['boot unit: ' + busy]).join('; ') };
+    var res = { state: 'changed', reason: done.concat(['boot unit brought up to date']).join('; ') };
+    var unit = path.join(CFG.systemd, FALLBACK_UNIT);
+    return queueStatusRootfs('listing', [unit], [{ type: 'copy', src: fallbackUnitSource(), path: unit, mode: 0o644 }],
+        res, true, null, function (e) {
+            process.stderr.write('mgu-deploy: our apps not listed again: ' + e.message + '\n');
+            res.state = 'error'; res.reason = e.message;
+        });
+}
 /* status, run as root: relistId8, and the fallback's boot unit file
  * brought up to date (main.js stays bound as it is); both count from
  * MainApp-21's next start. */
 function syncListingId8() {
     if (!isId8()) return null;
-    var out = process.stdout.write, locked = false;
+    var out = process.stdout.write;
     process.stdout.write = function () { return true; };
     try {
         if (!id8Unlisted().length && !fallbackUnitOld()) return { state: 'ok', reason: 'every app of ours is listed' };
@@ -8093,31 +8072,15 @@ function syncListingId8() {
         if (held) return { state: 'pending', reason: held };
         if (!runningInstalled() && !FAKE) return { state: 'pending', reason: 'this deploy tool is not the installed one' };
         if (!mgrDataReady()) return { state: 'pending', reason: 'the app manager has not created its data folder yet' };
-        locked = statusAcquireLock();
-        if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
+        if (!statusAcquireLock()) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
         var ids = relistId8(), done = ids.length ? ['listed ' + ids.join(', ')] : [];
         if (ids.length) process.stderr.write('listed for the provisioning fallback, from the next start: ' + ids.join(', ') + '\n');
-        if (fallbackUnitOld()) {
-            var busy = rootBusy();
-            if (busy) return { state: ids.length ? 'changed' : 'pending', reason: done.concat(['boot unit: ' + busy]).join('; ') };
-            if (statusBatch) {
-                var res = { state: 'changed', reason: done.concat(['boot unit brought up to date']).join('; ') };
-                return queueStatusRootfs('listing', [path.join(CFG.systemd, FALLBACK_UNIT)],
-                    [{ type: 'copy', src: fallbackUnitSource(), path: path.join(CFG.systemd, FALLBACK_UNIT), mode: 0o644 }],
-                    res, true, null, function (e) {
-                        process.stderr.write('mgu-deploy: our apps not listed again: ' + e.message + '\n');
-                        res.state = 'error'; res.reason = e.message;
-                    });
-            }
-            refreshFallbackUnit();
-            done.push('boot unit brought up to date');
-        }
+        if (fallbackUnitOld()) return queueListingUnit(ids, done);
         return { state: 'changed', reason: done.join('; ') };
     } catch (e) {
         process.stderr.write('mgu-deploy: our apps not listed again: ' + e.message + '\n');
         return { state: 'error', reason: e.message };
     } finally {
-        statusReleaseLock(locked);
         process.stdout.write = out;
     }
 }
@@ -8143,7 +8106,7 @@ function layFallbackUnit(src) {
  * them. Null on a unit with neither the fallback nor an app of ours. */
 function syncListingId7() {
     if (isId8() || (!fallbackPresent() && !ourInstalledApps().length)) return null;
-    var out = process.stdout.write, locked = false;
+    var out = process.stdout.write;
     process.stdout.write = function () { return true; };
     try {
         var unitOld = function () { return unitInfo().hmi === 'ID7' && fallbackUnitOld(); };
@@ -8151,8 +8114,7 @@ function syncListingId7() {
         var held = statusHeld();
         if (held) return { state: 'pending', reason: held };
         if (!runningInstalled() && !FAKE) return { state: 'pending', reason: 'this deploy tool is not the installed one' };
-        locked = statusAcquireLock();
-        if (!locked) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
+        if (!statusAcquireLock()) return { state: 'pending', reason: 'another mgu-deploy run holds the lock' };
         var s = loadState(), ids = listUnlistedId7(s), done = [];
         if (ids.length) {
             saveState(s);
@@ -8160,28 +8122,13 @@ function syncListingId7() {
             process.stderr.write('listed for the provisioning fallback, ' + when + ': ' + ids.join(', ') + '\n');
             done.push('listed ' + ids.join(', ') + '; their tiles show ' + when);
         }
-        if (unitOld()) {
-            var busy = rootBusy();
-            if (busy) return { state: ids.length ? 'changed' : 'pending', reason: done.concat(['boot unit: ' + busy]).join('; ') };
-            if (statusBatch) {
-                var res = { state: 'changed', reason: done.concat(['boot unit brought up to date']).join('; ') };
-                return queueStatusRootfs('listing', [path.join(CFG.systemd, FALLBACK_UNIT)],
-                    [{ type: 'copy', src: fallbackUnitSource(), path: path.join(CFG.systemd, FALLBACK_UNIT), mode: 0o644 }],
-                    res, true, null, function (e) {
-                        process.stderr.write('mgu-deploy: our apps not listed again: ' + e.message + '\n');
-                        res.state = 'error'; res.reason = e.message;
-                    });
-            }
-            refreshFallbackUnit();
-            done.push('boot unit brought up to date');
-        }
+        if (unitOld()) return queueListingUnit(ids, done);
         if (!done.length) return { state: 'ok', reason: 'every app of ours is listed' };
         return { state: 'changed', reason: done.join('; ') };
     } catch (e) {
         process.stderr.write('mgu-deploy: our apps not listed again: ' + e.message + '\n');
         return { state: 'error', reason: e.message };
     } finally {
-        statusReleaseLock(locked);
         process.stdout.write = out;
     }
 }
@@ -8316,7 +8263,9 @@ function uninstallLiveId8(id) {
         rmrf(appEntryFile(id) + '.tmp');
         discardOrKeep(home);
         queueId8({ id: id });
-        writePending(readPending(), readUnconfirmed().filter(function (u) { return u.id !== id; }));
+        var pending = readUnconfirmed();
+        writePending(readPending(), pending.filter(function (u) { return u.id !== id; }));
+        pending.forEach(function (u) { if (u.id === id) finishId8Recovery(u); });
         listLocalOnly(id);
     } catch (e) {
         e.taken = true;
@@ -8561,18 +8510,17 @@ function trashPath(p, bin, ops, log, moved) {
     log(p);
     return true;
 }
-/* Everything of an installed app but its package and das lines. */
-function uninstallId8(id, bin, ops, log, moved) {
-    var entry = readJsonOrNull(appEntryFile(id)), uid = entry && Number(entry.userId) > 0 ? entry.userId : null;
-    trashPath(appEntryFile(id), bin, ops, log, moved);
-    if (uid) {
-        id8AppFolders(uid).forEach(function (p) { trashPath(p, bin, ops, log, moved); });
+function removeId8Records(id, log, undo) {
+    function edit(file, text) {
+        undo.push({ path: file, before: fs.readFileSync(file) });
+        fs.writeFileSync(file, text);
+        log(file + ' -' + id);
     }
     var uids = uidsFile();
     if (fs.existsSync(uids)) {
         var lines = fs.readFileSync(uids, 'utf8').split('\n');
         var keep = lines.filter(function (l) { return l.split('=')[1] !== id; });
-        if (keep.length !== lines.length) { fs.writeFileSync(uids, keep.join('\n')); log(uids + ' -' + id); }
+        if (keep.length !== lines.length) edit(uids, keep.join('\n'));
     }
     ['diagOapInstallationStatus.json', 'diagOapDownloadStatus.json'].forEach(function (n) {
         var f = path.join(mgrHome(), 'data', n), j = readJsonOrNull(f), changed = 0;
@@ -8585,11 +8533,10 @@ function uninstallId8(id, bin, ops, log, moved) {
                 changed += b - j[k].length;
             }
         });
-        if (changed) { fs.writeFileSync(f, JSON.stringify(j)); log(f + ' -' + id); }
+        if (changed) edit(f, JSON.stringify(j));
     });
 }
-/* Each das file with the app's two lines added (add) or taken out:
- * [{ path, text, st }] of the files that change. */
+/* Keep the original text to undo a partially applied update. */
 function dasEdits(id, add) {
     var out = [];
     DAS.forEach(function (d) {
@@ -8614,7 +8561,7 @@ function dasEdits(id, add) {
         } else {
             keep = lines.filter(function (l) { return l.trim() !== dasAppLine(id) && l.trim() !== dasEnableLine(id); });
         }
-        if (keep.join('\n') !== lines.join('\n')) out.push({ path: f, text: keep.join('\n'), st: st });
+        if (keep.join('\n') !== lines.join('\n')) out.push({ path: f, text: keep.join('\n'), before: lines.join('\n'), st: st });
     });
     return out;
 }
@@ -8646,14 +8593,40 @@ function applyId8(c, bin, log) {
         dest = path.join(preinstalledDir(), c.id + '@' + c.version + '.tgz');
     }
     edits = dasEdits(c.id, install);
-    var entry = install ? readJsonOrNull(appEntryFile(c.id)) : null;
-    if (entry && Number(entry.userId) > 0) kept = keepPreviousId8(c, entry.userId, bin);
-    uninstallId8(c.id, bin, ops, log, moved);
-    preinstalledFor(c.id).forEach(function (p) { trashPath(p, bin, ops, log, moved); });
-    if (install) { ops.push({ type: 'copy', src: c.file, path: dest, mode: 0o644, uid: 0, gid: 0 }); log(dest); }
-    rootfsWindow(ops.concat(dasOps(edits)));
-    edits.forEach(function (e) { log(e.path + (install ? ' +' : ' -') + c.id); });
-    if (install && sha256File(dest) !== c.sha256) throw fail('package checksum mismatch at ' + dest);
+    var entry = readJsonOrNull(appEntryFile(c.id)), uid = entry && Number(entry.userId) > 0 ? entry.userId : null;
+    var paths = [appEntryFile(c.id)].concat(uid ? id8AppFolders(uid) : [], preinstalledFor(c.id)), undo = [];
+    if (install && uid) {
+        kept = keepPreviousId8(c, uid, bin);
+        // If undo also fails, this can be the only copy of the user's data.
+        writeAtomic(path.join(bin, '.recover-' + c.id), JSON.stringify(kept) + '\n', 0o600);
+    }
+    function move(p) { trashPath(p, bin, ops, log, moved); }
+    try {
+        /* Leave the registry and user data in place until the package reads
+         * back correctly, even when the rootfs window fails partway. */
+        paths.filter(systemPath).forEach(move);
+        if (install) { ops.push({ type: 'copy', src: c.file, path: dest, mode: 0o644, uid: 0, gid: 0 }); log(dest); }
+        rootfsWindow(ops.concat(dasOps(edits)));
+        edits.forEach(function (e) { log(e.path + (install ? ' +' : ' -') + c.id); });
+        if (install && sha256File(dest) !== c.sha256) throw fail('package checksum mismatch at ' + dest);
+        removeId8Records(c.id, log, undo);
+        paths.forEach(function (p) { if (!systemPath(p)) move(p); });
+    } catch (e) {
+        if (kept) {
+            var back = [];
+            moved.slice().reverse().forEach(function (p) {
+                if (!systemPath(p)) moveTree(path.join(bin, p), p, kept.acl ? aclFor(kept.acl, p) : null);
+                else if (p === dest || !lstatOrNull(p)) back.push(restoreId8Op(bin, p));
+            });
+            undo.forEach(function (f) { fs.writeFileSync(f.path, f.before); });
+            if (paths.indexOf(dest) < 0 && lstatOrNull(dest)) back.push({ type: 'delete', path: dest });
+            var changed = edits.filter(function (d) { return fs.readFileSync(d.path, 'utf8') !== d.before; });
+            changed.forEach(function (d) { d.text = d.before; });
+            rootfsWindow(back.concat(dasOps(changed)));
+            finishId8Recovery(kept);
+        }
+        throw e;
+    }
     if (kept) kept.moved = moved;
     return kept;
 }
@@ -8673,6 +8646,18 @@ function keepPreviousId8(c, uid, bin) {
     kept.acl = path.join(bin, c.id + '.acl');
     aclRecord(present, kept.acl);
     return kept;
+}
+function finishId8Recovery(u) {
+    // Older versions write pending.json without a recovery marker.
+    if (!u || typeof u.bin !== 'string' || path.dirname(path.resolve(u.bin)) !== ID8_TRASH ||
+        typeof u.id !== 'string' || path.basename(u.id) !== u.id) return;
+    try { fs.unlinkSync(path.join(u.bin, '.recover-' + u.id)); }
+    catch (e) { if (e.code !== 'ENOENT') warn(e.message); }
+}
+function restoreId8Op(bin, p) {
+    var from = path.join(bin, p);
+    return fs.lstatSync(from).isDirectory() ? { type: 'tree', src: from, path: p } :
+        { type: 'copy', src: from, path: p, mode: 0o644, uid: 0, gid: 0 };
 }
 /* At the start after an update, before MainApp-21: with no registry entry
  * for the app, MainApp-21 did not install the new version, and the one it
@@ -8713,9 +8698,7 @@ function confirmId8(u, bin) {
         }
         u.moved.forEach(function (p) {
             if (!isRootfsPath(p)) return;
-            var from = path.join(u.bin, p);
-            ops.push(fs.lstatSync(from).isDirectory() ? { type: 'tree', src: from, path: p } :
-                { type: 'copy', src: from, path: p, mode: 0o644, uid: 0, gid: 0 });
+            ops.push(restoreId8Op(u.bin, p));
             log(p);
         });
         trashPath(placed, bin, ops, log);
@@ -8753,8 +8736,9 @@ function recoverId8(r, bin) {
             if (c !== null) say(r.id + ': back, with its data');
         } else {
             if (!fs.existsSync(r.file) || sha256File(r.file) !== r.sha256) throw fail('its kept package is missing or changed');
-            applyId8({ action: 'install', id: r.id, version: r.version, file: r.file, sha256: r.sha256 }, bin,
+            var previous = applyId8({ action: 'install', id: r.id, version: r.version, file: r.file, sha256: r.sha256 }, bin,
                 function (l) { res.log.push(l); });
+            finishId8Recovery(previous);
             say(r.id + ' ' + r.version + ': installed for MainApp after a reinstall cut short; its data follows at the next start');
         }
         res.ok = true;
@@ -8785,7 +8769,11 @@ function cmdApplyPending() {
     changes = readPending();
     /* each update is looked at once: its record goes before anything moves */
     if (unconfirmed.length) writePending(changes, []);
-    unconfirmed.forEach(function (u) { var r = confirmId8(u, bin); if (r) results.push(r); });
+    unconfirmed.forEach(function (u) {
+        var r = confirmId8(u, bin);
+        if (!r || r.ok) finishId8Recovery(u);
+        if (r) results.push(r);
+    });
     var waiting = changes.filter(updateWaitsForHook);
     waiting.forEach(function (c) {
         say(c.id + ' ' + c.version + ': waits for MainApp-21 to update it in place; ' +
@@ -8816,7 +8804,11 @@ function cmdApplyPending() {
     writePending(waiting, kept);
     if (fs.existsSync(ID8_TRASH)) {
         var keep = kept.map(function (k) { return path.basename(k.bin); });
-        var old = fs.readdirSync(ID8_TRASH).sort().filter(function (n) { return keep.indexOf(n) < 0; });
+        var old = fs.readdirSync(ID8_TRASH).sort().filter(function (n) {
+            var dir = path.join(ID8_TRASH, n);
+            return keep.indexOf(n) < 0 && fs.lstatSync(dir).isDirectory() &&
+                !fs.readdirSync(dir).some(function (f) { return f.indexOf('.recover-') === 0; });
+        });
         old.slice(0, Math.max(0, old.length - 3)).forEach(function (n) { rmrf(path.join(ID8_TRASH, n)); });
     }
     var ok = results.every(function (r) { return r.ok; });
@@ -9950,7 +9942,7 @@ function migrateRetired(state, plan) {
         return path.basename(r.bundle) + ' from ' + path.basename(r.from);
     }).join(', ') + '; removing ' + plan.remove.map(function (p) { return path.basename(p); }).join(', ') +
         (plan.signature ? '; ignoreSignatureFailure back to false' : ''));
-    var before = tileMap(), fbWas = fallbackPresent(), bounced = false, backup;
+    var before = tileMap(), bounced = false, backup;
     /* what the manager loads: main.js as bound, AppManagement.js, the copy */
     var loads = function () { return [mainJs(), appManagementJs(), FALLBACK_COPY].map(shaOrNull).join(' '); };
     var loadedBefore = loads(), wasBound = binds() && bindMounted(mainJs());
@@ -10327,10 +10319,10 @@ function artifactTouched(a) {
     return appTouched(a, existing).concat(uplinkDropIns(a.id));
 }
 function cmdCheck(args) {
-    var hard = [], notes = [];
+    var hard = [];
     function line(ok, msg, isHard) {
         say((ok ? msg : 'NOT ' + msg));
-        if (!ok && isHard) hard.push(msg); else if (!ok) notes.push(msg);
+        if (!ok && isHard) hard.push(msg);
     }
     var isRoot = typeof process.getuid === 'function' ? process.getuid() === 0 : false;
     line(FAKE || isRoot, 'running as root' + (FAKE ? ' (fake root)' : ''), !FAKE);
@@ -10396,7 +10388,7 @@ function cmdCheck(args) {
         say('app ' + app.id + ' ' + app.version + ': tile ' +
             (tile.provisioned ? 'provisioned' : (tile.fallback ? 'via fallback' : 'hidden')));
     });
-    var files = args.artifacts.length ? args.artifacts : [];
+    var files = args.artifacts;
     if (!files.length && fs.existsSync(path.join(HERE, 'artifacts'))) {
         try { files = kitArtifacts(); } catch (e) { files = []; }
     }
@@ -11108,7 +11100,7 @@ function installRun(args, afresh) {
             validated.forEach(function (a) {
                 if (a.kind !== 'app' || decisions[a.id].action !== 'current') return;
                 var e = null;
-                try { e = setUpElsewhere(a, decisions[a.id].existing, stage); }
+                try { e = setUpElsewhere(a, decisions[a.id].existing); }
                 catch (err) { warn(a.id + ' ' + a.version + ' is not installed afresh: ' + err.message); }
                 if (!e) return;
                 if (!managerPid()) {
@@ -11133,7 +11125,7 @@ function installRun(args, afresh) {
             }
         });
         if (args.repair) {
-            var lostNow = lostApps(state);
+            var lostNow = lostReport(state).lost;
             validated.forEach(function (a) {
                 if (a.kind === 'app' && !lostNow.some(function (l) { return l.id === a.id && l.version === a.version; })) {
                     throw Object.assign(refuse(a.id + ' ' + a.version + ' is not an app lost from the app manager: nothing to repair'),
@@ -11188,12 +11180,10 @@ function installRun(args, afresh) {
                     if (done.length) say('installed before this failure, and kept: ' + done.join(', '));
                     throw e;
                 }
-                if (!id8) {
-                    try { cleanInterrupted(state); saveState(state); }
-                    catch (e) { warn('what interrupted installs left was not looked at: ' + e.message); }
-                    try { if (listUnlistedId7(state).length) saveState(state); }
-                    catch (e) { warn('our unlisted apps were not listed: ' + e.message); }
-                }
+                try { cleanInterrupted(state); saveState(state); }
+                catch (e) { warn('what interrupted installs left was not looked at: ' + e.message); }
+                try { if (listUnlistedId7(state).length) saveState(state); }
+                catch (e) { warn('our unlisted apps were not listed: ' + e.message); }
             }
             var tx = {}, backup = takeSnapshot('install', artifactTouched(a)), cut = a.kind === 'tool' ? markOf(state, a.id) : null;
             if (cut && !cut.again) { cut.again = true; saveState(state); }
@@ -12122,15 +12112,6 @@ function notedPrevious(id, cur, others) {
 }
 
 /* ---- apps: kept packages and rollback (iDrive 7), unregistered apps ----------- */
-/* Apps for the updater to install again from a package on the unit. On
- * iDrive 7, apps this tool installed (state.json apps) that MainApp's
- * registry no longer has, with the package kept for them: what
- * oapcontroller's wipe leaves. An uninstall drops both the record and the
- * packages, so an app removed on purpose is never one. On iDrive 8,
- * unprovisionedId8. None while another run holds the lock (it may be
- * removing one), and none while the app manager has not created its data
- * folder (after a factory reset). */
-function lostApps(state) { return lostReport(state).lost; }
 var STORE_APP = 'robertn_store';
 var STORE_REPO = 'robertnisipeanu/mgu-store';
 /* Whether the installed updater repairs with install --repair
@@ -12140,6 +12121,14 @@ function repairKeepsSafeMode() {
     var cmp = u && semverCmp(u.version, '0.8.47');
     return cmp === 0 || cmp === 1;
 }
+/* Apps for the updater to install again from a package on the unit. On
+ * iDrive 7, apps this tool installed (state.json apps) that MainApp's
+ * registry no longer has, with the package kept for them: what
+ * oapcontroller's wipe leaves. An uninstall drops both the record and the
+ * packages, so an app removed on purpose is never one. On iDrive 8,
+ * unprovisionedId8. None while another run holds the lock (it may be
+ * removing one), and none while the app manager has not created its data
+ * folder (after a factory reset). */
 /* { lost, held }: lost apps are installed again by the updater; held ones
  * are not, each with why: one the repair installed once already (or
  * failed), one whose rollback did not install (state.json held, until the
@@ -12341,6 +12330,10 @@ function cmdRestore(args) {
     var paths = data.entries.map(function (e) { return e.path; }).concat(fallbackTouched());
     installedTools().forEach(function (t) { paths = paths.concat(toolTouched(t.component)); });
     installedApps().forEach(function (app) { paths.push(appEntryFile(app.id)); });
+    /* A restore can remove packages newer than the one the snapshot names. */
+    data.entries.forEach(function (e) {
+        if (e.kind === 'absent' && path.dirname(e.path) === appsDir()) paths = paths.concat(preinstalledFor(path.basename(e.path, '.json')));
+    });
     /* the limits drop-ins follow the tools as the backup has them */
     paths = paths.concat(limitsPresent().map(limitsPath));
     data.entries.forEach(function (e) {
@@ -12356,6 +12349,7 @@ function cmdRestore(args) {
     try { backup = takeSnapshot('restore', paths); }
     catch (e) { if (unbound) bindCopy(); throw e; }
     var appsBefore = installedApps().map(function (a) { return a.id; }), deactivated = [];
+    var homes = { dir: null, moved: [] };
     try {
         /* each tool the restore moves off its version runs that version's
          * deactivate first, with all of it in place, as a rollback does, and
@@ -12395,7 +12389,7 @@ function cmdRestore(args) {
             var am = /\/data\/apps\/([^/]+)\.json$/.exec(e.path);
             if (e.kind === 'absent' && am) {
                 say('app ' + am[1] + ' was absent in ' + name + '; removing its source tree and package');
-                removeAppSources(am[1]);
+                removeAppSources(am[1], homes);
             }
         });
         var bad = verifySnapshot(dir);
@@ -12424,6 +12418,9 @@ function cmdRestore(args) {
                 state.pending_reboot = state.pending_reboot.filter(function (p) { return p.id !== 'app-privacy'; });
             }
             saveState(state);
+            if (homes.dir) {
+                try { rmrf(homes.dir); } catch (e) { discardOrKeep(homes.dir); }
+            }
         };
         onGuardStop(finish, function () {
             if (removed.length) bounceManager();
@@ -12432,6 +12429,13 @@ function cmdRestore(args) {
         if (removed.length) say('apps removed: ' + removed.join(', ') + ' (manager-side records are not removed)');
         finish();
     } catch (e) {
+        homes.moved.forEach(function (h) {
+            try {
+                if (lstatOrNull(h.home) || uidTakenBy(h.uid, h.id)) throw fail(h.home + ' is in use');
+                fs.renameSync(h.aside, h.home);
+            } catch (err) { warn(h.id + ' kept in ' + h.aside + ': ' + err.message); }
+        });
+        if (homes.dir) tryRmdir(homes.dir);
         if (e.code !== 2) {
             process.stderr.write('restore failed, rolling back from ' + backup + '\n');
             try { restoreSnapshot(backup); settleFallback(); } catch (e2) { process.stderr.write('rollback failed: ' + e2.message + '\n'); }
@@ -12519,11 +12523,18 @@ function preflightFirmware(name, data) {
         (writes.length > 3 ? ' and ' + (writes.length - 3) + ' more' : '') + '). ' +
         'To remove the Store setup, run the installer\'s uninstall');
 }
-function removeAppSources(id) {
+/* The snapshot holds the registry and packages, but not the homes. Keep
+ * them on their own filesystem until the manager restart commits. */
+function removeAppSources(id, homes) {
     if (fs.existsSync(CFG.oap)) {
         fs.readdirSync(CFG.oap).forEach(function (n) {
-            var pkg = readJsonOrNull(path.join(CFG.oap, n, 'source', 'package.json'));
-            if (pkg && pkg.name === id) rmrf(path.join(CFG.oap, n));
+            if (!/^oap_\d+$/.test(n)) return;
+            var home = path.join(CFG.oap, n), pkg = readJsonOrNull(path.join(home, 'source', 'package.json'));
+            if (!pkg || pkg.name !== id) return;
+            if (!homes.dir) homes.dir = fs.mkdtempSync(path.join(CFG.oap, '.mgu-deploy-restore-'));
+            var aside = path.join(homes.dir, n);
+            fs.renameSync(home, aside);
+            homes.moved.push({ id: id, uid: Number(n.slice(4)), home: home, aside: aside });
         });
     }
     var ops = preinstalledFor(id).map(function (p) { return { type: 'delete', path: p }; });
@@ -12685,7 +12696,7 @@ function runCommand() {
                 reloadNeeded = false; listing = isId8() ? syncListingId8() : syncListingId7(); if (reloadNeeded) reloadBy.push(listing);
                 flushStatusBatch(reloadBy);
             } finally {
-                var releaseStatus = statusBatch && statusBatch.locked;
+                var releaseStatus = statusBatch.locked;
                 statusBatch = null;
                 if (releaseStatus) releaseLock();
                 deferReload = false; reloadNeeded = false;

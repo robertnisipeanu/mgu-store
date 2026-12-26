@@ -6,6 +6,8 @@
  *   node kit.js versions <status.json>                       the tracked components' versions
  *   node kit.js plan <repo> <status.json> <catalog.json>     what install puts on the unit (JSON);
  *                                                            exit 2 with the reason when it must not
+ *   node kit.js restore <plan.json> < status.json           refuse unexpected versions, print the test Store
+ *                                                            version only when it needs removing
  *   node kit.js verify <before-status.json> <after-status.json>
  *                                                            exit 1 when a tracked version differs
  */
@@ -99,6 +101,27 @@ function plan(repo, statusFile, catalogFile) {
     console.log(JSON.stringify(out, null, 2));
 }
 
+function restore(planFile) {
+    const plan = readJson(planFile), status = readJson(0);
+    let remove;
+    for (const id of TRACKED) {
+        const matches = status.components.filter((c) => c.id === id);
+        const test = plan.install.find((c) => c.id === id);
+        const saved = plan.restore.find((c) => c.id === id);
+        if (!!test !== !!saved || (saved && saved.version !== plan.before[id])) {
+            refuse(`inconsistent restore plan for ${id}`);
+        }
+        // An interrupted Store downgrade can leave a gap between uninstall and install.
+        if (!matches.length && id === 'robertn_store' && test) continue;
+        if (matches.length !== 1 || !matches[0].version) refuse(`cannot identify the installed ${id}`);
+        const have = matches[0].version;
+        if (have === plan.before[id]) continue;
+        if (!test || have !== test.version) refuse(`unexpected ${id} ${have}, refusing restore`);
+        if (id === 'robertn_store') remove = have;
+    }
+    if (remove) console.log(remove);
+}
+
 function verify(beforeFile, afterFile) {
     const b = installed(readJson(beforeFile)), a = installed(readJson(afterFile));
     let ok = true;
@@ -113,8 +136,9 @@ function verify(beforeFile, afterFile) {
 const [cmd, ...args] = process.argv.slice(2);
 if (cmd === 'versions' && args.length === 1) versions(args[0]);
 else if (cmd === 'plan' && args.length === 3) plan(args[0], args[1], args[2]);
+else if (cmd === 'restore' && args.length === 1) restore(args[0]);
 else if (cmd === 'verify' && args.length === 2) verify(args[0], args[1]);
 else {
-    console.error('usage: node kit.js versions <status.json> | plan <repo> <status.json> <catalog.json> | verify <before> <after>');
+    console.error('usage: node kit.js versions <status.json> | plan <repo> <status.json> <catalog.json> | restore <plan.json> | verify <before> <after>');
     process.exit(2);
 }

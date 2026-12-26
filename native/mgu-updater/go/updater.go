@@ -19,8 +19,6 @@ package main
 // across awaits.
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"net"
 	"os"
@@ -138,9 +136,7 @@ type client struct {
 	closed   bool
 	language any
 	progress bool
-	said     bool
 	greeted  bool
-	first    *time.Timer
 	close    func()
 }
 
@@ -300,8 +296,6 @@ type appPkg struct {
 	entry, file string
 }
 
-func (u *updater) log(l string) { logLine(l) }
-
 // save: text to file, by rename (durable: on disk before it returns); a
 // file that cannot be written is logged. Whether it was written.
 func (u *updater) save(file, text string, durable bool) bool {
@@ -314,7 +308,7 @@ func (u *updater) save(file, text string, durable bool) bool {
 		}
 	}
 	if err != nil {
-		u.log(fmt.Sprintf("%s not written: %s", file, err.Error()))
+		logLine(fmt.Sprintf("%s not written: %s", file, err.Error()))
 	}
 	return err == nil
 }
@@ -400,19 +394,19 @@ func newUpdater(conf map[string]string) *updater {
 		repairs: map[string]string{}, adopted: O{"at": nil, "imported": []any{}}}
 	u.building, u.ahead, u.wake = map[string]bool{}, map[string]*prep{}, sync.NewCond(&u.mu)
 	u.lastApply = applyInfo{failed: map[string]O{}, installed: []string{}}
-	u.uids = newServiceUids(conf, u.log)
+	u.uids = newServiceUids(conf, logLine)
 	picked := u.uids.ensure()
 	conf = u.uids.conf
 	u.conf = conf
-	u.scratch = newScratch(conf, u.log)
-	u.fetcher = newFetcher(conf, u.scratch, u.log)
+	u.scratch = newScratch(conf, logLine)
+	u.fetcher = newFetcher(conf, u.scratch, logLine)
 	u.fetcher.onProxy = func() { go u.locked(u.changed) }
 	if conf["proxy"] != "" {
 		p := proxyState(conf["proxy"], nil)
 		if a, ok := p["address"].(string); ok {
-			u.log(fmt.Sprintf("proxy: %s %s", jsStr(p["kind"]), a))
+			logLine(fmt.Sprintf("proxy: %s %s", jsStr(p["kind"]), a))
 		} else {
-			u.log(jsStr(p["error"]))
+			logLine(jsStr(p["error"]))
 		}
 	}
 	for _, c := range picked {
@@ -431,7 +425,7 @@ func newUpdater(conf map[string]string) *updater {
 	if maxBuild <= 0 {
 		maxBuild = 200 << 20
 	}
-	u.ctx = &sourceCtx{net: u.fetcher, version: u.version, log: u.log,
+	u.ctx = &sourceCtx{net: u.fetcher, version: u.version, log: logLine,
 		tokenFor: func(id string) string {
 			if t, ok := u.tokenIDs.Load(id); ok {
 				return u.tokens.text(t.(string))
@@ -448,12 +442,10 @@ func newUpdater(conf map[string]string) *updater {
 		batch:    newBatchCache(filepath.Join(conf["state_dir"], "blobs"))}
 	u.scratch.cache = u.ctx.batch
 	u.scratch.onFree = func() { go u.locked(u.wake.Broadcast) }
-	b := make([]byte, 32)
-	rand.Read(b)
-	u.secret = hex.EncodeToString(b)
+	u.secret = randHex(32)
 	u.readUplink()
 	u.login = &deviceLogin{net: u.fetcher, clientID: conf["github_client_id"], web: confOr(conf, "github_web", "https://github.com"),
-		api: u.ctx.githubAPI, version: u.version, changed: u.changed, log: u.log, lock: u.mu.Lock, unlock: u.mu.Unlock,
+		api: u.ctx.githubAPI, version: u.version, changed: u.changed, log: logLine, lock: u.mu.Lock, unlock: u.mu.Unlock,
 		done: func(token string, meta O) { u.signedIn(token, meta) }}
 	if o, err := readJSONObj(filepath.Join(conf["state_dir"], "origins.json")); err == nil {
 		u.origins = o
@@ -478,7 +470,7 @@ func newUpdater(conf map[string]string) *updater {
 			return err
 		}
 		return writeDurable(file, text)
-	}, u.log)
+	}, logLine)
 	u.boot = O{"boot": bootID(conf), "restored": []any{}, "hidden": []any{}}
 	if bo, err := readJSONObj(filepath.Join(conf["state_dir"], "boot.json")); err == nil {
 		_, r := bo["restored"].([]any)
@@ -495,7 +487,7 @@ func newUpdater(conf map[string]string) *updater {
 		u.loadSources()
 		u.dropBlockedSources()
 		u.addDefaultSources()
-		was := u.tokens.convert(u.stored, u.log)
+		was := u.tokens.convert(u.stored, logLine)
 		for id, tok := range was {
 			if rt := u.src[id]; rt != nil && rt.tokenID == nil {
 				u.setTokenID(rt, tok)
@@ -506,8 +498,8 @@ func newUpdater(conf map[string]string) *updater {
 }
 
 func (u *updater) codeTexts(id string) []string {
-	u.codesMu().Lock()
-	defer u.codesMu().Unlock()
+	codesLock.Lock()
+	defer codesLock.Unlock()
 	var out []string
 	for _, c := range u.codes.of(id) {
 		out = append(out, c.Code)
@@ -517,11 +509,9 @@ func (u *updater) codeTexts(id string) []string {
 
 var codesLock sync.Mutex
 
-func (u *updater) codesMu() *sync.Mutex { return &codesLock }
-
 func (u *updater) withCodes(f func()) {
-	u.codesMu().Lock()
-	defer u.codesMu().Unlock()
+	codesLock.Lock()
+	defer codesLock.Unlock()
 	f()
 }
 
@@ -586,16 +576,16 @@ func (u *updater) withBuiltin(list []O) (out []O, moved string) {
 func (u *updater) loadSources() {
 	list, err := loadSources(u.conf["sources"])
 	if err != nil {
-		u.log("sources: " + err.Error())
+		logLine("sources: " + err.Error())
 		u.sourcesError = err.Error()
 		list = nil
 	}
 	list, moved := u.withBuiltin(list)
 	u.stored = list
 	if moved != "" {
-		u.log(fmt.Sprintf("the built-in source was %s: %s again", moved, sourceLabel(u.builtin())))
+		logLine(fmt.Sprintf("the built-in source was %s: %s again", moved, sourceLabel(u.builtin())))
 		if err := u.saveSources(list); err != nil {
-			u.log("sources: " + err.Error())
+			logLine("sources: " + err.Error())
 		}
 	}
 	for _, def := range list {
@@ -685,7 +675,7 @@ func (u *updater) addDefaultSources() {
 				def["channel"] = channel
 			}
 			if _, err := checkStored(def); err != nil {
-				u.log(fmt.Sprintf("default_sources: %s: %s", w, err.Error()))
+				logLine(fmt.Sprintf("default_sources: %s: %s", w, err.Error()))
 				continue
 			}
 			list = append(append([]O(nil), list...), def)
@@ -695,7 +685,7 @@ func (u *updater) addDefaultSources() {
 	}
 	if len(defs) > 0 {
 		if err := u.saveSources(list); err != nil {
-			u.log("default sources: " + err.Error())
+			logLine("default sources: " + err.Error())
 			return
 		}
 	}
@@ -706,15 +696,11 @@ func (u *updater) addDefaultSources() {
 		if c := str(def, "channel"); c != "" {
 			ch = ", " + c
 		}
-		u.log(fmt.Sprintf("source %s: added as a default source (%s%s)", str(def, "id"), sourceLabel(def), ch))
+		logLine(fmt.Sprintf("source %s: added as a default source (%s%s)", str(def, "id"), sourceLabel(def), ch))
 	}
 	_ = mkdirp(u.conf["state_dir"], 0o755) // the write says why it fails
-	al := make([]any, len(added))
-	for i, a := range added {
-		al[i] = a
-	}
-	if err := writeAtomic(file, toJSONIndent(O{"added": al}, 1)); err != nil {
-		u.log("default sources: " + err.Error())
+	if err := writeAtomic(file, toJSONIndent(O{"added": arr(added)}, 1)); err != nil {
+		logLine("default sources: " + err.Error())
 	}
 }
 
@@ -749,26 +735,16 @@ func answersKept(a any) O {
 
 func listingFrom(c O, offers []O) *listing {
 	l := &listing{Mode: str(c, "mode"), Commit: c["commit"], Offers: offers, Skipped: []string{}}
-	for _, x := range arr(c["components"]) {
-		if o := obj(x); o != nil {
-			l.Components = append(l.Components, o)
-		}
-	}
-	if l.Components == nil {
-		l.Components = []O{}
-	}
+	l.Components = objList(c["components"])
 	return l
 }
 
 func objList(v any) []O {
-	var out []O
+	out := []O{}
 	for _, x := range arr(v) {
 		if o := obj(x); o != nil {
 			out = append(out, o)
 		}
-	}
-	if out == nil {
-		out = []O{}
 	}
 	return out
 }
@@ -802,10 +778,7 @@ func (u *updater) addRuntime(def O) *runtime {
 			rt.public = c["public"] == true
 			if m := obj(c["memo"]); m != nil && isStr(m["key"]) && m["version"] == u.version {
 				l := listingFrom(c, rt.offers)
-				l.Skipped = strList(m["skipped"])
-				if l.Skipped == nil {
-					l.Skipped = []string{}
-				}
+				l.Skipped = orStrings(strList(m["skipped"]))
 				l.MemoKey = str(m, "key")
 				rt.memo = &memo{key: str(m, "key"), cat: l}
 			}
@@ -1177,11 +1150,7 @@ func (u *updater) resolveNow() *resolvedMap {
 			var blocked any
 			if installed {
 				r, _ := m.get(id)
-				rp := &r
-				if !m.has(id) {
-					rp = nil
-				}
-				blocked = u.installedWhy(id, rp)
+				blocked = u.installedWhy(id, &r)
 			} else if shared && u.recorder != "backend" && u.recorder != "absent" {
 				blocked = "Drive Recorder ownership is unavailable"
 			}
@@ -1215,10 +1184,7 @@ func (u *updater) resolveNow() *resolvedMap {
 			as = str(r.entry, "id")
 		}
 		why, isReplaced := replaced[as]
-		unit := str(r.entry, "installAs")
-		if unit == "" {
-			unit = str(r.entry, "id")
-		}
+		unit := unitOr(r.entry)
 		uninstallable := (!u.sharedRecorder(unit) || u.localRecorder()) && !contains(keptIDs, unit) && (r.entry["kind"] == "app" || r.entry["uninstallable"] == true)
 		if isReplaced || uninstallable != (r.entry["uninstallable"] == true) {
 			e := merged(r.entry)
@@ -1322,14 +1288,12 @@ func (u *updater) watchPlaced() {
 func (u *updater) installedNow() string {
 	var parts []string
 	tools := listDir(u.conf["tool_root"])
-	sort.Strings(tools)
 	for _, id := range tools {
 		if t := installedTool(u.conf, id); t != nil {
 			parts = append(parts, fmt.Sprintf("tool:%s@%s", t.id, t.version))
 		}
 	}
 	apps := listDir(registryDir(u.conf))
-	sort.Strings(apps)
 	for _, f := range apps {
 		if strings.HasSuffix(f, ".json") {
 			if a := installedApp(u.conf, strings.TrimSuffix(f, ".json"), false); a != nil {
@@ -1353,19 +1317,14 @@ func statOf(file string) string {
 
 func (u *updater) installedStamp() string {
 	kept := u.appPackages
-	if kept == nil {
-		kept = map[string]appPkg{}
-	}
 	u.appPackages = map[string]appPkg{}
 	var parts []string
 	tools := listDir(u.conf["tool_root"])
-	sort.Strings(tools)
 	for _, id := range tools {
 		parts = append(parts, id+"="+statOf(filepath.Join(u.conf["tool_root"], id, "current", "component.json")))
 	}
 	reg := registryDir(u.conf)
 	apps := listDir(reg)
-	sort.Strings(apps)
 	for _, f := range apps {
 		if !strings.HasSuffix(f, ".json") {
 			continue
@@ -1604,7 +1563,6 @@ func (u *updater) offersState(rows []O) []any {
 		at     []int
 	}
 	best := map[string]*offerC{}
-	var order []string
 	for i, def := range u.defs() {
 		rt := u.src[str(def, "id")]
 		if rt == nil {
@@ -1617,17 +1575,14 @@ func (u *updater) offersState(rows []O) []any {
 			}
 			c := &offerC{o: o, def: def, compat: compat(o["mguHmi"], unitHmi), rank: offerRank(o, def, rt, unitHmi, i), at: []int{i, k}}
 			have, ok := best[id]
-			if !ok {
-				order = append(order, id)
-			}
 			if !ok || compareRank(c.rank, have.rank) < 0 {
 				best[id] = c
 			}
 		}
 	}
 	list := make([]*offerC, 0, len(best))
-	for _, id := range order {
-		list = append(list, best[id])
+	for _, offer := range best {
+		list = append(list, offer)
 	}
 	sort.SliceStable(list, func(i, j int) bool { return compareRank(list[i].at, list[j].at) < 0 })
 	out := []any{}
@@ -1849,10 +1804,7 @@ func (u *updater) makeState() O {
 	rows := plan(resolved, installed)
 	for i, row := range rows {
 		entry := resolved[i].entry
-		unit := str(entry, "installAs")
-		if unit == "" {
-			unit = str(entry, "id")
-		}
+		unit := unitOr(entry)
 		failed := u.applyError(unit)
 		if u.sharedRecorder(unit) && !truthy(row["installed"]) {
 			failed = nil
@@ -1941,17 +1893,13 @@ func (u *updater) makeState() O {
 				requiredAlone = append(requiredAlone, t)
 			}
 		}
-		var errv any
+		var errv, applyFailed any
 		if e, ok := u.errors[str(row, "id")]; ok {
 			errv = e
 		} else if failed != nil {
-			errv = failed["why"]
+			errv, applyFailed = failed["why"], failed["op"]
 		} else if v := u.verifyError(unit); v != "" {
 			errv = v
-		}
-		var applyFailed any
-		if _, ok := u.errors[str(row, "id")]; !ok && failed != nil {
-			applyFailed = failed["op"]
 		}
 		assign(row, O{"icon": iconOut, "compat": compat(row["mguHmi"], u.unitHmi()), "revision": orNull(entry["revision"]),
 			"listedId": orNull(entry["listedId"]), "from": from, "installAs": unit, "blocked": orNull(entry["blocked"]),
@@ -1981,11 +1929,7 @@ func (u *updater) makeState() O {
 	providers := O{}
 	allProviders := O{}
 	for cap, list := range u.providers {
-		l := make([]any, len(list))
-		for i, p := range list {
-			l[i] = p
-		}
-		allProviders[cap] = l
+		allProviders[cap] = arr(list)
 		providers[cap] = list[0]
 	}
 	var checkedAt float64
@@ -2004,17 +1948,13 @@ func (u *updater) makeState() O {
 	if u.conf["stats_url"] != "" {
 		statsState = u.stats.state()
 	}
-	rowsAny := make([]any, len(rows))
-	for i, r := range rows {
-		rowsAny[i] = r
-	}
 	st := O{"type": "state", "updater": O{"version": u.version}, "unit": u.unit, "allProviders": allProviders, "providers": providers,
 		"online": readLeaseOnline(u.conf), "uplink": u.uplink, "privacy": u.privacy, "stats": statsState,
 		"proxy": proxyState(u.conf["proxy"], u.fetcher.proxyErr()), "mainappGuard": u.guard,
 		"catalog": O{"commit": commit, "checkedAt": nilIfZeroF(checkedAt), "checking": checking, "error": u.catalogError()},
 		"sources": sources, "tokens": tokens, "signin": u.conf["github_client_id"] != "", "signinApp": appInstall(u.conf["github_app_url"]),
 		"login": u.login.state(), "busy": nilO(u.busy), "rebooting": u.rebooting, "rebootError": u.rebootError, "safeMode": u.safeMode,
-		"components": rowsAny, "offers": u.offersState(rows)}
+		"components": arr(rows), "offers": u.offersState(rows)}
 	if u.dnsTest != "" {
 		st["dnsTest"] = u.dnsTest
 	}

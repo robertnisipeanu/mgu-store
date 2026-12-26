@@ -44,28 +44,6 @@ let others = Object.create(null);       // the OTHER fonts in use for text neith
 let othersLang = null;                  // the display language's font (i18n.font()) they are in use with
 const letters = Object.create(null);    // an OTHER font's name -> the characters it adds to Inter's (a Set)
 
-/* An embedded Inter atlas; its pixels are inflated on first access and its
- * compressed base64 string is released once inflated. */
-function atlas(s) {
-    const raw = s.alpha;
-    s.alpha = null;
-    const f = { size: s.size, ascent: s.ascent, descent: s.descent, atlasW: s.atlasW, atlasH: s.atlasH,
-        glyphs: s.glyphs, glyphCount: Object.keys(s.glyphs).length, key: s.key, _alpha: raw, _pixels: null };
-    Object.defineProperty(f, 'alpha', {
-        get() {
-            if (!this._pixels) {
-                this._pixels = zlib.inflateSync(Buffer.from(this._alpha, 'base64'));
-                this._alpha = null;
-            }
-            return this._pixels;
-        }
-    });
-    f.packed = function () { return this._pixels ? null : Buffer.from(this._alpha, 'base64'); };
-    // its pixels, without keeping them
-    f.pixels = function () { return this._pixels || zlib.inflateSync(Buffer.from(this._alpha, 'base64')); };
-    return f;
-}
-
 function slice(bin, s) {
     const end = s.offset + (s.length || s.atlasW * s.atlasH);
     if (end > bin.length) throw new Error('incomplete font atlas');
@@ -87,7 +65,7 @@ function readAtlasBin(bin, s) {
     return s.length ? zlib.inflateSync(raw) : raw;
 }
 
-/* An external language atlas backed by compressed alpha slices in bin; when base
+/* An atlas backed by compressed alpha slices in bin; when base
  * is given (Inter language fonts), the bundled Inter glyphs of the same face
  * and size sit in the top rows and the language's own glyphs sit below them. */
 function binAtlas(s, bin, base) {
@@ -170,9 +148,6 @@ function load(name) {
     const bin = fs.readFileSync(path.join(dir, `${name}.bin`));
     const m = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), 'utf8'));
     const build = (s, face) => {
-        if (s.alpha) {
-            return atlas(s);
-        }
         const base = s.base && face ? faceAtlases(face).find((b) => b.size === s.size) : null;
         return binAtlas(s, bin, base);
     };
@@ -262,30 +237,17 @@ function settle() {
     othersLang = lang;
 }
 
-/* Of the atlases that draw all of s: the smallest size >= size, else the largest; null if none does. */
-function covering(sizes, s, size) {
+/* Smallest baked size >= requested (downscaling looks better), else largest. */
+function pick(fam, size, accepts) {
     let best = null;
     let largest = null;
-    for (let i = 0; i < sizes.length; i++) {
-        const f = sizes[i];
-        if (has(f, s)) {
-            if (f.size >= size && (!best || f.size < best.size)) best = f;
-            if (!largest || f.size > largest.size) largest = f;
-        }
-    }
-    return best || largest;
-}
-
-/* Smallest baked size >= requested (downscaling looks better), else largest. */
-function pick(fam, size) {
-    let best = null;
-    let largest = fam[0];
     for (let i = 0; i < fam.length; i++) {
         const f = fam[i];
+        if (accepts && !accepts(f)) continue;
         if (f.size >= size && (!best || f.size < best.size)) {
             best = f;
         }
-        if (f.size > largest.size) {
+        if (!largest || f.size > largest.size) {
             largest = f;
         }
     }
@@ -330,7 +292,7 @@ function get(name, size, text) {
         return pick(fam, size);
     }
     const sizes = ownSizes(wanted, name);
-    const whole = sizes && covering(sizes, s, size);
+    const whole = sizes && pick(sizes, size, (f) => has(f, s));
     if (whole) {
         return whole;
     }
@@ -344,16 +306,7 @@ function get(name, size, text) {
         for (let i = 0; i < sizes.length; i++) {
             if (sizes[i].glyphCount > most) most = sizes[i].glyphCount;
         }
-        let fb = null;
-        let fl = null;
-        for (let i = 0; i < sizes.length; i++) {
-            const f = sizes[i];
-            if (f.glyphCount === most) {
-                if (f.size >= size && (!fb || f.size < fb.size)) fb = f;
-                if (!fl || f.size > fl.size) fl = f;
-            }
-        }
-        return fb || fl;
+        return pick(sizes, size, (f) => f.glyphCount === most);
     }
     return pick(fam, size);
 }
@@ -378,7 +331,7 @@ function runs(name, size, text) {
         let a = f;
         if (!f.glyphs[c] && PLAIN[c] === undefined) {
             const n = OTHER.find((o) => o !== lang && lettersOf(o).has(c));
-            a = (inter.glyphs[c] && inter) || (own && covering(own, String.fromCodePoint(c), size))
+            a = (inter.glyphs[c] && inter) || (own && pick(own, size, (atlas) => atlas.glyphs[c]))
                 || (n && pick(otherFaces(n, name), size)) || f;
         }
         if (cur && a !== cur) {
