@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.37
+
 - Account for scheduling delays in the Wi-Fi status and USB retry tests.
 
 ## 0.7.36
