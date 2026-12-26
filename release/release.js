@@ -398,11 +398,20 @@ function gateProblem(c, status, source) {
 
 /* The newest release-check/<id> status of a component's source commit,
  * waited for until the time `until` (ms) while there is none or it is
- * pending: the check takes minutes, and a release may start before it ends. */
+ * pending: the check takes minutes, and a release may start before it ends.
+ * A read that fails during the wait is tried again. */
 function awaitCheck(id, source, until, read = publishTarget.commitStatus, pause = sleep) {
     const context = `release-check/${id}`;
     for (let waiting = false; ; waiting = true) {
-        const status = read(source, context);
+        let status = null;
+        try {
+            status = read(source, context);
+        } catch (e) {
+            if (!waiting || Date.now() >= until) {
+                throw e;
+            }
+            console.log(`${e.message}; trying again`);
+        }
         if ((status && status.state !== 'pending') || Date.now() >= until) {
             return status;
         }

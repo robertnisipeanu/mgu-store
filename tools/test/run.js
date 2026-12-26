@@ -817,6 +817,7 @@ function testReleaseGate() {
         let pauses = 0;
         const got = awaitCheck('mgu-render', src, until, (sha, context) => {
             const state = sha === src && context === 'release-check/mgu-render' ? answers.shift() : 'wrong status read';
+            if (state instanceof Error) throw state;
             return state ? { state } : null;
         }, () => { pauses++; });
         return `${got && got.state} ${pauses}`;
@@ -825,6 +826,10 @@ function testReleaseGate() {
     check('release gate: a passed check is not waited for', wait(['success'], later) === 'success 0');
     check('release gate: a check with no result yet is waited for', wait([null, 'pending', 'success'], later) === 'success 2');
     check('release gate: a failed check ends the wait', wait([null, 'failure'], later) === 'failure 1');
+    check('release gate: a failed read during the wait is tried again', wait([null, new Error('HTTP 502'), 'success'], later) === 'success 2');
+    let refused = '';
+    try { wait([new Error('HTTP 403')], later); } catch (e) { refused = e.message; }
+    check('release gate: a first read that fails ends the publish', refused === 'HTTP 403');
     check('release gate: the wait ends', wait([null], 0) === 'null 0' && wait(['pending'], 0) === 'pending 0');
 }
 
