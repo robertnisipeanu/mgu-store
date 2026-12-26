@@ -11,6 +11,8 @@ set -u
 B=$1
 S=$(cd "$(dirname "$0")" && pwd)
 export LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless
+# Each short replay starts its own llvmpipe pool. Keep cores free for other builds.
+export LP_NUM_THREADS=${LP_NUM_THREADS:-2}
 CF="-O2 -g0 -w -std=gnu11 -I$B/protocol"
 GEN="$B/protocol/ivi-application-protocol.c $B/protocol/ivi-controller-protocol.c"
 LIBS="-lwayland-client -lwayland-egl -lEGL -lGLESv2 -lm"
@@ -56,6 +58,8 @@ compare() {  # dialect stream
             { echo "FAIL $1/$name: not the videos' colours"; sed 's/^/     /' "$o.check" "$o.our.log"; fail=1; return; } ;;
     esac
     if cmp -s "$o.ref.rgba" "$o.our.rgba" && cmp -s "$o.ref.pam" "$o.our.pam"; then
+        # A single matching pair can take over 600 MiB. Keep mismatches for inspection.
+        rm -f "$o.ref.rgba" "$o.our.rgba" || exit 1
         frames=$(sed -n 's/.*\] I \([0-9]*\) frames.*/\1/p' "$o.our.log")
         echo "ok   $1/$name: $frames frames identical ($(sed -n 's/.*, \([a-z]*\) dialect.*/\1/p' "$o.our.log") dialect)"
     else
