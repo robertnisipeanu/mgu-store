@@ -17,6 +17,7 @@ void touch_read(void);               /* route what came in */
 void touch_tick(int claimed);        /* every loop turn: claimed = a visible app has claims (2: an overlay) -> rule in or out;
                                         nft runs beside the loop, never blocking it */
 int touch_busy(void);                /* nft is running: tick again soon */
+int touch_guarded(void);             /* keep beating even with no clients while the rule may be in */
 void touch_forget(int slot);         /* that app is gone: the rest of its gesture is dropped */
 void touch_stop(void);               /* at exit: the guard takes the rule out */
 

@@ -781,7 +781,12 @@ func (u *updater) accept(conn net.Conn, turn uint64) {
 			if res != nil {
 				reply(O{"type": "error", "op": req["op"], "error": res})
 			} else {
-				reply(u.state())
+				st := u.state()
+				if req["op"] == "install" && req["id"] == self && req["notifyHandover"] == true {
+					c.handover = true
+					st = merged(st, O{"notifyHandover": true})
+				}
+				reply(st)
 			}
 			if res != nil && contains(changes, str(req, "op")) {
 				u.changed()

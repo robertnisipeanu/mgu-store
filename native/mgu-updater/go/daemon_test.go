@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -257,6 +258,66 @@ func TestClientHello(t *testing.T) {
 	}
 }
 
+func TestSelfInstallConnection(t *testing.T) {
+	const ready = `{"type":"state"}` + "\n"
+	const busy = `"busy":{"id":"mgu-updater","op":"install","phase":"install"}}` + "\n"
+	const legacy = `{"type":"state",` + busy
+	const installing = `{"type":"state","notifyHandover":true,` + busy
+	for _, tc := range []struct {
+		stop, replies string
+		want          int
+	}{
+		{"hello", "", 1},
+		{"install", ready, 1},
+		{"queued", ready + `{"type":"state","components":[{"id":"mgu-updater","queued":true}]}`, 1},
+		{"legacy", ready + legacy, 0},
+		{"legacy partial", ready + legacy + `{"type":"sta`, 1},
+		{"interrupted", ready + installing, 1},
+		{"partial", ready + installing + `{"type":"hand`, 1},
+		{"handover", ready + installing + `{"type":"handover"}`, 0},
+	} {
+		t.Run(tc.stop, func(t *testing.T) {
+			var requests bytes.Buffer
+			conn := struct {
+				io.Reader
+				io.Writer
+			}{strings.NewReader(tc.replies), &requests}
+			if got := cliRequest(conn, "install", self); got != tc.want {
+				t.Errorf("exit %d, want %d", got, tc.want)
+			}
+			if tc.replies != "" && !strings.Contains(requests.String(), `"notifyHandover":true`) {
+				t.Error("did not ask for handover confirmation")
+			}
+		})
+	}
+}
+
+func TestSelfInstallHandover(t *testing.T) {
+	u, sock := serving(t, func(*updater) []any { return nil })
+	handed := newFuture()
+	u.locked(func() {
+		u.stored = []O{u.builtin()}
+		rt := u.addRuntime(u.stored[0])
+		rt.components = []O{tool(self, "99.0.0", O{})}
+		u.stub.install = func(item O) bool { return item["id"] == self }
+		u.stub.handover = handed.resolve
+	})
+	conn, err := net.DialTimeout("unix", sock, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if got := cliRequest(conn, "install", self); got != 0 {
+		t.Fatalf("exit %d", got)
+	}
+	select {
+	case <-handed.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("self install did not hand over")
+	}
+}
+
 func TestConnectHello(t *testing.T) {
 	tx := O{"de": O{"title": "D"}, "fr": O{"title": "F"}}
 	u, sock := serving(t, func(*updater) []any { return []any{O{"id": "a", "texts": tx}} })
@@ -443,46 +504,6 @@ func TestBootRefresh(t *testing.T) {
 	}
 }
 
-func TestNextNeedsSelf(t *testing.T) {
-	u := testUpdater(t, map[string]string{"deploy_tool": "mgu-deploy", "store_app": "robertn_store"})
-	u.src = map[string]*runtime{"s": {def: O{"id": "s"}, components: []O{
-		{"id": "mgu-updater", "kind": "tool", "version": "0.9.0", "requires": O{}},
-		{"id": "toolB", "kind": "tool", "version": "2.0.0", "requires": O{"mgu-updater": "0.9.0"}},
-		{"id": "appA", "kind": "app", "version": "1.0.0", "requires": O{"toolB": "2.0.0"}},
-		{"id": "plain", "kind": "app", "version": "1.0.0", "requires": O{}}}}}
-	u.queue = []O{{"op": "install", "id": "appA", "source": "s"}, {"op": "install", "id": "toolB", "source": "s"},
-		{"op": "install", "id": "mgu-updater", "source": "s"}, {"op": "install", "id": "plain", "source": "s"}}
-	var mu sync.Mutex
-	var order []string
-	u.stub.installedVersion = func(string) string { return "" }
-	u.stub.install = func(item O) bool {
-		mu.Lock()
-		order = append(order, str(item, "id"))
-		mu.Unlock()
-		return str(item, "id") == self
-	}
-	u.stub.handover = func() {
-		mu.Lock()
-		order = append(order, "handover")
-		mu.Unlock()
-	}
-	u.mu.Lock()
-	u.next()
-	u.mu.Unlock()
-	time.Sleep(200 * time.Millisecond)
-	u.mu.Lock()
-	var left []string
-	for _, q := range u.queue {
-		left = append(left, str(q, "id"))
-	}
-	u.mu.Unlock()
-	mu.Lock()
-	defer mu.Unlock()
-	if asJSON(order) != `["plain","mgu-updater","handover"]` || asJSON(left) != `["appA","toolB"]` {
-		t.Errorf("next: transitive needsSelf runs mgu-updater before dependent appA and toolB: %v %v", order, left)
-	}
-}
-
 func TestTakeQueue(t *testing.T) {
 	u := testUpdater(t, map[string]string{})
 	mkdirp(u.conf["state_dir"], 0o755)
@@ -627,35 +648,40 @@ func TestSourceParts(t *testing.T) {
 }
 
 func TestQueueOrder(t *testing.T) {
-	u := testUpdater(t, map[string]string{"deploy_tool": "mgu-deploy", "store_app": "robertn_store"})
-	u.stub.installedVersion = func(string) string { return "" }
-	var mu sync.Mutex
-	var order []string
-	var handed []string
-	note := func(s string) { mu.Lock(); order = append(order, s); mu.Unlock() }
-	u.stub.install = func(item O) bool { note(str(item, "id")); return str(item, "id") == self }
-	u.stub.rollback = func(item O) bool { note("rollback:" + str(item, "id")); return false }
-	u.stub.handover = func() {
-		mu.Lock()
-		handed = nil
-		for _, q := range u.queue {
-			handed = append(handed, str(q, "id"))
-		}
-		mu.Unlock()
-	}
 	run := func(comps []O, queue []O) (string, string) {
-		mu.Lock()
-		order, handed = nil, nil
-		mu.Unlock()
-		u.mu.Lock()
+		u := testUpdater(t, map[string]string{"deploy_tool": "mgu-deploy", "store_app": "robertn_store"})
+		u.stub.installedVersion = func(string) string { return "" }
+		var order, handed []string
+		finished := newFuture()
+		u.stub.install = func(item O) bool {
+			order = append(order, str(item, "id"))
+			return item["id"] == self
+		}
+		u.stub.rollback = func(item O) bool {
+			order = append(order, "rollback:"+str(item, "id"))
+			return false
+		}
+		u.stub.handover = func() {
+			for _, q := range u.queue {
+				handed = append(handed, str(q, "id"))
+			}
+			finished.resolve()
+		}
+		u.stub.onChanged = func() {
+			if u.busy == nil && len(u.queue) == 0 {
+				finished.resolve()
+			}
+		}
 		u.src = map[string]*runtime{"s": {def: O{"id": "s"}, components: comps}}
 		u.queue = queue
-		u.next()
-		u.mu.Unlock()
-		time.Sleep(200 * time.Millisecond)
-		mu.Lock()
-		defer mu.Unlock()
-		return strings.Join(order, ","), strings.Join(handed, ",")
+		u.locked(u.next)
+		select {
+		case <-finished.done:
+			return strings.Join(order, ","), strings.Join(handed, ",")
+		case <-time.After(5 * time.Second):
+			t.Fatal("queue neither emptied nor handed over")
+			return "", ""
+		}
 	}
 	in := func(id string) O { return O{"op": "install", "id": id, "source": "s"} }
 	c := func(id string, req O) O { return O{"id": id, "requires": req} }
@@ -664,6 +690,11 @@ func TestQueueOrder(t *testing.T) {
 		[]O{in("mgu-uplink"), in("other"), in("mgu-updater")})
 	if o != "other,mgu-updater" || h != "mgu-uplink" {
 		t.Errorf("queue: others first, then the updater before what needs it: %s / %s", o, h)
+	}
+	o, h = run([]O{c(self, O{}), c("toolB", O{self: "0.9.0"}), c("appA", O{"toolB": "2.0.0"}), c("plain", O{})},
+		[]O{in("appA"), in("toolB"), in(self), in("plain")})
+	if o != "plain,mgu-updater" || h != "appA,toolB" {
+		t.Errorf("queue: hand over both the direct and transitive dependents: %s / %s", o, h)
 	}
 	o, _ = run([]O{c("kit_app", O{}), c("mgu-deploy", O{})}, []O{in("kit_app"), in("mgu-deploy")})
 	if o != "mgu-deploy,kit_app" {
@@ -1047,6 +1078,7 @@ func TestBuildStreams(t *testing.T) {
 	dir := t.TempDir()
 	pkg, _ := tgz([]tarFile{{"package/package.json", []byte(`{"name":"bapp","version":"1.0.0"}`), 0o644}}, 1)
 	script := "const fs = require('fs'), path = require('path');\n" +
+		"process.stderr.write('x'.repeat(2 << 20));\n" +
 		"process.stdout.write('chunk-one');\n" +
 		"setTimeout(() => { process.stdout.write('-chunk-two');\n" +
 		"  fs.writeFileSync(path.join(process.env.MGU_OUT, 'bapp@1.0.0.tgz'), Buffer.from('" + base64.StdEncoding.EncodeToString(pkg) + "', 'base64'));\n" +

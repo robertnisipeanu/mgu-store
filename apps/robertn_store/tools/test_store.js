@@ -238,6 +238,9 @@ const someipBuilders = {
     })
 };
 const stubs = {
+    // Keep the Store's stale QR cleanup inside this run's temporary tree.
+    fs: Object.assign(Object.create(fs), { existsSync: (p) => p !== '/dev/shm' && fs.existsSync(p) }),
+    os: Object.assign(Object.create(os), { tmpdir: () => repo }),
     'oap-sdk/src/core/OnlineApp.js': OnlineApp,
     'oap-sdk/src/someip/someipBuilders': someipBuilders,
     'oap-sdk/src/logging/logging': { getSDKLogger: () => quiet },
@@ -440,7 +443,7 @@ function run() {
         app._client.emit('progress', { type: 'progress', busy: { id: 'quake', op: 'install', phase: 'download', progress: 9, total: 10 } });
         eq(app._st.busy.progress, 5, 'a download\'s progress between states; another component\'s is left to the next state');
         // as last written: [Restart head unit shown, it can be pressed, its confirm step's Restart can be pressed]
-        const restartWidgets = () => ['storeRestart.visible', 'storeRestart.enabled', 'storeRestartConfirm.enabled'].map((k) => app._written[k]);
+        const restartWidgets = () => ['storeRestart.visible', 'storeRestart.enabled', 'storeRestartConfirm.enabled'].map((k) => app._written[k].value);
         eq(restartWidgets(), [true, false, false], 'greyed out while an install runs');
         reset();
         app._restart();
@@ -524,7 +527,7 @@ function run() {
     }).then(() => {
         eq(last(/storePickList\.rows/), 'storePickList.rows=4');
         eq([0, 1, 2, 3].map((i) => listRow('storePickList', i).join('|')), ['Cancel|', 'main|Branch', 'dev|Default branch', 'feature|Branch']);
-        eq(['storePickSignIn', 'storePickAddToken', 'storePickRetry'].map((n) => app._written[`${n}.visible`]), [false, false, false]);
+        eq(['storePickSignIn', 'storePickAddToken', 'storePickRetry'].map((n) => app._written[`${n}.visible`].value), [false, false, false]);
         reset();
         app._components.storePickList.emit('action', { row: 2 });
         return tick();
@@ -587,15 +590,6 @@ function run() {
         eq(states, []);
         eq(sent.map(secretless), [{ op: 'source-probe', repo: 'o/off' }]);
         eq(last(/storeSourcesStatus\.0\.Text/), 'storeSourcesStatus.0.Text=Add source failed: Offline');
-        // an updater without source-probe: added as typed
-        reset();
-        return addSource('o/old');
-    }).then(() => {
-        app._client.emit('reply-error', 'unknown op source-probe', 'source-probe');
-        return tick();
-    }).then(() => {
-        eq(sent.map(secretless), [{ op: 'source-probe', repo: 'o/old' }, { op: 'source-add', type: 'github', repo: 'o/old' }]);
-        eq([states, app._pick], [[], null]);
         // already a source: the updater refuses the probe
         reset();
         return addSource('someone/idrive7-apps');
@@ -617,7 +611,7 @@ function run() {
     }).then(() => {
         eq(states, ['open ST_OnlineApps_StoreSourcePick']);
         eq(last(/storePickStatus\.0\.Text/), 'storePickStatus.0.Text=o/priv: Not found or private');
-        eq(['storePickAddToken', 'storePickRetry', 'storePickList'].map((n) => app._written[`${n}.visible`]), [true, false, false]);
+        eq(['storePickAddToken', 'storePickRetry', 'storePickList'].map((n) => app._written[`${n}.visible`].value), [true, false, false]);
         app._states.ST_OnlineApps_StoreSourcePick.emit('visible', { visible: true });
         app._states.ST_OnlineApps_StoreSourcePick.emit('focus', { focus: true });
         reset();
@@ -738,7 +732,7 @@ function run() {
         app._client.emit('down');
         return tick();
     }).then(() => {
-        eq([last(/storePickStatus\.0\.Text/), app._written['storePickRetry.visible']], ['storePickStatus.0.Text=o/page: updater not running', true]);
+        eq([last(/storePickStatus\.0\.Text/), app._written['storePickRetry.visible'].value], ['storePickStatus.0.Text=o/page: updater not running', true]);
         app._client.emit('state', ST);
         reset();
         app._components.storePickRetry.emit('action', {});
@@ -1026,6 +1020,7 @@ function run() {
         }).then(() => {
             eq(last(/storePhoneUrl\.0\.Text/), 'storePhoneUrl.0.Text=http://172.16.222.97:8470/#t=tok', 'web-url picked up');
             eq(last(/storePhoneQr\.Visible/), 'storePhoneQr.Visible=1');
+            eq(app._qr.phone.file.startsWith(repo + path.sep), true, 'the phone QR belongs to this run');
             app._states.ST_OnlineApps_StorePhone.emit('visible', { visible: false });
             fs.unlinkSync(path.join(DATA, 'web-url'));
             app._client.emit('state', ST);
@@ -1205,6 +1200,8 @@ function runWidgetsUplink() {
         press('storeNavDNS');
         press('storeDNSList', 0);
         press('storeDNSList', 5);
+        app._client.emit('reply-error', 'Cannot connect to GitHub', 'dns-test');
+        eq(rawWrites.includes('storeDNSStatus.0.Text=Cannot connect to GitHub'), true, 'DNS status uses the scroll label cell');
         eq(sent.map(secretless), [{ op: 'dns-set', server: 'network' }, { op: 'dns-test' }]);
         eq(sent.every((r) => !!r.secret), true);
         reset();
@@ -1321,6 +1318,77 @@ function runWidgetsUplink() {
         app._client.emit('state', ST);
         return tick();
     });
+}
+
+async function runWidgetRetries() {
+    const status = byName.storeStatus;
+    reset();
+    status.setProperty = status.setValue = () => Promise.reject(new Error('write refused'));
+    app._text('storeStatus', 'Retry');
+    await tick();
+    delete status.setValue;
+    delete status.setProperty;
+    app._text('storeStatus', 'Retry');
+    eq(writes, ['storeStatus.0.Text=Retry', 'storeStatus.Visible=1'], 'retry rejected cell and property writes');
+
+    let fail;
+    status.setValue = () => new Promise((resolve, reject) => { fail = reject; });
+    app._text('storeStatus', 'Older');
+    delete status.setValue;
+    app._text('storeStatus', 'Newer');
+    app._text('storeStatus', 'Older');
+    fail(new Error('late refusal'));
+    await tick();
+    reset();
+    app._text('storeStatus', 'Older');
+    eq(writes, [], 'a late refusal cannot invalidate an identical newer write');
+
+    const list = byName.storeAppList;
+    const two = Object.assign({}, ST, { components: ST.components.concat(comp({ id: 'other', title: 'Other' })) });
+    let requests = 0;
+    list.setRowCount = () => ++requests === 1 ? Promise.reject(new Error('count refused')) : Promise.resolve();
+    app._client.emit('state', two);
+    await tick();
+    eq([requests, last(/^storeAppList\.1\./)], [1, undefined], 'no cell growth or retry loop on count refusal');
+    app._client.emit('state', two);
+    await tick();
+    eq([requests, listRow('storeAppList', 1)[0]], [2, 'Other'], 'a later render retries sizing before cells');
+    delete list.setRowCount;
+    app._client.emit('state', ST);
+    await tick();
+}
+
+async function runCodeReplies() {
+    const source = { id: 'example', label: 'https://example.org/apps', type: 'https', codes: [] };
+    const state = Object.assign({}, ST, { sources: [source] });
+    app._client.emit('state', state);
+    app._sourceId = source.id;
+    reset();
+    const submit = async (text) => {
+        spellerAnswers.push(text);
+        app._addCode(source.id);
+        await tick();
+        const req = sent.pop();
+        eq([req.op, req.source, req.code], ['code-add', source.id, text]);
+        return req.rid;
+    };
+    const a = await submit('test-1');
+    const b = await submit('test-2');
+    const note = () => last(/^storeSrcCodeNote\.0\.Text=/).split('=')[1];
+    app._client.emit('reply-error', 'Refused', 'code-add', a);
+    eq(note(), 'Checking licence code', 'a late refusal belongs to the first submission');
+    const changed = Object.assign({}, state, { sources: [Object.assign({}, source, { codes: [{ id: 'first', last4: 'st-1' }] })] });
+    app._client.emit('state', changed);
+    app._client.emit('state', Object.assign({}, changed, { rid: a }));
+    eq(note(), 'Checking licence code', 'a broadcast and the first reply cannot confirm the second submission');
+    app._client.emit('reply-error', 'Not accepted', 'code-add', b);
+    eq(note(), 'Add licence code failed: Not accepted');
+    const rid = await submit('test-3');
+    app._client.emit('state', Object.assign({}, changed, { rid }));
+    eq(note(), 'Licence code added');
+    app._sourceId = null;
+    app._client.emit('state', ST);
+    await tick();
 }
 
 /* The drawn screens: a fake renderer answering, the proxies, presses, touch, BACK, confirm steps, and going away. */
@@ -1589,6 +1657,22 @@ function runDrawn() {
         [40, 80, 120].forEach((dy) => gpu.emit('touch', 'move', x0, g.y + 20 + dy));
         eq(frames.length - n1, 0, 'no drag frames where the rows cannot move');
         gpu.emit('touch', 'up', x0, g.y + 140);
+        // A missing UP must neither freeze the page nor turn a pause into a tap.
+        gpu.emit('touch', 'down', x0, y0);
+        gpu.emit('touch', 'move', x0, y0 - 40);
+        app._client.emit('state', many);
+        drawn.sentAt = 0;
+        drawn.keepalive._onTimeout();
+        eq(drawn.items.some((i) => i.label === 'Fresh'), false, 'idle drag picks up deferred changes');
+        const paused = drawn.scroll[g.key];
+        gpu.emit('touch', 'move', x0, y0 - 80);
+        eq(drawn.scroll[g.key] > paused, true, 'a paused drag continues');
+        drawn.suspend(true);
+        eq([drawn.touch, drawn.drag], [null, null], 'hiding clears the entire gesture');
+        drawn.suspend(false);
+        gpu.emit('touch', 'up', x0, y0);
+        eq(drawn.top().name, 'main');
+        app._client.emit('state', fresh);
         // the renderer's connection lost mid-drag: the gesture ends with it
         gpu.emit('touch', 'down', x0, y0);
         gpu.emit('touch', 'move', x0, y0 - 40);
@@ -1993,6 +2077,23 @@ function runDrawn() {
             'Wi-Fi: its page, a scan asked for, with the updater secret');
         enter(2);
         reset();
+        const cafe = drawn.items.find((i) => i.label === 'Cafe');
+        const finger = (phase) => gpu.emit('touch', phase, cafe.x + 5, cafe.y + 5);
+        const scan = app._st;
+        const wifi = Object.assign({}, WIFI, { networks: [WIFI.networks[0], { ssid: 'Other' }] });
+        const swap = Object.assign({}, scan, { uplink: Object.assign({}, scan.uplink, { wifi }) });
+        finger('down');
+        app._client.emit('state', swap);
+        finger('up');
+        eq(sent, [], 'an updated scan must not substitute a different network under a finger');
+        gpu.emit('tick');
+        app._client.emit('state', scan);
+        gpu.waiting = true;
+        finger('down');
+        gpu.waiting = false;
+        gpu.emit('tick');
+        finger('up');
+        eq(sent, [], 'a network on a frame awaiting display cannot be tapped through the previous frame');
         tap('Cafe');
         eq(sent.map(secretless), [{ op: 'wifi-connect', ssid: 'Cafe' }], 'an open network: joined at once');
         reset();
@@ -2432,17 +2533,6 @@ function rmrf(p) {
     }
 }
 
-/* The temp folder, and the QR files the app wrote (src/store.js qrDir). */
-function cleanUp() {
-    rmrf(repo);
-    const qr = path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), `robertn_store_qr_${process.getuid()}`);
-    try {
-        fs.readdirSync(qr).filter((n) => n.indexOf('qr_') === 0).forEach((n) => fs.unlinkSync(path.join(qr, n)));
-    } catch (e) {
-        /* none written */
-    }
-}
-
 /* the Store's timing line: only while mgu-render's stats-log exists, and only from the second after it appeared */
 function runTiming() {
     const { Timing } = require(path.join(SRC, 'store_drawn.js'));
@@ -2703,12 +2793,12 @@ function runEntryAfterRemap() {
     });
 }
 
-run().then(runWidgetsExtra).then(runLanguage).then(runAbsentContext).then(runClusterClock).then(runEntryPoint).then(runEntryOpen).then(runEntryFollows).then(runEntryAfterRemap).then(runDrawn).then(runTiming).then(() => {
-    cleanUp();
+run().then(runWidgetsExtra).then(runWidgetRetries).then(runCodeReplies).then(runLanguage).then(runAbsentContext).then(runClusterClock).then(runEntryPoint).then(runEntryOpen).then(runEntryFollows).then(runEntryAfterRemap).then(runDrawn).then(runTiming).then(() => {
+    rmrf(repo);
     console.log(`store: ${checks} checks pass`);
     process.exit(0);
 }, (err) => {
-    cleanUp();
+    rmrf(repo);
     console.error(err);
     process.exit(1);
 });

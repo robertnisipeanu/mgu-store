@@ -596,6 +596,7 @@ type dbusMsg struct {
 	flags   byte
 	serial  uint32
 	replyTo uint32
+	dest    string
 	path    objPath
 	iface   string
 	member  string
@@ -604,7 +605,7 @@ type dbusMsg struct {
 }
 
 // dbusRead reads one message: its type and serial, the serial it replies
-// to, its path, interface and member, an error's name and the body's
+// to, its destination, path, interface and member, an error's name and the body's
 // values.
 func dbusRead(r io.Reader) (dbusMsg, error) {
 	h := make([]byte, 16)
@@ -650,6 +651,8 @@ func dbusRead(r io.Reader) (dbusMsg, error) {
 			msg.path = x
 		case string:
 			switch code[0] {
+			case dbusFieldDestination:
+				msg.dest = x
 			case dbusFieldErrorName:
 				msg.errName = x
 			case dbusFieldSignature:

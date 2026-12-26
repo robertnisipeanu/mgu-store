@@ -18,6 +18,7 @@
  *   node tools/test_i18n.js
  */
 const assert = require('assert');
+const { spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -94,6 +95,25 @@ const SDK_TEXTS = {
 const placeholders = (s) => (s.match(/\{\d+\}/g) || []).sort();
 const all = locales.read();
 ok(all.length > 0, 'a locale');
+{
+    const read = fs.readFileSync;
+    const de = path.join(HERE, 'locales', 'de.json');
+    try {
+        fs.readFileSync = (file, enc) => file === de
+            ? JSON.stringify(Object.assign(JSON.parse(read(file, enc)), { code: '../other' })) : read(file, enc);
+        eq(locales.read(), all, 'the filename determines the package locale even with a conflicting code');
+    } finally {
+        fs.readFileSync = read;
+    }
+}
+{
+    const fit = (...codes) => spawnSync(process.execPath, [path.join(__dirname, 'test_fit.js'), ...codes], { encoding: 'utf8' });
+    const single = fit('de');
+    eq(single.status, 0, single.stderr);
+    ok(single.stdout.includes('fit: 1 locale(s)'), 'fit counts only the requested locale');
+    const mixed = fit('de', 'ar', 'bogus');
+    ok(mixed.status !== 0 && mixed.stderr.includes('ar, bogus'), 'fit rejects every non-drawable or unknown code');
+}
 eq(fs.readFileSync(locales.OUT, 'utf8'), locales.source(), 'src/locales.js as tools/gen_locales.js writes it');
 eq(i18n.codes(), all.map((l) => l.code), 'every locale in the Store');
 const LOCALES = require(path.join(SRC, 'locales.js'));

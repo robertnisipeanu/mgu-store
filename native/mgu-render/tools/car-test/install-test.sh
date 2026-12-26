@@ -427,11 +427,11 @@ cmd_drag() {
 	say "measuring $secs s from the next line: the owner drags the Store's list now, without stopping"
 	on_unit "t0=\$(date '+%Y-%m-%d %H:%M:%S')
 		for f in $STORE_STATS $RENDER_TRACE $STORE_TRACE; do if [ -f \$f ]; then : > \$f; fi; done
-		node $UNIT_PROBE cpu $secs --gpu-freq --json /tmp/mgu-probe-$name.json
+		node $UNIT_PROBE cpu $secs --gpu-freq --json /tmp/mgu-probe-$name.json || exit \$?
 		journalctl -u mgu-render --since \"\$t0\" -o cat 2>/dev/null | grep -E ' stats | fps, render |embed: ' > /tmp/mgu-probe-$name.stats
 		cat $STORE_STATS >> /tmp/mgu-probe-$name.stats 2>/dev/null
 		true" | tee "$RESULTS/$name.txt"
-	on_unit "cat /tmp/mgu-probe-$name.json; rm -f /tmp/mgu-probe-$name.json" >"$RESULTS/$name.json"
+	on_unit "cat /tmp/mgu-probe-$name.json && rm -f /tmp/mgu-probe-$name.json" >"$RESULTS/$name.json"
 	on_unit "cat /tmp/mgu-probe-$name.stats; rm -f /tmp/mgu-probe-$name.stats" >"$RESULTS/$name.stats"
 	say "journal stats lines ($RESULTS/$name.stats):"
 	if [ -s "$RESULTS/$name.stats" ]; then cat "$RESULTS/$name.stats"; else say "  none (stats-log off, or a renderer without it)"; fi

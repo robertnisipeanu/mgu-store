@@ -145,7 +145,7 @@ func TestNodeState(t *testing.T) {
 	if err := u.tokens.save(u.tokens.read()); err != nil {
 		t.Fatal(err)
 	}
-	if err := u.codes.save(); err != nil {
+	if err := u.codes.save(u.codes.list); err != nil {
 		t.Fatal(err)
 	}
 	u.stats.written = ""

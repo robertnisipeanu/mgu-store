@@ -978,6 +978,13 @@ func (u *updater) next() {
 			handover = u.install(item)
 		}
 		if handover {
+			if op == "install" {
+				for c := range u.clients {
+					if c.handover {
+						c.write([]byte(`{"type":"handover"}` + "\n"))
+					}
+				}
+			}
 			u.handover()
 			return
 		}
@@ -1102,14 +1109,22 @@ func (u *updater) install(item O) bool {
 		if code != 0 && !stopped {
 			return u.installFailure(entry, before, u.deployError, code == 2)
 		}
-		u.recordInstalled(item, entry, stopped)
 		if stopped {
 			if u.storeTrial != nil && id == u.conf["store_app"] {
 				u.endStoreTrial()
 			}
-			return nil
+		} else {
+			err = u.bootstrapCheck(entry, toolDir, before, wasOnline)
+			if err != nil && before != "" && filepath.Base(before) != str(entry, "version") {
+				// A failed check can leave either version installed. Keep the
+				// prior origin only if the previous version is current again.
+				if current, readErr := os.Readlink(filepath.Join(toolDir, "current")); readErr == nil && filepath.Base(current) == filepath.Base(before) {
+					return err
+				}
+			}
 		}
-		return u.bootstrapCheck(entry, toolDir, before, wasOnline)
+		u.recordInstalled(item, entry, stopped)
+		return err
 	})
 	handover := false
 	if !inRun || err != nil {

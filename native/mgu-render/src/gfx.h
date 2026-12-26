@@ -42,7 +42,7 @@ typedef struct gfx_image {
 typedef struct gfx_video {
     uint32_t id; int fd; unsigned tex[3]; int w, h, matrix, full, nv12; uint32_t seq;
     uint8_t *buf; size_t cap;            /* the frame being uploaded */
-    size_t bytes;                        /* counted towards the video limits */
+    size_t tex_bytes;                    /* a short read leaves the last frame on the GPU */
     uint32_t bad_seq;                    /* a frame that could not be read or had no room: not pending (= seq once a
                                             frame is read) */
     uint32_t refused_w, refused_h;       /* the size last refused for room (logged once) */
@@ -50,9 +50,9 @@ typedef struct gfx_video {
 } gfx_video;
 #define GFX_VIDEO_MAX 4
 #define GFX_VIDEO_SIDE 2048
-/* video bytes, apart from the pictures' (a kit keeps its pictures under GFX_IMG_BYTES by itself): w*h*3 a video (its
-   newest frame in memory and as textures). An app: one video of the largest size (2048x2048, 12 MiB), or two 1080p
-   (6 MiB each); all apps: five 1080p. */
+/* video bytes, apart from the pictures' (a kit keeps its pictures under GFX_IMG_BYTES by itself): the upload buffer
+   and the displayed textures, each w*h*3/2 bytes at its own size. An app: one video of the largest size
+   (2048x2048, 12 MiB), or two 1080p (6 MiB each); all apps: five 1080p. */
 #define GFX_VIDEO_BYTES (12u << 20)
 #define GFX_VIDEO_ALL (32u << 20)
 

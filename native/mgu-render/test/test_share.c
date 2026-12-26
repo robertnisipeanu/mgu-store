@@ -40,9 +40,14 @@ static int reaches(int ours, int theirs)
     return -1;
 }
 
-/* set: the next share_drop() meets another renderer binding between its check and its move */
+/* Replace the path between inspection and rename. */
 static int race_armed, race_fd = -1;
-static void race(void) { if (race_armed) { race_armed = 0; race_fd = other_start(); } }
+static void race(void)
+{
+    if (race_armed == 1) race_fd = other_start();
+    if (race_armed == 2) { unlink(shared); FILE *f = fopen(shared, "w"); if (f) fclose(f); }
+    race_armed = 0;
+}
 
 static int is_link(const char *p) { struct stat st; return lstat(p, &st) == 0 && S_ISLNK(st.st_mode); }
 static int is_sock(const char *p) { struct stat st; return lstat(p, &st) == 0 && S_ISSOCK(st.st_mode); }
@@ -94,7 +99,12 @@ int main(void)
 
     /* something else at the path, no renderer installed (a stale or hand-made socket): never removed */
     unlink(shared);
-    int stray = listen_at(shared);
+    int stray = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    struct sockaddr_un sa = { .sun_family = AF_UNIX };
+    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", shared);
+    if (bind(stray, (struct sockaddr *)&sa, sizeof sa)) { perror("bind"); return 1; }
+    CHECK(share_update(&s) == SHARE_OTHER && is_sock(shared) && !share_listener(shared), "bound socket replaced before listen");
+    if (listen(stray, 4)) { perror("listen"); return 1; }
     CHECK(share_update(&s) == SHARE_OTHER && is_sock(shared), "stray socket replaced");
     CHECK(share_drop(&s) == SHARE_OTHER && is_sock(shared), "stray socket removed by unshare");
     /* and told live without a connection (one would start a socket unit's service) */
@@ -107,6 +117,18 @@ int main(void)
     CHECK(share_update(&s) == SHARE_OTHER && is_sock(shared), "dead socket replaced beside an installed renderer");
     unlink(unit);
     CHECK(share_update(&s) == SHARE_TAKEN && reaches(ours, -1) == 1, "dead socket not replaced");
+    unlink(shared);
+
+    close(listen_at(shared));
+    race_armed = 1;
+    CHECK(share_update(&s) == SHARE_OTHER && race_fd >= 0 && reaches(ours, race_fd) == 2,
+          "stale socket race: replacement listener lost");
+    other_stop(race_fd);
+
+    close(listen_at(shared));
+    race_armed = 2;
+    CHECK(share_update(&s) == SHARE_OTHER && access(shared, F_OK) == 0 && !is_sock(shared) && !is_link(shared),
+          "stale socket race: replacement file lost");
     unlink(shared);
 
     /* a link to some other target is not ours either */

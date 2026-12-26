@@ -545,6 +545,14 @@ function testToolInstall() {
     check('tool: reinstalling the same artifact exits 0 and changes nothing', again.status === 0 &&
         before.hash === after.hash, `${again.out}\n${treeDiff(before, after)}`);
     check('tool: reinstalling reloads no units', !root.systemctlCalls().slice(callsBefore).includes('daemon-reload'));
+    const binary = path.join(v, 'bin/fixture-tool'), bytes = fs.readFileSync(binary);
+    for (const damage of ['truncated', 'missing']) {
+        if (damage === 'missing') fs.unlinkSync(binary);
+        else fs.truncateSync(binary, 0);
+        const repair = root.run(['install', '--artifact', toolArtifact('0.2.0'), '--yes']);
+        check(`tool: reinstalling the same artifact restores a ${damage} binary`,
+            repair.status === 0 && fs.existsSync(binary) && fs.readFileSync(binary).equals(bytes) && mode(binary) === 0o755, repair.out);
+    }
 
     root.run(['install', '--artifact', toolArtifact('0.3.0'), '--yes']);
     check('tool: after 0.3.0, both versions kept', versionsOf(root).join(' ') === '0.2.0 0.3.0', versionsOf(root).join(' '));
@@ -1716,6 +1724,18 @@ function testBounceGuard() {
     const late = root.run(['fallback', 'off', '--yes']);
     check('bounce: an old manager and an old bounce: no wait', late.status === 0 && root.kills().length === 4 &&
         !late.out.includes('waiting'), late.out);
+    const unreadable = fakeRoot();
+    unreadable.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+    fs.unlinkSync(unreadable.p(`proc/${unreadable.managerPid()}/stat`));
+    const update = appArtifact('fixture_app', '1.1.0', true);
+    const start = Date.now();
+    const res = cp.spawnSync(UNIT_NODE, [UNIT_JS, 'install', '--artifact', update, '--yes'], {
+        encoding: 'utf8', env: { ...unreadable.env, MGU_DEPLOY_BOUNCE_MIN_UP_S: '1' }, timeout: 15000, killSignal: 'SIGKILL'
+    });
+    check('bounce: with an unreadable start time, watching the same manager for the minimum lets the update proceed',
+        res.status === 0 && Date.now() - start >= 1000 && res.stdout.includes('to finish starting before placing fixture_app 1.1.0') &&
+        readJson(path.join(unreadable.home(13001), 'source/package.json')).version === '1.1.0', res.stdout + res.stderr);
+
     const none = fakeRoot({ minUp: MIN, noManager: true });
     const n0 = Date.now();
     const r = none.run(['fallback', 'on', '--yes']);
@@ -10181,29 +10201,39 @@ function nsmCalls(bin) {
  * ends without input), after writing file.text to file.path when given;
  * an array: one answer each time the prompt shows, prompt (or "[y/N]")
  * marking it. { status, out, calls } */
-const IN_TERMINAL = `import json, os, pty, select, sys
+const IN_TERMINAL = `import json, os, pty, signal, sys
 argv, answer, file, prompt = json.loads(sys.argv[1]), json.loads(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4].encode()
 answers = answer if isinstance(answer, list) else [] if answer is None else [answer]
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(argv[0], argv)
 out, sent = b'', 0
-while True:
-    if not select.select([fd], [], [], 120)[0]:
-        break
-    try:
-        d = os.read(fd, 4096)
-    except OSError:
-        break
-    if not d:
-        break
-    out += d
-    if sent < len(answers) and out.count(prompt) > sent:
-        if file and not sent:
-            open(file['path'], 'w').write(file['text'])
-        os.write(fd, answers[sent].encode() + b'\\r')
-        sent += 1
-st = os.waitpid(pid, 0)[1]
+class TimedOut(Exception): pass
+def timeout(*args):
+    raise TimedOut
+signal.signal(signal.SIGALRM, timeout)
+signal.alarm(120)
+try:
+    while True:
+        try:
+            d = os.read(fd, 4096)
+        except OSError:
+            break
+        if not d:
+            break
+        out += d
+        if sent < len(answers) and out.count(prompt) > sent:
+            if file and not sent:
+                open(file['path'], 'w').write(file['text'])
+            os.write(fd, answers[sent].encode() + b'\\r')
+            sent += 1
+    st = os.waitpid(pid, 0)[1]
+except TimedOut:
+    os.killpg(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    sys.stdout.buffer.write(out)
+    sys.exit(124)
+signal.alarm(0)
 sys.stdout.buffer.write(out)
 sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128)
 `;
@@ -10217,7 +10247,9 @@ function mguInstallTerminal(args, opts, answer, file, prompt = '[y/N]') {
     }
     // opts.command: the whole command line instead of mgu-install with args
     const argv = opts.command || installArgv().concat(args);
-    const r = cp.spawnSync('python3', ['-c', IN_TERMINAL, JSON.stringify(argv), JSON.stringify(answer), JSON.stringify(file || null), prompt], { encoding: 'utf8', env });
+    const r = cp.spawnSync('python3', ['-c', IN_TERMINAL, JSON.stringify(argv), JSON.stringify(answer), JSON.stringify(file || null), prompt],
+        { encoding: 'utf8', env, timeout: 130000, killSignal: 'SIGKILL' });
+    if (r.error || r.status === 124) throw new Error(`${r.error || 'mgu-install terminal timed out'}\n${r.stdout}${r.stderr}`);
     r.out = withoutLogLines(r, String(r.stdout).replace(/\r\n/g, '\n'));
     r.calls = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((a) => a[0] !== '-V');
     return r;
@@ -10832,9 +10864,10 @@ function testMguInstallPaths() {
         args[args.indexOf('-i') + 1] === 'C:\\Users\\Me Here\\.ssh\\id_rsa' && args.indexOf('StrictHostKeyChecking=no') < args.indexOf('-i') &&
         args[args.length - 2] === 'root@172.16.222.97' && args[args.length - 1].startsWith('sh /var/opt/'), JSON.stringify(args));
     const winBad = /[<>:"/\\|?*\x00-\x1f]|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i;
-    const names = ['Owner/Repo:Name*?', 'nul', 'COM1', 'updates.example.org-repo', '..', 'a\\b'].map(mi.folderName);
+    const names = ['Owner/Repo:Name*?', 'nul', 'COM1', 'nul.foo', 'COM1.log', 'aux.' + 'x'.repeat(80),
+        'x'.repeat(63) + '.y', 'updates.example.org-repo', '..', 'a\\b'].map(mi.folderName);
     check('mgu-install paths: folder names on the stick are valid on Windows (FAT, exFAT, NTFS)',
-        names.every((x) => x && !winBad.test(x) && !/^\.|\.$/.test(x)), JSON.stringify(names));
+        names.every((x) => x && x.length <= 64 && !winBad.test(x) && !/^\.|\.$/.test(x)), JSON.stringify(names));
     check('mgu-install paths: an artifact file name from a catalog is one plain name',
         ['a\\b.tgz', 'C:x.tgz', '../x.tgz', 'a/b.tgz', '..'].every((x) => !mi.plainName(x)) && mi.plainName('robertn_store@0.4.1.tgz'));
     const packed = mi.untgz(mi.tgz([{ name: 'files/a.sh', data: Buffer.from('x'), mode: 0o755 }], 1700000000));
@@ -11321,6 +11354,20 @@ function testMguInstallUsbIcons() {
         check('mgu-install usb-repo: the updater reads the copied icons from the stick, matching their sha256 (unit Node)',
             comps.length === 5 && comps.every((c) => c.ok === true) && byId.good_icon.icon === true && byId.dir_icon.icon === true &&
             byId.bad_icon.icon === undefined, JSON.stringify(seen));
+
+        const original = readJson(path.join(pub, 'catalog.json')).components[0];
+        const installed = path.join(repo, 'with-icons');
+        const prior = treeHash(installed).hash;
+        for (const name of ['dir_icon@1.0.0.tgz', 'DIR_ICON@1.0.0.TGZ', 'dir_icon.png', 'CATALOG.JSON', 'catalog.json.']) {
+            const data = fs.readFileSync(apps[3]);
+            write(path.join(pub, 'sub', name), data);
+            const other = { id: 'no_icon', kind: 'app', version: '1.0.0',
+                artifact: { name: 'no_icon@1.0.0.tgz', url: `sub/${name}`, size: data.length, sha256: sha256(data) } };
+            write(path.join(pub, 'catalog.json'), JSON.stringify({ schema: 2, components: [original, other] }));
+            const conflict = mguInstall(['usb-repo', stick, pub], { bin: installBin(null), api: gh.api });
+            check(`mgu-install usb-repo: conflicting output ${name} leaves the existing catalog and files intact`,
+                conflict.status === 1 && conflict.out.includes('duplicate output name') && treeHash(installed).hash === prior, conflict.out);
+        }
     } finally {
         gh.stop();
     }
@@ -12786,11 +12833,11 @@ function testId8Rollback() {
         fs.chmodSync(l.root.p('var/opt/public/oap'), 0o775);
         const lready = `/tmp/mgu-deploy-racer-${process.pid}-l`;
         const racer = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), p = ${JSON.stringify(path.basename(legacy))}; let n = 0;
-            for (;;) { try { fs.renameSync(p, p + '.real'); fs.symlinkSync(${JSON.stringify(outside)}, p); fs.unlinkSync(p); fs.renameSync(p + '.real', p); if (++n === 10) fs.writeFileSync(${JSON.stringify(lready)}, ''); } catch (e) {} }`],
+            while (process.uptime() < 120) { try { fs.renameSync(p, p + '.real'); fs.symlinkSync(${JSON.stringify(outside)}, p); fs.unlinkSync(p); fs.renameSync(p + '.real', p); if (++n === 10) fs.writeFileSync(${JSON.stringify(lready)}, ''); } catch (e) {} }`],
         { stdio: 'ignore', uid: 13009, gid: 0, cwd: path.dirname(legacy) });
-        racer.unref();
+        inplaceChildren.push(racer);
         for (let i = 0; i < 500 && !fs.existsSync(lready); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-        if (!fs.existsSync(lready)) { racer.kill('SIGKILL'); throw new Error('the racer did not start'); }
+        if (!fs.existsSync(lready)) throw new Error('the racer did not start');
         fs.rmSync(lready, { force: true });
         const outs = [];
         for (let i = 0; i < 6; i++) outs.push(l.root.run(['status']).out);
@@ -12968,14 +13015,14 @@ function testId8Rollback() {
         const r10 = cp.spawn(process.execPath, ['-e', `const fs = require('fs'), p = 'data/sub',
                 z = new Int32Array(new SharedArrayBuffer(4)), wait = (ms) => Atomics.wait(z, 0, 0, ms);
             fs.writeFileSync(${JSON.stringify(ready('c10'))}, '');
-            for (;;) { try {
+            while (process.uptime() < 120) { try {
                 if (process.hrtime.bigint() % 11000000n < 5000000n) {
                     fs.renameSync(p, p + '.r'); fs.symlinkSync(${JSON.stringify(out10)}, p);
                     fs.unlinkSync(p); fs.renameSync(p + '.r', p);
                 } else wait(1);
             } catch (e) {} }`],
         { uid: u10, gid: u10, stdio: 'ignore', cwd: h10 });
-        r10.unref();
+        inplaceChildren.push(r10);
         waitFor(ready('c10'));
         fs.rmSync(ready('c10'), { force: true });
         let cleared = 0;

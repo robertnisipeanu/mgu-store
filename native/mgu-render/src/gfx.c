@@ -658,7 +658,8 @@ void gfx_video_drop(gfx_client *c, uint32_t id) {
         if ((*pp)->id == id) {
             gfx_video *v = *pp; *pp = v->next;
             for (int k = 0; k < 3; k++) if (v->tex[k]) glDeleteTextures(1, &v->tex[k]);
-            c->nvideo--; c->video_bytes -= v->bytes; videos_all -= v->bytes;
+            size_t bytes = v->cap + v->tex_bytes;
+            c->nvideo--; c->video_bytes -= bytes; videos_all -= bytes;
             close(v->fd); free(v->buf); free(v);
             return;
         }
@@ -716,27 +717,36 @@ int gfx_video_pending(gfx_client *c) {
     return 0;
 }
 
+static void video_charge(gfx_client *c, size_t *part, size_t bytes) {
+    c->video_bytes = c->video_bytes - *part + bytes;
+    videos_all = videos_all - *part + bytes;
+    *part = bytes;
+}
+
 /* pread keeps the renderer safe if the player truncates the file mid-frame. */
 static void video_update(gfx_client *c, gfx_video *v) {
     struct mgu_video_head h;
     if (!video_head(v, &h) || h.seq == v->seq) return;
     size_t ysz = (size_t)h.w * h.h, csz = (size_t)(h.w / 2) * (h.h / 2), fsz = ysz + 2 * csz;
-    if (fsz != v->cap) {             /* a new size: the frame's copy and its textures (fsz each) must fit the limits;
-                                        refused, the frame shown before stays */
-        size_t bytes = 2 * fsz;
-        int app = c->video_bytes - v->bytes + bytes > GFX_VIDEO_BYTES;
-        while (!app && videos_all - v->bytes + bytes > GFX_VIDEO_ALL && free_below(c, POOL_VIDEO)) {}
-        if (app || videos_all - v->bytes + bytes > GFX_VIDEO_ALL) {
+    if (fsz != v->cap || fsz != v->tex_bytes) {
+        /* The upload buffer must fit alongside the old textures until the whole frame has been read. */
+        size_t old = v->cap + v->tex_bytes;
+        size_t bytes = fsz + (fsz > v->tex_bytes ? fsz : v->tex_bytes);
+        int app = c->video_bytes - old + bytes > GFX_VIDEO_BYTES;
+        while (!app && videos_all - old + bytes > GFX_VIDEO_ALL && free_below(c, POOL_VIDEO)) {}
+        if (app || videos_all - old + bytes > GFX_VIDEO_ALL) {
             if (h.w != v->refused_w || h.h != v->refused_h)
                 log_warn("%s: video %u: %ux%u frames not shown: %s %u MB of video", c->name ? c->name : "app", v->id, h.w,
                          h.h, app ? "an app holds at most" : "all apps hold at most", (app ? GFX_VIDEO_BYTES : GFX_VIDEO_ALL) >> 20);
             v->refused_w = h.w; v->refused_h = h.h; v->bad_seq = h.seq;
             return;
         }
+    }
+    if (fsz != v->cap) {
         uint8_t *b = realloc(v->buf, fsz);
         if (!b) { v->bad_seq = h.seq; return; }
-        v->buf = b; v->cap = fsz;
-        c->video_bytes += bytes - v->bytes; videos_all += bytes - v->bytes; v->bytes = bytes;
+        v->buf = b;
+        video_charge(c, &v->cap, fsz);
     }
     v->refused_w = v->refused_h = 0;
     /* short: the file is shorter than its header says (written in that order, or cut); not pending until seq moves on */
@@ -760,6 +770,11 @@ static void video_update(gfx_client *c, gfx_video *v) {
         if (resize) glTexImage2D(GL_TEXTURE_2D, 0, fmt, pw, ph, 0, fmt, GL_UNSIGNED_BYTE, pl[k]);
         else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pw, ph, fmt, GL_UNSIGNED_BYTE, pl[k]);
     }
+    if (nv12 && v->tex[2]) {
+        glDeleteTextures(1, &v->tex[2]);
+        v->tex[2] = 0;
+    }
+    video_charge(c, &v->tex_bytes, fsz);
 }
 
 static void release(gfx_client *c) {
@@ -1021,20 +1036,17 @@ static void draw_layer(gfx_client *c, uint32_t id, float lx, float ly, const gfx
     flush();
 }
 
-/* picture over the device rect, corner radius r; the quad reaches 1 px further for the anti-aliased edge (uv
-   runs on past 0..1 there, clamped to the edge texel) */
-static void draw_image(gfx_image *m, float x, float y, float w, float h, float r) {
-    if (!(w > 0 && h > 0 && w < 65536 && h < 65536 && isfinite(x) && isfinite(y))) return;
+/* The quad reaches 1 px further for the anti-aliased edge (UVs clamp to the edge texel). */
+static void textured_quad(float x, float y, float w, float h, float r, const gfx_video *video) {
     if (r > w / 2) r = w / 2;
     if (r > h / 2) r = h / 2;
     if (!(r > 0)) r = 0;
-    flush();
-    cur_tex = m->tex;
     float x0 = floorf(x) - 1, y0 = floorf(y) - 1, x1 = ceilf(x + w) + 1, y1 = ceilf(y + h) + 1;
-    vert *v = quad(x0, y0, x1, y1, K_IMG);
+    vert *v = quad(x0, y0, x1, y1, video ? K_YUV : K_IMG);
     if (!v) return;
     set4(v, 4, x + w / 2, y + h / 2, w / 2, h / 2);
-    set4(v, 8, r, 0, 0, 0);
+    if (video) set4(v, 8, r, (float)video->matrix, (float)video->full, (float)video->nv12);
+    else set4(v, 8, r, 0, 0, 0);
     float u0 = (x0 - x) / w, u1 = (x1 - x) / w, v0 = (y0 - y) / h, v1 = (y1 - y) / h;
     v[0].v[12] = u0; v[0].v[13] = v0; v[1].v[12] = u1; v[1].v[13] = v0;
     v[2].v[12] = u1; v[2].v[13] = v1; v[3].v[12] = u0; v[3].v[13] = v1;
@@ -1042,26 +1054,21 @@ static void draw_image(gfx_image *m, float x, float y, float w, float h, float r
     flush();
 }
 
+static void draw_image(gfx_image *m, float x, float y, float w, float h, float r) {
+    if (!(w > 0 && h > 0 && w < 65536 && h < 65536 && isfinite(x) && isfinite(y))) return;
+    flush();
+    cur_tex = m->tex;
+    textured_quad(x, y, w, h, r, NULL);
+}
+
 /* the video's newest frame fitted into the device rect (aspect kept, centred), corner radius r */
 static void draw_video(gfx_video *m, float x, float y, float w, float h, float r) {
     if (!m->w || !(w > 0 && h > 0 && w < 65536 && h < 65536 && isfinite(x) && isfinite(y))) return;
     float a = (float)m->w / m->h;
     if (w / h > a) { float fw = h * a; x += (w - fw) / 2; w = fw; } else { float fh = w / a; y += (h - fh) / 2; h = fh; }
-    if (r > w / 2) r = w / 2;
-    if (r > h / 2) r = h / 2;
-    if (!(r > 0)) r = 0;
     flush();
     cur_tex = m->tex[0]; cur_tex2 = m->tex[1]; cur_tex3 = m->tex[2];
-    float x0 = floorf(x) - 1, y0 = floorf(y) - 1, x1 = ceilf(x + w) + 1, y1 = ceilf(y + h) + 1;
-    vert *v = quad(x0, y0, x1, y1, K_YUV);
-    if (!v) return;
-    set4(v, 4, x + w / 2, y + h / 2, w / 2, h / 2);
-    set4(v, 8, r, (float)m->matrix, (float)m->full, (float)m->nv12);
-    float u0 = (x0 - x) / w, u1 = (x1 - x) / w, v0 = (y0 - y) / h, v1 = (y1 - y) / h;
-    v[0].v[12] = u0; v[0].v[13] = v0; v[1].v[12] = u1; v[1].v[13] = v0;
-    v[2].v[12] = u1; v[2].v[13] = v1; v[3].v[12] = u0; v[3].v[13] = v1;
-    setcol(v, 0xffffffff);
-    flush();
+    textured_quad(x, y, w, h, r, m);
 }
 
 /* upstream: pixel image into device rect x0,y0..x1,y1 (top row of the image at the top), nearest pixel */

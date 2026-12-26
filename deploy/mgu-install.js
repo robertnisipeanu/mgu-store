@@ -1789,9 +1789,9 @@ async function statusCommand(o) {
 
 /* A folder name under mgu-repo/: safe on FAT, exFAT and NTFS. */
 function folderName(s) {
-    const n = String(s).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 64) || 'repo';
-    // names Windows reserves for devices
-    return /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/.test(n) ? `${n}-repo` : n;
+    const n = String(s).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '') || 'repo';
+    // Windows reserves device names even with an extension.
+    return n.replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/, '$1-repo').slice(0, 64).replace(/\.+$/, '');
 }
 
 /* A file name a catalog gives: one plain name, no folder. */
@@ -1888,6 +1888,17 @@ function restoreFolder(dest) {
  * at the stick's root (where the updater looks for no source), then in
  * the old folder's place. */
 function writeFolder(dest, files, catalog) {
+    if (catalog) {
+        // Windows ignores case and strips trailing periods when opening a file.
+        const names = new Set(['catalog.json']);
+        for (const f of files) {
+            const key = f.name.toLowerCase().replace(/\.+$/, '');
+            if (names.has(key)) {
+                throw new Error(`${path.basename(dest)}: duplicate output name ${f.name}`);
+            }
+            names.add(key);
+        }
+    }
     const stick = path.dirname(path.dirname(dest));
     const tmp = path.join(stick, `.mgu-repo-${path.basename(dest)}.partial`);
     const old = backupFolder(dest);

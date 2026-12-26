@@ -15,17 +15,12 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
-const cp = require('child_process');
+const { UNITS, session, replay } = require('./replay.js');
 
 const HERE = path.join(__dirname, '..');
-const RENDER = path.join(HERE, '..', '..', 'native', 'mgu-render');
-const { RenderClient } = require(path.join(HERE, 'lib', 'mgu_render_client.js'));
-const kit = require(path.join(HERE, 'src', 'kit_record.js'));
-const { frame, placement } = require(path.join(HERE, 'src', 'store_frame.js'));
+const { frame } = require(path.join(HERE, 'src', 'store_frame.js'));
 const fixture = require('./fixture.js');
 const { crc32 } = require(path.join(HERE, 'src', 'qr.js'));
-
-const UNITS = [{ name: 'id7', w: 1796, h: 632 }, { name: 'id8', w: 2880, h: 764 }];
 
 function png(w, h, rgba) {
     const chunk = (type, data) => {
@@ -50,20 +45,6 @@ function png(w, h, rgba) {
         chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 
-function session(file, unit, m) {
-    return new Promise((resolve) => {
-        const gpu = new RenderClient('robertn_store', { warn() {}, info() {} }, { file, kit, mode: 'embed' });
-        gpu.on('ready', () => {
-            const p = placement(unit.w, unit.h);
-            gpu.place({ x: 0, y: 0, w: unit.w, h: unit.h, scale: p.scale, ox: p.ox, oy: p.oy });
-            gpu.frame(frame(m, { textScale: p.scale, focus: m.focus, scroll: m.scroll || {}, layout: p.layout }).rec);
-            gpu.close();
-            resolve();
-        });
-        gpu.connect();
-    });
-}
-
 async function main() {
     const i18n = require(path.join(HERE, 'src', 'i18n.js'));
     i18n.setHmiLanguage(process.env.STORE_LANGUAGE);
@@ -82,16 +63,12 @@ async function main() {
             if (unit.name === 'id8' && m.st) {
                 m.st.unit = { hmi: 'ID8', firmware: 'BMW MGU-21 example' };
             }
-            await session(path.join(out, 'sessions', `${base}.bin`), unit, m);
+            await session(path.join(out, 'sessions', `${base}.bin`), unit, (gpu, p) =>
+                gpu.frame(frame(m, { textScale: p.scale, focus: m.focus, scroll: m.scroll || {}, layout: p.layout }).rec));
             jobs.push(base);
         }
     }
-    const script = jobs.map((b) => `build/host/mgu-render --replay /out/sessions/${b}.bin --out /out/sessions/${b}.pam`).join(' && ');
-    const r = cp.spawnSync('docker', ['run', '--rm', '-v', `${RENDER}:/w`, '-v', `${out}:/out`, '-w', '/w', '-u',
-        `${process.getuid()}:${process.getgid()}`, 'mgu-render-test', 'sh', '-c', script], { stdio: ['ignore', 'ignore', 'inherit'] });
-    if (r.status !== 0) {
-        throw new Error('mgu-render --replay failed');
-    }
+    replay(out, jobs.map((b) => `sessions/${b}`));
     jobs.forEach((b) => {
         const pam = fs.readFileSync(path.join(out, 'sessions', `${b}.pam`));
         const end = pam.indexOf('ENDHDR\n') + 7;

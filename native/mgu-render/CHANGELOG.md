@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recover from interrupted display connections and failed frame reads. Release unused video buffers when the stream changes format.
+
 ## 0.8.6
 
 - Reject a change in frame dimensions during replay. The test installer checks the head unit and the installed build before restoring the Store.

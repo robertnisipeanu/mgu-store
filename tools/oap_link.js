@@ -586,12 +586,19 @@ function supplyEntry(work, main, files) {
 
 /* ---- linking ----------------------------------------------------------------- */
 
+/* Scan direct literal calls without treating examples in strings and
+ * comments as dependencies. Source modules target the unit's Node 8. */
 function requiresOf(source) {
     const names = new Set();
-    const re = /require\('([^']+)'\)/g;
-    let m;
-    while ((m = re.exec(source)) !== null) {
-        names.add(m[1]);
+    const tokens = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"|`(?:\\[\s\S]|[^`\\])*`|[\w$]+|\S/g;
+    let prev, call, literal, m;
+    while ((m = tokens.exec(source)) !== null) {
+        const token = m[0];
+        if (token.startsWith('//') || token.startsWith('/*')) continue;
+        if (call && token === ')' && literal) names.add(literal);
+        literal = call && /^['"]/.test(token) ? token.slice(1, -1) : null;
+        call = (prev === 'require' && token === '(') || !!literal;
+        prev = prev === '.' && token === 'require' ? null : token;
     }
     return [...names];
 }
@@ -622,9 +629,6 @@ function moduleEntry(donor, id) {
 function link(donor, modules, sdk, external, fast) {
     const ids = {};
     modules.forEach((m, i) => {
-        if (ids[m.name] !== undefined) {
-            throw new Error(`two app modules are named ${m.name}`);
-        }
         ids[m.name] = ENTRY_ID + i;
     });
     const app = modules.map((m, i) => {
@@ -1021,6 +1025,12 @@ function readManifest(srcDir) {
     if (!Array.isArray(m.modules) || !m.modules.length || !m.modules.every((f) => safeRel(f) &&
         /\.js$/.test(f) && fs.existsSync(path.join(srcDir, f)))) {
         throw bad('modules must name the app\'s .js files, the entry first');
+    }
+    const names = new Set();
+    for (const file of m.modules) {
+        const name = path.basename(file);
+        if (names.has(name)) throw bad(`two app modules are named ./${name}`);
+        names.add(name);
     }
     if (!Array.isArray(m.sdk) || !m.sdk.length || !m.sdk.every((n) => typeof n === 'string' && n)) {
         throw bad('sdk must list the require names the donor resolves');

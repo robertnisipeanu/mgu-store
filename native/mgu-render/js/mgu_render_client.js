@@ -180,6 +180,7 @@ class RenderClient extends EventEmitter {
         this.sock = s;
         s.on('connect', () => {
             this.connected = true;
+            this.inbuf = Buffer.alloc(0);
             this._reset();
             s.setNoDelay(true);
             this._write(hello);
@@ -277,7 +278,7 @@ class RenderClient extends EventEmitter {
                 this.info = null;
             } else {
                 this.held = false;
-                if (this._sendMode()) this._resend();
+                this._sendMode(false);
             }
             this.emit('ready', this.screen, this.info);
         } else if (type === E.TOUCH) {
@@ -311,8 +312,8 @@ class RenderClient extends EventEmitter {
 
     /**
      * 'layer' or 'embed' (or no argument: the mode asked for); embed in `layout` (LAYOUTS; default: the
-     * constructor's opts.layout, else 'page'), the one the app's HMI page names. A layout this connection does not offer (info.layouts) is not asked for: nothing is sent,
-     * and until a mode offered is asked for nothing of the app is shown.
+     * constructor's opts.layout, else 'page'), the one the app's HMI page names. Asking for an unavailable
+     * layout hides the app until it picks an offered mode.
      */
     mode(m, layout) {
         if (m === undefined) return this.wantMode;
@@ -322,8 +323,7 @@ class RenderClient extends EventEmitter {
         if (m === this.wantMode && layout === this.wantLayout) return m;
         this.wantMode = m;
         this.wantLayout = layout;
-        const held = this.held;
-        if (this.ready && this.native && this._sendMode() && held) this._resend();
+        if (this.ready && this.native) this._sendMode(!this.held);
         return m;
     }
     /** The embed layout asked for ('page' in layer mode). */
@@ -332,17 +332,22 @@ class RenderClient extends EventEmitter {
         const L = LAYOUTS[this.wantLayout].id;
         return this.wantMode === 'embed' && L ? [MODES.embed, L] : [MODES[this.wantMode]];
     }
-    /* X_MODE for the mode asked for, when this connection offers it (true); else nothing, held (false) */
-    _sendMode() {
-        const wide = this.wantMode === 'embed' && this.wantLayout !== 'page';
-        if (wide && !(this.info && this.info.layouts.indexOf(this.wantLayout) >= 0)) {
+    /* A fresh connection has nothing to hide. On a live switch keep the requested state for the fallback. */
+    _sendMode(live) {
+        if (this.wantMode === 'embed' && this.info && this.info.layouts.indexOf(this.wantLayout) < 0) {
+            if (live) {
+                if (this.visible) this._write(u32msg(M.SHOW, [0]));
+                if (this.claims.length) this._write(u32msg(M.CLAIM, [0]));
+                if (this.grabbing) this._write(this._grabMsg(0));
+                if (this.wantFingers) this._write(u32msg(X.FINGERS, [0]));
+            }
             if (!this.held) this.log.warn(`mgu-render: the ${this.wantLayout} layout is not offered; nothing shown until a mode offered is asked for`);
             this.held = true;
-            return false;
+            return;
         }
         this.held = false;
         if (this.wantMode) this._write(u32msg(X.MODE, this._modeWords()));
-        return true;
+        if (!live) this._resend();
     }
     /* connected to a renderer that speaks mgu-render/1, in a mode it offers */
     _live() { return this.ready && this.native && !this.held; }

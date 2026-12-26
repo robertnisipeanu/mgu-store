@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep licence codes consistent after a failed save and restore the installed version’s details after a rollback. Prevent long build messages from stalling an update.
+
 ## 0.8.98
 
 - Keep account details available for retry when migration fails. Report a failure to save the phone access setting or to restore the deploy tool.

@@ -846,6 +846,11 @@ Requests: `{"op":"status"}`, `{"op":"check"}`, `{"op":"install","id"}`
 (with its missing requirements first), from any app. `{"op":"check","open":true}`
 (the Store opening) reads the sources and keeps the deploy tool's last
 answer.
+
+An install of `mgu-updater` can request `"notifyHandover":true`. The
+updater echoes that field in its reply and sends `{"type":"handover"}`
+before yielding to the installed version. A disconnect alone does not
+confirm the handover.
 `{"op":"hello","id","version","language"?,"progress"?}` (no answer): a
 client says what it is; a `language` other than the one it named before
 sends it the state again.
