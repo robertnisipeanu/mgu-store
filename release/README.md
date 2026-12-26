@@ -64,7 +64,8 @@ catalog fields `requires`, `optional`, `uninstallable`, `mguHmi`, `mguProvides`.
 version to GitHub only when
 the component's source commit has a successful commit status
 `release-check/<id>`. `release.js publish` reads it through the GitHub API
-and refuses the version without it. `mgu-store-guard` carries the updater
+and refuses the version without it. While the check has no result yet, it
+waits for it, up to an hour. `mgu-store-guard` carries the updater
 and the deploy tool, and publishes only with both of theirs successful.
 
 The source commit is the last commit that changed what the component ships

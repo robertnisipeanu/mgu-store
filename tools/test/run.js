@@ -796,13 +796,14 @@ function testReleaseIcons() {
 /* release.js publish: a gated component needs a successful release-check/<id>
  * status on its source commit. */
 function testReleaseGate() {
-    const { gateProblem } = require(path.join(__dirname, '..', '..', 'release', 'release.js'));
+    const { gateProblem, awaitCheck } = require(path.join(__dirname, '..', '..', 'release', 'release.js'));
     const c = { id: 'mgu-render', kind: 'tool', version: '0.6.8' };
     const src = 'a'.repeat(40);
     const status = (o) => Object.assign({ context: 'release-check/mgu-render', state: 'success', description: 'c'.repeat(64) }, o);
     check('release gate: a successful status lets it publish', gateProblem(c, status({}), src) === null);
     check('release gate: no status refuses it', /release-check\/mgu-render on aaaaaaaaaaaa is missing/.test(gateProblem(c, null, src)));
-    check('release gate: a failed status refuses it', /is failure/.test(gateProblem(c, status({ state: 'failure' }), src)));
+    check('release gate: a failed status refuses it, with what failed',
+        /is failure: the Store opened again$/.test(gateProblem(c, status({ state: 'failure', description: 'the Store opened again' }), src)));
     check('release gate: a pending status refuses it', /is pending/.test(gateProblem(c, status({ state: 'pending' }), src)));
     check('release gate: the status names the source; the release picks the version',
         gateProblem(Object.assign({}, c, { version: '0.6.9' }), status({}), src) === null);
@@ -812,6 +813,19 @@ function testReleaseGate() {
         /missing/.test(gateProblem({ id, kind: 'tool', version: '0.8.7' }, null, src))));
     check('release gate: a component outside the gate needs no status',
         gateProblem({ id: 'mgu-uplink', version: '0.7.21' }, null, src) === null);
+    const wait = (answers, until) => {
+        let pauses = 0;
+        const got = awaitCheck('mgu-render', src, until, (sha, context) => {
+            const state = sha === src && context === 'release-check/mgu-render' ? answers.shift() : 'wrong status read';
+            return state ? { state } : null;
+        }, () => { pauses++; });
+        return `${got && got.state} ${pauses}`;
+    };
+    const later = Date.now() + 3600e3;
+    check('release gate: a passed check is not waited for', wait(['success'], later) === 'success 0');
+    check('release gate: a check with no result yet is waited for', wait([null, 'pending', 'success'], later) === 'success 2');
+    check('release gate: a failed check ends the wait', wait([null, 'failure'], later) === 'failure 1');
+    check('release gate: the wait ends', wait([null], 0) === 'null 0' && wait(['pending'], 0) === 'pending 0');
 }
 
 /* A git repository with tools a (1.0.0, with a CHANGELOG) and b (2.0.0,
