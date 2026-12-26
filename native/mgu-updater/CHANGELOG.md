@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.99
+
 - Keep licence codes consistent after a failed save and restore the installed version’s details after a rollback. Prevent long build messages from stalling an update.
 
 ## 0.8.98
