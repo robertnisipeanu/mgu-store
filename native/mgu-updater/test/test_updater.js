@@ -7277,7 +7277,7 @@ function testKeptAnswers() {
 }
 
 function main() {
-    const certs = makeCerts();
+    let certs;
     const pubDir = path.join(T, 'pub');
     mkdirp(pubDir);
     // each scenario in turn; one that throws is a failure, and the rest still run
@@ -7298,10 +7298,14 @@ function main() {
         ['default private source', () => testDefaultPrivate(certs)], ['anonymous GitHub', () => testAnonymous(certs)],
         ['car-apps default source', () => testCarApps(certs)], ['usage statistics', () => testStats(certs)], ['daemon', () => testDaemon(certs, pubDir)]];
     const only = process.env.MGU_TEST_ONLY ? process.env.MGU_TEST_ONLY.split(',') : null;
+    for (const name of only || []) {
+        assert(steps.concat(net).some(([scenario]) => scenario === name), 'unknown updater scenario: ' + name);
+    }
     const pick = (list) => list.filter(([name]) => !only || only.indexOf(name) >= 0);
     let chain = pick(steps).reduce((p, [name, fn]) => step(name, fn)(p), Promise.resolve());
     const netSteps = pick(net);
     if (netSteps.length) {
+        certs = makeCerts();
         chain = chain.then(() => Promise.all([startDns(), startHttps(certs, pubDir)]))
             .then(([dnsSrv, httpsSrv]) => netSteps.reduce((p, [name, fn]) => step(name, fn)(p), Promise.resolve())
                 .then(() => {

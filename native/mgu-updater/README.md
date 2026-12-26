@@ -957,6 +957,7 @@ component.json           the tool component (deploy tool format); its unit runs 
 ```sh
 sh test/run.sh                          # Node 8.16.2 in Docker, against go/'s test build
 MGU_TEST_NODE_VERSION=8.9.4 sh test/run.sh
+sh test/run.sh --only 'kept answers,fetch'  # just these test_updater.js scenarios between edits
 make test                               # go/: go vet, staticcheck, errcheck, unit tests under -race
 ```
 
