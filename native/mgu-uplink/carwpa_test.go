@@ -306,21 +306,6 @@ func (f *fakeCar) reply(m dbusMsg) (string, string, []any) {
 		}
 		return "", "", nil
 	case "Get":
-		if m.path == f.path && f.has && m.body[1] == "CurrentBSS" {
-			f.associate()
-			if f.current == "" {
-				return "", "v", []any{dbusVariant{"o", objPath("/")}}
-			}
-			return "", "v", []any{dbusVariant{"o", f.bssPath(f.inRange(f.nets[f.current]))}}
-		}
-		for i, b := range f.bss {
-			if m.path == f.bssPath(i) && m.body[1] == "Frequency" {
-				if b.freq == 0 {
-					return "org.freedesktop.DBus.Error.InvalidArgs", "", nil
-				}
-				return "", "v", []any{dbusVariant{"q", b.freq}}
-			}
-		}
 		for _, g := range f.groups {
 			switch {
 			case m.path == g.path && m.body[0] == wpaDBusP2P && m.body[1] == "Group":
@@ -1074,7 +1059,6 @@ func TestWPAConfCache(t *testing.T) {
 	if err != nil || !got2[0].band24 {
 		t.Fatalf("cache mutated through caller slice: %+v %v", got2, err)
 	}
-	// Updating file size/mtime refreshes cache.
 	in2 := []savedNet{{ssid: "Office", psk: "officepass1", priority: 9}}
 	if err := s.writeSaved(in2); err != nil {
 		t.Fatal(err)

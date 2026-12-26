@@ -12,7 +12,7 @@ Outputs fonts/inter.json ({ family, faces: { regular, semibold: { sizes:
 and fonts/inter.bin (concatenated zlib-compressed alpha slices), ox/oy the
 bitmap's offset from the pen position on the baseline.
 """
-import base64, json, os, sys, zlib
+import base64, glob, json, os, sys, zlib
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,13 +30,37 @@ FACES = {'regular': ('Inter-Regular.ttf', [17, 23, 31, 41, 50]),
 PAD = 1
 
 
-def bake(path, size, weight=None, width=None, raw=False):
+def locale_text(font):
+    text = ''
+    for path in sorted(glob.glob(os.path.join(APP, 'locales', '*.json'))):
+        with open(path, encoding='utf-8') as f:
+            locale = json.load(f)
+        if locale.get('font') == font:
+            text += ''.join(locale['words'].values())
+            # the catalog's titles and descriptions in that language (release/texts)
+            texts = os.path.join(APP, '..', '..', 'release', 'texts', os.path.basename(path))
+            if os.path.exists(texts):
+                with open(texts, encoding='utf-8') as f:
+                    text += ''.join(v for c in json.load(f).values() for v in c.values())
+    return text
+
+
+def append_slice(blobs, meta, pixels):
+    packed = zlib.compress(pixels, 9)
+    meta['offset'] = len(blobs)
+    meta['length'] = len(packed)
+    blobs.extend(packed)
+
+
+def bake(path, size, weight=None, width=None, raw=False, chars=None):
+    if chars is None:
+        chars = TEXT
     f = ImageFont.truetype(path, size)
     if weight is not None:
         f.set_variation_by_axes([weight])
     ascent, descent = f.getmetrics()
     glyphs, boxes = {}, []
-    for ch in TEXT:
+    for ch in chars:
         l, t, r, b = f.getbbox(ch, anchor='ls')
         boxes.append((ch, l, t, max(0, r - l), max(0, b - t), f.getlength(ch)))
     width = width or (512 if size <= 24 else 1024)
@@ -74,10 +98,7 @@ def main():
         faces[name] = {'sizes': []}
         for s in sizes:
             a, pixels = bake(path, s, raw=True)
-            packed = zlib.compress(pixels, 9)
-            a['offset'] = len(blobs)
-            a['length'] = len(packed)
-            blobs.extend(packed)
+            append_slice(blobs, a, pixels)
             faces[name]['sizes'].append(a)
     out_json = os.path.join(FONT_DIR, 'inter.json')
     out_bin = os.path.join(FONT_DIR, 'inter.bin')

@@ -11,6 +11,7 @@
  *   stop <instance>                 stops offering it
  */
 #include <vsomeip/vsomeip.hpp>
+#include "hmi_payloads.hpp"
 
 #include <cstdio>
 #include <iostream>
@@ -33,19 +34,6 @@ static const method_t UUID_GETTER = 1;
 static const event_t STACK = 0x8001, NOTIFY = 0x8003;
 static const eventgroup_t STACK_GROUP = 1, NOTIFY_GROUP = 3;
 static const instance_t INSTANCES[] = {128, 137};
-
-static void u32(std::vector<byte_t> &b, uint32_t v)
-{
-    for (int i = 3; i >= 0; i--)
-        b.push_back((byte_t)(v >> (i * 8)));
-}
-static void utf8d(std::vector<byte_t> &b, const std::string &s)
-{
-    u32(b, (uint32_t)s.size() + 4);
-    b.insert(b.end(), {0xef, 0xbb, 0xbf});
-    b.insert(b.end(), s.begin(), s.end());
-    b.push_back(0);
-}
 
 static std::mutex out_lock;
 static void say(const std::string &s)
@@ -70,26 +58,20 @@ int main()
                          true, nullptr, reliability_type_e::RT_UNRELIABLE);
         app->offer_event(SERVICE, i, NOTIFY, notify, event_type_e::ET_EVENT, std::chrono::milliseconds::zero(), false,
                          true, nullptr, reliability_type_e::RT_UNRELIABLE);
-        app->register_subscription_handler(SERVICE, i, STACK_GROUP, [i](client_t, uid_t, gid_t, bool on) {
-            if (on) say("subscribed " + std::to_string(i) + " 1");
-            return true;
-        });
-        app->register_subscription_handler(SERVICE, i, NOTIFY_GROUP, [i](client_t, uid_t, gid_t, bool on) {
-            if (on) say("subscribed " + std::to_string(i) + " 3");
-            return true;
-        });
 #else
         app->offer_event(SERVICE, i, STACK, stack, true);
         app->offer_event(SERVICE, i, NOTIFY, notify, false);
-        app->register_subscription_handler(SERVICE, i, STACK_GROUP, [i](client_t, bool on) {
-            if (on) say("subscribed " + std::to_string(i) + " 1");
-            return true;
-        });
-        app->register_subscription_handler(SERVICE, i, NOTIFY_GROUP, [i](client_t, bool on) {
-            if (on) say("subscribed " + std::to_string(i) + " 3");
-            return true;
-        });
 #endif
+        for (eventgroup_t group : {STACK_GROUP, NOTIFY_GROUP}) {
+#ifdef VSOMEIP_V3
+            app->register_subscription_handler(SERVICE, i, group, [i, group](client_t, uid_t, gid_t, bool on) {
+#else
+            app->register_subscription_handler(SERVICE, i, group, [i, group](client_t, bool on) {
+#endif
+                if (on) say("subscribed " + std::to_string(i) + " " + std::to_string(group));
+                return true;
+            });
+        }
         app->offer_service(SERVICE, i, MAJOR, 0);
     }
     app->register_message_handler(SERVICE, ANY_INSTANCE, UUID_GETTER, [&](const std::shared_ptr<message> &m) {
@@ -110,38 +92,21 @@ int main()
         std::string cmd;
         unsigned instance;
         in >> cmd >> instance;
-        std::vector<byte_t> b;
         if (cmd == "uuid") {
             std::string u;
             in >> u;
             std::lock_guard<std::mutex> g(lock);
             uuids[(instance_t)instance] = u;
         } else if (cmd == "stack") {
-            std::vector<byte_t> entries;
             std::vector<uint32_t> ids;
             uint32_t id;
             while (in >> id)
                 ids.push_back(id);
-            if (!ids.empty()) {
-                utf8d(entries, "ROOT_APP");
-                u32(entries, (uint32_t)ids.size() * 4);
-                for (uint32_t x : ids)
-                    u32(entries, x);
-            }
-            u32(b, (uint32_t)entries.size());
-            b.insert(b.end(), entries.begin(), entries.end());
-            app->notify(SERVICE, (instance_t)instance, STACK, rt->create_payload(b));
+            app->notify(SERVICE, (instance_t)instance, STACK, rt->create_payload(stack_payload(ids)));
         } else if (cmd == "event") {
             uint32_t type, id, value;
             in >> type >> id >> value;
-            u32(b, type);
-            u32(b, id);
-            u32(b, 13);   /* the parameter map: { 0: booleanValue (union member 5) } */
-            u32(b, 0);
-            u32(b, 1);
-            u32(b, 5);
-            b.push_back((byte_t)value);
-            app->notify(SERVICE, (instance_t)instance, NOTIFY, rt->create_payload(b));
+            app->notify(SERVICE, (instance_t)instance, NOTIFY, rt->create_payload(notify_payload(type, id, value)));
         } else if (cmd == "stop") {
             app->stop_offer_service(SERVICE, (instance_t)instance, MAJOR, 0);
         } else {

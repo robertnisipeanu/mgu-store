@@ -190,8 +190,12 @@ func TestDBusSupplicantHas(t *testing.T) {
 func TestDBusNoAnswer(t *testing.T) {
 	fakeBus(t, 'l', func(string, []string) (string, bool) { return "", false })
 	start := time.Now()
-	err := dbusCall(300*time.Millisecond, "fi.w1.wpa_supplicant1", "/fi/w1/wpa_supplicant1",
-		"fi.w1.wpa_supplicant1", "GetInterface", "wlan1")
+	c, err := dialBus(300 * time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	_, err = c.call(wpaDBus, wpaDBusPath, wpaDBus, "GetInterface", "s", "wlan1")
 	if !errors.Is(err, errDBusNoAnswer) || time.Since(start) > 2*time.Second {
 		t.Errorf("%v after %v, want no answer", err, time.Since(start))
 	}

@@ -50,7 +50,7 @@ int main(void) {
     put32(0, 17);
     CHECK(dialect_of(9, buf, 4 + 17 * 16) == DIALECT_UNKNOWN, "claim of 17 fits neither");
     CHECK(dialect_of(9, buf, 2) == DIALECT_UNKNOWN, "short message 9");
-    /* every claim with whole-pixel coordinates in range, 1 rect */
+    /* sample whole-pixel positions for a single claim rectangle */
     int bad = 0;
     for (int x = -64; x <= 2880 && !bad; x += 7)
         for (int y = -64; y <= 960 && !bad; y += 11) {
@@ -58,7 +58,7 @@ int main(void) {
             len = it_claim(1, r);
             if (dialect_of(9, buf, len) != DIALECT_ITERIO) bad = 1;
         }
-    CHECK(!bad, "claims at every position read as claims");
+    CHECK(!bad, "claims at sampled positions read as claims");
     /* 10: upstream grab vs iterio image */
     put32(0, 1);
     CHECK(dialect_of(10, buf, 4) == DIALECT_UPSTREAM, "grab 1");

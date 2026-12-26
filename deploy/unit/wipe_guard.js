@@ -248,8 +248,8 @@ function boot() {
     const lib = path.join(path.dirname(path.resolve(process.argv[1])), LIB);
     try { fs.unlinkSync(ENV_FILE); } catch (e) { /* none */ }
     const problems = bootProblems(lib);
+    try { fs.mkdirSync(RUN_DIR, 0o755); } catch (e) { if (e.code !== 'EEXIST') throw e; }
     const result = (active, reason) => {
-        try { fs.mkdirSync(RUN_DIR, 0o755); } catch (e) { if (e.code !== 'EEXIST') throw e; }
         fs.writeFileSync(RESULT_FILE + '.tmp', JSON.stringify({ active: active, reason: reason, at: new Date().toISOString() }) + '\n');
         fs.renameSync(RESULT_FILE + '.tmp', RESULT_FILE);
     };
@@ -263,7 +263,6 @@ function boot() {
     fs.chownSync(STATE, owner.uid, owner.gid);
     fs.chmodSync(STATE, 0o700);
     const pre = unitPreload();
-    try { fs.mkdirSync(RUN_DIR, 0o755); } catch (e) { if (e.code !== 'EEXIST') throw e; }
     fs.writeFileSync(ENV_FILE + '.tmp', 'LD_PRELOAD=' + (pre ? pre + ':' : '') + lib + '\nMGU_WIPE_GUARD_STATE=' + STATE + '\n');
     fs.renameSync(ENV_FILE + '.tmp', ENV_FILE);
     result(true, null);

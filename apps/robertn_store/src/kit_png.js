@@ -6,25 +6,14 @@
  *
  *   decodeAsync(buf, cb)  inflates as a stream and stops once the data passes the size the header promises, so a
  *                         hostile file can't eat the memory on any node - for pictures from outside the app
- *   decode(buf)           synchronous; bounded the same way where node has maxOutputLength (node 12.19+, the PC),
- *                         unbounded on node 8 - there only for pictures the app ships itself
  *   fit(img, max)         box-filter a picture down so neither side is over max px (memory per picture stays small)
- *   size(buf, max)        { w, h } of the picture decode() then fit(max) would give, from the file's header alone;
- *                         null when the header is not one decode() takes
+ *   size(buf, max)        fitted { w, h } from the header alone, or null for unsupported headers
  */
 const zlib = require('zlib');
 
 const MAX = 1024;
 const SIG = '89504e470d0a1a0a';
 const CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
-// Probed lazily on first synchronous decode(): node 8 ignores maxOutputLength and inflates the 2 bytes.
-let bounded = null;
-function isBounded() {
-    if (bounded === null) {
-        try { zlib.inflateSync(zlib.deflateSync(Buffer.alloc(2)), { maxOutputLength: 1 }); bounded = false; } catch (e) { bounded = true; }
-    }
-    return bounded;
-}
 
 /** Chunks and header -> what the pixel step needs; size = bytes the inflated data must have. */
 function parse(buf) {
@@ -99,15 +88,6 @@ function pixels(p, raw) {
     return { w, h, data: out };
 }
 
-function decode(buf) {
-    const p = parse(buf);
-    let raw;
-    try { raw = zlib.inflateSync(p.z, isBounded() ? { maxOutputLength: p.size } : {}); } catch (e) {
-        throw new Error(e instanceof RangeError ? 'png: image data larger than the header says' : `png: ${e.message}`);
-    }
-    return pixels(p, raw);
-}
-
 function decodeAsync(buf, cb) {
     let p;
     try { p = parse(buf); } catch (e) { setImmediate(cb, e); return; }
@@ -169,4 +149,4 @@ function fit(img, max) {
     return { w: nw, h: nh, data: out };
 }
 
-module.exports = { decode, decodeAsync, fit, size, MAX };
+module.exports = { decodeAsync, fit, size, MAX };

@@ -53,7 +53,10 @@ check-target: target
 
 check-vsomeip: target
 	$(DOCKER) build -q --platform linux/amd64 -t $(VSOMEIP_IMAGE) docker/vsomeip >/dev/null
-	$(RUN) --platform linux/amd64 $(VSOMEIP_IMAGE) sh test/test_vsomeip.sh build/target/foreground_gate
+	@set -e; for variant in 2.10.17 2.14.16 3.1.37.1 compat none; do \
+		$(RUN) --platform linux/amd64 --tmpfs /tmp:exec -e VSOMEIP_TEST_CONTAINER=1 $(VSOMEIP_IMAGE) \
+			sh test/test_vsomeip.sh build/target/foreground_gate "$$variant"; \
+	done
 
 # The client the Store ships, for test/test_client.js: an older client against this renderer
 STORE_CLIENT = ../../apps/robertn_store/lib/mgu_render_client.js
@@ -100,6 +103,7 @@ in-test: build/$(OUT)/mgu-render build/$(OUT)/foreground_gate
 	build/$(OUT)/test_gate
 	$(CXX) $(CXXFLAGS) -o build/$(OUT)/test_foreground_gate test/test_foreground_gate.cpp gate/gate_core.cpp
 	build/$(OUT)/test_foreground_gate
+	bash test/test_restore.sh build/$(OUT)
 	node test/test_template.js
 	if [ -f build/$(OUT)/store_client.js ]; then MGU_PUBLISHED_CLIENT=$(CURDIR)/build/$(OUT)/store_client.js node test/test_client.js; \
 	else node test/test_client.js; fi

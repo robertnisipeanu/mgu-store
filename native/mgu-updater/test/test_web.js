@@ -96,9 +96,7 @@ const HOT = eth0.address;
 const UP = '127.0.0.2'; // the uplink's address
 const ROUTER = '127.0.0.3'; // its router
 
-/* The server, started as the daemon starts it; its stdout's messages in out. */
 let server = null;
-let out = [];
 const token = require('crypto').randomBytes(16).toString('hex');
 function start() {
     const c = cp.spawn(BIN, ['web-serve'], { uid: WEB_UID, gid: WEB_GID, cwd: '/', env: {}, stdio: ['pipe', 'pipe', 'inherit'] });
@@ -244,84 +242,35 @@ test('no paths beyond the fixed ones', () => Promise.all(
     ['/../../etc/passwd', '/index.html', '/api/../etc/passwd', '/api/state/x', '/%2e%2e/etc/passwd']
         .map((p) => get(p, { token }))).then((rs) => rs.forEach((r) => assert.strictEqual(r.status, 404, r.text))));
 
-test('ops go to the updater with the web secret and only their own fields', () => {
+test('the source probe returns the updater response', () => {
     received.length = 0;
-    return post('/api/op', { token, body: { op: 'source-add', type: 'github', repo: 'a/b', channel: 'branch:main', extra: 1 } })
+    return post('/api/op', { token, body: { op: 'source-probe', repo: 'a/d', channel: 'x' } })
         .then((r) => {
-            assert.deepStrictEqual(r.json, { ok: true });
-            const q = received[0];
-            assert.strictEqual(q.secret, 'websecret123');
-            assert(typeof q.rid === 'string');
-            delete q.rid;
-            delete q.secret;
-            assert.deepStrictEqual(q, { op: 'source-add', type: 'github', repo: 'a/b', channel: 'branch:main' });
-            return post('/api/op', { token, body: { op: 'source-add', type: 'github', repo: 'a/c' } });
-        })
-        .then((r) => {
-            assert.deepStrictEqual(r.json, { ok: true });
-            const q = received[received.length - 1];
-            assert(!('channel' in q), 'no channel: the updater picks');
-            return post('/api/op', { token, body: { op: 'source-probe', repo: 'a/d', channel: 'x' } });
-        })
-        .then((r) => {
-            // the probe's answer comes back as it is
             assert.deepStrictEqual(r.json, { repo: 'a/d', name: 'a/d', status: 'ok', releases: false, tags: true, defaultBranch: 'dev',
                 branches: ['main', 'dev'], more: false });
             const q = received[received.length - 1];
             assert.deepStrictEqual([q.op, q.repo, 'channel' in q], ['source-probe', 'a/d', false]);
-            return post('/api/op', { token, body: { op: 'source-probe', repo: 'a/d', id: 'a_d' } });
-        })
-        .then(() => {
-            assert.strictEqual(received[received.length - 1].id, 'a_d');
-            return post('/api/op', { token, body: { op: 'source-edit', id: 'a_d', name: '', url: 'https://x.org/other.json' } });
-        })
-        .then((r) => {
-            assert.deepStrictEqual(r.json, { ok: true });
-            const q = received[received.length - 1];
-            assert.deepStrictEqual([q.op, q.id, q.name, 'url' in q], ['source-edit', 'a_d', '', false], 'an address only with its type');
-            return post('/api/op', { token, body: { op: 'source-edit', id: 'a_d', name: 'Mine', type: 'github', repo: 'a/e', channel: 'tags' } });
-        })
-        .then((r) => {
-            assert.deepStrictEqual(r.json, { ok: true });
-            const q = received[received.length - 1];
-            assert.deepStrictEqual([q.name, q.type, q.repo, q.channel], ['Mine', 'github', 'a/e', 'tags']);
-            return post('/api/op', { token, body: { op: 'source-add', type: 'https', url: 'https://x.org/catalog.json' } });
-        })
-        .then((r) => {
-            assert.deepStrictEqual(r.json, { ok: true });
-            return post('/api/op', { token, body: { op: 'token-add', token: ' ghp_x \n', source: 'idrive7-apps' } });
-        })
-        .then((r) => {
-            assert.deepStrictEqual(r.json, { ok: true });
-            const q = received[received.length - 1];
-            assert.strictEqual(q.token, 'ghp_x');
-            assert(!('source' in q), 'a token belongs to no source');
-            return post('/api/op', { token, body: { op: 'token-remove', id: '3f9a01c2' } });
-        })
-        .then((r) => {
-            assert.deepStrictEqual(r.json, { ok: true });
-            assert.strictEqual(received[received.length - 1].id, '3f9a01c2');
-            return post('/api/op', { token, body: { op: 'proxy-set', url: ' socks5://u:p@192.168.8.1:7891 \n', extra: 1 } });
-        })
-        .then((r) => {
-            assert.deepStrictEqual(r.json, { ok: true });
-            const q = received[received.length - 1];
-            assert.deepStrictEqual([q.op, q.url, 'extra' in q], ['proxy-set', 'socks5://u:p@192.168.8.1:7891', false]);
-            return post('/api/op', { token, body: { op: 'login-start', source: 'idrive7-apps' } });
-        })
-        .then((r) => {
-            assert.deepStrictEqual(r.json, { ok: true });
-            assert(!('source' in received[received.length - 1]));
-            return post('/api/op', { token, body: { op: 'source-remove', id: 'mgu-store' } });
-        })
-        .then((r) => {
-            assert.strictEqual(r.status, 422);
-            assert.strictEqual(r.json.error, 'built in');
         });
 });
 
-test('the Store\'s other requests: only their own fields', () => {
+test('refusing removal of the built-in source returns 422', () =>
+    post('/api/op', { token, body: { op: 'source-remove', id: 'mgu-store' } })
+        .then((r) => {
+            assert.strictEqual(r.status, 422);
+            assert.strictEqual(r.json.error, 'built in');
+        }));
+
+test('ops go to the updater with the web secret and only their own fields', () => {
     const asks = [
+        [{ op: 'source-add', type: 'github', repo: 'a/b', channel: 'branch:main', extra: 1 },
+            { op: 'source-add', type: 'github', repo: 'a/b', channel: 'branch:main' }],
+        [{ op: 'source-add', type: 'github', repo: 'a/c' }, { op: 'source-add', type: 'github', repo: 'a/c' }],
+        [{ op: 'source-add', type: 'https', url: 'https://x.org/catalog.json' },
+            { op: 'source-add', type: 'https', url: 'https://x.org/catalog.json' }],
+        [{ op: 'token-add', token: ' ghp_x \n', source: 'idrive7-apps' }, { op: 'token-add', token: 'ghp_x' }],
+        [{ op: 'token-remove', id: '3f9a01c2' }, { op: 'token-remove', id: '3f9a01c2' }],
+        [{ op: 'proxy-set', url: ' socks5://u:p@192.168.8.1:7891 \n', extra: 1 }, { op: 'proxy-set', url: 'socks5://u:p@192.168.8.1:7891' }],
+        [{ op: 'login-start', source: 'idrive7-apps' }, { op: 'login-start' }],
         [{ op: 'dns-set', server: 'cloudflare', lease: 'old' }, { op: 'dns-set', server: 'cloudflare' }],
         [{ op: 'dns-test', server: '1.2.3.4' }, { op: 'dns-test' }],
         [{ op: 'check', id: 'x' }, { op: 'check' }],
@@ -348,6 +297,7 @@ test('the Store\'s other requests: only their own fields', () => {
             assert.deepStrictEqual(r.json, { ok: true }, JSON.stringify(a[0]));
             const q = Object.assign({}, received[0]);
             assert.strictEqual(q.secret, 'websecret123');
+            assert.strictEqual(typeof q.rid, 'string');
             delete q.rid;
             delete q.secret;
             assert.deepStrictEqual(q, a[1]);
@@ -396,6 +346,17 @@ test('requests the page cannot make are refused before the updater', () => {
         assert.strictEqual(received.length, 0);
         return post('/api/op', { token, body: 'op=check', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
     }).then((r) => assert.strictEqual(r.status, 415));
+});
+
+test('source-edit sends the name, and an address only with its type; source-probe the source being edited', () => {
+    received.length = 0;
+    const bodies = [{ op: 'source-probe', repo: 'a/d', id: 'a_d' }, { op: 'source-edit', id: 'a_d', name: '', url: 'https://x.org/other.json' },
+        { op: 'source-edit', id: 'a_d', name: 'Mine', type: 'github', repo: 'a/e', channel: 'tags', extra: 1 }];
+    return bodies.reduce((p, body) => p.then(() => post('/api/op', { token, body })), Promise.resolve()).then(() => {
+        assert.deepStrictEqual(received.map((q) => { const r = Object.assign({}, q); delete r.rid; delete r.secret; return r; }), [
+            { op: 'source-probe', repo: 'a/d', id: 'a_d' }, { op: 'source-edit', id: 'a_d', name: '' },
+            { op: 'source-edit', id: 'a_d', name: 'Mine', type: 'github', repo: 'a/e', channel: 'tags' }]);
+    });
 });
 
 test('source-edit without an id, with a bad name or type is refused before the updater', () => {

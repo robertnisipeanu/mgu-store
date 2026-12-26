@@ -991,9 +991,7 @@ func collect(file string, maxBytes int64) ([]byte, error) {
 	return b, nil
 }
 
-func (f *fetcher) get(r req) (*got, error) { return f.request(r) }
-
-// cached: get() for an answer that carries an ETag: asked for again with
+// cached: request() for an answer that carries an ETag: asked for again with
 // If-None-Match, a 304 gives the body kept from before. Bodies of at most
 // cacheOne are kept, cacheBytes in all, the least recently used going first.
 func (f *fetcher) cached(r req) (*got, error) {

@@ -4,7 +4,7 @@ mgu-wifi 1.0.0. Under wpa_supplicant's BSD licence, like the code it changes.
 
 --- a/src/drivers/driver_nl80211_event.c	2026-10-27 21:37:33.329275600 +0200
 +++ b/src/drivers/driver_nl80211_event.c	2026-10-27 21:39:57.303126400 +0200
-@@ -433,11 +433,47 @@
+@@ -433,11 +433,49 @@
  
  	if (drv->capa.flags & WPA_DRIVER_FLAGS_SME) {
  		/*
@@ -21,6 +21,7 @@ mgu-wifi 1.0.0. Under wpa_supplicant's BSD licence, like the code it changes.
  		 */
 -		wpa_printf(MSG_DEBUG, "nl80211: Ignore connect event (cmd=%d) "
 -			   "when using userspace SME", cmd);
++		struct ieee802_11_elems elems;
 +		const u8 *bssid = !is_zero_ether_addr(drv->auth_bssid) ?
 +			drv->auth_bssid : drv->auth_attempt_bssid;
 +
@@ -46,7 +47,8 @@ mgu-wifi 1.0.0. Under wpa_supplicant's BSD licence, like the code it changes.
 +		drv->associated = 1;
 +		os_memcpy(drv->bssid, bssid, ETH_ALEN);
 +		os_memcpy(drv->prev_bssid, bssid, ETH_ALEN);
-+		if (resp_ie && ieee802_11_parse_elems(nla_data(resp_ie), nla_len(resp_ie), NULL, 0) != ParseFailed) {
++		if (resp_ie && ieee802_11_parse_elems(nla_data(resp_ie), nla_len(resp_ie),
++						      &elems, 0) != ParseFailed) {
 +			event.assoc_info.resp_ies = nla_data(resp_ie);
 +			event.assoc_info.resp_ies_len = nla_len(resp_ie);
 +		}

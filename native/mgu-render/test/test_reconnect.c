@@ -163,12 +163,10 @@ int main(void) {
     CHECK(g[0].rank == r, "its own next connection: its place kept from HELLO");
     a[0].visible = 1; pass();
     CHECK(g[0].rank == r, "it shows: the same stretch on screen, the same rank");
-    pools_left(&p, &a[0], 0, "game", now);
     comes_back(0, 0, "game", POOLS_BACK_US);
     a[0].visible = 0; refresh();
     CHECK(g[0].rank < GFX_PROTECTED, "a connection after 30 s is a new app");
     a[0].visible = 1; refresh();
-    pools_left(&p, &a[0], 0, "game", now);
     comes_back(0, 0, "game", SEC);
     a[0].visible = 0; now += POOLS_HOLD_US; refresh();
     CHECK(g[0].rank < GFX_PROTECTED, "back but not shown: protected for 10 s only");
@@ -231,14 +229,13 @@ int main(void) {
 
     /* 20 apps (more than 16) disconnected in one pass each come back with the rank of when they came on screen */
     memset(&p, 0, sizeof p);
-    struct pools_app gone[20], back;
+    struct pools_app back;
     gfx_client gg;
     int kept = 0;
     for (int i = 0; i < 20; i++) {
         char app[8]; snprintf(app, sizeof app, "k%d", i);
-        memset(&gone[i], 0, sizeof gone[i]);
-        gone[i].since = 1000 + (uint64_t)i;
-        pools_left(&p, &gone[i], 3000 + (uint32_t)i, app, now);
+        struct pools_app gone = { .since = 1000 + (uint64_t)i };
+        pools_left(&p, &gone, 3000 + (uint32_t)i, app, now);
     }
     for (int i = 0; i < 20; i++) {
         char app[8]; snprintf(app, sizeof app, "k%d", i);

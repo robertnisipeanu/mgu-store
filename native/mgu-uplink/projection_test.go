@@ -197,9 +197,6 @@ func TestProjection(t *testing.T) {
 // from the phone (every 50 ms, until the next call).
 func carSession(t *testing.T) (*wifiProvider, *fakeCar, func(on bool, groups ...string)) {
 	p, _, f := carProvider(t)
-	quiet := projectionQuiet
-	projectionQuiet = 300 * time.Millisecond
-	t.Cleanup(func() { projectionQuiet = quiet })
 	f.do(func() {
 		f.groups = map[string]fakeGroup{
 			"p2p-wlanc0-0": {"/fi/w1/wpa_supplicant1/Interfaces/20", 5785},
@@ -212,41 +209,12 @@ func carSession(t *testing.T) (*wifiProvider, *fakeCar, func(on bool, groups ...
 	}
 	rx := map[string]uint64{"p2p-wlanc0-0": 100, "p2p-wlanc0-1": 100}
 	fakeProc(t, p.proc, rx)
-	set := make(chan []string, 1)
-	done := make(chan struct{})
-	stopped := make(chan struct{})
-	t.Cleanup(func() { close(done); <-stopped })
-	go func() {
-		defer close(stopped)
-		var cur []string // "on", then the groups; nil: off
-		tick := time.NewTicker(50 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case cur = <-set:
-			case <-tick.C:
-			}
-			var rows []tcpRow
-			if len(cur) > 0 {
-				rows = append(rows, tcpRow{"fe80::1", "fe80::2", "01", uidCarPlay})
-				for _, g := range cur[1:] {
-					rx[g] += 1500
-				}
-			}
-			tmp := t.TempDir()
-			fakeProc(t, tmp, rx, rows...)
-			for _, n := range []string{"dev", "tcp", "tcp6"} {
-				os.Rename(filepath.Join(tmp, "net", n), filepath.Join(p.proc, "net", n))
-			}
-		}
-	}()
+	set := pump(t, p.proc, rx)
 	phone := func(on bool, groups ...string) {
 		if on {
-			set <- append([]string{"on"}, groups...)
+			set([]tcpRow{{"fe80::1", "fe80::2", "01", uidCarPlay}}, groups...)
 		} else {
-			set <- nil
+			set(nil)
 		}
 	}
 	return p, f, phone
@@ -501,6 +469,7 @@ func pump(t *testing.T, proc string, rx map[string]uint64) (set func(rows []tcpR
 	}
 	ch := make(chan state, 1)
 	done, stopped := make(chan struct{}), make(chan struct{})
+	tmp := t.TempDir()
 	t.Cleanup(func() { close(done); <-stopped })
 	go func() {
 		defer close(stopped)
@@ -517,7 +486,6 @@ func pump(t *testing.T, proc string, rx map[string]uint64) (set func(rows []tcpR
 			for _, g := range cur.groups {
 				rx[g] += 1500
 			}
-			tmp := t.TempDir()
 			fakeProc(t, tmp, rx, cur.rows...)
 			for _, n := range []string{"dev", "tcp", "tcp6"} {
 				os.Rename(filepath.Join(tmp, "net", n), filepath.Join(proc, "net", n))

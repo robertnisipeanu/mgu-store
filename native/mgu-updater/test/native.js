@@ -198,7 +198,6 @@ class Updater {
     }
 
     _set(name, value) {
-        this._cache = null;
         this._call({ set: name, value: value === undefined ? null : value });
     }
 
@@ -319,7 +318,7 @@ class Updater {
     get stats() {
         const self = this;
         const s = this._get('stats');
-        const out = { d: new Proxy(s.d, {
+        return { d: new Proxy(s.d, {
             set(t, k, v) {
                 if (k !== 'day') {
                     throw new Error(`stats.d.${String(k)} cannot be set`);
@@ -328,17 +327,9 @@ class Updater {
                 return true;
             }
         }), written: s.written, on: s.d.on, body: (info, now) => self._call({ call: 'statsBody', args: [info, now] }).value };
-        // write replaced: one that fails (a full disk)
-        return new Proxy(out, {
-            set(t, k) {
-                if (k !== 'write') {
-                    throw new Error(`stats.${String(k)} cannot be set`);
-                }
-                self._set('statsWriteFails', true);
-                return true;
-            }
-        });
     }
+
+    failStatsWrites() { this._set('statsWriteFails', true); }
 
     /* The state; right after a call that gave it (a request), the one it gave, as the
      * updater in this process had no other event between the two. */
@@ -499,7 +490,7 @@ function loadConf() {
         }
         fs.readFileSync(file, 'utf8').split('\n').forEach((line) => {
             const m = /^\s*([a-z_]+)\s*=\s*(.*?)\s*$/.exec(line);
-            if (m && line.trim()[0] !== '#') {
+            if (m) {
                 into[m[1]] = m[2];
             }
         });

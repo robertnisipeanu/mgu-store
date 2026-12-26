@@ -18,6 +18,7 @@ const os = require('os');
 const path = require('path');
 const vm = require('vm');
 const zlib = require('zlib');
+const packer = require('../../../tools/oap_pack');
 
 const TOOL = path.join(__dirname, '..', 'patch_mainapp.js');
 const patcher = require(TOOL);
@@ -64,19 +65,7 @@ function lastJson(stdout) {
 }
 
 function withBundles(fn) {
-    const dir = tmpdir();
-    const paths = {};
-    Object.keys(patcher.PATCH_SETS).forEach((kind) => {
-        paths[kind] = path.join(dir, kind + '.js');
-        fs.writeFileSync(paths[kind], syntheticBundle(patcher.PATCH_SETS[kind]));
-    });
-    const args = (command) => [command, '--main', paths.main, '--appmanagement', paths.appmanagement];
-    const read = (kind) => fs.readFileSync(paths[kind], 'utf8');
-    try {
-        fn({ dir, paths, args, read });
-    } finally {
-        rmrf(dir);
-    }
+    withReleaseBundles(null, patcher.PATCH_SETS, fn);
 }
 
 test('--version names the component version', () => {
@@ -207,7 +196,7 @@ test('boot exits 0 on a mismatch and leaves the files', () => withBundles((b) =>
 
 // sha256 of JSON.stringify(PATCH_SETS) and of the earlier entries of
 // EARLIER_PATCH_SETS (1.7.6 through 1.1.0).
-const PATCH_SETS_SHA256 = '36d1feb18cea21c0c3dfb781c01070ed1af0e46faa59e7ffa56a18927082a6fb';
+const PATCH_SETS_SHA256 = 'bf95c0c5f8571045a1c7ffa12f7b03ced1d20b78e0fc8dd7baa39cf72a8676cd';
 const EARLIER_SETS_SHA256 = {
     '1.7.6': 'bcb09960503856f066eebc7e1dc651ef38a3e6bfa64e3d1505da8edfb3f4eca9',
     '1.7.5': '6598d28199d4003fed2494ff6381c777206a85a1f3d7cdcd865196e2f8912ce0',
@@ -230,8 +219,6 @@ const PATCHED_BY = {
 // 1.7.5's (through 1.5.0), 1.4.0's (and 1.3.0's), 1.2.2's (and 1.2.0's,
 // 1.2.1's) and 1.1.0's (and 1.0.0's).
 const PATCHED_SHA256 = {
-    current: null,
-    '1.7.6': null,
     '1.7.5': {
         main: '51d714ea0cd3e1127924fd1779b3cac82938715ee89c9e89e83351c80f347c8e',
         appmanagement: 'fbd85004e927f2ff28f33bef15540fb677026dda53e85cc4a07a98ab284bbc2a'
@@ -269,107 +256,65 @@ test('the patch set is recorded', () => {
 
 // sha256 of JSON.stringify(PATCH_SETS_21), and of MainApp-21's reference
 // bundles (I-step 036.010.004) as 1.7.5 patched them.
-const PATCH_SETS_21_SHA256 = '75e208e9088a2362e3bf4cfd095a3c7371f3ca56a70c45908b56222478a00a03';
+const PATCH_SETS_21_SHA256 = 'e6baec680faea63da2fa1764eb9bcab97cea18a8c150cdf282be2fb068197019';
 const PATCH_SETS_21_1_7_6_SHA256 = '45207ee45a05be455f0430bb3b3d6af077f482c8ba34606a84c0bb9e233e11c8';
 const PATCH_SETS_21_1_7_5_SHA256 = '44b92e5de169297798163bd2b9a31728027f78b3db793f08de810c9d911b0f5a';
-const PATCHED_21_SHA256 = null;
 const PATCHED_21_1_7_5_SHA256 = {
     main: '10c59be5b5e75bfa21f5d5fae806e6c85ffa4ed8b5b83f980a178f1cec64bba3',
     appmanagement: 'b8ad9c0d6acce898f783a0bfa7bf51c363754b4b4c92c3a7680c0feb59a1ceb8'
 };
 
-test('the MainApp-21 patch set is recorded', () => {
-    const sha = setsSha(patcher.PATCH_SETS_21);
-    assert.strictEqual(sha, PATCH_SETS_21_SHA256,
-        'PATCH_SETS_21 differs from the released one: keep the released sets as MainApp-21\'s earlier release ' +
-        '(UNITS.ID8.mainapps[0].sets.earlier); then record ' + sha + ' here');
-    assert.strictEqual(setsSha(patcher.UNITS.ID8.mainapps[0].sets.earlier[0]), PATCH_SETS_21_1_7_6_SHA256);
-    assert.strictEqual(setsSha(patcher.UNITS.ID8.mainapps[0].sets.earlier[1]), PATCH_SETS_21_1_7_5_SHA256);
-});
-
-// sha256 of JSON.stringify(PATCH_SETS_8_1_1), and of MainApp 8.1.1's
-// bundles (HU software 16.20.4) and 6.5.5's as 1.7.5 patched them.
-const PATCH_SETS_8_1_1_SHA256 = '56603016d3f2d4befbfc9a69793fd1bc9ad32daa92c97829e29a70ccc044b2a1';
+// sha256 of JSON.stringify(PATCH_SETS_8_1_1) for MainApp 8.1.1 and 6.5.5.
+const PATCH_SETS_8_1_1_SHA256 = '2953e80026865072a51608622b3b1ec6449e3c7e855358a23431d8e41df877c2';
 const PATCH_SETS_8_1_1_1_7_6_SHA256 = '868bbe7dc2eed0a9c49459cbd8ae8cd968def370dc031944bea6fe7c1b426f9d';
 const PATCH_SETS_8_1_1_1_7_5_SHA256 = '7e7423729624348add147bd7ba7c17782cd8b0561dacd493e10dcac3ad67c18f';
-const PATCHED_8_1_1_SHA256 = null;
-const PATCHED_6_5_5_SHA256 = null;
-
-test('the MainApp 8.1.1 patch set is recorded', () => {
-    const sha = setsSha(patcher.PATCH_SETS_8_1_1);
-    assert.strictEqual(sha, PATCH_SETS_8_1_1_SHA256,
-        'PATCH_SETS_8_1_1 differs from the released one: keep the released sets as 8.1.1\'s earlier release ' +
-        '(its UNITS.ID7.mainapps entry\'s sets.earlier); then record ' + sha + ' here');
-    const e811 = patcher.UNITS.ID7.mainapps.filter((m) => m.version === '8.1.1')[0].sets.earlier;
-    assert.strictEqual(setsSha(e811[0]), PATCH_SETS_8_1_1_1_7_6_SHA256);
-    assert.strictEqual(setsSha(e811[1]), PATCH_SETS_8_1_1_1_7_5_SHA256);
-});
 
 // sha256 of JSON.stringify(PATCH_SETS_8_2_10).
-const PATCH_SETS_8_2_10_SHA256 = 'a597fc001a636c6045a28c1f6d412e29a59b54b19b2f879b53227871c382859d';
+const PATCH_SETS_8_2_10_SHA256 = '71cad78b558d96c3c3e73a8dc25e523cbfa80e21e6997c528fd99ca1271fb1e1';
 const PATCH_SETS_8_2_10_1_7_6_SHA256 = '071ed8140ae992465ff55d466e236ed717267bd97380d00c28d8fcaf7bbbd470';
 const PATCH_SETS_8_2_10_1_7_5_SHA256 = '2b4e63cebdc4dbb4c86f1f1330177f51f58de6bfab9f17931ea2c9ce4fd5ec22';
-const PATCHED_8_2_10_SHA256 = null;
 
 // sha256 of JSON.stringify(PATCH_SETS_6_4_8).
 const PATCH_SETS_6_4_8_SHA256 = '84677210f41c107fae6286ec7b8ce09b03bf4c28366e3d13f6df876bb8b22828';
 const PATCH_SETS_6_4_8_1_7_6_SHA256 = '402fc35632e2d652c4b1e62045a25ee8b590002ae5a0e017886bfb2869cd5d7d';
 const PATCH_SETS_6_4_8_1_7_5_SHA256 = '7e62e1e555f44d89f4da24c1828ee23e7ea0477af130015aa5368d47f701964a';
-const PATCHED_6_4_8_SHA256 = null;
-
-test('the MainApp 6.4.8 patch set is recorded', () => {
-    const sha = setsSha(patcher.PATCH_SETS_6_4_8);
-    assert.strictEqual(sha, PATCH_SETS_6_4_8_SHA256,
-        'PATCH_SETS_6_4_8 differs from the released one: keep the released sets as 6.4.8\'s earlier release ' +
-        '(its UNITS.ID7.mainapps entry\'s sets.earlier); then record ' + sha + ' here');
-    const e648 = patcher.UNITS.ID7.mainapps.filter((m) => m.version === '6.4.8')[0].sets.earlier;
-    assert.strictEqual(setsSha(e648[0]), PATCH_SETS_6_4_8_1_7_6_SHA256);
-    assert.strictEqual(setsSha(e648[1]), PATCH_SETS_6_4_8_1_7_5_SHA256);
-});
-
-test('the MainApp 8.2.10 patch set is recorded', () => {
-    const sha = setsSha(patcher.PATCH_SETS_8_2_10);
-    assert.strictEqual(sha, PATCH_SETS_8_2_10_SHA256,
-        'PATCH_SETS_8_2_10 differs from the released one: keep the released sets as 8.2.10\'s earlier release ' +
-        '(its UNITS.ID7.mainapps entry\'s sets.earlier); then record ' + sha + ' here');
-    const e8210 = patcher.UNITS.ID7.mainapps.filter((m) => m.version === '8.2.10')[0].sets.earlier;
-    assert.strictEqual(setsSha(e8210[0]), PATCH_SETS_8_2_10_1_7_6_SHA256);
-    assert.strictEqual(setsSha(e8210[1]), PATCH_SETS_8_2_10_1_7_5_SHA256);
-});
 
 // sha256 of JSON.stringify(PATCH_SETS_8_2_0).
-const PATCH_SETS_8_2_0_SHA256 = 'c55b8fa563c9f88eab3b4ee1a220b47dd1f52c2b838eb98d1a9d0e4fa0af7821';
+const PATCH_SETS_8_2_0_SHA256 = 'a101a3b67b6265b81589b1f3adcc9d18f637dbdb9b1c9053e8baafbcaf4c3686';
 const PATCH_SETS_8_2_0_1_7_6_SHA256 = 'fadf0e03cde4007c95ab2db87b2aea5c1aa2fc429f7b7475b8e8e8444d21a85b';
 const PATCH_SETS_8_2_0_1_7_5_SHA256 = '060a699c20e2fdd7d95584aad7a547560bc30a2625e2ce22830a1a19e9fc0050';
-const PATCHED_8_2_0_SHA256 = null;
-
-test('the MainApp 8.2.0 patch set is recorded', () => {
-    const sha = setsSha(patcher.PATCH_SETS_8_2_0);
-    assert.strictEqual(sha, PATCH_SETS_8_2_0_SHA256,
-        'PATCH_SETS_8_2_0 differs from the released one: keep the released sets as 8.2.0\'s earlier release ' +
-        '(its UNITS.ID7.mainapps entry\'s sets.earlier); then record ' + sha + ' here');
-    const e820 = patcher.UNITS.ID7.mainapps.filter((m) => m.version === '8.2.0')[0].sets.earlier;
-    assert.strictEqual(setsSha(e820[0]), PATCH_SETS_8_2_0_1_7_6_SHA256);
-    assert.strictEqual(setsSha(e820[1]), PATCH_SETS_8_2_0_1_7_5_SHA256);
-});
 
 // sha256 of JSON.stringify(PATCH_SETS_21_9_2_15).
 const PATCH_SETS_21_9_2_15_SHA256 = '6c3c101b73ee3ec684d604f96fabf679daa550c4350ee83dc9f808cf49391a5c';
 const PATCH_SETS_21_9_2_15_1_7_6_SHA256 = '13194629b6603f40c8210051e6883ea2e1626d1781734a02dfeab26fa996a95f';
 const PATCH_SETS_21_9_2_15_1_7_5_SHA256 = '9ada4eaecdba9320ee00d699758d84960e59bee09a1b37aca29c0cb1d4cdc03f';
-const PATCHED_21_9_2_15_SHA256 = null;
 const PATCHED_21_9_2_15_1_7_5_SHA256 = {
     main: '223d7e196c9821651b2744b92b18643c46b7abb91683749712fd57ae031d230c',
     appmanagement: '75f24a41ce95219e44e0bf913343302c90d3e2bba011a7201df83c0f65139f04'
 };
 
-test('the MainApp-21 9.2.15 patch set is recorded', () => {
-    const sha = setsSha(patcher.PATCH_SETS_21_9_2_15);
-    assert.strictEqual(sha, PATCH_SETS_21_9_2_15_SHA256,
-        'PATCH_SETS_21_9_2_15 differs from the released one: keep the released sets as 9.2.15\'s earlier release ' +
-        '(its UNITS.ID8.mainapps entry\'s sets.earlier); then record ' + sha + ' here');
-    assert.strictEqual(setsSha(patcher.UNITS.ID8.mainapps[1].sets.earlier[0]), PATCH_SETS_21_9_2_15_1_7_6_SHA256);
-    assert.strictEqual(setsSha(patcher.UNITS.ID8.mainapps[1].sets.earlier[1]), PATCH_SETS_21_9_2_15_1_7_5_SHA256);
+[
+    ['ID8', '9.3.4', patcher.PATCH_SETS_21, PATCH_SETS_21_SHA256,
+        PATCH_SETS_21_1_7_6_SHA256, PATCH_SETS_21_1_7_5_SHA256],
+    ['ID7', '8.1.1', patcher.PATCH_SETS_8_1_1, PATCH_SETS_8_1_1_SHA256,
+        PATCH_SETS_8_1_1_1_7_6_SHA256, PATCH_SETS_8_1_1_1_7_5_SHA256],
+    ['ID7', '6.4.8', patcher.PATCH_SETS_6_4_8, PATCH_SETS_6_4_8_SHA256,
+        PATCH_SETS_6_4_8_1_7_6_SHA256, PATCH_SETS_6_4_8_1_7_5_SHA256],
+    ['ID7', '8.2.10', patcher.PATCH_SETS_8_2_10, PATCH_SETS_8_2_10_SHA256,
+        PATCH_SETS_8_2_10_1_7_6_SHA256, PATCH_SETS_8_2_10_1_7_5_SHA256],
+    ['ID7', '8.2.0', patcher.PATCH_SETS_8_2_0, PATCH_SETS_8_2_0_SHA256,
+        PATCH_SETS_8_2_0_1_7_6_SHA256, PATCH_SETS_8_2_0_1_7_5_SHA256],
+    ['ID8', '9.2.15', patcher.PATCH_SETS_21_9_2_15, PATCH_SETS_21_9_2_15_SHA256,
+        PATCH_SETS_21_9_2_15_1_7_6_SHA256, PATCH_SETS_21_9_2_15_1_7_5_SHA256]
+].forEach(([unit, version, sets, expected, v176, v175]) => {
+    test('the MainApp ' + version + ' patch set is recorded', () => {
+        const release = patcher.UNITS[unit].mainapps.find((m) => m.version === version);
+        assert.strictEqual(release.sets.current, sets);
+        const sha = setsSha(sets);
+        assert.strictEqual(sha, expected, version + ': preserve the released edits before recording ' + sha);
+        assert.strictEqual(setsSha(release.sets.earlier[0]), v176, version + ' 1.7.6');
+        assert.strictEqual(setsSha(release.sets.earlier[1]), v175, version + ' 1.7.5');
+    });
 });
 
 /* Synthetic bundles of one release's anchors as the given MainApp release. */
@@ -380,7 +325,8 @@ function withReleaseBundles(unit, sets, fn) {
         paths[kind] = path.join(dir, kind + '.js');
         fs.writeFileSync(paths[kind], syntheticBundle(sets[kind]));
     });
-    const args = (command) => [command, '--json', '--unit', unit, '--main', paths.main, '--appmanagement', paths.appmanagement];
+    const args = (command) => [command].concat(unit ? ['--json', '--unit', unit] : [],
+        ['--main', paths.main, '--appmanagement', paths.appmanagement]);
     const read = (kind) => fs.readFileSync(paths[kind], 'utf8');
     try {
         fn({ dir, paths, args, read });
@@ -400,10 +346,18 @@ test('bundles take the edits of the MainApp release they fit', () => {
         let r = runTool(b.args('check'));
         assert.strictEqual(r.code, 1, r.stdout);
         assert.strictEqual(lastJson(r.stdout).mainapp, release[2]);
+        assert.strictEqual(lastJson(r.stdout).unit, release[0]);
         r = runTool(b.args('apply'));
         assert.strictEqual(r.code, 0, r.stdout);
         assert.strictEqual(lastJson(r.stdout).mainapp, release[2]);
-        Object.keys(stock).forEach((kind) => assert.strictEqual(b.read(kind), patcher.applyPatches(stock[kind], release[1][kind])));
+        const assertPatched = () => Object.keys(stock).forEach((kind) =>
+            assert.strictEqual(b.read(kind), patcher.applyPatches(stock[kind], release[1][kind])));
+        assertPatched();
+        if (release[2] === '9.3.4') {
+            r = runTool(['apply', '--unit', 'ID7', '--main', b.paths.main, '--appmanagement', b.paths.appmanagement]);
+            assert.strictEqual(r.code, 2, r.stdout);
+            assertPatched();
+        }
         r = runTool(b.args('check'));
         assert.strictEqual(r.code, 0, r.stdout);
         assert.strictEqual(lastJson(r.stdout).mainapp, release[2]);
@@ -474,6 +428,20 @@ test('bundles of two MainApp releases are refused, nothing written', () => withB
     Object.keys(stock).forEach((kind) => assert.strictEqual(b.read(kind), stock[kind]));
 }));
 
+function overrideFs(localOnly, state = {}) {
+    function readFileSync(file) {
+        if (file !== patcher.OVERRIDE_FILE || state.unreadable) {
+            throw Object.assign(new Error('ENOENT: ' + file), { code: 'ENOENT' });
+        }
+        return JSON.stringify(localOnly);
+    }
+    return {
+        readFileSync,
+        statSync: (file) => ({ size: readFileSync(file).length, mtimeMs: 1, mtime: new Date(1), ino: 1 }),
+        readdirSync: () => []
+    };
+}
+
 /* A CorruptAppsHandler in MainApp 8.1.1's shape (no analytics event after
  * the recovery counter; the recovery ladder bound with let), written for
  * this test around the edits' anchors, patched and run: crashes(ids)
@@ -495,22 +463,7 @@ function crashHandler811(localOnly) {
     assert.strictEqual(patcher.classify(source, patches), 'patched');
     const warnings = [];
     const module = { exports: null };
-    const fakeFs = { readFileSync: (file) => {
-        if (file === patcher.OVERRIDE_FILE) {
-            return JSON.stringify(localOnly);
-        }
-        const e = new Error('ENOENT: ' + file);
-        e.code = 'ENOENT';
-        throw e;
-    }, statSync: (file) => {
-        if (file === patcher.OVERRIDE_FILE) {
-            const raw = JSON.stringify(localOnly);
-            return { size: raw.length, mtimeMs: 1, mtime: new Date(1), ino: 1 };
-        }
-        const e = new Error('ENOENT: ' + file);
-        e.code = 'ENOENT';
-        throw e;
-    }, readdirSync: () => [] };
+    const fakeFs = overrideFs(localOnly);
     const sandbox = { require: (name) => { assert.strictEqual(name, 'fs'); return fakeFs; }, module,
         logger: { warn: (m) => warnings.push(m) }, Date, Promise, Object, Array, JSON };
     sandbox.global = sandbox;
@@ -569,33 +522,6 @@ test('bundlePathFor and resolveBundlePaths prefer a sibling .bundle.js when pres
     }
 });
 
-test('--unit ID8 checks, applies and reverts MainApp-21\'s edits', () => {
-    const dir = tmpdir();
-    try {
-        const paths = {};
-        Object.keys(patcher.PATCH_SETS_21).forEach((kind) => {
-            paths[kind] = path.join(dir, kind + '.js');
-            fs.writeFileSync(paths[kind], syntheticBundle(patcher.PATCH_SETS_21[kind]));
-        });
-        const stock = { main: fs.readFileSync(paths.main, 'utf8'), appmanagement: fs.readFileSync(paths.appmanagement, 'utf8') };
-        const args = (command) => [command, '--json', '--unit', 'ID8', '--main', paths.main, '--appmanagement', paths.appmanagement];
-        let r = runTool(args('check'));
-        assert.strictEqual(r.code, 1, r.stdout);
-        assert.strictEqual(lastJson(r.stdout).unit, 'ID8');
-        r = runTool(args('apply'));
-        assert.strictEqual(r.code, 0, r.stdout);
-        assert.strictEqual(fs.readFileSync(paths.main, 'utf8'), patcher.applyPatches(stock.main, patcher.PATCH_SETS_21.main));
-        // iDrive 7's edits do not fit MainApp-21: refused, nothing written
-        r = runTool(['apply', '--unit', 'ID7', '--main', paths.main, '--appmanagement', paths.appmanagement]);
-        assert.strictEqual(r.code, 2, r.stdout);
-        assert.strictEqual(runTool(args('check')).code, 0);
-        assert.strictEqual(runTool(args('revert')).code, 0);
-        Object.keys(paths).forEach((kind) => assert.strictEqual(fs.readFileSync(paths[kind], 'utf8'), stock[kind]));
-    } finally {
-        rmrf(dir);
-    }
-});
-
 test('the earlier releases\' patch sets are recorded', () => {
     assert.deepStrictEqual(patcher.EARLIER_PATCH_SETS.map((s) => s.version), Object.keys(EARLIER_SETS_SHA256));
     patcher.EARLIER_PATCH_SETS.forEach((s) => assert.strictEqual(setsSha(s), EARLIER_SETS_SHA256[s.version], s.version));
@@ -617,6 +543,47 @@ const NEXT_SETS = {
 };
 const NO_PROC = '/nonexistent-proc';
 const quiet = () => {};
+
+const SETS_1_8_2_SHA256 = {
+    '8.3.2': '36d1feb18cea21c0c3dfb781c01070ed1af0e46faa59e7ffa56a18927082a6fb',
+    '8.2.10': 'a597fc001a636c6045a28c1f6d412e29a59b54b19b2f879b53227871c382859d',
+    '8.2.0': 'c55b8fa563c9f88eab3b4ee1a220b47dd1f52c2b838eb98d1a9d0e4fa0af7821',
+    '8.1.1': '56603016d3f2d4befbfc9a69793fd1bc9ad32daa92c97829e29a70ccc044b2a1',
+    '9.3.4': '75e208e9088a2362e3bf4cfd095a3c7371f3ca56a70c45908b56222478a00a03'
+};
+
+test('the released registry writer upgrades and reverts even with another optional edit absent', () => {
+    Object.keys(SETS_1_8_2_SHA256).forEach((version) => {
+        const unit = version === '9.3.4' ? 'ID8' : 'ID7';
+        const sets = patcher.UNITS[unit].mainapps.find((m) => m.version === version).sets.current;
+        const released = sets.main.map((p) => infoOf(p).id === 'atomic-registry-write' ? patcher.ATOMIC_WRITE_EDIT_1_8_2 : p);
+        assert.strictEqual(setsSha({ main: released, appmanagement: sets.appmanagement }), SETS_1_8_2_SHA256[version], version);
+        withReleaseBundles(unit, sets, (b) => {
+            const run = (command) => patcher.run(command, b.paths, quiet, NO_PROC, null, unit);
+            const stock = b.read('main').replace(sets.main.find((p) => infoOf(p).id === 'pkg-folder-retry')[0], '');
+            const earlier = patcher.applyPatches(stock, released);
+            fs.writeFileSync(b.paths.main, earlier);
+            fs.writeFileSync(b.paths.appmanagement, patcher.applyPatches(b.read('appmanagement'), sets.appmanagement));
+            const checked = run('check');
+            assert.strictEqual(checked.code, 1, version);
+            assert.strictEqual(checked.result.files[0].patchedBy, '1.8.2');
+            assert.strictEqual(checked.result.files[0].stockSha256, sha256(stock));
+            assert.strictEqual(run('apply').code, 0);
+            assert.strictEqual(b.read('main'), patcher.applyPatches(stock, sets.main));
+            assert.strictEqual(run('check').code, 0);
+            fs.writeFileSync(b.paths.main, earlier);
+            assert.strictEqual(run('revert').code, 0);
+            assert.strictEqual(b.read('main'), stock);
+        });
+    });
+});
+
+test('a bundle carrying two versions of the registry writer is refused', () => withBundles((b) => {
+    const mixed = patcher.applyPatches(b.read('main'), patcher.PATCH_SETS.main) + patcher.ATOMIC_WRITE_EDIT_1_8_2[1];
+    fs.writeFileSync(b.paths.main, mixed);
+    assert.strictEqual(patcher.run('apply', b.paths, quiet, NO_PROC).code, 2);
+    assert.strictEqual(b.read('main'), mixed);
+}));
 
 test('apply replaces an earlier release\'s edits, revert removes them', () => withBundles((b) => {
     const stock = { main: b.read('main'), appmanagement: b.read('appmanagement') };
@@ -796,7 +763,7 @@ test('restartNeeded while MainApp runs code older than the bundles', () => withB
  * Buffer for a package); reads collects every path read; stats optionally
  * maps a path to { mtimeMs, ino } overrides. Returns the appIds reported,
  * or with no appIds the helper itself. */
-function evaluateHelper(files, appIds, reads, helper, stats) {
+function evaluateHelper(files, appIds, reads, helper, stats, statCalls) {
     const enoent = (file) => {
         const e = new Error('ENOENT: ' + file);
         e.code = 'ENOENT';
@@ -826,6 +793,7 @@ function evaluateHelper(files, appIds, reads, helper, stats) {
             return names;
         },
         statSync: (file) => {
+            if (statCalls) statCalls.push(file);
             if (stats && Object.prototype.hasOwnProperty.call(stats, file)) {
                 const s = stats[file];
                 const size = has(file) ? files[file].length : (s.size || 0);
@@ -852,28 +820,8 @@ function evaluateHelper(files, appIds, reads, helper, stats) {
 
 /* A gzipped ustar archive of { name: content } entries. */
 function tgz(entries) {
-    const blocks = [];
-    Object.keys(entries).forEach((name) => {
-        const data = Buffer.from(entries[name]);
-        const header = Buffer.alloc(512);
-        header.write(name, 0);
-        header.write('0000644\0', 100);
-        header.write('0000000\0', 108);
-        header.write('0000000\0', 116);
-        header.write(('00000000000' + data.length.toString(8)).slice(-11) + '\0', 124);
-        header.write('00000000000\0', 136);
-        header.write('0', 156);
-        header.write('ustar\0' + '00', 257);
-        header.write('        ', 148);
-        let sum = 0;
-        for (let i = 0; i < 512; i += 1) {
-            sum += header[i];
-        }
-        header.write(('000000' + sum.toString(8)).slice(-6) + '\0 ', 148);
-        blocks.push(header, data, Buffer.alloc((512 - data.length % 512) % 512));
-    });
-    blocks.push(Buffer.alloc(1024));
-    return zlib.gzipSync(Buffer.concat(blocks));
+    return packer.tgz(Object.keys(entries).map((name) =>
+        ({ name, data: Buffer.from(entries[name]), mode: 0o644 })), 0, { level: 6 });
 }
 
 const ROOT = '/var/opt/public/oap/';
@@ -918,7 +866,6 @@ test('unreadable, malformed or unsafe lookups report the app', () => {
     installed(files, 'no_source', 12240);
     files[ROOT + 'oap_12201/data/apps/bad_json.json'] = '{';
     installed(files, 'string_uid', '12241', { mguLocalOnly: true });
-    files[ROOT + 'oap_12241/source/package.json'] = JSON.stringify({ mguLocalOnly: true });
     installed(files, 'float_uid', 12242.5, { mguLocalOnly: true });
     // A path in the appId never reaches the filesystem.
     files[ROOT + 'oap_12201/data/apps/../apps/x.json'] = JSON.stringify({ userId: 12243 });
@@ -1067,10 +1014,6 @@ test('reference firmware bundles patch, upgrade, parse and revert exactly', () =
         };
         Object.keys(paths).forEach((kind) => {
             fs.writeFileSync(paths[kind], stock[kind]);
-            if (PATCHED_SHA256.current) {
-                assert.strictEqual(sha256(patcher.applyPatches(stock[kind], patcher.PATCH_SETS[kind])),
-                    PATCHED_SHA256.current[kind], kind + ': the edits differ from the released ones');
-            }
             patcher.EARLIER_PATCH_SETS.forEach((earlier) => {
                 if (PATCHED_SHA256[earlier.version]) {
                     assert.strictEqual(
@@ -1149,22 +1092,7 @@ function crashHandler(root, apps, localOnly, sets) {
     const clock = { now: 1e12 };
     const state = { unreadable: false, shuttingDown: false };
     const log = (kind) => (id) => { events.push([kind, id]); return Promise.resolve(); };
-    const fakeFs = { readFileSync: (file) => {
-        if (file === patcher.OVERRIDE_FILE && !state.unreadable) {
-            return JSON.stringify(localOnly);
-        }
-        const e = new Error('ENOENT: ' + file);
-        e.code = 'ENOENT';
-        throw e;
-    }, statSync: (file) => {
-        if (file === patcher.OVERRIDE_FILE && !state.unreadable) {
-            const raw = JSON.stringify(localOnly);
-            return { size: raw.length, mtimeMs: 1, mtime: new Date(1), ino: 1 };
-        }
-        const e = new Error('ENOENT: ' + file);
-        e.code = 'ENOENT';
-        throw e;
-    }, readdirSync: () => [] };
+    const fakeFs = overrideFs(localOnly, state);
     const logger = { info() {}, debug() {}, warn(m) { events.push(['warn', m.split(' ')[1], m]); } };
     const modules = {
         util: require('util'),
@@ -1255,20 +1183,20 @@ function onlyRestarted(root, sets, stockLadder, stockWipes) {
     });
 }
 
-function failedRestartTriedFiveTimes(root, sets) {
-    const h = crashHandler(root, { ours: { start: () => Promise.reject(new Error('no start')) } }, ['ours'], sets);
+function failedRestartTriedFiveTimes(makeHandler, root, sets) {
+    const h = makeHandler(root, { ours: { start: () => Promise.reject(new Error('no start')) } }, ['ours'], sets);
     return h.crash('ours').then(() => {
         assert.deepStrictEqual(h.kinds('ours'), ['start', 'start', 'start', 'start', 'start', 'warn']);
         assert.strictEqual(h.registry.ours.isStartable(), true);
     });
 }
 
-function staysLocalOnly(root, sets) {
+function staysLocalOnly(makeHandler, root, sets) {
     const ok = () => Promise.resolve();
-    const h = crashHandler(root, { ours: { start: ok } }, ['ours'], sets);
+    const h = makeHandler(root, { ours: { start: ok } }, ['ours'], sets);
     const starts = () => h.kinds('ours').filter((k) => k === 'start').length;
     return h.crash('ours').then(() => {
-        assert.strictEqual(h.handler.getRecoveryAttempt('ours'), 0);
+        if (makeHandler === crashHandler) assert.strictEqual(h.handler.getRecoveryAttempt('ours'), 0);
         h.state.unreadable = true;
         return crashes(h, 'ours', 2);
     }).then(() => {
@@ -1295,12 +1223,12 @@ test('reference firmware: a local-only app is only restarted, a stock app keeps 
 
 test('reference firmware: a local-only app whose restart fails is tried 5 times', () => {
     const root = firmwareDir();
-    return root ? failedRestartTriedFiveTimes(root, patcher.PATCH_SETS) : 'skipped: decoded oap-mainapp not available';
+    return root ? failedRestartTriedFiveTimes(crashHandler, root, patcher.PATCH_SETS) : 'skipped: decoded oap-mainapp not available';
 });
 
 test('reference firmware: a local-only app stays so through a failed read, and shutdown deaths do not count', () => {
     const root = firmwareDir();
-    return root ? staysLocalOnly(root, patcher.PATCH_SETS) : 'skipped: decoded oap-mainapp not available';
+    return root ? staysLocalOnly(crashHandler, root, patcher.PATCH_SETS) : 'skipped: decoded oap-mainapp not available';
 });
 
 function firmware820Dir() {
@@ -1317,12 +1245,12 @@ test('MainApp 8.2.0: a local-only app is only restarted, a stock app keeps its r
 
 test('MainApp 8.2.0: a local-only app whose restart fails is tried 5 times', () => {
     const root = firmware820Dir();
-    return root ? failedRestartTriedFiveTimes(root, patcher.PATCH_SETS_8_2_0) : 'skipped: decoded oap-mainapp 8.2.0 not available';
+    return root ? failedRestartTriedFiveTimes(crashHandler, root, patcher.PATCH_SETS_8_2_0) : 'skipped: decoded oap-mainapp 8.2.0 not available';
 });
 
 test('MainApp 8.2.0: a local-only app stays so through a failed read, and shutdown deaths do not count', () => {
     const root = firmware820Dir();
-    return root ? staysLocalOnly(root, patcher.PATCH_SETS_8_2_0) : 'skipped: decoded oap-mainapp 8.2.0 not available';
+    return root ? staysLocalOnly(crashHandler, root, patcher.PATCH_SETS_8_2_0) : 'skipped: decoded oap-mainapp 8.2.0 not available';
 });
 
 /* MainApp-21's CorruptAppsHandler module (its browserify module, patched),
@@ -1342,22 +1270,7 @@ function crashHandler21(root, apps, localOnly) {
     const clock = { now: 1e12 };
     const state = { unreadable: false, shuttingDown: false };
     const log = (kind) => (id) => { events.push([kind, id]); return Promise.resolve(); };
-    const fakeFs = { readFileSync: (file) => {
-        if (file === patcher.OVERRIDE_FILE && !state.unreadable) {
-            return JSON.stringify(localOnly);
-        }
-        const e = new Error('ENOENT: ' + file);
-        e.code = 'ENOENT';
-        throw e;
-    }, statSync: (file) => {
-        if (file === patcher.OVERRIDE_FILE && !state.unreadable) {
-            const raw = JSON.stringify(localOnly);
-            return { size: raw.length, mtimeMs: 1, mtime: new Date(1), ino: 1 };
-        }
-        const e = new Error('ENOENT: ' + file);
-        e.code = 'ENOENT';
-        throw e;
-    }, readdirSync: () => [] };
+    const fakeFs = overrideFs(localOnly, state);
     const logger = { info() {}, debug() {}, error() {}, warn(m) { events.push(['warn', m.split(' ')[1], m]); } };
     const decorator = () => () => undefined;
     const modules = {
@@ -1438,13 +1351,7 @@ function firmware21Dir() {
 }
 
 test('on iDrive 8 MainApp-21 is never to be bounced: nextStart instead of changed and restartNeeded', () => {
-    const dir = tmpdir();
-    try {
-        const paths = {};
-        Object.keys(patcher.PATCH_SETS_21).forEach((kind) => {
-            paths[kind] = path.join(dir, kind + '.js');
-            fs.writeFileSync(paths[kind], syntheticBundle(patcher.PATCH_SETS_21[kind]));
-        });
+    withReleaseBundles('ID8', patcher.PATCH_SETS_21, ({ dir, paths }) => {
         const running = fakeProc(dir, 60, MAINAPP21_PRELOAD);
         let r = patcher.run('apply', paths, quiet, running, null, 'ID8');
         assert.strictEqual(r.code, 0);
@@ -1456,9 +1363,7 @@ test('on iDrive 8 MainApp-21 is never to be bounced: nextStart instead of change
         r = patcher.run('revert', paths, quiet, running, null, 'ID8');
         assert.deepStrictEqual([r.written, r.result.changed, r.result.nextStart], [true, false, true]);
         assert.strictEqual(patcher.run('apply', paths, quiet, path.join(dir, 'none'), null, 'ID8').result.nextStart, false);
-    } finally {
-        rmrf(dir);
-    }
+    });
 });
 
 test('MainApp-21: a local-only app is only restarted, a stock app keeps its recovery', () => {
@@ -1512,11 +1417,7 @@ test('MainApp-21: a local-only app whose restart fails is tried 5 times', () => 
     if (!root) {
         return 'skipped: decoded MainApp-21 not available';
     }
-    const h = crashHandler21(root, { ours: { start: () => Promise.reject(new Error('no start')) } }, ['ours']);
-    return h.crash('ours').then(() => {
-        assert.deepStrictEqual(h.kinds('ours'), ['start', 'start', 'start', 'start', 'start', 'warn']);
-        assert.strictEqual(h.registry.ours.isStartable(), true);
-    });
+    return failedRestartTriedFiveTimes(crashHandler21, root);
 });
 
 test('MainApp-21: a local-only app stays so through a failed read, and shutdown deaths do not count', () => {
@@ -1524,25 +1425,7 @@ test('MainApp-21: a local-only app stays so through a failed read, and shutdown 
     if (!root) {
         return 'skipped: decoded MainApp-21 not available';
     }
-    const ok = () => Promise.resolve();
-    const h = crashHandler21(root, { ours: { start: ok } }, ['ours']);
-    const starts = () => h.kinds('ours').filter((k) => k === 'start').length;
-    return h.crash('ours').then(() => {
-        h.state.unreadable = true;
-        return crashes(h, 'ours', 2);
-    }).then(() => {
-        assert.strictEqual(starts(), 3);
-        h.state.unreadable = false;
-        h.state.shuttingDown = true;
-        return crashes(h, 'ours', 4);
-    }).then(() => {
-        assert.strictEqual(starts(), 3);
-        h.state.shuttingDown = false;
-        return crashes(h, 'ours', 3);
-    }).then(() => {
-        assert.strictEqual(starts(), 5);
-        assert.deepStrictEqual(h.kinds('ours').filter((k) => k !== 'start'), ['warn']);
-    });
+    return staysLocalOnly(crashHandler21, root);
 });
 
 /* Each patched bundle defines the lazily shared global helper and no legacy inline helper. */
@@ -1567,14 +1450,10 @@ test('MainApp-21 reference bundles patch, parse and revert exactly', () => {
         // FIRMWARE_MAINAPP21_DIR may hold any MainApp-21 release app-privacy knows
         const release = patcher.UNITS.ID8.mainapps.filter((m) => sha256(stock.main) === m.known.main)[0];
         assert.ok(release, 'MainApp-21 bundles of no known release');
-        const expected = { '9.3.4': PATCHED_21_SHA256, '9.2.15': PATCHED_21_9_2_15_SHA256 }[release.version];
         const expected175 = { '9.3.4': PATCHED_21_1_7_5_SHA256, '9.2.15': PATCHED_21_9_2_15_1_7_5_SHA256 }[release.version];
         Object.keys(paths).forEach((kind) => {
             fs.writeFileSync(paths[kind], stock[kind]);
             const patched = patcher.applyPatches(stock[kind], release.sets.current[kind]);
-            if (expected && expected[kind]) {
-                assert.strictEqual(sha256(patched), expected[kind], kind + ': the edits differ from the released ones');
-            }
             const earlier175 = release.sets.earlier.filter((e) => e.version === '1.7.5')[0];
             assert.strictEqual(sha256(patcher.applyPatches(stock[kind], earlier175[kind])),
                 expected175[kind], kind + ': 1.7.5 edits differ from released');
@@ -1600,9 +1479,8 @@ test('MainApp-21 reference bundles patch, parse and revert exactly', () => {
     return null;
 });
 
-/* A decoded iDrive 7 MainApp release's bundles patch to the recorded
- * output, take that release's edits, parse and revert exactly. */
-function releaseFirmware(root, version, sets, patchedSha) {
+/* A decoded iDrive 7 MainApp release's bundles take its edits, parse and revert exactly. */
+function releaseFirmware(root, version, sets) {
     if (!root || !fs.existsSync(path.join(root, 'src'))) {
         return 'skipped: decoded oap-mainapp ' + version + ' not available';
     }
@@ -1620,9 +1498,6 @@ function releaseFirmware(root, version, sets, patchedSha) {
         Object.keys(paths).forEach((kind) => {
             fs.writeFileSync(paths[kind], stock[kind]);
             const patched = patcher.applyPatches(stock[kind], sets[kind]);
-            if (patchedSha && patchedSha[kind]) {
-                assert.strictEqual(sha256(patched), patchedSha[kind], kind + ': the edits differ from the released ones');
-            }
             singleGlobalHelper(patched);
         });
         const args = ['--json', '--unit', 'ID7', '--main', paths.main, '--appmanagement', paths.appmanagement];
@@ -1645,19 +1520,19 @@ function releaseFirmware(root, version, sets, patchedSha) {
 }
 
 test('MainApp 8.1.1 bundles patch, parse and revert exactly', () =>
-    releaseFirmware(process.env.FIRMWARE_MAINAPP_8_1_1_DIR, '8.1.1', patcher.PATCH_SETS_8_1_1, PATCHED_8_1_1_SHA256));
+    releaseFirmware(process.env.FIRMWARE_MAINAPP_8_1_1_DIR, '8.1.1', patcher.PATCH_SETS_8_1_1));
 
 test('MainApp 8.2.10 bundles patch, parse and revert exactly', () =>
-    releaseFirmware(process.env.FIRMWARE_MAINAPP_8_2_10_DIR, '8.2.10', patcher.PATCH_SETS_8_2_10, PATCHED_8_2_10_SHA256));
+    releaseFirmware(process.env.FIRMWARE_MAINAPP_8_2_10_DIR, '8.2.10', patcher.PATCH_SETS_8_2_10));
 
 test('MainApp 8.2.0 bundles patch, parse and revert exactly', () =>
-    releaseFirmware(process.env.FIRMWARE_MAINAPP_8_2_0_DIR, '8.2.0', patcher.PATCH_SETS_8_2_0, PATCHED_8_2_0_SHA256));
+    releaseFirmware(process.env.FIRMWARE_MAINAPP_8_2_0_DIR, '8.2.0', patcher.PATCH_SETS_8_2_0));
 
 test('MainApp 6.5.5 bundles patch, parse and revert exactly', () =>
-    releaseFirmware(process.env.FIRMWARE_MAINAPP_6_5_5_DIR, '6.5.5', patcher.PATCH_SETS_8_1_1, PATCHED_6_5_5_SHA256));
+    releaseFirmware(process.env.FIRMWARE_MAINAPP_6_5_5_DIR, '6.5.5', patcher.PATCH_SETS_8_1_1));
 
 test('MainApp 6.4.8 bundles patch, parse and revert exactly', () =>
-    releaseFirmware(process.env.FIRMWARE_MAINAPP_6_4_8_DIR, '6.4.8', patcher.PATCH_SETS_6_4_8, PATCHED_6_4_8_SHA256));
+    releaseFirmware(process.env.FIRMWARE_MAINAPP_6_4_8_DIR, '6.4.8', patcher.PATCH_SETS_6_4_8));
 
 /* ---- required and optional edits, the record -------------------------- */
 
@@ -1799,7 +1674,6 @@ test('an optional anchor with no occurrence is skipped and the rest applied, on 
             r = runTool(b.args('apply'));
             assert.strictEqual(lastJson(r.stdout).changed, false);
             assert.strictEqual(b.read(site.kind), patched);
-            // the patched bundle parses as the stock one would
             assert.strictEqual(patcher.removePatches(patched, sets[site.kind]), firmware);
             // revert removes exactly what was applied
             r = runTool(b.args('revert'));
@@ -2271,33 +2145,7 @@ test('global.__mguLocalOnly negative-caches absent OVERRIDE_FILE and registry fi
     stats[PRE] = { mtimeMs: 300, ctimeMs: 300, ino: 3 };
     stats[tgzFile] = { mtimeMs: 400, ctimeMs: 400, ino: 4 };
     const statCalls = [];
-    const enoent = (file) => {
-        const e = new Error('ENOENT: ' + file);
-        e.code = 'ENOENT';
-        return e;
-    };
-    const has = (f) => Object.prototype.hasOwnProperty.call(files, f);
-    const fakeFs = {
-        readFileSync: (f, enc) => {
-            if (!has(f)) throw enoent(f);
-            return Buffer.isBuffer(files[f]) && enc ? files[f].toString(enc) : files[f];
-        },
-        readdirSync: (d) => Object.keys(files).filter((f) => f.indexOf(d) === 0 && f.slice(d.length).indexOf('/') < 0)
-            .map((f) => f.slice(d.length)),
-        statSync: (f) => {
-            statCalls.push(f);
-            if (Object.prototype.hasOwnProperty.call(stats, f)) {
-                const s = stats[f];
-                return { size: has(f) ? files[f].length : 0, mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs,
-                    mtime: new Date(s.mtimeMs), ino: s.ino };
-            }
-            throw enoent(f);
-        }
-    };
-    const sandbox = { Buffer, require: (n) => ({ fs: fakeFs, zlib }[n]) };
-    sandbox.global = sandbox;
-    vm.runInNewContext(patcher.HELPER_JS, sandbox);
-    const check = sandbox.global.__mguLocalOnly;
+    const check = evaluateHelper(files, null, null, null, stats, statCalls);
 
     assert.strictEqual(check('unregistered'), true);
     assert.strictEqual(statCalls.filter((p) => p === ov).length, 1);
@@ -2463,6 +2311,83 @@ test('a bundle that cannot be written puts the other one back: both or neither',
     assert.strictEqual(patcher.run('apply', b.paths, () => {}, b.dir, null, 'ID7').code, 0);
     failing('revert', { state: 'patched', main: b.read('main'), appmanagement: b.read('appmanagement') });
 }));
+
+test('a directory sync failure rolls back the published bundle and checks a failed restore', () => {
+    [false, true].forEach((blockRestore) => withBundles((b) => {
+        const stock = b.read('main');
+        const other = b.read('appmanagement');
+        const sync = fs.fsyncSync;
+        const rename = fs.renameSync;
+        let renames = 0;
+        fs.fsyncSync = (fd) => {
+            if (fs.fstatSync(fd).isDirectory()) throw new Error('directory sync failed');
+            sync(fd);
+        };
+        fs.renameSync = (from, to) => {
+            renames++;
+            if (blockRestore && renames === 2) throw new Error('restore failed');
+            rename(from, to);
+        };
+        let r;
+        try {
+            r = patcher.run('apply', b.paths, quiet, NO_PROC);
+        } finally {
+            fs.fsyncSync = sync;
+            fs.renameSync = rename;
+        }
+        assert.strictEqual(renames, 2);
+        assert.strictEqual(r.code, 1);
+        assert.strictEqual(r.result.command, 'apply');
+        assert.strictEqual(r.result.error, 'directory sync failed');
+        assert.strictEqual(r.result.changed, blockRestore);
+        assert.strictEqual(b.read('main'), blockRestore ? patcher.applyPatches(stock, patcher.PATCH_SETS.main) : stock);
+        assert.strictEqual(b.read('appmanagement'), other);
+        assert.strictEqual(r.result.files[0].state, blockRestore ? 'patched' : 'unpatched');
+        assert.strictEqual(r.result.files[0].sha256, sha256(b.read('main')));
+        assert.strictEqual(r.digests[b.paths.main].data.toString(), b.read('main'));
+    }));
+});
+
+test('a short in-place write rolls back both bundles and reports any mixed bytes left on disk', () => {
+    ['ID7', 'ID8'].forEach((unit) => [false, true].forEach((blockRestore) =>
+        withReleaseBundles(unit, patcher.UNITS[unit].mainapps[0].sets.current, (b) => {
+            const stock = { main: b.read('main'), appmanagement: b.read('appmanagement') };
+            const stat = fs.statSync;
+            const write = fs.writeSync;
+            const mounted = b.paths.appmanagement;
+            const ino = stat(mounted).ino;
+            fs.statSync = (file) => {
+                const st = stat(file);
+                if (file === mounted) st.dev++;
+                return st;
+            };
+            let attempts = 0;
+            fs.writeSync = (fd, buf, offset, length, position) => {
+                if (fs.fstatSync(fd).ino === ino) {
+                    attempts++;
+                    if (attempts === 1) return write(fd, buf, offset, 128, position);
+                    if (attempts === 2 || blockRestore) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+                }
+                return write(fd, buf, offset, length, position);
+            };
+            let r;
+            try {
+                r = patcher.run('apply', b.paths, quiet, NO_PROC, null, unit);
+            } finally {
+                fs.statSync = stat;
+                fs.writeSync = write;
+            }
+            assert.strictEqual(attempts, 3);
+            assert.strictEqual(r.code, 1);
+            assert.strictEqual(r.written, blockRestore);
+            assert.strictEqual(r.result.changed, unit === 'ID7' && blockRestore);
+            assert.strictEqual(b.read('main'), stock.main);
+            assert.strictEqual(b.read('appmanagement') !== stock.appmanagement, blockRestore);
+            assert.strictEqual(r.result.files[1].sha256, sha256(b.read('appmanagement')));
+            assert.strictEqual(r.digests[mounted].data.toString(), b.read('appmanagement'));
+            assert.strictEqual(r.result.state, blockRestore ? 'mismatch' : 'unpatched');
+        })));
+});
 
 test('a release waits while the deploy tool has it pending in this boot over the bundles it recorded', () => withRoot((dir) => {
     const files = [{ kind: 'main', sha256: 'm' }, { kind: 'appmanagement', sha256: 'a' }];
@@ -2752,6 +2677,58 @@ test('atomic registry write: temporary file, fsync, rename, folder fsync; mode k
             assert.strictEqual(fs.readFileSync(fresh, 'utf8'), '{}');
             assert.deepStrictEqual(t.calls, []);
         });
+    }));
+
+test('overlapping atomic registry writes publish complete entries in order without falling back', () =>
+    withRegistry((t) => {
+        const entry = path.join(t.apps, 'app.json');
+        const first = '{"userId":1}';
+        const second = '{"userId":2}';
+        const events = [];
+        let queued;
+        const writer = atomicWriter(t.root, Object.assign({}, fs, {
+            lstat(file, cb) {
+                events.push('begin');
+                fs.lstat(file, cb);
+            },
+            write(fd, buf, offset, length, position, cb) {
+                if (!queued) queued = t.write(writer, entry, second);
+                fs.write(fd, buf, offset, length, position, cb);
+            },
+            rename(from, to, cb) {
+                fs.rename(from, to, (err) => {
+                    if (!err) events.push(fs.readFileSync(to, 'utf8'));
+                    cb(err);
+                });
+            }
+        }));
+        return t.write(writer, entry, first).then(() => queued).then(() => {
+            assert.deepStrictEqual(events, ['begin', first, 'begin', second]);
+            assert.deepStrictEqual(t.calls, []);
+            assert.deepStrictEqual(fs.readdirSync(t.apps), ['app.json']);
+        });
+    }));
+
+test('a rejected stock fallback releases the next queued registry write', () =>
+    withRegistry((t) => {
+        const entry = path.join(t.apps, 'app.json');
+        let fail = true;
+        const writer = atomicWriter(t.root, Object.assign({}, fs, {
+            lstat(file, cb) {
+                if (fail) {
+                    fail = false;
+                    return cb(new Error('read failed'));
+                }
+                fs.lstat(file, cb);
+            }
+        }));
+        const first = writer(() => Promise.reject(new Error('stock failed')), entry, '{}', t.opts);
+        const second = t.write(writer, entry, '{"userId":2}');
+        return first.then(() => assert.fail('resolved'), (e) => assert.strictEqual(e.message, 'stock failed'))
+            .then(() => second).then(() => {
+                assert.strictEqual(fs.readFileSync(entry, 'utf8'), '{"userId":2}');
+                assert.deepStrictEqual(t.calls, []);
+            });
     }));
 
 test('atomic registry write: the first write in a folder removes its leftover temporary files only', () =>

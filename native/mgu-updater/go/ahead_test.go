@@ -213,8 +213,8 @@ func TestAheadWhileInstalling(t *testing.T) {
 	if ran := a.idle(t); ran != "one@1.0.0=one-1.0.0 two@1.0.0=two-1.0.0 three@1.0.0=three-1.0.0" {
 		t.Errorf("installed: %s", ran)
 	}
-	if len(r.reads) != 3 || scratchUsed(a.updater) != 0 || len(listDir(filepath.Join(a.scratch.dir(), "verified"))) != 0 {
-		t.Errorf("read %v; room left taken %d, files %v", r.reads, scratchUsed(a.updater), listDir(filepath.Join(a.scratch.dir(), "verified")))
+	if len(r.reads) != 3 || a.scratch.usedNow() != 0 || len(listDir(filepath.Join(a.scratch.dir(), "verified"))) != 0 {
+		t.Errorf("read %v; room left taken %d, files %v", r.reads, a.scratch.usedNow(), listDir(filepath.Join(a.scratch.dir(), "verified")))
 	}
 }
 
@@ -272,7 +272,7 @@ func TestAheadSourceChanges(t *testing.T) {
 	if ran := a.idle(t); ran != "one@1.0.0=one-1.0.0 two@1.1.0=two-1.1.0" || a.errors["three"] != "no longer in its source" || len(a.errors) != 1 {
 		t.Errorf("installed %s, errors %v", ran, a.errors)
 	}
-	if n := scratchUsed(a.updater); n != 0 {
+	if n := a.scratch.usedNow(); n != 0 {
 		t.Errorf("room left taken: %d", n)
 	}
 }
@@ -418,8 +418,8 @@ func TestAheadWaitsForRoom(t *testing.T) {
 	a.locked(a.prepareAhead)
 	a.until(t, "two made again", a.ready("two"))
 	close(a.gate["one"])
-	if ran := a.idle(t); ran != "one@1.0.0=one-1.0.0 two@1.0.0=two-1.0.0" || r.seen("two") != 2 || scratchUsed(a.updater) != 0 {
-		t.Errorf("installed %s after %d reads, room %d", ran, r.seen("two"), scratchUsed(a.updater))
+	if ran := a.idle(t); ran != "one@1.0.0=one-1.0.0 two@1.0.0=two-1.0.0" || r.seen("two") != 2 || a.scratch.usedNow() != 0 {
+		t.Errorf("installed %s after %d reads, room %d", ran, r.seen("two"), a.scratch.usedNow())
 	}
 }
 
@@ -488,14 +488,20 @@ func builtApp(id string) O {
 	return e
 }
 
-// TestAheadBuilds: builds run side by side, each as a uid of its own; beside
-// an install a new one starts only when no other is under way. A cancelled one
-// ends alone, and the deploy tool's own install waits for those that use it.
-func TestAheadBuilds(t *testing.T) {
+func buildNode(t *testing.T) string {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("no node to build with")
 	}
+	return node
+}
+
+// TestAheadBuilds: builds run side by side, each as a uid of its own; beside
+// an install a new one starts only when no other is under way. A cancelled one
+// ends alone, and the deploy tool's own install waits for those that use it.
+func TestAheadBuilds(t *testing.T) {
+	node := buildNode(t)
 	dir := t.TempDir()
 	pkg := func(id string) string {
 		b, _ := tgz([]tarFile{{"package/package.json", []byte(`{"name":"` + id + `","version":"1.0.0"}`), 0o644}}, 1)
@@ -542,7 +548,6 @@ func TestAheadBuilds(t *testing.T) {
 	finish("two")
 	a.until(t, "three builds", func() bool { return on("three") })
 	// the deploy tool's own update is next, and waits for three's build
-	a.rt.reader = &buildReader{script: script}
 	a.locked(func() {
 		a.src["t"] = &runtime{def: O{"id": "t", "type": "file", "path": "/y"}, reader: &stepReader{}, status: "ok", components: []O{listedApp("mgu-deploy", "1.0.0")}}
 		a.queue = append(a.queue, O{"op": "install", "id": "mgu-deploy", "source": "t"})
@@ -562,8 +567,8 @@ func TestAheadBuilds(t *testing.T) {
 	for _, x := range a.ran {
 		order = append(order, strings.Split(x, "@")[0])
 	}
-	if strings.Join(order, " ") != "one mgu-deploy two three" || len(a.building) != 0 || scratchUsed(a.updater) != 0 {
-		t.Errorf("installed %v, building %v, room %d, errors %v", order, a.building, scratchUsed(a.updater), a.errors)
+	if strings.Join(order, " ") != "one mgu-deploy two three" || len(a.building) != 0 || a.scratch.usedNow() != 0 {
+		t.Errorf("installed %v, building %v, room %d, errors %v", order, a.building, a.scratch.usedNow(), a.errors)
 	}
 }
 
@@ -609,10 +614,7 @@ func TestUplinkPastFullRAM(t *testing.T) {
 // TestBuildOutgrowsRAM: a build that writes more than its room in RAM is left
 // for its turn, and runs again in state_dir there.
 func TestBuildOutgrowsRAM(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("no node to build with")
-	}
+	node := buildNode(t)
 	dir := t.TempDir()
 	script := "const fs = require('fs'); fs.appendFileSync(" + strconv.Quote(dir+"/ran") + ", process.cwd() + '\\n');\n" +
 		"fs.writeFileSync(process.env.TMPDIR + '/big', Buffer.alloc(18 << 20));\n" +
@@ -648,10 +650,7 @@ func TestBuildOutgrowsRAM(t *testing.T) {
 // package in the room it had; when that is too little it is built again only
 // at its turn.
 func TestBuildOnceWithoutRoom(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("no node to build with")
-	}
+	node := buildNode(t)
 	for name, c := range map[string]struct {
 		junk, builds int
 	}{"its own room is enough": {1, 1}, "too little left": {13, 2}} {
@@ -734,15 +733,12 @@ func TestUidsSettledWakes(t *testing.T) {
 
 // TestBuildStopped: a build told to stop ends at once, with its folder.
 func TestBuildStopped(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("no node to build with")
-	}
+	node := buildNode(t)
 	dir := t.TempDir()
 	stop := make(chan struct{})
 	time.AfterFunc(300*time.Millisecond, func() { close(stop) })
 	t0 := time.Now()
-	_, err = runBuild(buildOpts{conf: map[string]string{"build_uid": "12995", "build_gid": "12995", "fetch_uid": "12991", "web_uid": "12996",
+	_, err := runBuild(buildOpts{conf: map[string]string{"build_uid": "12995", "build_gid": "12995", "fetch_uid": "12991", "web_uid": "12996",
 		"state_dir": dir, "build_max_bytes": strconv.Itoa(8 << 20), "build_timeout_s": "20", "node": node},
 		entry: O{"id": "x", "version": "1.0.0", "script": O{"node": "build.js", "args": []any{}}},
 		files: []tarFile{{"build.js", []byte("setTimeout(() => {}, 15000)"), 0o644}}, log: func(string) {}, stop: stop})

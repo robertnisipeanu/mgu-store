@@ -2,7 +2,12 @@
 
 ## Unreleased
 
-- A saved source can be edited: its repository, address or channel, without removing it, and a display name for it in Sources. On the phone page, tap it in Settings → Sources.
+- A saved source can be edited: its channel, its address while nothing is installed from it, and a name of your own shown beside the address. On the phone page, tap it in Settings → Sources.
+
+## 0.8.98
+
+- Keep account details available for retry when migration fails. Report a failure to save the phone access setting or to restore the deploy tool.
+- Reject circular dependencies across sources and stop building a package if its files cannot be read in full.
 
 ## 0.8.97
 

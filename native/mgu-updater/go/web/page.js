@@ -177,8 +177,8 @@ function startPending(c) {
     : !!c.pendingReboot && c.kind === 'app' && (c.status === 'update' || c.status === 'available');
 }
 function isBusy(c, busy) { return !!(busy && busy.id === c.id); }
-function setupable(c, busy) {
-  return !!c.installed && !!c.needsSetup && c.status !== 'update' && !c.error && !c.queued && !c.blocked && c.compat !== 'no' && !isBusy(c, busy);
+function setupable(c, busy, retry) {
+  return !!c.installed && !!c.needsSetup && c.status !== 'update' && (retry || !c.error) && !c.queued && !c.blocked && c.compat !== 'no' && !isBusy(c, busy);
 }
 function removable(c, busy) {
   return c.uninstallable === true && (!!c.installed || c.nextStart === 'install' || !!c.applyFailed) &&
@@ -190,10 +190,7 @@ function undoable(c, busy) {
 function rowAction(c, busy) {
   if (isBusy(c, busy) || c.queued) { return null; }
   if (c.error && c.applyFailed === 'remove') { return null; }
-  var fresh = {};
-  for (var k in c) { if (Object.prototype.hasOwnProperty.call(c, k)) { fresh[k] = c[k]; } }
-  fresh.error = null;
-  if (c.error && setupable(fresh, busy)) { return 'setup'; }
+  if (c.error && setupable(c, busy, true)) { return 'setup'; }
   if (!notForUnit(c) && !c.blocked && (((c.status === 'update' || c.status === 'available') && !startPending(c)) || c.error)) { return 'install'; }
   return setupable(c, busy) ? 'setup' : null;
 }
@@ -570,10 +567,10 @@ function channelLabel(c) {
 function tokenName(t) { return t.label || t.login || t.id; }
 function sourceRow(s) {
   var row = el('div', 'row');
-  var sub = [s.channel ? channelLabel(s.channel) : '', SOURCE_STATE[s.status] || s.status,
+  var sub = [s.name, s.channel ? channelLabel(s.channel) : '', SOURCE_STATE[s.status] || s.status,
     s.components !== undefined && s.components !== null ? plural(s.components, 'component') : ''].filter(Boolean).join(' · ');
   add(row, add(el('span', 'glyph'), svg(s.usb || s.type === 'usb' ? 'usb' : s.type === 'https' ? 'globe' : 'source')),
-    add(el('span', 'txt'), el('span', 't', s.name || s.label || s.id), el('span', 's' + (s.status === 'error' || s.status === 'auth-needed' ? ' amber' : ''), sub),
+    add(el('span', 'txt'), el('span', 't', s.label || s.id), el('span', 's' + (s.status === 'error' || s.status === 'auth-needed' ? ' amber' : ''), sub),
       s.error ? el('span', 's red', s.error) : null));
   if (!s.builtin && !s.usb) {
     row.className = 'row link';
@@ -841,7 +838,10 @@ function editSave() {
   }
   var was = editing.source;
   var body = { op: 'source-edit', id: was.id, name: $('srcName').value.trim() };
-  if (s.type === 'https') {
+  if (s.type !== was.type) {
+    // refused by the updater, which says why
+    Object.keys(s).forEach(function (k) { body[k] = s[k]; });
+  } else if (s.type === 'https') {
     if (s.url !== was.label) { body.type = 'https'; body.url = s.url; }
   } else if (s.channel || s.repo !== was.label || editing.picked) {
     if (!s.channel && (s.repo !== editing.repo || !editing.probe || editing.probe.status !== 'ok')) {
@@ -899,7 +899,7 @@ pages.source = {
     add(form, labelled('Name', name), labelled('Address', address), channelRow, note,
       add(el('div', 'acts'), save, button('Remove', function () {
         var s = editing.source;
-        ask({ title: 'Remove source?', text: s.name ? s.name + '\n' + s.label : s.label, buttons: [{ label: 'Remove', cls: 'danger',
+        ask({ title: 'Remove source?', text: s.name ? s.label + '\n' + s.name : s.label, buttons: [{ label: 'Remove', cls: 'danger',
           run: function () { return op({ op: 'source-remove', id: s.id }).then(function (j) {
             if (j) { $('back').onclick(); }
             return j;
@@ -916,7 +916,7 @@ pages.source = {
     };
     address.onchange = function () {
       var s = parseSource(address.value);
-      if (s && s.type === 'github' && !s.channel && s.repo !== editing.repo) { editProbe(s.repo, false); }
+      if (s && s.type === 'github' && editing.source.type === 'github' && !s.channel && s.repo !== editing.repo) { editProbe(s.repo, false); }
     };
     form.onsubmit = function (ev) {
       ev.preventDefault();

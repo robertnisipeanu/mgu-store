@@ -370,11 +370,6 @@ func (s *webServer) emit(o O) {
 
 func (s *webServer) say(line string) { s.emit(O{"log": line}) }
 
-func isIPv4Text(a string) bool {
-	ip := net.ParseIP(a)
-	return ip != nil && ip.To4() != nil && !strings.Contains(a, ":")
-}
-
 // setLinks: an uplink address that is no host's own (0.x, multicast,
 // broadcast) or is another one served (a lease's mistake) is left out.
 func (s *webServer) setLinks(l webLinks) {
@@ -383,7 +378,7 @@ func (s *webServer) setLinks(l webLinks) {
 		addr = *l.Addr
 	}
 	up := l.Uplink
-	if up != nil && (!isIPv4Text(up.Addr) || !isIPv4Text(up.From) || notHostRe.MatchString(up.Addr) || up.Addr == addr || up.Addr == "127.0.0.1") {
+	if up != nil && (!isIPv4(up.Addr) || !isIPv4(up.From) || notHostRe.MatchString(up.Addr) || up.Addr == addr || up.Addr == "127.0.0.1") {
 		up = nil
 	}
 	only := map[string]string{}
@@ -509,10 +504,7 @@ func (s *webServer) askAll(reqs []O) ([]O, error) {
 		s.rid++
 		ids[i], chs[i] = "w"+strconv.Itoa(s.rid), make(chan O, 1)
 		s.pending[ids[i]] = chs[i]
-		msg := O{}
-		for k, v := range req {
-			msg[k] = v
-		}
+		msg := merged(req)
 		msg["secret"], msg["rid"] = strings.TrimSpace(string(secret)), ids[i]
 		lines.WriteString(toJSON(msg) + "\n")
 	}

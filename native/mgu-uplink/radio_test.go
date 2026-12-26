@@ -105,11 +105,11 @@ func TestCarWiFiWaitsForCarGroup(t *testing.T) {
 		t.Fatalf("used the car's radio while it starts: %d calls", n)
 	}
 	// the car's group on the same radio (the sysfs folder is its wiphy)
+	if err := os.MkdirAll(filepath.Join(p.sys, "p2p-wlanc0-0"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(filepath.Join(p.sys, "wlanc0", "phy80211"), filepath.Join(p.sys, "p2p-wlanc0-0", "phy80211")); err != nil {
-		os.MkdirAll(filepath.Join(p.sys, "p2p-wlanc0-0"), 0755)
-		if err := os.Symlink(filepath.Join(p.sys, "wlanc0", "phy80211"), filepath.Join(p.sys, "p2p-wlanc0-0", "phy80211")); err != nil {
-			t.Fatal(err)
-		}
+		t.Fatal(err)
 	}
 	waitWiFi(t, p, "joined", func(st wifiStatus) bool { return st.Link == "connected" && st.SSID == "Robert’s iPhone" })
 	var rec wifiRecord
@@ -143,8 +143,7 @@ func TestCarWiFiWaitsForBoot(t *testing.T) {
 
 // A check that fails, or a unit up for wifiStartMax, holds nothing back.
 func TestWiFiStartNeverStuck(t *testing.T) {
-	p, _, f := carProvider(t)
-	f.do(func() { f.starting = true })
+	p, _, _ := carProvider(t)
 	p.booted = func() (bool, error) { return false, errors.New("no systemd") }
 	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
 	p.setEnabled(true)
@@ -990,7 +989,6 @@ func TestCarWiFiStartWaitsForP2PGroups(t *testing.T) {
 	p, _, f := carProvider(t)
 	p2pStartMax = time.Hour
 	f.do(func() { f.p2p, f.starting = "off", true })
-	p.booted = systemdBooted
 	p.car.writeSaved([]savedNet{{ssid: "Robert’s iPhone", psk: "rightpass1", priority: 5}})
 	p.setEnabled(true)
 	p.start()

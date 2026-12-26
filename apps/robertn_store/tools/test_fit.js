@@ -33,8 +33,7 @@ function drawn() {
     try {
         Object.keys(UNITS).forEach((u) => fixture.screens().forEach(([name, over, stOver]) => {
             seen = [];
-            const st = stOver ? Object.assign(fixture.state(), stOver) : undefined;
-            const m = fixture.model(over, st);
+            const m = fixture.model(over, stOver);
             m.language = i18n.language();
             frame(m, { textScale: UNITS[u].scale, focus: m.focus, scroll: {}, layout: UNITS[u].layout });
             out[`${u} ${name}`] = seen;

@@ -307,7 +307,7 @@ function untgz(buf, max) {
         let name = longName || (prefix ? `${prefix}/${str(h.slice(0, 100))}` : str(h.slice(0, 100)));
         longName = null;
         name = name.replace(/^(\.\/)+/, '');
-        if ((type === '0' || type === '\0') && name) {
+        if (type === '0' && name) {
             out.push({ name, data: Buffer.from(data), mode: parseInt(str(h.slice(100, 108)).trim() || '644', 8) });
         }
     }
@@ -1799,11 +1799,7 @@ function plainName(s) {
     return typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9._@+-]{0,200}$/.test(s) && !s.includes('..');
 }
 
-function title(members, base) {
-    const get = (n) => {
-        const m = members.find((x) => x.name === n);
-        return m ? JSON.parse(m.data.toString('utf8')) : null;
-    };
+function title(get, base) {
     try {
         const rhmi = base === 'source/' ? 'rhmiData/' : `${base}rhmiData/`;
         const app = get(`${rhmi}application.json`).application;
@@ -1847,7 +1843,7 @@ function describePackage(file, data) {
             throw new Usage(`${file}: mgu-app.json needs an id and an x.y.z version`);
         }
         const pkg = json(`${src.tree}/package.json`) || {};
-        return { id: src.id, kind: 'app', version: src.version, title: title(members, `${src.tree}/`) || pkg.productName || src.id,
+        return { id: src.id, kind: 'app', version: src.version, title: title(json, `${src.tree}/`) || pkg.productName || src.id,
             description: typeof pkg.description === 'string' ? pkg.description : '', build: 'unit', mguHmi: src.mguHmi || pkg.mguHmi };
     }
     const base = ['package/', '', 'source/'].find((b) => members.some((m) => m.name === `${b}package.json`));
@@ -1863,7 +1859,7 @@ function describePackage(file, data) {
         throw new Usage(`${file}: package.json needs a lower-case name and an x.y.z version`);
     }
     return { id: pkg.name, kind: pkg.mguService ? 'tool' : 'app', version: pkg.version,
-        title: title(members, base) || pkg.productName || pkg.name,
+        title: title(json, base) || pkg.productName || pkg.name,
         description: typeof pkg.description === 'string' ? pkg.description : '', mgu: base === 'source/',
         mguHmi: pkg.mguHmi, mguProvides: pkg.mguService, service: !!pkg.mguService };
 }
@@ -1876,15 +1872,26 @@ function stickEntry(entry, file, data) {
     return e;
 }
 
+function backupFolder(dest) {
+    return path.join(path.dirname(path.dirname(dest)), `.mgu-repo-${path.basename(dest)}.old`);
+}
+
+/* A stop between the two renames leaves the only catalog at the stick's root. */
+function restoreFolder(dest) {
+    const old = backupFolder(dest);
+    if (!fs.lstatSync(dest, { throwIfNoEntry: false }) && fs.lstatSync(old, { throwIfNoEntry: false })) {
+        fs.renameSync(old, dest);
+    }
+}
+
 /* Writes one source folder: files (name -> bytes) and catalog.json last,
  * at the stick's root (where the updater looks for no source), then in
  * the old folder's place. */
 function writeFolder(dest, files, catalog) {
     const stick = path.dirname(path.dirname(dest));
     const tmp = path.join(stick, `.mgu-repo-${path.basename(dest)}.partial`);
-    const old = path.join(stick, `.mgu-repo-${path.basename(dest)}.old`);
+    const old = backupFolder(dest);
     fs.rmSync(tmp, { recursive: true, force: true });
-    fs.rmSync(old, { recursive: true, force: true });
     fs.mkdirSync(tmp, { recursive: true });
     files.forEach((f) => {
         const to = path.join(tmp, ...f.name.split('/'));
@@ -1898,10 +1905,16 @@ function writeFolder(dest, files, catalog) {
         }
         fs.writeFileSync(path.join(tmp, 'catalog.json'), text);
     }
-    if (fs.existsSync(dest)) {
+    if (fs.lstatSync(dest, { throwIfNoEntry: false })) {
+        fs.rmSync(old, { recursive: true, force: true });
         fs.renameSync(dest, old);
     }
-    fs.renameSync(tmp, dest);
+    try {
+        fs.renameSync(tmp, dest);
+    } catch (e) {
+        restoreFolder(dest);
+        throw e;
+    }
     fs.rmSync(old, { recursive: true, force: true });
 }
 
@@ -2154,6 +2167,7 @@ async function usbRepo(o) {
     if (packages.length) {
         say('package files -> mgu-repo/local/');
         const dest = path.join(repoDir, 'local');
+        restoreFolder(dest);
         const out = localFolder(dest, packages);
         writeFolder(dest, out.files, out.catalog);
     }

@@ -299,16 +299,13 @@ func (s *stats) due(now float64) bool { return s.d.On && s.d.Day != utcDay(now) 
 
 // body: the ping. info's versions, apps and sources: public ones only.
 func (s *stats) body(info O, now float64) O {
-	var sources []any
+	sources := []any{}
 	var have []string
 	for _, x := range strList(info["sources"]) {
 		if repoRe.MatchString(x) && len(sources) < statsMaxSources {
 			sources = append(sources, x)
 			have = append(have, strings.ToLower(x))
 		}
-	}
-	if sources == nil {
-		sources = []any{}
 	}
 	versions := O{}
 	vs := obj(info["versions"])

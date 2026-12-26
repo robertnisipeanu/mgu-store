@@ -1,8 +1,7 @@
 /*
  * The gate's SOME/IP client, written once for both vsomeip APIs: vsomeip3.cpp (vsomeip_v3) and vsomeip2.cpp
  * (vsomeip 2) each include their API's headers and then this file, so the template below is built against that
- * API's classes; the calls it makes have the same names, arguments and vtable slots in both, except request_event,
- * which each passes in.
+ * API's classes. Each supplies an adapter for its version of request_event.
  */
 #ifndef MGU_SOMEIP_CLIENT_HPP
 #define MGU_SOMEIP_CLIENT_HPP

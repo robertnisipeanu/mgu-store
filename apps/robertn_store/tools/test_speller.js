@@ -71,7 +71,6 @@ cases.push((() => {
         assert.strictEqual(f.log.started.startParameters.get(4), 'Add source');
         assert.deepStrictEqual(f.log.unsubscribed, [7]);
         assert.deepStrictEqual(f.log.aborted, []);
-        return 'ok';
     });
 })());
 

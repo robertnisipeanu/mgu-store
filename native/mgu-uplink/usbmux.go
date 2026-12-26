@@ -160,12 +160,8 @@ func (m *usbMux) reader() {
 			}
 			pending = pending[l:]
 		}
-		if len(pending) == 0 {
-			if cap(pending) > 2*muxReadSize {
-				pending = nil
-			} else {
-				pending = pending[:0]
-			}
+		if len(pending) == 0 && cap(pending) > 2*muxReadSize {
+			pending = nil
 		} else if cap(pending) > 2*muxReadSize && len(pending)*2 < cap(pending) {
 			pending = append(make([]byte, 0, len(pending)), pending...)
 		}
@@ -358,12 +354,8 @@ func (c *muxConn) Read(b []byte) (int, error) {
 		if len(c.rbuf) > 0 {
 			n := copy(b, c.rbuf)
 			c.rbuf = c.rbuf[n:]
-			if len(c.rbuf) == 0 {
-				if cap(c.rbuf) > muxReadSize {
-					c.rbuf = nil
-				} else {
-					c.rbuf = c.rbuf[:0]
-				}
+			if len(c.rbuf) == 0 && cap(c.rbuf) > muxReadSize {
+				c.rbuf = nil
 			}
 			c.mu.Unlock()
 			return n, nil
@@ -389,11 +381,8 @@ func (c *muxConn) Read(b []byte) (int, error) {
 		case <-timeout:
 			return 0, errMuxTimeout
 		}
-		if t != nil && !t.Stop() {
-			select {
-			case <-t.C:
-			default:
-			}
+		if t != nil {
+			t.Stop()
 		}
 	}
 }

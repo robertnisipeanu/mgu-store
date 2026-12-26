@@ -66,11 +66,7 @@ func (p ntbParams) layout() (ndpOff, dgOff int) {
 	return ndpOff, dgOff
 }
 
-// buildNTB16 puts one Ethernet frame in an OUT block.
-func buildNTB16(seq uint16, frame []byte, p ntbParams) []byte {
-	return buildNTB16Into(nil, seq, frame, p)
-}
-
+// buildNTB16Into puts one Ethernet frame in an OUT block.
 func buildNTB16Into(dst []byte, seq uint16, frame []byte, p ntbParams) []byte {
 	ndpOff, dgOff := p.layout()
 	size := dgOff + len(frame)

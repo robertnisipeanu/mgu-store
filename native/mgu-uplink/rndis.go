@@ -59,14 +59,10 @@ func rndisMessage(typ, reqID uint32, body []byte) []byte {
 	return append(putLE32(typ, uint32(12+len(body)), reqID), body...)
 }
 
-// rndisPacket wraps one Ethernet frame in an RNDIS_PACKET_MSG. When the
+// rndisPacketInto wraps one Ethernet frame in an RNDIS_PACKET_MSG. When the
 // message is a whole number of bulk packets (outPacket) one zero byte
 // follows it, as Linux's usbnet does: the transfer then ends with a short
 // packet, and the device trims the message to its data length.
-func rndisPacket(frame []byte, outPacket int) []byte {
-	return rndisPacketInto(nil, frame, outPacket)
-}
-
 func rndisPacketInto(dst, frame []byte, outPacket int) []byte {
 	n := rndisPacketHeader + len(frame)
 	size := n

@@ -3,12 +3,11 @@
  * marked dropped; an app whose pixels exist nowhere else is never freed. What the app on screen draws is compared over
  * whole 64x64 regions of patterned content at several places of each texture.
  */
-#include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "gfx.h"
+#include "test_egl.h"
 #include "pools.h"
 #include "proto.h"
 
@@ -109,16 +108,7 @@ static int sim_pass(void) {
 }
 
 int main(void) {
-    EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    EGLint ca[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8,
-                    EGL_BLUE_SIZE, 8, EGL_NONE }, n;
-    EGLint xa[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE }, pa_[] = { EGL_WIDTH, S, EGL_HEIGHT, S, EGL_NONE };
-    EGLConfig cfg;
-    if (!eglInitialize(d, NULL, NULL) || !eglChooseConfig(d, ca, &cfg, 1, &n) || n < 1) return 1;
-    eglBindAPI(EGL_OPENGL_ES_API);
-    EGLContext ctx = eglCreateContext(d, cfg, EGL_NO_CONTEXT, xa);
-    EGLSurface pb = eglCreatePbufferSurface(d, cfg, pa_);
-    if (!eglMakeCurrent(d, pb, pb, ctx) || gfx_init() < 0) return 1;
+    setup_egl(S, 8);
     int good;
 
     /* --- apps in the background fill the fonts (64 MiB), the ramp rows (256) and the images
@@ -338,16 +328,15 @@ int main(void) {
 
     /* an app's SHOW and LAYER in one read (no pass between them): the layer is judged by the rank of now. Shown with the
        layers' room full of its own: it gets the next one; hidden in the same way: it gets none past the room */
-    uint32_t sim_ops[] = { OP_CLEAR, 0xff0000ffu };
     for (int i = 0; i < 3; i++) sim_connect(i);
     sim_on[0] = 1; sim_on[1] = sim_on[2] = 0; sim_pass();
-    good = !gfx_layer_def(&sim_g[0], 1, 4096, 4096, 1, sim_ops, 2) && !gfx_layer_def(&sim_g[0], 2, 4096, 4096, 1, sim_ops, 2);
+    good = !gfx_layer_def(&sim_g[0], 1, 4096, 4096, 1, red_ops, 2) && !gfx_layer_def(&sim_g[0], 2, 4096, 4096, 1, red_ops, 2);
     sim_on[0] = 0; sim_pass();                            /* it leaves the screen */
     sim_on[0] = 1;                                        /* SHOW, then LAYER, before the next pass */
-    good &= !gfx_layer_def(&sim_g[0], 3, 1024, 1024, 1, sim_ops, 2) && !sim_g[0].dropped && sim_g[0].layers && sim_g[0].layers->id == 3;
+    good &= !gfx_layer_def(&sim_g[0], 3, 1024, 1024, 1, red_ops, 2) && !sim_g[0].dropped && sim_g[0].layers && sim_g[0].layers->id == 3;
     CHECK(good, "SHOW and LAYER in one read: the app on screen alone gets its layer past the room");
     sim_on[0] = 0;                                        /* hidden, then LAYER, before the next pass */
-    good = !gfx_layer_def(&sim_g[0], 4, 1024, 1024, 1, sim_ops, 2) && sim_g[0].dropped;
+    good = !gfx_layer_def(&sim_g[0], 4, 1024, 1024, 1, red_ops, 2) && sim_g[0].dropped;
     CHECK(good, "hidden and LAYER in one read: no layer past the room");
     for (int i = 0; i < 3; i++) gfx_client_free(&sim_g[i]);
     gfx_rank_hook(NULL);

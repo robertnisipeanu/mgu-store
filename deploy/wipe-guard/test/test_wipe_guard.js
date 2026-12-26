@@ -59,11 +59,11 @@ const ENV = '/run/mgu-deploy/wipe-guard.env';
 const RESULT = '/run/mgu-deploy/wipe-guard.json';
 
 if (FIX) {
+    const lib = path.join(path.dirname(SCRIPT), 'libmgu-wipe-guard.so');
+    fs.writeFileSync(lib, 'stand-in');
+
     test('boot: writes the env file when everything fits', () => {
         const root = bootRoot();
-        // the library sits beside the script: a stand-in for the check
-        const lib = path.join(path.dirname(SCRIPT), 'libmgu-wipe-guard.so');
-        fs.writeFileSync(lib, 'stand-in');
         const r = run(root, ['boot'], { MGU_WIPE_GUARD_UNIT_ENV: 'INSTANCE_TYPE=HU LD_PRELOAD=/usr/lib/liboap-logs.so HOME=/x\n' });
         assert.strictEqual(r.code, 0, r.err);
         assert(/active from oapcontroller's start/.test(r.out), r.out);
@@ -85,8 +85,6 @@ if (FIX) {
     });
 
     test('boot: keeps oapcontroller\'s own LD_PRELOAD wherever its unit sets it', () => {
-        const lib = path.join(path.dirname(SCRIPT), 'libmgu-wipe-guard.so');
-        fs.writeFileSync(lib, 'stand-in');
         [
             ['LD_PRELOAD=/usr/lib/a.so INSTANCE_TYPE=HU HOME=/var/opt/public/oap/\n', '/usr/lib/a.so:'],
             ['INSTANCE_TYPE=HU LD_PRELOAD=/usr/lib/a.so HOME=/x\n', '/usr/lib/a.so:'],

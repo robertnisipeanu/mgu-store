@@ -24,20 +24,8 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * rows to keep in this order: { apps, services } ids, and restart: whether
  * its Restart now shows; or null) }.
  *
- * What a press does rides on the values as `act`: on a button's opts, on
- * each nav, grid and list item, on each filter cell (acts). The acts:
- * { do: 'tab', tab }, { do: 'filter', filter }, { do: 'open', page },
- * { do: 'repository', id }, { do: 'repository-page', start },
- * { do: 'back' }, { do: 'check' }, { do: 'install', id }, { do: 'update-all' }, { do: 'cancel', id }, { do: 'cancel-all' },
- * { do: 'remove', id, tools? }, { do: 'restart' }, { do: 'safe-mode-off' },
- * { do: 'source-name', id }, { do: 'source-address', id }, { do: 'source-channel', id },
- * { do: 'source-remove', id }, { do: 'account-remove', id }, { do: 'add-source' },
- * { do: 'add-token' }, { do: 'sign-in' }, { do: 'sign-in-cancel' }, { do: 'phone' },
- * { do: 'branch-page', start }, { do: 'find-branch' },
- * { do: 'pick', channel }, { do: 'pick-retry' }, { do: 'pick-add-token' }, { do: 'key', key } (typeKey),
- * { do: 'wifi-power' }, { do: 'wifi-5ghz' }, { do: 'wifi-scan' }, { do: 'wifi-join', ssid }, { do: 'wifi-password', ssid },
- * { do: 'wifi-forget', ssid }, { do: 'uplink-prefer', kind }, { do: 'usb-phone' }, { do: 'proxy-toggle' }, { do: 'proxy-edit' },
- * { do: 'stats-toggle' }, { do: 'logs-save' }, { do: 'code-add', source }, { do: 'code-remove', source, id }.
+ * Buttons and nav, grid and list items carry an `act`. Filter cells use
+ * `acts`. See _press in store_drawn.js and _act in store.js for dispatch.
  *
  * Offers (state.offers: apps a source lists without a download) are tiles
  * on Store tagged Not owned (Pending while it has a status), each opening its page (offer: { source, id }):
@@ -66,9 +54,9 @@ const { gridView, listView } = require('./am_store_widgets.js');
  * Usage statistics (state.stats: { on }, an updater that sends them) are
  * a row in Settings and its page (stats): the switch and what is sent.
  */
-const { PHASE, percent, rowAction, capacityWarning, statusLine, repositories, sourceLabel, sourceName, sourceState, sourceActions, sourceChannel, sourceAccount,
+const { PHASE, percent, rowAction, capacityWarning, statusLine, repositories, sourceLabel, sourceState, sourceActions, sourceChannel, sourceAccount,
     tokenLabel, tokenState, tokenSources, accountsState, loginStatus, loginCode, phoneState, phoneAddress, hmiNames,
-    notForUnit, removable, requiredAlone, undoable, setupable, pickOptions, probeStatus, actionRefusal, sourceNames, listed, startPending,
+    notForUnit, removable, requiredAlone, undoable, setupable, pickOptions, probeStatus, actionRefusal, sourceNames, listed, hasUpdate, startPending,
     offersOf, offerFor, componentFor, codeLabel, codeState } = require('./store_view.js');
 
 const GREEN = '#35d07f';
@@ -100,11 +88,20 @@ const rawComps = (m) => (m.connected && m.st && Array.isArray(m.st.components) ?
 function comps(m) {
     return rawComps(m).filter(listed);
 }
-/* Its title, with its source's name where another listed row has the same title (two sources' DOOM). */
-function named(m, c) {
-    const name = sourceNames(comps(m), sources(m))(c);
-    return name && comps(m).some((o) => o !== c && o.title === c.title) ? `${c.title} (${name})` : c.title;
+/* When two listed components share a title, include their source names. */
+function componentTitles(allComps, srcs) {
+    const allName = sourceNames(allComps, srcs);
+    const titleCount = Object.create(null);
+    for (let i = 0; i < allComps.length; i++) {
+        const tt = allComps[i].title;
+        titleCount[tt] = (titleCount[tt] || 0) + 1;
+    }
+    return (c) => {
+        const n = allName(c);
+        return n && titleCount[c.title] > 1 ? `${c.title} (${n})` : c.title;
+    };
 }
+
 /* A component's page: its row, else (its row's id changed with an install)
  * the row of the same source and listed id, else (its source turned to a
  * stick copying it, or back) the row of its id. */
@@ -241,12 +238,12 @@ function pending(c, busy) {
 }
 
 /* A tile; name: its screen's sourceNames. */
-function tile(m, c, busy, name) {
+function tile(c, busy, name) {
     return Object.assign(iconOf(c), { id: c.id, title: c.title, src: name(c), act: { do: 'open', page: pageOf(c) } }, tileState(c, busy));
 }
 
 function nav(m, sel) {
-    const updates = comps(m).filter((c) => c.status === 'update' && !notForUnit(c) && !c.blocked && !startPending(c)).length;
+    const updates = comps(m).filter(hasUpdate).length;
     const usbIds = (sources(m) || []).filter((s) => s.usb).map((s) => s.id);
     const usbNew = comps(m).filter((c) => usbIds.indexOf(c.source) >= 0 && (c.status === 'available' || c.status === 'update') &&
         !notForUnit(c) && !c.blocked && !startPending(c)).length;
@@ -265,16 +262,7 @@ function storeView(m, page) {
     const srcs = sources(m);
     const busyRow = busy && find(allComps, busy.id);
     // the status line names a row as the tiles tell it apart
-    const allName = sourceNames(allComps, srcs);
-    const titleCount = Object.create(null);
-    for (let i = 0; i < allComps.length; i++) {
-        const tt = allComps[i].title;
-        titleCount[tt] = (titleCount[tt] || 0) + 1;
-    }
-    const nameOf = (c) => {
-        const n = allName(c);
-        return n && titleCount[c.title] > 1 ? `${c.title} (${n})` : c.title;
-    };
+    const nameOf = componentTitles(allComps, srcs);
     const st = m.st && Object.assign({}, m.st, { components: m.st.components.map((c) => (listed(c) ? Object.assign({}, c, { title: nameOf(c) }) : c)) });
     const choices = repositories(srcs);
     const selected = choices.length > 1 ? m.sourceFilter || [] : [];
@@ -297,7 +285,7 @@ function storeView(m, page) {
         sourceFilter: choices.length > 1 ? button(tr("Sources"), { do: 'open', page: { name: 'repositories' } },
             { count: selected.length }) : hidden,
         sourceList: page.name === 'repositories' ? repositoryRows(choices, selected, page.start || 0) : null,
-        grid: { items: list.map((c) => tile(m, c, busy, name)).concat(offers(m).filter(matches)
+        grid: { items: list.map((c) => tile(c, busy, name)).concat(offers(m).filter(matches)
             .map((o) => offerTile(m, o))), empty: m.connected ? tr("Nothing here") : '' }
     };
 }
@@ -314,11 +302,11 @@ function repositoryRows(choices, selected, start) {
     const counts = Object.create(null);
     counts[items[0].title] = 1;
     choices.forEach((s) => {
-        const name = sourceName(s);
+        const name = sourceLabel(s);
         counts[name] = (counts[name] || 0) + 1;
     });
     choices.slice(start, start + count).forEach((s) => {
-        const name = sourceName(s);
+        const name = sourceLabel(s);
         const title = counts[name] > 1 ? `${name} (${s.id})` : name;
         items.push({ title, checked: selected.includes(s.id), act: { do: 'repository', id: s.id } });
     });
@@ -350,7 +338,7 @@ function installedView(m) {
     const name = sourceNames(all, sources(m));
     const item = (c) => {
         const s = tileState(c, busy);
-        const up = c.status === 'update' && s.badge === 'update';
+        const up = s.badge === 'update';
         const open = { do: 'open', page: pageOf(c) };
         return Object.assign(iconOf(c), { id: c.id, title: c.title, act: open,
             sub: [up ? `${c.installed} → ${target(c)}` : `${c.installed}${isTool(c) ? tr(' · tool') : ''}`, name(c)].filter(Boolean).join(' · '), subColor: up ? BLUE : DIM,
@@ -388,7 +376,8 @@ function sourceRow(s) {
     const bad = [tr("Sign in"), tr("Error"), tr("Offline")].indexOf(status) >= 0;
     const line = [sourceChannel(s), sourceAccount(s), typeof s.components === 'number' ? plural(s.components, 'component') : '']
         .filter(Boolean).join(' · ');
-    return { title: s.usb && !/^USB\b/i.test(sourceLabel(s)) ? 'USB · ' + sourceLabel(s) : sourceName(s), sub: bad || status === tr("Checking") ? status : line || status,
+    return { title: s.usb && !/^USB\b/i.test(sourceLabel(s)) ? 'USB · ' + sourceLabel(s) : sourceLabel(s),
+        sub: [s.name, bad || status === tr("Checking") ? status : line || status].filter(Boolean).join(' · '),
         subColor: bad ? AMBER : status === tr("Checking") ? BLUE : DIM,
         vicon: bad ? 'warning' : s.usb ? 'usb' : s.auth ? 'lock' : 'unlock', iconColor: bad ? AMBER : GREEN,
         act: { do: 'open', page: { name: 'source', id: s.id } } };
@@ -534,28 +523,28 @@ function appView(m, page) {
     };
     const notes = [];
     if (notForUnit(c)) {
-        notes.push([tr("Not for this head unit"), AMBER]);
+        notes.push(tr("Not for this head unit"));
         if (c.mguHmi && c.mguHmi.length) {
-            notes.push([tr("For {0}", hmiNames(c.mguHmi)), AMBER]);
+            notes.push(tr("For {0}", hmiNames(c.mguHmi)));
         }
     }
     if (c.blocked) {
-        notes.push([c.blocked, AMBER]);
+        notes.push(c.blocked);
     }
     if (setupable(c, busy)) {
-        notes.push([tr("Needs setup"), AMBER]);
+        notes.push(tr("Needs setup"));
     } else if (c.pendingReboot) {
-        notes.push([tr("Restart pending"), AMBER]);
+        notes.push(tr("Restart pending"));
         const failed = restartFailed(m);
         if (failed) {
-            notes.push([failed, AMBER]);
+            notes.push(failed);
         }
     }
     if (m.actionNote && m.actionNote.id === c.id && c.installed) {
-        notes.push([actionRefusal(m.actionNote, rawComps(m)), AMBER]);
+        notes.push(actionRefusal(m.actionNote, rawComps(m)));
     }
     ['note1', 'note2', 'note3'].forEach((k, i) => {
-        v[k] = notes[i] ? { text: String(notes[i][0]).slice(0, 80), color: notes[i][1] } : { text: '' };
+        v[k] = i < notes.length ? { text: String(notes[i]).slice(0, 80), color: AMBER } : { text: '' };
     });
     v.progress = mine ? { hidden: false, label: tr(PHASE[busy.phase] || 'Installing'), value: busy.phase === 'download' ? percent(busy) : 100,
         right: busy.phase === 'download' ? `${percent(busy)} %` : '',
@@ -588,6 +577,7 @@ function appView(m, page) {
 function confirmView(m, page) {
     const all = comps(m);
     const c = find(all, page.id);
+    const nameOf = c && (page.kind === 'remove' || page.kind === 'undo') && componentTitles(all, sources(m));
     const icon = c ? iconOf(c) : { vicon: { restart: 'refresh', 'account-remove': 'lock', 'code-remove': 'lock', 'wifi-forget': 'wifi' }[page.kind] || 'warning',
         kind: 'service', colors: '#3a4352,#232a35' };
     let title = '';
@@ -595,15 +585,15 @@ function confirmView(m, page) {
     let now = null;
     let also = hidden;
     if (page.kind === 'remove') {
-        title = c ? tr("Remove {0} {1}?", named(m, c), c.installed || '').replace(' ?', '?') : tr("Remove?");
+        title = c ? tr("Remove {0} {1}?", nameOf(c), c.installed || '').replace(' ?', '?') : tr("Remove?");
         now = button(tr("Remove"), { do: 'remove', id: page.id }, { vicon: 'trash', style: 'primary', color: RED });
         const tools = c ? requiredAlone(all, c) : [];
         if (tools.length) {
-            line = tr("Tools only it uses: {0}", tools.map((t) => `${named(m, t)} ${t.installed}`).join(', '));
+            line = tr("Tools only it uses: {0}", tools.map((t) => `${nameOf(t)} ${t.installed}`).join(', '));
             also = button(tr("Remove all"), { do: 'remove', id: page.id, tools: tools.map((t) => t.id) }, { vicon: 'trash', style: 'outline' });
         }
     } else if (page.kind === 'undo') {
-        title = c ? tr("Back to {0} {1}?", named(m, c), c.previous || '').replace(' ?', '?') : tr("Undo update");
+        title = c ? tr("Back to {0} {1}?", nameOf(c), c.previous || '').replace(' ?', '?') : tr("Undo update");
         now = button(tr("Undo update"), { do: 'undo', id: page.id }, { vicon: 'back', style: 'primary', color: BLUE });
     } else if (page.kind === 'restart') {
         title = tr("Restart head unit?");
@@ -612,7 +602,7 @@ function confirmView(m, page) {
     } else if (page.kind === 'source-remove') {
         const s = find(sources(m), page.id);
         title = tr("Remove source?");
-        line = s ? [s.name, sourceLabel(s)].filter(Boolean).join(' · ') : page.id;
+        line = s ? [sourceLabel(s), s.name].filter(Boolean).join(' · ') : page.id;
         now = button(tr("Remove"), { do: 'source-remove', id: page.id }, { vicon: 'trash', style: 'primary', color: RED });
     } else if (page.kind === 'account-remove') {
         const t = find(tokens(m), page.id);
@@ -630,8 +620,7 @@ function confirmView(m, page) {
         line = page.ssid;
         now = button(tr("Forget"), { do: 'wifi-forget', ssid: page.ssid }, { vicon: 'trash', style: 'primary', color: RED });
     }
-    return { icon, title: { text: title }, text: { text: line }, now, also, later: button(tr("Cancel"), { do: 'back' }, { vicon: 'back', style: 'outline' }),
-        note: { text: '' } };
+    return { icon, title: { text: title }, text: { text: line }, now, also, later: button(tr("Cancel"), { do: 'back' }, { vicon: 'back', style: 'outline' }) };
 }
 
 function sourceView(m, id) {
@@ -649,12 +638,13 @@ function sourceView(m, id) {
     const note = m.codeNote && m.codeNote.source === s.id ? m.codeNote : null;
     return {
         icon: { vicon: r.vicon, kind: 'service', colors: r.vicon === 'warning' ? '#ffc04d,#c98a12' : '#3a4352,#232a35' },
-        name: { text: sourceName(s) },
+        name: { text: sourceLabel(s) },
         state: { text: sourceState(s), color: r.subColor },
         facts: { items: [sourceChannel(s) && { text: sourceChannel(s) }, sourceAccount(s) && { text: sourceAccount(s) },
-            typeof s.components === 'number' && { text: plural(s.components, 'component') }].filter(Boolean) },
+            typeof s.components === 'number' && { text: plural(s.components, 'component') }, s.name && { text: s.name }].filter(Boolean) },
         // m.note: the Sources status line, where a change picked on the repo's page is refused
-        desc: { text: [m.note, s.name && sourceLabel(s), s.error && String(s.error)].filter(Boolean).join(' · '), color: m.note || s.error ? AMBER : DIM },
+        // an address the title cuts, in full
+        desc: { text: [m.note, sourceLabel(s).length > TITLE_CHARS && sourceLabel(s), s.error && String(s.error)].filter(Boolean).join(' · '), color: m.note || s.error ? AMBER : DIM },
         panel: { hidden: !installUrl && !codes },
         appLabel: { text: installUrl ? tr("Install on GitHub") : '' },
         appQr: { text: installUrl },
@@ -669,6 +659,8 @@ function sourceView(m, id) {
         edit: sourceActions(s).edit ? button(tr("Edit"), { do: 'open', page: { name: 'edit', id: s.id } }, { vicon: 'wrench', style: 'outline' }) : hidden
     };
 }
+
+const TITLE_CHARS = 28;                 // of a source's page title shown on every unit
 
 /* A source's name, address and channel, each changed on its own. */
 function editView(m, id) {
@@ -1108,9 +1100,8 @@ function view(m) {
     return { screen, values };
 }
 
-/* The picture files visible on a screen (components[].icon). With the laid-out
- * screen st, only non-hidden components and visible grid/list rows are included. */
-function icons(v, st) {
+/* Only request pictures for visible components and rows in the laid-out screen. */
+function icons(st) {
     const out = [];
     const seen = new Set();
     const add = (x) => {
@@ -1122,29 +1113,21 @@ function icons(v, st) {
             }
         }
     };
-    if (st && Array.isArray(st.components)) {
-        st.components.forEach((c) => {
-            const o = c.opts;
-            if (!o || o.hidden) {
-                return;
-            }
-            if (c.gpu === 'appGrid') {
-                const g = gridView(c, o);
-                g.all.slice(g.first * g.cols, g.end * g.cols).forEach(add);
-            } else if (c.gpu === 'appList') {
-                const lv = listView(c, o);
-                lv.all.slice(lv.first, lv.end).forEach(add);
-            } else {
-                add(o);
-            }
-        });
-    } else {
-        Object.keys(v.values).forEach((k) => {
-            const o = v.values[k];
+    st.components.forEach((c) => {
+        const o = c.opts;
+        if (!o || o.hidden) {
+            return;
+        }
+        if (c.gpu === 'appGrid') {
+            const g = gridView(c, o);
+            g.all.slice(g.first * g.cols, g.end * g.cols).forEach(add);
+        } else if (c.gpu === 'appList') {
+            const lv = listView(c, o);
+            lv.all.slice(lv.first, lv.end).forEach(add);
+        } else {
             add(o);
-            (o && Array.isArray(o.items) ? o.items : []).forEach(add);
-        });
-    }
+        }
+    });
     return out;
 }
 

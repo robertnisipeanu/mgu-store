@@ -51,10 +51,8 @@ bool find_interface(const std::vector<std::string> &files, const std::string &ap
 int vsomeip_api(const std::string &path);
 
 /* RHMI uuid -> uid of the installed apps. A uuid more than one folder claims goes to the one the app manager has
- * registered (<apps>/oap_12201/data/apps/<appId>.json), when exactly one of them is; else it is left out. */
-std::map<std::string, uint32_t> read_apps(const std::string &dir, const Log &log);
-
-/* read_apps(), read again only when the apps folder, the registry or an app's application.json changed. */
+ * registered (<apps>/oap_12201/data/apps/<appId>.json), when exactly one of them is; else it is left out.
+ * Read again only when the apps folder, the registry or an app's application.json changed. */
 class AppsReader {
 public:
     AppsReader(const std::string &dir, const Log &log) : dir(dir), log(log) {}
@@ -117,8 +115,7 @@ private:
     std::map<uint16_t, bool> front;            /* instance -> its stack has ROOT_APP */
     std::map<uint16_t, std::string> shown;     /* instance in front -> its uuid */
     std::map<uint16_t, Focus> focus;
-    bool reported = false;
-    std::string last, last_covered = "covered";
+    std::string last;
     std::set<uint32_t> last_covered_set;
 
     std::set<uint32_t> uids_of(const std::vector<uint16_t> &instances) const;

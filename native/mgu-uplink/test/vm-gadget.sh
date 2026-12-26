@@ -12,8 +12,7 @@
 #   vm-gadget.sh setup                 modules, phone netns, dnsmasq, usbipd
 #   vm-gadget.sh plug ecm|ncm|rndis|rndis-e0|iphone [udc 0-3]
 #   vm-gadget.sh unplug [udc]          detach and remove the gadget on that UDC
-#   vm-gadget.sh replug [udc]          unplug and plug the same gadget (the fake
-#                                      iPhone keeps what it trusts)
+#   vm-gadget.sh replug [udc]          unplug and plug the same gadget
 #   vm-gadget.sh hostdrivers on|off    allow or keep off the host's cdc_ether, rndis_host,
 #                                      cdc_ncm and ipheth (off: mgu-uplink drives the devices)
 #
@@ -134,7 +133,6 @@ plug() {
         done
         ip tuntap del iph$udc mode tap 2>/dev/null || true
         MGU_FAKEPHONE_FFS=$mounts MGU_FAKEPHONE_TAP=iph$udc MGU_FAKEPHONE_RX=${RX:-ncm} \
-        MGU_FAKEPHONE_PROMPTS=${PROMPTS:-3} \
             "$HERE/fakephone.test" -test.run TestGadgetFakePhone -test.v -test.timeout 0 \
             > "$LOG/fakephone$udc.log" 2>&1 &
         echo $! > $st/fake.pid

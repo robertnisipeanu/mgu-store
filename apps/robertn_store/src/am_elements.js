@@ -1,17 +1,7 @@
 'use strict';
-// Renderer screen geometry (iDrive 7 / iDrive 8) and element option defaults for the Store's element types.
-const TARGETS = {
-    id8: { w: 2880, h: 960, app: { x: 0, y: 76, w: 2880, h: 764 } },
-    id7: { w: 1920, h: 720, app: { x: 84, y: 76, w: 1836, h: 520 } },
-};
-
+// The iDrive 8 design. Compact layouts supply their own bounds.
 const DESIGN = { w: 2880, h: 960 };
-const viewScale = (id) => { const t = TARGETS[id] || TARGETS.id8; return Math.min(t.w / DESIGN.w, t.h / DESIGN.h); };
-// head unit's app area in design pixels
-const appArea = (id) => {
-    const a = (TARGETS[id] || TARGETS.id8).app, s = viewScale(id);
-    return { x: a.x / s, y: a.y / s, w: a.w / s, h: a.h / s };
-};
+const APP_AREA = { x: 0, y: 76, w: 2880, h: 764 };
 
 const F = (key, kind, def) => ({ key, kind, def });
 const SIZE = F('size', 'int', 0);
@@ -48,4 +38,4 @@ const ELEMENTS = {
 // reduce, not Object.fromEntries: runs in apps on the car (Node 8)
 const defaults = (type) => ELEMENTS[type].fields.reduce((o, f) => { o[f.key] = f.def; return o; }, {});
 
-module.exports = { DESIGN, appArea, ELEMENTS, defaults };
+module.exports = { DESIGN, APP_AREA, ELEMENTS, defaults };

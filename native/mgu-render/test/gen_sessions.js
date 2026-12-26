@@ -105,6 +105,13 @@ const place = (x, y, w, h, s) => msg(2, Buffer.concat([u32([x, y, w, h]), f32([s
 const OP = { CLEAR: 1, RECT: 2, RRECT: 4, LAYER: 12, IMAGE: 18, VIDEO: 19 };
 const ops = (list) => msg(7, u32(list));
 
+{
+    const frame = ops([OP.CLEAR, 0x101820ff]);
+    const resize = [place(0, 0, 8, 8, 1), frame, place(0, 0, 32, 32, 1)];
+    fs.writeFileSync(path.join(dir, 'resize.bin'), Buffer.concat([...resize, frame]));
+    fs.writeFileSync(path.join(dir, 'resize-trailing.bin'), Buffer.concat(resize));
+}
+
 /* a game-like picture: bands that move with the frame number */
 function game(f) {
     const px = Buffer.alloc(320 * 200 * 4);
@@ -155,9 +162,9 @@ function picture(w, h, seed) {
 }
 
 /* native pixmaps, and the same pictures as iterio pictures */
-function native(name, format) {
-    const file = path.join(dir, `native-${name}.bin`);
-    const gpu = new RenderClient('native-' + name, { info() {}, warn() {} }, { file });
+function native(format) {
+    const file = path.join(dir, `native-${format}.bin`);
+    const gpu = new RenderClient('native-' + format, { info() {}, warn() {} }, { file });
     gpu.connect();
     gpu.place({ x: 0, y: 0, w: 640, h: 400, scale: 1, ox: 0, oy: 0 });
     const bpp = format === 'index8' ? 1 : 4;
@@ -170,12 +177,13 @@ function native(name, format) {
             if (bpp === 1) data[i] = v; else { data[i] = v; data[i + 1] = (255 - v); data[i + 2] = (x + f) & 255; data[i + 3] = 255; }
         }
     };
-    const ref = [msg(1, Buffer.from('native-' + name + '-ref')), place(0, 0, 640, 400, 1)];
+    const ref = [msg(1, Buffer.from('native-' + format + '-ref')), place(0, 0, 640, 400, 1)];
     const expand = () => {
+        if (bpp === 4) return Buffer.from(data);
         const px = Buffer.alloc(320 * 200 * 4);
         for (let i = 0; i < 320 * 200; i++) {
-            if (bpp === 1) { const c = data[i] * 3; px[i * 4] = pal[c]; px[i * 4 + 1] = pal[c + 1]; px[i * 4 + 2] = pal[c + 2]; px[i * 4 + 3] = 255; }
-            else data.copy(px, i * 4, i * 4, i * 4 + 4);
+            const c = data[i] * 3;
+            px[i * 4] = pal[c]; px[i * 4 + 1] = pal[c + 1]; px[i * 4 + 2] = pal[c + 2]; px[i * 4 + 3] = 255;
         }
         return px;
     };
@@ -198,10 +206,10 @@ function native(name, format) {
     gpu.pixels(1, [{ x: 0, y: 199, w: 320, h: 1 }], data);
     frameOps();
     gpu.close();
-    fs.writeFileSync(path.join(dir, `native-${name}-ref.bin`), Buffer.concat(ref));
+    fs.writeFileSync(path.join(dir, `native-${format}-ref.bin`), Buffer.concat(ref));
 }
-native('index8', 'index8');
-native('rgba', 'rgba');
+native('index8');
+native('rgba');
 
 /* video */
 {

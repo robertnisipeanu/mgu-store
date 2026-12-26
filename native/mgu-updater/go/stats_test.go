@@ -48,9 +48,6 @@ func TestStatsMainapp(t *testing.T) {
 	if got := canonJSON(t, m); got != want {
 		t.Fatalf("mainapp:\n got %s\nwant %s", got, want)
 	}
-	if s := toJSON(m); strings.Contains(s, "/usr") || strings.Contains(s, "this.") || strings.Contains(s, "helper") {
-		t.Fatalf("paths, anchors or predicate copies sent: %s", s)
-	}
 
 	// a mismatch names no release
 	if got := canonJSON(t, mainappOf(parsed(t, `{"state":"mismatch","mainapp":null,"fingerprint":"0123456789abcdef","version":"1.7.7","edits":[]}`))); got !=

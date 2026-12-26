@@ -31,8 +31,6 @@ int embed_size(int *w, int *h) { if (!st_connected) return 0; *w = st_w; *h = st
 int embed_connected(void) { return st_connected; }
 int embed_connecting(void) { return 0; }
 int embed_zero_copy(void) { return 0; }
-static char st_path[32] = "readback (stood in for)";
-const char *embed_path(void) { return st_path; }
 void embed_readback(const char *why) { (void)why; }
 void embed_disconnect(void) {}
 void embed_show(int on) { st_visible = st_connected && on; }
@@ -145,6 +143,9 @@ static void write_marker(const char *text, int loaded)
 static int ready_is(uint32_t modes, uint32_t layouts, const int page[4], const int wide[4], const int noback[4],
                     const int tall[4])
 {
+    client *c = connect_app("a");
+    drain();
+    drop_app(c);
     uint32_t l = 0;
     const uint32_t *x = got(X_READY, 0, &l);
     if (!x || l != 27 * 4 || x[0] != 1 || x[1] != modes || x[13] != (layouts & 7) || x[22] != layouts ||
@@ -284,52 +285,28 @@ int main(void)
 
     /* X_READY */
     write_marker(ALL, 1);
-    client *c = connect_app("a");
-    drain();
     CHECK(ready_is(3, 15, page, wide, wide, tall), "X_READY: every layout the HMI loaded, each box; word 13 as 0.7.0's");
-    drop_app(c);
     write_marker(ALL3, 1);
-    c = connect_app("a");
-    drain();
     CHECK(ready_is(3, 7, page, wide, wide, none), "X_READY: 0.7.0's templates: its 22 words, then 7 and no tall box");
-    drop_app(c);
     write_marker(PAGE "wide-noback-tall 0x502 0 76 1920 644 LT_State_A4A_WeatherOverviewPlayer.pbw\n", 1);
-    c = connect_app("a");
-    drain();
     CHECK(ready_is(3, 9, page, none, none, tall), "X_READY: the page layout and wide-noback-tall: word 13 1, word 22 9");
-    drop_app(c);
     write_marker(PAGE, 1);
-    c = connect_app("a");
-    drain();
     CHECK(ready_is(3, 1, page, none, none, none), "X_READY: the page layout alone, no wide box");
-    drop_app(c);
     write_marker("", 1);
-    c = connect_app("a");
-    drain();
     CHECK(ready_is(3, 1, page, none, none, none), "X_READY: an empty marker (an older mgu-render-hmi.sh): the page layout, the conf's box");
-    drop_app(c);
     test_displays();
     unlink(marker);
-    c = connect_app("a");
-    drain();
     CHECK(ready_is(1, 0, none, none, none, none), "X_READY: no marker (no templates, iDrive 8): no embed, no layout");
-    drop_app(c);
     write_marker(ALL, 1);
     cfg.embed = 0;
-    c = connect_app("a");
-    drain();
     CHECK(ready_is(1, 0, none, none, none, none), "X_READY: embed off: no layout");
-    drop_app(c);
     cfg.embed = 1;
     st_connected = 0;
-    c = connect_app("a");
-    drain();
     CHECK(ready_is(1, 0, none, none, none, none), "X_READY: the compositor not connected: no layout");
-    drop_app(c);
     st_connected = 1;
 
     /* X_MODE and X_STATE */
-    c = connect_app("a");
+    client *c = connect_app("a");
     drain();
     uint32_t mode[2] = { MODE_EMBED, LAYOUT_WIDE };
     handle(c, X_MODE, (const uint8_t *)mode, 8);

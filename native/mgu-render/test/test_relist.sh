@@ -23,10 +23,8 @@ i=0; while ! grep -q ready "$T/winston.log"; do i=$((i + 1)); [ $i -lt 50 ] || {
 # say NAME CMD...: send commands, then wait until the client has done them
 say() {
 	n=$1; shift
-	for c in "$@"; do echo "$c"; done >> "$T/$n.q"
-	echo sync >> "$T/$n.q"
 	k=$(grep -c synced "$T/$n.out" 2>/dev/null) || k=0
-	cat "$T/$n.q" > "$T/$n.pipe"; : > "$T/$n.q"
+	printf '%s\n' "$@" sync > "$T/$n.pipe"
 	i=0; while [ "$(grep -c synced "$T/$n.out" 2>/dev/null || true)" -le "$k" ]; do
 		i=$((i + 1)); [ $i -lt 100 ] || { echo "FAIL: $n did not answer"; cat "$T/$n.out"; exit 1; }; sleep 0.05
 	done

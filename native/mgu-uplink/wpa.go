@@ -93,10 +93,9 @@ type supplicantRun struct {
 // rejecting the authentication or the association, with the status code.
 // A wrong password stays the reason over a later rejection.
 type failWatch struct {
-	mu      sync.Mutex
-	line    []byte // the line not ended yet
-	why     string
-	wrongPW bool
+	mu   sync.Mutex
+	line []byte // the line not ended yet
+	why  string
 }
 
 const wrongPassword = "wrong password"
@@ -125,9 +124,9 @@ func (w *failWatch) event(l string) {
 	_, v, _ := strings.Cut(ev, " status_code=")
 	code, _, _ := strings.Cut(v, " ")
 	switch {
-	case w.wrongPW:
+	case w.why == wrongPassword:
 	case strings.HasPrefix(ev, "CTRL-EVENT-SSID-TEMP-DISABLED ") && strings.HasSuffix(ev, " reason=WRONG_KEY"):
-		w.why, w.wrongPW = wrongPassword, true
+		w.why = wrongPassword
 	case strings.HasPrefix(ev, "CTRL-EVENT-ASSOC-REJECT ") && strings.Contains(ev, " timeout"):
 		w.why = "association timed out"
 	case code == "":
@@ -140,7 +139,7 @@ func (w *failWatch) event(l string) {
 
 func (w *failWatch) reset() {
 	w.mu.Lock()
-	w.why, w.wrongPW = "", false
+	w.why = ""
 	w.mu.Unlock()
 }
 
@@ -431,12 +430,6 @@ func (s *supplicant) freq() int {
 }
 
 func (s *supplicant) signal() (int, bool) {
-	s.mu.Lock()
-	st := s.tickStatus
-	s.mu.Unlock()
-	if st != nil && st["wpa_state"] != "COMPLETED" {
-		return 0, false
-	}
 	r, err := s.request("SIGNAL_POLL")
 	if err != nil {
 		return 0, false
@@ -463,8 +456,7 @@ func (s *supplicant) saved() map[string]int {
 	return map[string]int{}
 }
 
-// networks is the newest scan, marked with the saved networks, the saved
-// names, and each name's bands in the scan.
+// networks returns the newest scan, saved names and all bands seen per name.
 func (s *supplicant) networks() ([]wifiNetwork, []string, map[string]int) {
 	saved := s.saved()
 	names := make([]string, 0, len(saved))
@@ -477,9 +469,6 @@ func (s *supplicant) networks() ([]wifiNetwork, []string, map[string]int) {
 		rows = parseScanRows(r)
 	}
 	nets, bands := bestNetworksWithBands(rows)
-	for i := range nets {
-		_, nets[i].Saved = saved[nets[i].SSID]
-	}
 	return nets, names, bands
 }
 
@@ -741,10 +730,6 @@ func parseSaved(r string) map[string]int {
 	return m
 }
 
-// parseScan reads SCAN_RESULTS: a "bssid / frequency / signal level /
-// flags / ssid" header, then tab-separated rows (bestNetworks).
-func parseScan(r string) []wifiNetwork { return bestNetworks(parseScanRows(r)) }
-
 // parseScanRows is SCAN_RESULTS' rows, each with its band.
 func parseScanRows(r string) []wifiNetwork {
 	var rows []wifiNetwork
@@ -764,29 +749,23 @@ func parseScanRows(r string) []wifiNetwork {
 	return rows
 }
 
-// bestNetworks is one row per name, the strongest; hidden ones left out;
-// strongest first; at most maxNetworks.
-func bestNetworks(rows []wifiNetwork) []wifiNetwork {
-	out, _ := bestNetworksWithBands(rows)
-	return out
-}
-
+// bestNetworksWithBands returns the strongest row per visible name,
+// strongest first, up to maxNetworks. The band map includes every name.
 func bestNetworksWithBands(rows []wifiNetwork) ([]wifiNetwork, map[string]int) {
 	best := map[string]wifiNetwork{}
+	bands := map[string]int{}
 	for _, n := range rows {
-		if old, ok := best[n.SSID]; n.SSID != "" && (!ok || old.Signal < n.Signal) {
-			best[n.SSID] = n
+		if n.SSID == "" {
+			continue
 		}
-	}
-	bands := bandsOf(rows)
-	for name, b := range bands {
-		if n, ok := best[name]; ok {
-			n.bands = b
-			best[name] = n
+		bands[n.SSID] |= n.bands
+		if old, ok := best[n.SSID]; !ok || old.Signal < n.Signal {
+			best[n.SSID] = n
 		}
 	}
 	out := make([]wifiNetwork, 0, len(best))
 	for _, n := range best {
+		n.bands = bands[n.SSID]
 		out = append(out, n)
 	}
 	sort.Slice(out, func(i, j int) bool {

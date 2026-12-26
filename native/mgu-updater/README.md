@@ -48,8 +48,9 @@ Store and the phone page add and remove them:
   its source lists, or, where the source names none (release assets, repo
   trees), its sha256 is taken on download.
 - A source that cannot be read keeps the components it listed last.
-- `name`: what the Store's and the phone page's Sources show a source as,
-  up to 64 characters. Nothing else uses it.
+- `name`: the owner's own name for a source, up to 64 characters without a
+  `/`. The Store and the phone page show it beside the address, never in its
+  place, and nothing else uses it.
 - **Blocked hosts** (`blockedHosts`, go/sources.go): `mgu-store.com` and
   its subdomains. Adding an https source there is refused (`mgu-store.com
   is blocked`), and one stored there is removed at start with its codes
@@ -863,7 +864,7 @@ sends it the state again.
 | `{"op":"cancel","id"}`, `{"op":"cancel","all":true}` | takes the `cancellable` requests waiting for that component (or every one) off the queue, with the queued installs that need one of them and the tool removals queued with one; the running one goes on |
 | `{"op":"rollback","id"}` | Undo update: a component whose row has `previous` back to that version |
 | `{"op":"source-add","type":"github","repo":"o/r","channel"?}`, `{"op":"source-add","type":"https","url"}` | adds a source (id: a removed source's of the same repo or URL, else `<owner>_<repo>` lowercased, else `s-<hex>`) and reads it |
-| `{"op":"source-edit","id","name"?,"type"?,…}` | a stored source's (not the built-in one's) display name (`""`: none) and, with a `type`, where it is read (the fields of `source-add`). It keeps its id, so what is installed from it stays its own, and a new address or channel is read at once. Refused while an https source has codes and its server would change |
+| `{"op":"source-edit","id","name"?,"type"?,…}` | a stored source's (not the built-in one's) display name (`""`: none) and, with its `type`, where it is read (the fields of `source-add`; another type is refused). It keeps its id, so what is installed from it stays its own, and a new address or channel is read at once. The address is not changed while something from the source is installed or waits to be, so an installed app always shows where it came from, nor an https source's server while it has codes |
 | `{"op":"source-probe","repo":"o/r","id"?}` | `{"type":"probe","repo",status}`: what a GitHub repo can be added on. `ok` with `name` (the repo as GitHub spells it), `releases` (it has a release), `tags` (an x.y.z tag), `defaultBranch`, `branches` (at most 300) and `more` (there are more); `auth-needed`, `offline`, `rate-limited`, or `error` with `error`. A repo that is already a source other than `id` is refused |
 | `{"op":"source-remove","id"}` | removes a source (not the built-in one); what it installed keeps it as its origin |
 | `{"op":"token-add","token","label"?}` | stores a token GitHub accepts, labelled (else with its account), and reads the sources that need one |
@@ -961,6 +962,7 @@ component.json           the tool component (deploy tool format); its unit runs 
 ```sh
 sh test/run.sh                          # Node 8.16.2 in Docker, against go/'s test build
 MGU_TEST_NODE_VERSION=8.9.4 sh test/run.sh
+sh test/run.sh --only 'kept answers,fetch'  # just these test_updater.js scenarios between edits
 make test                               # go/: go vet, staticcheck, errcheck, unit tests under -race
 ```
 

@@ -24,13 +24,11 @@ which shares atlases between apps by id, never mixes them up with another
 font's. The renderer's glyph texture is shared and never emptied: a font
 holds one language family's letters only.
 """
-import glob, hashlib, json, os, sys, zlib
+import hashlib, json, os, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bake_fonts
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-APP = os.path.join(HERE, '..')
 FONT_DIR = bake_fonts.LANGUAGE_DIR
 FACES = {'regular': ('Inter-Regular.ttf', [23, 41]),
          'semibold': ('Inter-SemiBold.ttf', [25, 44, 58])}
@@ -51,24 +49,9 @@ FONTS = {
 }
 
 
-def locale_text(font):
-    text = ''
-    for path in sorted(glob.glob(os.path.join(APP, 'locales', '*.json'))):
-        with open(path, encoding='utf-8') as f:
-            locale = json.load(f)
-        if locale.get('font') == font:
-            text += ''.join(locale['words'].values())
-            # the catalog's titles and descriptions in that language (release/texts)
-            texts = os.path.join(APP, '..', '..', 'release', 'texts', os.path.basename(path))
-            if os.path.exists(texts):
-                with open(texts, encoding='utf-8') as f:
-                    text += ''.join(v for c in json.load(f).values() for v in c.values())
-    return text
-
-
-def atlas(path, face, font, size, chars, base_chars):
-    bake_fonts.TEXT = ''.join(sorted(set(chars) - set(base_chars)))
-    a, pixels = bake_fonts.bake(path, size, None, 1024, raw=True)
+def atlas(path, face, font, size, chars):
+    chars = sorted(set(chars) - set(bake_fonts.TEXT))
+    a, pixels = bake_fonts.bake(path, size, None, 1024, raw=True, chars=chars)
     a['base'] = True
     h = hashlib.sha256(json.dumps(a, sort_keys=True, separators=(',', ':')).encode())
     h.update(pixels)
@@ -79,21 +62,16 @@ def atlas(path, face, font, size, chars, base_chars):
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    base = bake_fonts.TEXT
     for font, letters in FONTS.items():
-        chars = letters + locale_text(font)
+        chars = letters + bake_fonts.locale_text(font)
         faces = {}
         blobs = bytearray()
         for name, (file, sizes) in FACES.items():
             faces[name] = {'sizes': []}
             for s in sizes:
-                a, pixels = atlas(os.path.join(sys.argv[1], file), name, font, s, chars, base)
-                packed = zlib.compress(pixels, 9)
-                a['offset'] = len(blobs)
-                a['length'] = len(packed)
-                blobs.extend(packed)
+                a, pixels = atlas(os.path.join(sys.argv[1], file), name, font, s, chars)
+                bake_fonts.append_slice(blobs, a, pixels)
                 faces[name]['sizes'].append(a)
-                bake_fonts.TEXT = base
         out_json = os.path.join(FONT_DIR, '%s.json' % font)
         out_bin = os.path.join(FONT_DIR, '%s.bin' % font)
         with open(out_json, 'w', encoding='utf-8', newline='\n') as o:

@@ -61,7 +61,6 @@ var fs = require('fs');
 var path = require('path');
 var crypto = require('crypto');
 var cp = require('child_process');
-var os = require('os');
 
 /* A MainApp that dies within this time of its start died early: it covers
  * the 75 s oapcontroller gives it for its first heartbeat, after a slow
@@ -259,15 +258,17 @@ function rootIsReadOnly() {
 /* AppManagement.js at file (on the root file system) as in from; / is
  * read-write for the write only, unless it was. */
 function putApp(file, from) {
-    var want = shaOf(from), ro, i;
+    var want = shaOf(from), ro, left;
     if (shaOf(file) === want) return;
     ro = rootIsReadOnly();
     if (ro) runOk(MOUNT, ['-o', 'remount,rw', '/']);
     try { put(file, fs.readFileSync(from), fs.statSync(file)); }
     finally {
-        for (i = 0; ro && i < 5; i++) {
+        for (left = 5; ro && left; left--) {
             run(SYNC, []);
-            if (run(MOUNT, ['-o', 'remount,ro', '/']).status === 0) break;
+            run(MOUNT, ['-o', 'remount,ro', '/']);
+            if (rootIsReadOnly()) break;
+            if (left === 1) throw new Error('/ is not read-only after writing ' + file);
             sleepMs(200);
         }
     }

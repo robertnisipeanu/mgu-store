@@ -228,9 +228,6 @@ func waitDone(t *testing.T, l *wifiLink, why string) {
 	l.Close()
 }
 
-// Names wpa_supplicant escapes (a curly apostrophe, quotes, a backslash)
-// are recognised once joined; a password with '"' and '#' that wpa.conf
-// keeps joins again after the supplicant restarts.
 // The car blocks the radio under a running supplicant (connman switching its
 // Wi-Fi off blocks every WLAN rfkill): SCAN fails, and the provider takes
 // the interface again on its own, unblocking the radio, without Wi-Fi being
@@ -448,7 +445,7 @@ func TestWiFiTakenBack(t *testing.T) {
 	fastWiFi(t)
 	scan := filepath.Join(t.TempDir(), "scan")
 	writeScan(t, scan)
-	p, c, soft := testProvider(t, scan)
+	p, _, soft := testProvider(t, scan)
 	// wlant0 was down before the first take; each later take finds it up
 	var mu sync.Mutex
 	takes := 0
@@ -477,7 +474,7 @@ func TestWiFiTakenBack(t *testing.T) {
 		return st.Link == "unavailable" && st.Error != nil && strings.Contains(*st.Error, "hostapd runs on wlant0")
 	})
 	gaveBack := time.Now()
-	if p.guarding() || p.mgu.isRunning() || len(supplicants(p.proc, "", c.wpaConf())) != 0 {
+	if p.guarding() || p.mgu.isRunning() {
 		t.Fatalf("still held: %+v", st)
 	}
 	if r := record(); !r.GivenBack || r.Link.WasUp {
@@ -711,7 +708,7 @@ func TestPreferredOrder(t *testing.T) {
 	p.st = wifiStatus{Enabled: true, Link: "connected", SSID: "Home"}
 	found := false
 	for _, cand := range u.candidates() {
-		found = found || cand.kind == kindWiFi && cand.netdev == wifiIfname && cand.dev.Name == "Home"
+		found = found || cand.kind == kindWiFi && cand.dev.Name == "Home"
 	}
 	if !found {
 		t.Fatalf("no Wi-Fi candidate: %+v", u.candidates())

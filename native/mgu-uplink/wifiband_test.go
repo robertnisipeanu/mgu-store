@@ -20,10 +20,11 @@ func TestBandHelpers(t *testing.T) {
 		"aa:aa:aa:aa:aa:01\t2462\t-60\t[WPA2-PSK-CCMP][ESS]\tDual\n" +
 		"aa:aa:aa:aa:aa:02\t5745\t-50\t[WPA2-PSK-CCMP][ESS]\tDual\n" +
 		"aa:aa:aa:aa:aa:03\t5745\t-55\t[WPA2-PSK-CCMP][ESS]\tFive\n")
-	if b := bandsOf(rows); !reflect.DeepEqual(b, map[string]int{"Dual": bit24 | bit5, "Five": bit5}) {
-		t.Fatalf("bands %v", b)
+	n, bands := bestNetworksWithBands(rows)
+	if !reflect.DeepEqual(bands, map[string]int{"Dual": bit24 | bit5, "Five": bit5}) {
+		t.Fatalf("bands %v", bands)
 	}
-	if n := bestNetworks(rows); n[0].SSID != "Dual" || n[0].Signal != -50 || n[0].bands != bit24|bit5 {
+	if n[0].SSID != "Dual" || n[0].Signal != -50 || n[0].bands != bit24|bit5 {
 		t.Fatalf("best %+v", n)
 	}
 	for list, want := range map[string]bool{freqList(freqs24): true, "2412": true, "": false, "2412 5180": false, "0": false} {
@@ -185,7 +186,7 @@ func TestCarWiFiBandFallback(t *testing.T) {
 // in range on 2.4 GHz that does not join there goes on every band; while
 // one is not in range at all, a scan on every channel looks for it.
 func TestCarWiFiBandSaved(t *testing.T) {
-	p, c, f := carProvider(t)
+	p, _, f := carProvider(t)
 	shown := wifiBandScan
 	wifiBandScan = 200 * time.Millisecond
 	t.Cleanup(func() { wifiBandScan = shown })
@@ -216,7 +217,21 @@ func TestCarWiFiBandSaved(t *testing.T) {
 	if f.called("Scan") > scans+1 {
 		t.Fatalf("%d band scans while joined", f.called("Scan")-scans)
 	}
-	_ = c
+}
+
+func dualBandProvider(t *testing.T) (*wifiProvider, config, func() int) {
+	t.Helper()
+	scan := filepath.Join(t.TempDir(), "scan")
+	writeScan(t, scan, "aa:aa:aa:aa:aa:02\t5745\t-45\t[WPA2-PSK-CCMP][ESS]\tDual\tduallpass",
+		"aa:aa:aa:aa:aa:01\t2462\t-60\t[WPA2-PSK-CCMP][ESS]\tDual\tduallpass")
+	p, c, _ := testProvider(t, scan)
+	log := filepath.Join(t.TempDir(), "log")
+	t.Setenv(fakeLogEnv, log)
+	saves := func() int {
+		b, _ := os.ReadFile(log)
+		return strings.Count(string(b), "SAVE_CONFIG")
+	}
+	return p, c, saves
 }
 
 // mgu-wpa: a network an mgu-wpa without wpa-mgu-save-freq-list.patch saved
@@ -227,22 +242,13 @@ func TestWiFiBandMGUHalfLimited(t *testing.T) {
 	for _, allow5 := range []bool{false, true} {
 		fastWiFi(t)
 		joinTimeout = time.Minute // never dropped to every band for not joining (fastWiFi puts it back)
-		scan := filepath.Join(t.TempDir(), "scan")
-		// in range on both bands, never joined (another password): never the current network
-		writeScan(t, scan, "aa:aa:aa:aa:aa:02\t5745\t-45\t[WPA2-PSK-CCMP][ESS]\tDual\tduallpass",
-			"aa:aa:aa:aa:aa:01\t2462\t-60\t[WPA2-PSK-CCMP][ESS]\tDual\tduallpass")
-		p, c, _ := testProvider(t, scan)
-		log := filepath.Join(t.TempDir(), "log")
-		t.Setenv(fakeLogEnv, log)
+		p, c, saves := dualBandProvider(t)
+		// A different password keeps Dual from becoming the current network.
 		writeFile(t, c.wpaConf(), "ctrl_interface="+c.wpaCtrl()+"\nupdate_config=1\n\nnetwork={\n\tssid=\"Dual\"\n\tpsk=\"oldpass12\"\n"+
 			"\tscan_freq="+freqList(freqs24)+"\n\tkey_mgmt=WPA-PSK\n\tpriority=5\n}\n")
 		p.setAllow5(allow5)
 		p.setEnabled(true)
 		p.start()
-		saves := func() int {
-			b, _ := os.ReadFile(log)
-			return strings.Count(string(b), "SAVE_CONFIG")
-		}
 		want := "\tfreq_list=" + freqList(freqs24) + "\n\tscan_freq=" + freqList(freqs24) + "\n"
 		if allow5 {
 			want = "\tpsk=\"oldpass12\"\n\tkey_mgmt="
@@ -267,12 +273,7 @@ func TestWiFiBandMGUHalfLimited(t *testing.T) {
 func TestWiFiBandMGU(t *testing.T) {
 	for _, refuse := range []bool{false, true} {
 		fastWiFi(t)
-		scan := filepath.Join(t.TempDir(), "scan")
-		writeScan(t, scan, "aa:aa:aa:aa:aa:02\t5745\t-45\t[WPA2-PSK-CCMP][ESS]\tDual\tduallpass",
-			"aa:aa:aa:aa:aa:01\t2462\t-60\t[WPA2-PSK-CCMP][ESS]\tDual\tduallpass")
-		p, c, _ := testProvider(t, scan)
-		log := filepath.Join(t.TempDir(), "log")
-		t.Setenv(fakeLogEnv, log)
+		p, c, saves := dualBandProvider(t)
 		if refuse {
 			t.Setenv(fakeNoFreqEnv, "1")
 		}
@@ -291,10 +292,6 @@ func TestWiFiBandMGU(t *testing.T) {
 			t.Fatalf("refused: %+v\n%s", st, b)
 		}
 		if !refuse {
-			saves := func() int {
-				b, _ := os.ReadFile(log)
-				return strings.Count(string(b), "SAVE_CONFIG")
-			}
 			before := saves()
 			p.reqMu.Lock()
 			p.mgu.stop()

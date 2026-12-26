@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -39,6 +40,39 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestWPASymbolVersions(t *testing.T) {
+	const check = `
+readelf() {
+	echo 'Class: ELF64
+Machine: X86-64
+Requesting program interpreter: /lib/ld-linux-x86-64.so.2]
+Shared library: [libc.so.6]'
+}
+objdump() {
+	echo "$symbols"
+	return "$status"
+}
+. wpa/check.sh`
+	const good = "0000000000000000 DF *UND* 0000000000000000 (GLIBC_2.27) foo\n"
+	for _, tc := range []struct {
+		symbols, status, failure string
+	}{
+		{good + "0000000000000000 DF *UND* 0000000000000000 (OPENSSL_1_1_0) bar", "0", ""},
+		{good + "0000000000000000 DF *UND* 0000000000000000 (GLIBC_2.28) bar", "0", "needs GLIBC_2.28"},
+		{good + "0000000000000000 DF *UND* 0000000000000000 (OPENSSL_3.0.0) bar", "0", "needs OPENSSL_3.0.0"},
+		{good + "0000000000000000 g DO .bss 0000000000000008 libnl_3_2_30 bar", "0", "needs libnl_3_2_30"},
+		{"0000000000000000 DF *UND* 0000000000000000 foo", "0", "no symbol versions"},
+		{good, "1", "cannot read dynamic symbols"},
+	} {
+		cmd := exec.Command("sh", "-c", check, "sh", "wpa/check.sh")
+		cmd.Env = append(os.Environ(), "symbols="+tc.symbols, "status="+tc.status)
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != (tc.failure == "") || !strings.Contains(string(out), tc.failure) {
+			t.Errorf("objdump %q (status %s): got %s %v, want %q", tc.symbols, tc.status, out, err, tc.failure)
+		}
+	}
+}
+
 func TestParseScan(t *testing.T) {
 	r := "bssid / frequency / signal level / flags / ssid\n" +
 		"0a:3c:ff:5b:bc:a7\t2437\t-36\t[WPA2-PSK-CCMP][ESS]\tiPhone - Mario\n" +
@@ -46,7 +80,7 @@ func TestParseScan(t *testing.T) {
 		"aa:aa:aa:aa:aa:aa\t2437\t-80\t[WPA2-PSK-CCMP][ESS]\tiPhone - Mario\n" +
 		"bb:bb:bb:bb:bb:bb\t2412\t-70\t[ESS]\tCafe\\x20Free\n" +
 		"cc:cc:cc:cc:cc:cc\t2412\t-50\t[ESS]\t\n"
-	n := parseScan(r)
+	n, _ := bestNetworksWithBands(parseScanRows(r))
 	if len(n) != 3 || n[0].SSID != "MHD ENET 7777" || n[1].SSID != "iPhone - Mario" || n[1].Signal != -36 {
 		t.Fatalf("scan: %+v", n)
 	}
@@ -58,8 +92,9 @@ func TestParseScan(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		fmt.Fprintf(&many, "aa:aa:aa:aa:aa:%02x\t2412\t-%d\t[ESS]\tnet%d\n", i, 40+i, i)
 	}
-	if n := parseScan(many.String()); len(n) != maxNetworks || n[0].SSID != "net0" {
-		t.Fatalf("%d networks, first %+v", len(n), n[0])
+	n, bands := bestNetworksWithBands(parseScanRows(many.String()))
+	if len(n) != maxNetworks || n[0].SSID != "net0" || bands["net29"] != bit24 {
+		t.Fatalf("truncated scan: %+v, bands %v", n, bands)
 	}
 }
 

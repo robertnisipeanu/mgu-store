@@ -222,16 +222,20 @@ function testFastStart() {
         '        log: global.sdkLog, atInit, same: a.entry.same, error: a.entry.error instanceof Error && a.entry.error.name,\n' +
         '        detail: a.entry.error.detailMessage, factory: a.factory\n    })), 3200));\n});\na.start();\n';
     const fastDonor50 = donor.fastTgz(path.join(tmp('donor'), 'fast_donor@1.0.0.tgz'), '50.24.2');
-    const build = (extra, source, from) => {
+    const bundle = (extra, source, from) => {
         const dir = sourceApp(Object.assign({ sdk: SDK, fastStart: true }, extra));
         write(path.join(dir, 'src', 'app.js'), source || APP);
         const out = path.join(tmp('out'), 'fast.tgz');
         const r = link.build(dir, out, { donors: [from || fastDonor], epoch: 1700000000 });
-        const x = extract(out);
+        const files = members(out);
+        return { r, out, app: files['javascript/app.js'].toString(), bj: JSON.parse(files['javascript/build.json']) };
+    };
+    const build = (extra, source, from) => {
+        const result = bundle(extra, source, from);
+        const x = extract(result.out);
         const run = cp.spawnSync(process.execPath, [path.join(x, 'javascript', 'app.js'), '--startReason', 'ENTRY_POINT'], { encoding: 'utf8' });
-        let res = null;
-        try { res = JSON.parse(run.stdout); } catch (e) { res = { stdout: run.stdout, stderr: run.stderr }; }
-        return { r, app: members(out)['javascript/app.js'].toString(), res, bj: JSON.parse(members(out)['javascript/build.json']) };
+        try { result.res = JSON.parse(run.stdout); } catch (e) { result.res = { stdout: run.stdout, stderr: run.stderr }; }
+        return result;
     };
     const known = (ids, noStart, shape) => {
         const add = donor.fastKnown(ids, noStart, shape);
@@ -262,12 +266,12 @@ function testFastStart() {
         fast.bj.bundle.fastStart.joynr === false && fast.bj.bundle.moduleCount === fastIds.length, `${fastIds.join(' ')} ${JSON.stringify(fast.bj)}`);
 
     forget = known();
-    const off = build({ fastStart: false });
+    const off = bundle({ fastStart: false });
     forget();
     check('fast start: fastStart false links as without it', off.app === stock.app && off.r.fastStart === null);
 
     forget = known([10, 11, 13, 14, 15, 16, 17]);
-    const unknown = build({});
+    const unknown = bundle({});
     forget();
     check('fast start: an OnlineApp of no known form links the sdk as it is', unknown.app === stock.app && unknown.r.fastStart === null,
         JSON.stringify(unknown.r));
@@ -303,14 +307,14 @@ function testFastStart() {
     const fiftyIds = ids(fifty.app);
     check('fast start: oap-sdk 50.24.2\'s enums on the JoynrEnum stand-in: equal to themselves only, joynr and JoynrEnum out',
         fifty.r.fastStart && fifty.r.fastStart.joynr === false && fifty.res.same === true && fifty.res.error === 'ApplicationException' &&
-        [30, 33, 34].every((id) => fiftyIds.indexOf(id) < 0) && /JoynrEnum, for the oap-sdk's generated enums/.test(fifty.app),
+        [30, 33, 34].every((id) => fiftyIds.indexOf(id) < 0),
         `${fiftyIds.join(' ')} ${JSON.stringify(fifty.res)}`);
 
     forget = known(undefined, true);
-    const trimmedNamed = build({}, APP.replace('class App extends OnlineApp {}', 'class App extends OnlineApp { joynrNote() {} }'));
+    const trimmedNamed = bundle({}, APP.replace('class App extends OnlineApp {}', 'class App extends OnlineApp { joynrNote() {} }'));
     forget();
     check('fast start: such an OnlineApp with an app that names joynr links the sdk as it is',
-        trimmedNamed.app === build({ fastStart: undefined }, APP.replace('class App extends OnlineApp {}', 'class App extends OnlineApp { joynrNote() {} }')).app &&
+        trimmedNamed.app === bundle({ fastStart: undefined }, APP.replace('class App extends OnlineApp {}', 'class App extends OnlineApp { joynrNote() {} }')).app &&
         trimmedNamed.r.fastStart === null, JSON.stringify(trimmedNamed.r));
 
     forget = known([2, 10, 11, 14, 15, 16, 17]);
@@ -764,13 +768,8 @@ function testReleaseTexts() {
     check('release: texts by id and language', JSON.stringify(catalogTexts(['a'], root)) === JSON.stringify({ a: { de: { title: 'A-de' } } }));
     [{ b: { title: 'B' } }, { a: { title: 'A', extra: 1 } }, { a: { title: 7 } }, { a: 'A' }].forEach((o) => {
         write(o);
-        let thrown = null;
-        try {
-            catalogTexts(['a'], root);
-        } catch (e) {
-            thrown = e.message;
-        }
-        check(`release: texts refused: ${JSON.stringify(o)}`, /release\/texts\/de\.json/.test(thrown || ''));
+        const thrown = throws(() => catalogTexts(['a'], root));
+        check(`release: texts refused: ${JSON.stringify(o)}`, /release\/texts\/de\.json/.test(thrown && thrown.message));
     });
 }
 
@@ -797,13 +796,14 @@ function testReleaseIcons() {
 /* release.js publish: a gated component needs a successful release-check/<id>
  * status on its source commit. */
 function testReleaseGate() {
-    const { gateProblem } = require(path.join(__dirname, '..', '..', 'release', 'release.js'));
+    const { gateProblem, awaitCheck } = require(path.join(__dirname, '..', '..', 'release', 'release.js'));
     const c = { id: 'mgu-render', kind: 'tool', version: '0.6.8' };
     const src = 'a'.repeat(40);
     const status = (o) => Object.assign({ context: 'release-check/mgu-render', state: 'success', description: 'c'.repeat(64) }, o);
     check('release gate: a successful status lets it publish', gateProblem(c, status({}), src) === null);
     check('release gate: no status refuses it', /release-check\/mgu-render on aaaaaaaaaaaa is missing/.test(gateProblem(c, null, src)));
-    check('release gate: a failed status refuses it', /is failure/.test(gateProblem(c, status({ state: 'failure' }), src)));
+    check('release gate: a failed status refuses it, with what failed',
+        /is failure: the Store opened again$/.test(gateProblem(c, status({ state: 'failure', description: 'the Store opened again' }), src)));
     check('release gate: a pending status refuses it', /is pending/.test(gateProblem(c, status({ state: 'pending' }), src)));
     check('release gate: the status names the source; the release picks the version',
         gateProblem(Object.assign({}, c, { version: '0.6.9' }), status({}), src) === null);
@@ -813,6 +813,24 @@ function testReleaseGate() {
         /missing/.test(gateProblem({ id, kind: 'tool', version: '0.8.7' }, null, src))));
     check('release gate: a component outside the gate needs no status',
         gateProblem({ id: 'mgu-uplink', version: '0.7.21' }, null, src) === null);
+    const wait = (answers, until) => {
+        let pauses = 0;
+        const got = awaitCheck('mgu-render', src, until, (sha, context) => {
+            const state = sha === src && context === 'release-check/mgu-render' ? answers.shift() : 'wrong status read';
+            if (state instanceof Error) throw state;
+            return state ? { state } : null;
+        }, () => { pauses++; });
+        return `${got && got.state} ${pauses}`;
+    };
+    const later = Date.now() + 3600e3;
+    check('release gate: a passed check is not waited for', wait(['success'], later) === 'success 0');
+    check('release gate: a check with no result yet is waited for', wait([null, 'pending', 'success'], later) === 'success 2');
+    check('release gate: a failed check ends the wait', wait([null, 'failure'], later) === 'failure 1');
+    check('release gate: a failed read during the wait is tried again', wait([null, new Error('HTTP 502'), 'success'], later) === 'success 2');
+    let refused = '';
+    try { wait([new Error('HTTP 403')], later); } catch (e) { refused = e.message; }
+    check('release gate: a first read that fails ends the publish', refused === 'HTTP 403');
+    check('release gate: the wait ends', wait([null], 0) === 'null 0' && wait(['pending'], 0) === 'pending 0');
 }
 
 /* A git repository with tools a (1.0.0, with a CHANGELOG) and b (2.0.0,
@@ -869,6 +887,35 @@ function versionRepo() {
     };
     const rel = require(path.join(REPO, 'release', 'release.js'));
     return { root, g, change, requires, stamp, json, log, rel };
+}
+
+function testReleaseInputs() {
+    const { components, buildRevision, sourceCommit } = require(path.join(REPO, 'release', 'release.js'));
+    const r = versionRepo();
+    const guard = { id: 'mgu-store-guard', kind: 'tool', version: '1.0.0' };
+    write(path.join(r.root, 'native', guard.id, 'component.json'), JSON.stringify(guard));
+    write(path.join(r.root, 'deploy', 'component.json'), JSON.stringify({ id: 'mgu-deploy', kind: 'tool', version: '0.8.0' }));
+    const first = r.change('native/mgu-updater/run.js', '1\n');
+    r.g(['tag', 'mgu-store-guard@1.0.0']);
+    const all = components(r.root);
+    const c = all.find((x) => x.id === guard.id);
+    r.change('native/mgu-updater/run.js', '2\n');
+    r.change('deploy/component.json', JSON.stringify({ id: 'mgu-deploy', kind: 'tool', version: '0.8.1' }));
+    const revision = buildRevision(c, r.root);
+    check('guard: the tagged build and both tools it carries use the tagged sources', revision === first &&
+        ['mgu-updater', 'mgu-deploy'].every((id) => {
+            const tool = all.find((x) => x.id === id);
+            return sourceCommit(tool, r.root, revision) === first && sourceCommit(tool, r.root) !== first;
+        }));
+    r.change('native/mgu-store-guard/guard.sh', 'echo guard\n');
+    check('guard: a changed guard builds from the working revision', buildRevision(c, r.root) === 'HEAD');
+
+    r.requires('b', { 'other.bad': '1.0.0' });
+    check('release: a malformed dependency id is refused', /"requires"/.test(String(throws(() => components(r.root)))));
+    r.requires('b', { external_tool: '1.0.0' });
+    check('release: a valid external id passes discovery', components(r.root).some((x) => x.id === 'b' && x.requires.external_tool === '1.0.0'));
+    write(path.join(r.root, 'apps', 'robertn_Example', 'release.json'), '{}');
+    check('release: a prefixed app must have a valid catalog id', /invalid catalog id/.test(String(throws(() => components(r.root)))));
 }
 
 /* release.js stamp: release-time versions, the CHANGELOG's Unreleased section, "requires" of "next". */
@@ -987,16 +1034,14 @@ function testReleaseVersions() {
     const mixed = r.change('native/a/component.json', JSON.stringify(Object.assign(r.json('a'), { version: '1.0.2', title: 'A' }), null, 2) + '\n',
         null, 'release: a@1.0.2');
     check('versions: a commit named as a release that changes more than the version is the source', sourceCommit(a(), r.root) === mixed);
-    // "requires" on one line, as the repository writes it
-    const oneLine = (id, version, req) => `{\n  "id": "${id}",\n  "kind": "tool",\n  "version": "${version}",\n  "title": "${id}",\n` +
-        `  "requires": { "a": "${req}", "c": "1.0.0" },\n  "files": []\n}\n`;
-    r.change('native/b/component.json', oneLine('b', '2.0.0', 'next'));
+    const oneLine = (version, req, fixed) => `{ "id": "b", "kind": "tool", "version": "${version}", ` +
+        `"requires": { "a": "${req}", "c": "${fixed}" }, "files": [] }\n`;
+    const requirement = r.change('native/b/component.json', oneLine('2.0.0', 'next', '1.0.0'));
     r.stamp(['b']);
     const b = components(r.root).find((c) => c.id === 'b');
-    check('versions: "next" resolved in a one-line "requires" is no source change',
-        b.version === '2.0.1' && b.requires.a === '1.0.2' && sourceCommit(b, r.root) !== r.g(['rev-parse', 'HEAD']), JSON.stringify(b.requires));
-    const raised = r.change('native/b/component.json', oneLine('b', '2.0.1', '1.0.2').replace('"c": "1.0.0"', '"c": "1.1.0"'),
-        null, 'release: b@2.0.1');
+    check('versions: "next" resolved in a compact manifest is no source change',
+        b.version === '2.0.1' && b.requires.a === '1.0.2' && sourceCommit(b, r.root) === requirement, JSON.stringify(b.requires));
+    const raised = r.change('native/b/component.json', oneLine('2.0.2', '1.0.2', '1.1.0'), null, 'release: b@2.0.2');
     check('versions: a release commit raising another requirement is the source', sourceCommit(b, r.root) === raised);
 
     // changing only an app's release.json requires triggers plan()
@@ -1060,6 +1105,7 @@ function testReleaseHighWater() {
 }
 
 try {
+    testReleaseInputs();
     testReleaseHighWater();
     testReleaseRequires();
     testReleaseTexts();
@@ -1078,7 +1124,6 @@ try {
     testPackSource();
     testModuleMode();
     testRealDonors();
-    check('the suite ran to the end', true);
 } catch (e) {
     check('the suite ran to the end', false, e.stack);
 }

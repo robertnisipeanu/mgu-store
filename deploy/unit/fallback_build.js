@@ -313,10 +313,9 @@ function inplaceSource(requestPath, statusPath, v) {
         'o.err=String(e&&(e.reason||e.message)||e)}),p),' +
         'trace=()=>({ops:reqOps.concat(ops).sort((a,b)=>a.t-b.t),fork:tr.fork,child:!!(stub&&stub.' + s + 'childProcess),retries:mgr&&mgr.retries,' +
         'backoff:!!(mgr&&mgr.clearBackOff),resuming:!!(stub&&stub.' + s + 'resumePromise)});' +
-        (v.start ? '' : tracerSource(s)) +
         'const put=o=>{try{const k=JSON.stringify(o);if(k===lastPut)return;' +
         'fs.writeFileSync(OUT+".tmp",JSON.stringify(Object.assign(' +
-        '{pid:process.pid,start:start,at:Date.now()' + (v.stamp || '') + '},o))+"\\n");fs.renameSync(OUT+".tmp",OUT);lastPut=k}catch(e){}},' +
+        '{pid:process.pid,start:start,at:Date.now()' + v.stamp + '},o))+"\\n");fs.renameSync(OUT+".tmp",OUT);lastPut=k}catch(e){}},' +
         'own=(p,dir)=>{const s=fs.lstatSync(p);return(dir?s.isDirectory():s.isFile())&&' +
         '(0===s.uid||s.uid===process.getuid())&&!(18&s.mode)},' +
         'tell=(r,state,why,cause)=>{cur={request:r.id,app:r.app,action:r.action,state:state,error:why||null,cause:cause||null,' +
@@ -345,7 +344,7 @@ function inplaceSource(requestPath, statusPath, v) {
         'if(!pw){try{pw=fs.watch(PDIR,{persistent:!1},(ev,fn)=>{if(!fn||fn===BASE)try{watch()}catch(e){}});' +
         'pw.on("error",()=>{if(pw){try{pw.close()}catch(e){}pw=null}arm()});' +
         'try{fs.lstatSync(DIR),watch()}catch(e){}}catch(e){pw=null}}if(!w&&!pw)arm()};' +
-        (v.start ? v.start + tracerSource(s) : '') + 'put({state:"ready"}),watch()' +
+        v.start + tracerSource(s) + 'put({state:"ready"}),watch()' +
         '})' + v.args + '}catch(e){}' + INPLACE_MARK + ';';
 }
 

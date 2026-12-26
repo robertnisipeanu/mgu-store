@@ -54,14 +54,17 @@ func TestSourceEdit(t *testing.T) {
 	}{
 		{O{"id": "none", "name": "x"}, "no source none"},
 		{O{"id": "mgu-store", "name": "x"}, "the Store's own source cannot be edited"},
-		{O{"id": "shop", "name": "a\nb"}, "a name is up to 64 characters on one line"},
-		{O{"id": "shop", "name": 5.0}, "a name is up to 64 characters on one line"},
+		{O{"id": "shop", "name": "a\nb"}, "a name is up to 64 characters, without a /"},
+		{O{"id": "shop", "name": 5.0}, "a name is up to 64 characters, without a /"},
+		{O{"id": "shop", "name": "robertnisipeanu/idrive-apps"}, "a name is up to 64 characters, without a /"},
+		{O{"id": "shop", "name": "robertnisipeanu\u2215idrive-apps"}, "a name is up to 64 characters, without a /"},
+		{O{"id": "shop", "name": "\u202espoof"}, "a name is up to 64 characters, without a /"},
 		{O{"id": "o_typo", "type": "github", "repo": "robertnisipeanu/MGU-store"}, "robertnisipeanu/MGU-store is already a source"},
-		{O{"id": "o_typo", "type": "https", "url": "https://example.org/catalog.json"}, "https://example.org/catalog.json is already a source"},
-		{O{"id": "o_typo", "type": "https", "url": "https://mgu-store.com/catalog.json"}, "mgu-store.com is blocked"},
-		{O{"id": "o_typo", "type": "https", "url": "http://example.org/x"}, "url must be https://"},
+		{O{"id": "o_typo", "type": "https", "url": "https://example.com/catalog.json"}, "this is another source: add it instead"},
+		{O{"id": "shop", "type": "github", "repo": "o/r"}, "this is another source: add it instead"},
+		{O{"id": "shop", "type": "https", "url": "https://mgu-store.com/catalog.json"}, "mgu-store.com is blocked"},
+		{O{"id": "shop", "type": "https", "url": "http://example.org/x"}, "url must be https://"},
 		{O{"id": "shop", "type": "https", "url": "https://example.com/catalog.json"}, "Remove its licence codes before changing its server"},
-		{O{"id": "shop", "type": "github", "repo": "o/r"}, "Remove its licence codes before changing its server"},
 	} {
 		if got := u.sourceEdit(c.req); got != c.want {
 			t.Errorf("%s: %v, want %q", toJSON(c.req), got, c.want)
@@ -70,19 +73,41 @@ func TestSourceEdit(t *testing.T) {
 
 	// a name is only shown: the runtime and what was read stay
 	rt := u.src["o_typo"]
-	if got := u.sourceEdit(O{"id": "o_typo", "name": " My/apps "}); got != nil {
+	if got := u.sourceEdit(O{"id": "o_typo", "name": " My apps "}); got != nil {
 		t.Fatal(got)
 	}
-	if s := u.sourceState(at("o_typo")); s["name"] != "My/apps" || s["label"] != "o/typo" || u.src["o_typo"] != rt || !exists(listing) {
+	if s := u.sourceState(at("o_typo")); s["name"] != "My apps" || s["label"] != "o/typo" || u.src["o_typo"] != rt || !exists(listing) {
 		t.Errorf("named: %s", toJSON(s))
 	}
+
+	// with something from it installed, or waiting: no other address, but its channel
+	const refused = "apps are installed from it: add the other address as a new source"
+	other := O{"id": "o_typo", "type": "github", "repo": "o/apps"}
+	u.stub.installedOf = func(id string) *installedComp {
+		if id == "app" {
+			return &installedComp{}
+		}
+		return nil
+	}
+	if got := u.sourceEdit(other); got != refused {
+		t.Errorf("installed: %v", got)
+	}
+	if got := u.sourceEdit(O{"id": "o_typo", "type": "github", "repo": "O/typo", "channel": "branch"}); got != nil || at("o_typo")["channel"] != "branch" {
+		t.Errorf("installed, its channel: %v %v", got, at("o_typo"))
+	}
+	u.stub.installedOf = func(string) *installedComp { return nil }
+	u.queue = []O{{"op": "install", "id": "app", "source": "o_typo"}}
+	if got := u.sourceEdit(other); got != refused {
+		t.Errorf("waiting: %v", got)
+	}
+	u.queue = nil
 
 	// another repository: the id and the name stay, what was read goes, and
 	// what a removed source of that repository installed is this one's
 	if got := u.sourceEdit(O{"id": "o_typo", "type": "github", "repo": "o/apps", "channel": "tags"}); got != nil {
 		t.Fatal(got)
 	}
-	if got := toJSON(at("o_typo")); got != `{"channel":"tags","id":"o_typo","name":"My/apps","repo":"o/apps","type":"github"}` {
+	if got := toJSON(at("o_typo")); got != `{"channel":"tags","id":"o_typo","name":"My apps","repo":"o/apps","type":"github"}` {
 		t.Errorf("moved: %s", got)
 	}
 	if u.src["o_typo"] == rt || len(u.src["o_typo"].components) != 0 || exists(listing) {
@@ -100,7 +125,7 @@ func TestSourceEdit(t *testing.T) {
 		t.Error("codes: kept on the same server")
 	}
 	saved, err := loadSources(conf["sources"])
-	if err != nil || len(saved) != 3 || saved[1]["name"] != "My/apps" || saved[2]["url"] != "https://example.org/v2/catalog.json" {
+	if err != nil || len(saved) != 3 || saved[1]["name"] != "My apps" || saved[2]["url"] != "https://example.org/v2/catalog.json" {
 		t.Errorf("sources.json: %v %v", saved, err)
 	}
 	if got := u.sourceEdit(O{"id": "o_typo", "name": ""}); got != nil || at("o_typo")["name"] != nil {
@@ -160,7 +185,11 @@ func TestSourceEditDuringRead(t *testing.T) {
 	r := &slowReader{began: make(chan struct{}), gate: make(chan struct{})}
 	a := newAheadUnit(t, r, map[string]string{"lease": filepath.Join(t.TempDir(), "no-lease")})
 	var read *future
-	a.locked(func() { read = a.checkSource("s", nil) })
+	a.locked(func() {
+		a.rt.def = O{"id": "s", "type": "https", "url": "https://example.org/old.json"}
+		a.stored = []O{a.rt.def}
+		read = a.checkSource("s", nil)
+	})
 	<-r.began
 	a.locked(func() {
 		if got := a.sourceEdit(O{"id": "s", "type": "https", "url": "https://example.org/catalog.json"}); got != nil {

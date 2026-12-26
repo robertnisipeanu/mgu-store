@@ -261,11 +261,11 @@ code?* (`code-remove`), whose refusal shows above Add licence code. **Add
 licence code** adds one as Enter licence code does.
 
 On the drawn screens, with an updater that reports sources' `name`, a
-source with a **Remove** also has **Edit** (`source-edit`): **Name** (what
-the drawn screens' lists of sources show it as; its page then also shows
-its label), **Address** and, for a GitHub repo, **Channel**. Name and
+source with a **Remove** also has **Edit** (`source-edit`): **Name** (the
+owner's own, shown beside its label, never in its place), **Address** and, for a GitHub repo, **Channel**. Name and
 Address open the speller with what the source has. An address is taken as
-Add source takes one, and a repo's channel is picked on the repo's page.
+Add source takes one, a GitHub repo for a GitHub source and an https address
+for an https one, and a repo's channel is picked on the repo's page.
 The refusal of the last change shows beside the title, or on the source's
 page after the repo's page.
 

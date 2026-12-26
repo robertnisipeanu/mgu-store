@@ -18,7 +18,6 @@ def comp(name, gpu, x, y, w, h, opts, onTap=None):
     if onTap: c['onTap'] = onTap
     return c
 def get(st, n): return next(c for c in st['components'] if c['name'] == n)
-def drop(st, *names): st['components'] = [c for c in st['components'] if c['name'] not in names]
 NAV = copy.deepcopy(get(S['store'], 'nav'))
 NAV['opts']['items'] = 'Store, grid\nInstalled, check\nSources, sources\nSettings, gear'
 def base(name):
@@ -52,6 +51,7 @@ st = copy.deepcopy(S['app']); get(st, 'desc')['h'] = 250
 st['components'].append(text('problem', 480, 730, 1560, 90, '', 36, 'label', '#ffb020', wrap=True)); screens.append(st)
 # confirm: his restart sheet, for every confirm step, its line wrapped over two; under it Remove all, shown while an app's removal may take tools along
 st = copy.deepcopy(S['restart']); st['name'] = 'confirm'
+st['components'] = [c for c in st['components'] if c['name'] != 'note']
 get(st, 'title')['y'] = 290
 get(st, 'text').update({'y': 362, 'h': 90}); get(st, 'text')['opts']['wrap'] = True
 i = next(k for k, c in enumerate(st['components']) if c['name'] == 'text')

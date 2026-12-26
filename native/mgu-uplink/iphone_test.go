@@ -120,18 +120,19 @@ func TestDropIns(t *testing.T) {
 	writeFile(t, filepath.Join(c.appsDir(), "robertn_doom"), "doom\n")
 	writeFile(t, filepath.Join(c.appsDir(), "maps"), "")
 	writeFile(t, filepath.Join(c.appsDir(), "bad"), "a/b\n")
-	uids, byApp, missing := resolveUIDs(c)
+	dUIDs, dApps, bad := dropIns(c)
+	uids, byApp, missing := resolveUIDsWith(c, dUIDs, dApps)
 	if !reflect.DeepEqual(uids, []int{12205, 12207, 12209, 12990, 12993, 12994, 12995}) ||
 		!reflect.DeepEqual(byApp, map[string]int{"store": 12205, "doom": 12207, "maps": 12209}) || len(missing) != 0 {
 		t.Fatalf("uids %v byApp %v missing %v", uids, byApp, missing)
 	}
-	_, _, bad := dropIns(c)
 	if len(bad) != 3 {
 		t.Fatalf("bad entries %v", bad)
 	}
 	// Removing a drop-in takes its uid away at the next rescan.
 	os.Remove(filepath.Join(c.uidsDir(), "vpn"))
-	uids, _, _ = resolveUIDs(c)
+	dUIDs, dApps, _ = dropIns(c)
+	uids, _, _ = resolveUIDsWith(c, dUIDs, dApps)
 	for _, u := range uids {
 		if u == 12993 {
 			t.Fatalf("uids %v still hold 12993", uids)

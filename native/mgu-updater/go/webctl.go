@@ -24,8 +24,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -83,13 +81,14 @@ type webRun struct {
 
 // webCtl: guarded by the daemon's lock, but for the firewall queue.
 type webCtl struct {
-	u      *updater
-	run    *webRun
-	status O
-	nftMu  sync.Mutex // the queue of firewall changes
-	nftQ   []func()
-	nftRun bool
-	stub   *webStub // the test build's stand-in page, else nil
+	u         *updater
+	run       *webRun
+	status    O
+	saveError string
+	nftMu     sync.Mutex // the queue of firewall changes
+	nftQ      []func()
+	nftRun    bool
+	stub      *webStub // the test build's stand-in page, else nil
 }
 
 // webStub: a stand-in for the page (the test build sets one): it records
@@ -108,14 +107,18 @@ func newWebCtl(u *updater) *webCtl {
 var urlTokenRe = regexp.MustCompile(`#.*`)
 
 func (w *webCtl) state() O {
+	err := w.status["error"]
+	if err == nil {
+		err = nilIfEmpty(w.saveError)
+	}
 	if st := w.stub; st != nil {
 		urls := []any{}
 		for _, x := range st.urls {
 			urls = append(urls, urlTokenRe.ReplaceAllString(x, ""))
 		}
-		return O{"enabled": st.enabled, "urls": urls, "error": nil}
+		return O{"enabled": st.enabled, "urls": urls, "error": err}
 	}
-	return O{"enabled": w.status["enabled"], "urls": append([]any{}, arr(w.status["urls"])...), "error": w.status["error"]}
+	return O{"enabled": w.status["enabled"], "urls": append([]any{}, arr(w.status["urls"])...), "error": err}
 }
 
 // accessURLs: the URLs with the token, for the Store's QR code.
@@ -315,7 +318,7 @@ func (w *webCtl) links(r *webRun) O {
 	if r.uplink != nil {
 		up = O{"addr": r.uplink.addr, "from": r.uplink.from}
 	}
-	return O{"addr": orNullStr(r.addr), "uplink": up}
+	return O{"addr": nilIfEmpty(r.addr), "uplink": up}
 }
 
 func (w *webCtl) spawn(r *webRun) {
@@ -337,7 +340,7 @@ func (w *webCtl) spawn(r *webRun) {
 		if r != w.run {
 			return
 		}
-		w.u.log(fmt.Sprintf("web: the server stopped (%s); starting it again", why))
+		logLine(fmt.Sprintf("web: the server stopped (%s); starting it again", why))
 		r.listening, r.serveError = nil, fmt.Sprintf("the server stopped (%s)", why)
 		w.update(r)
 		r.restart = w.u.after(time.Duration(webRestartMs)*time.Millisecond, func() {
@@ -364,7 +367,7 @@ func (w *webCtl) spawn(r *webRun) {
 			}
 			w.u.locked(func() {
 				if l, ok := msg["log"]; ok {
-					w.u.log("web: " + jsStr(l))
+					logLine("web: " + jsStr(l))
 				} else if l, ok := msg["listening"].([]any); ok {
 					r.listening = strList(l)
 					r.serveError = ""
@@ -460,18 +463,16 @@ func (w *webCtl) apply(enabled bool) {
 	if !enabled {
 		u.changed()
 		w.queued(func() {
-			if err := deleteRules(orRules(taggedRules())); err != nil {
-				u.log("web: " + err.Error())
+			if err := deleteRules(taggedRules()); err != nil {
+				logLine("web: " + err.Error())
 			}
 		})
 		u.syncWebURL()
 		return
 	}
-	tb := make([]byte, 16)
-	rand.Read(tb)
 	uid, _ := strconv.Atoi(webSetting(u.conf, "web_uid"))
 	gid, _ := strconv.Atoi(webSetting(u.conf, "web_gid"))
-	r := &webRun{token: hex.EncodeToString(tb), uid: uid, gid: gid, port: port, iface: iface, stop: make(chan struct{})}
+	r := &webRun{token: randHex(16), uid: uid, gid: gid, port: port, iface: iface, stop: make(chan struct{})}
 	w.run = r
 	u.changed()
 	if !ifnameRe.MatchString(iface) || !(port > 0 && port < 65536) {
@@ -506,7 +507,7 @@ func (w *webCtl) apply(enabled bool) {
 			u.locked(func() {
 				if err != nil {
 					if r.ruleError != err.Error() {
-						u.log("web: " + err.Error())
+						logLine("web: " + err.Error())
 					}
 					r.ruleError = err.Error()
 				} else {
@@ -517,8 +518,8 @@ func (w *webCtl) apply(enabled bool) {
 		})
 	}
 	w.queued(func() {
-		if err := deleteRules(orRules(taggedRules())); err != nil {
-			u.log("web: " + err.Error())
+		if err := deleteRules(taggedRules()); err != nil {
+			logLine("web: " + err.Error())
 		}
 	})
 	rule()
@@ -548,13 +549,6 @@ func (w *webCtl) apply(enabled bool) {
 			}
 		}
 	}()
-}
-
-func orRules(r []nftRule) []nftRule {
-	if r == nil {
-		return []nftRule{}
-	}
-	return r
 }
 
 // journal: `journalctl -u <unit> -n <lines> --no-pager`, lines clamped to 1..1000.
