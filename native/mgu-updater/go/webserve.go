@@ -102,6 +102,24 @@ func webStr(v any, max int) bool {
 
 func isBool(v any) bool { _, ok := v.(bool); return ok }
 
+// sourceFields: where a source is read, as source-add and source-edit take it.
+func sourceFields(b O) O {
+	if b["type"] == "github" && webStr(b["repo"], 256) {
+		if _, has := b["channel"]; has && !webStr(b["channel"], 256) {
+			return nil
+		}
+		o := O{"type": "github", "repo": b["repo"]}
+		if webStr(b["channel"], 256) {
+			o["channel"] = b["channel"]
+		}
+		return o
+	}
+	if b["type"] == "https" && webStr(b["url"], 2048) {
+		return O{"type": "https", "url": b["url"]}
+	}
+	return nil
+}
+
 // webOps: the requests the page may send, each reduced to the fields it may
 // carry (nil: refused); the updater checks their values.
 var webOps = map[string]func(b O) O{
@@ -114,23 +132,37 @@ var webOps = map[string]func(b O) O{
 		}
 		return O{"uid": b["uid"], "key": b["key"]}
 	},
-	"source-add": func(b O) O {
-		if b["type"] == "github" && webStr(b["repo"], 256) {
-			if _, has := b["channel"]; has && !webStr(b["channel"], 256) {
+	"source-add": sourceFields,
+	"source-edit": func(b O) O {
+		if !webStr(b["id"], 256) {
+			return nil
+		}
+		o := O{"id": b["id"]}
+		if name, has := b["name"]; has {
+			if name != "" && !webStr(name, 64) {
 				return nil
 			}
-			o := O{"type": "github", "repo": b["repo"]}
-			if webStr(b["channel"], 256) {
-				o["channel"] = b["channel"]
+			o["name"] = name
+		}
+		if _, has := b["type"]; has {
+			address := sourceFields(b)
+			if address == nil {
+				return nil
 			}
-			return o
+			o = merged(o, address)
 		}
-		if b["type"] == "https" && webStr(b["url"], 2048) {
-			return O{"type": "https", "url": b["url"]}
-		}
-		return nil
+		return o
 	},
-	"source-probe":  idField("repo", 256),
+	"source-probe": func(b O) O {
+		if !webStr(b["repo"], 256) {
+			return nil
+		}
+		o := O{"repo": b["repo"]}
+		if webStr(b["id"], 256) {
+			o["id"] = b["id"]
+		}
+		return o
+	},
 	"source-remove": idField("id", 256),
 	"login-start":   noFields,
 	"login-cancel":  noFields,

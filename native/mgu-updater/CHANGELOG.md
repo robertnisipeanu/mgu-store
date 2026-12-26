@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A saved source can be edited: its channel, its address while nothing is installed from it, and a name of your own shown beside the address. On the phone page, tap it in Settings → Sources.
+
 ## 0.8.98
 
 - Keep account details available for retry when migration fails. Report a failure to save the phone access setting or to restore the deploy tool.

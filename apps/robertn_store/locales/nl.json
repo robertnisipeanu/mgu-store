@@ -233,6 +233,9 @@
     "Cannot connect to GitHub": "Geen verbinding met GitHub",
     "Save logs": "Logboeken opslaan",
     "Saving": "Wordt opgeslagen",
-    "Logs saved": "Logboeken opgeslagen"
+    "Logs saved": "Logboeken opgeslagen",
+    "Edit": "Bewerken",
+    "Edit source": "Bron bewerken",
+    "Name": "Naam"
   }
 }

@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "GitHub bağlantısı kurulamadı",
     "Save logs": "Günlükleri kaydet",
     "Saving": "Kaydediliyor",
-    "Logs saved": "Günlükler kaydedildi"
+    "Logs saved": "Günlükler kaydedildi",
+    "Edit": "Düzenle",
+    "Edit source": "Kaynağı düzenle",
+    "Name": "Ad"
   }
 }

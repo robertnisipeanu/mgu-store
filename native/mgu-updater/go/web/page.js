@@ -567,16 +567,15 @@ function channelLabel(c) {
 function tokenName(t) { return t.label || t.login || t.id; }
 function sourceRow(s) {
   var row = el('div', 'row');
-  var sub = [s.channel ? channelLabel(s.channel) : '', SOURCE_STATE[s.status] || s.status,
+  var sub = [s.name, s.channel ? channelLabel(s.channel) : '', SOURCE_STATE[s.status] || s.status,
     s.components !== undefined && s.components !== null ? plural(s.components, 'component') : ''].filter(Boolean).join(' · ');
   add(row, add(el('span', 'glyph'), svg(s.usb || s.type === 'usb' ? 'usb' : s.type === 'https' ? 'globe' : 'source')),
     add(el('span', 'txt'), el('span', 't', s.label || s.id), el('span', 's' + (s.status === 'error' || s.status === 'auth-needed' ? ' amber' : ''), sub),
       s.error ? el('span', 's red', s.error) : null));
   if (!s.builtin && !s.usb) {
-    row.appendChild(button('Remove', function () {
-      ask({ title: 'Remove source?', text: s.label || s.id, buttons: [{ label: 'Remove', cls: 'danger',
-        run: function () { return op({ op: 'source-remove', id: s.id }); } }] });
-    }, 'pill quiet'));
+    row.className = 'row link';
+    row.onclick = function () { go('source', s.id); };
+    row.appendChild(svg('next', 'chev'));
   }
   return row;
 }
@@ -780,6 +779,161 @@ pages.sources = {
     var slot = root.lastChild;
     slot.textContent = '';
     slot.appendChild(list((st.sources || []).map(sourceRow), 'No sources'));
+  }
+};
+
+/* The source being edited: probe is what the repository repo can be read on
+ * (asked for repo), picked whether its channel was chosen here, wanted
+ * whether Save waits for the answer. */
+var editing = { seq: 0 };
+function editNote(text) {
+  $('srcNote').textContent = text;
+  $('srcNote').hidden = !text;
+}
+function editChannels(opts, value) {
+  var box = $('srcChannel');
+  box.textContent = '';
+  opts.forEach(function (o) {
+    var opt = el('option', null, o[1]);
+    opt.value = o[0];
+    box.appendChild(opt);
+  });
+  box.value = value || '';
+  $('srcChannelRow').hidden = !opts.length;
+}
+/* Asks what the typed repository has; its channels then, the saved one first for the saved repository. */
+function editProbe(repo, wanted) {
+  editing.seq++;
+  editing.repo = repo;
+  editing.probe = null;
+  editing.picked = false;
+  editing.wanted = wanted;
+  var seq = editing.seq;
+  var own = repo === editing.source.label ? editing.source.channel : null;
+  editChannels(own ? [[own, channelLabel(own)]] : [], own);
+  editNote('Checking');
+  api('POST', '/api/op', { op: 'source-probe', repo: repo, id: editing.source.id }).catch(function (e) {
+    return { status: 'error', error: e.message || 'Failed' };
+  }).then(function (p) {
+    if (seq !== editing.seq) { return; }
+    editing.probe = p;
+    editNote(p.status === 'ok' ? '' : PROBE_NOTE[p.status] || p.error || p.status);
+    if (p.status === 'ok') {
+      var opts = pickOptions(p);
+      var has = opts.some(function (o) { return o[0] === editing.source.channel; });
+      if (own && !has) { opts.unshift([own, channelLabel(own)]); }
+      // another repository keeps the channel where it has it, else its channel is chosen here
+      var sure = own || has || opts.length < 2;
+      editChannels(sure ? opts : [['', 'Choose a channel']].concat(opts), own || (has ? editing.source.channel : opts.length && sure ? opts[0][0] : ''));
+      if (editing.wanted && sure) { editSave(); }
+    }
+    editing.wanted = false;
+  });
+}
+function editSave() {
+  var s = parseSource($('srcAddress').value);
+  if (!s) {
+    editNote('Not owner/repo or https://host/path');
+    return;
+  }
+  var was = editing.source;
+  var body = { op: 'source-edit', id: was.id, name: $('srcName').value.trim() };
+  if (s.type !== was.type) {
+    // refused by the updater, which says why
+    Object.keys(s).forEach(function (k) { body[k] = s[k]; });
+  } else if (s.type === 'https') {
+    if (s.url !== was.label) { body.type = 'https'; body.url = s.url; }
+  } else if (s.channel || s.repo !== was.label || editing.picked) {
+    if (!s.channel && (s.repo !== editing.repo || !editing.probe || editing.probe.status !== 'ok')) {
+      if (s.repo === editing.repo && !editing.probe) { editing.wanted = true; } else { editProbe(s.repo, true); }
+      return;
+    }
+    body.type = 'github';
+    body.repo = (!s.channel && editing.probe.name) || s.repo;
+    var channel = s.channel || $('srcChannel').value;
+    if (!channel && $('srcChannel').children.length) {
+      editNote('Choose a channel');
+      return;
+    }
+    if (channel) { body.channel = channel; }
+  }
+  $('srcSave').disabled = true;
+  op(body).then(function (j) {
+    if (route.name !== 'source' || route.id !== was.id) { return; }
+    $('srcSave').disabled = false;
+    if (j) { $('back').onclick(); }
+  });
+}
+function labelled(label, control) {
+  return add(el('label', 'labelled'), el('span', 's', label), control);
+}
+pages.source = {
+  title: 'Edit source',
+  build: function (root) {
+    editing = { seq: editing.seq + 1, source: null };
+    var form = el('form');
+    form.id = 'srcForm';
+    form.hidden = true;
+    var name = el('input', 'field');
+    name.id = 'srcName';
+    name.maxLength = 64;
+    var address = el('input', 'field');
+    address.id = 'srcAddress';
+    [name, address].forEach(function (i) { i.setAttribute('autocomplete', 'off'); });
+    ['autocapitalize', 'autocorrect'].forEach(function (a) { address.setAttribute(a, 'off'); });
+    address.setAttribute('spellcheck', 'false');
+    var channel = el('select', 'field');
+    channel.id = 'srcChannel';
+    channel.onchange = function () {
+      editing.picked = true;
+      editNote('');
+    };
+    var channelRow = labelled('Channel', channel);
+    channelRow.id = 'srcChannelRow';
+    channelRow.hidden = true;
+    var note = el('p', 'note-line');
+    note.id = 'srcNote';
+    note.hidden = true;
+    var save = el('button', 'btn wide primary', 'Save');
+    save.id = 'srcSave';
+    add(form, labelled('Name', name), labelled('Address', address), channelRow, note,
+      add(el('div', 'acts'), save, button('Remove', function () {
+        var s = editing.source;
+        ask({ title: 'Remove source?', text: s.name ? s.label + '\n' + s.name : s.label, buttons: [{ label: 'Remove', cls: 'danger',
+          run: function () { return op({ op: 'source-remove', id: s.id }).then(function (j) {
+            if (j) { $('back').onclick(); }
+            return j;
+          }); } }] });
+      }, 'btn wide quiet')));
+    root.appendChild(form);
+    address.oninput = function () {
+      var s = parseSource(address.value);
+      if (s && s.type === 'github' && !s.channel && s.repo === editing.repo) { return; }
+      editing.seq++;
+      editing.repo = null;
+      editChannels([]);
+      editNote('');
+    };
+    address.onchange = function () {
+      var s = parseSource(address.value);
+      if (s && s.type === 'github' && editing.source.type === 'github' && !s.channel && s.repo !== editing.repo) { editProbe(s.repo, false); }
+    };
+    form.onsubmit = function (ev) {
+      ev.preventDefault();
+      editSave();
+    };
+  },
+  leave: function () { editing.seq++; },
+  // filled once: what is typed stays while the state changes
+  update: function () {
+    if (editing.source) { return; }
+    var s = (st.sources || []).filter(function (x) { return x.id === route.id && !x.builtin && !x.usb; })[0];
+    if (!s) { return; }
+    editing.source = s;
+    $('srcName').value = s.name || '';
+    $('srcAddress').value = s.label;
+    $('srcForm').hidden = false;
+    if (s.type === 'github') { editProbe(s.label, false); }
   }
 };
 pages.accounts = {
@@ -1184,7 +1338,7 @@ pages.logs = {
 /* ---- navigation: tabs, pages pushed on them, the phone's Back ---- */
 
 var TABS = ['store', 'installed', 'settings'];
-var PARENT = { sources: 'settings', accounts: 'settings', wifi: 'settings', connection: 'settings', dns: 'settings', proxy: 'settings', homes: 'settings', logs: 'settings' };
+var PARENT = { sources: 'settings', source: 'sources', accounts: 'settings', wifi: 'settings', connection: 'settings', dns: 'settings', proxy: 'settings', homes: 'settings', logs: 'settings' };
 var pushed = 0;
 function hashOf(r) { return '#/' + r.name + (r.id ? '/' + encodeURIComponent(r.id) : ''); }
 function fromHash() {
@@ -1204,7 +1358,8 @@ function show(r) {
   var sub = TABS.indexOf(r.name) < 0;
   $('bar').hidden = !sub;
   $('barTitle').textContent = page.title;
-  var tab = sub ? (r.name === 'app' ? r.from || 'store' : PARENT[r.name]) : r.name;
+  var tab = r.name === 'app' ? r.from || 'store' : r.name;
+  while (PARENT[tab]) { tab = PARENT[tab]; }
   TABS.forEach(function (t) { $('tab-' + t).className = 'tab' + (t === tab ? ' on' : ''); });
   page.build(root);
   window.scrollTo(0, 0);

@@ -207,6 +207,12 @@ func (u *updater) checkSource(id string, read *readWith) *future {
 				return e
 			})
 		}
+		if u.src[id] != rt {
+			// removed, or its channel changed, while it was read
+			rt.checking = nil
+			f.resolve()
+			return
+		}
 		if err == nil {
 			u.sourceRead(id, rt, cat, used)
 		} else {

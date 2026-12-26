@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "ไม่สามารถเชื่อมต่อกับ GitHub ได้",
     "Save logs": "บันทึกล็อก",
     "Saving": "กำลังบันทึก",
-    "Logs saved": "บันทึกล็อกแล้ว"
+    "Logs saved": "บันทึกล็อกแล้ว",
+    "Edit": "แก้ไข",
+    "Edit source": "แก้ไขแหล่งที่มา",
+    "Name": "ชื่อ"
   }
 }

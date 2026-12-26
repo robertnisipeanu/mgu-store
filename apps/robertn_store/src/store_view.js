@@ -392,7 +392,9 @@ function sourcesState(sources) {
 }
 
 function sourceActions(src) {
-    return { remove: !src.builtin && !src.usb };
+    const own = !src.builtin && !src.usb;
+    // an updater that edits sources reports their name
+    return { remove: own, edit: own && src.name !== undefined };
 }
 
 /* A GitHub source's channel: releases, a branch's head, or the newest tag. */
@@ -603,7 +605,7 @@ function sourcesMessage(m) {
     case 'invalid-source': return tr("Not owner/repo or https://host/path: {0}", m.text);
     case 'checking': return tr("Checking {0}", m.repo);
     case 'speller': return tr("Text entry failed: {0}", m.error);
-    case 'refused': return tr("{0} failed: {1}", m.op === 'source-remove' ? tr("Remove") : tr("Add source"), m.error);
+    case 'refused': return tr("{0} failed: {1}", m.op === 'source-remove' ? tr("Remove") : m.op === 'source-edit' ? tr("Edit source") : tr("Add source"), m.error);
     default: return '';
     }
 }

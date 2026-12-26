@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Nelze se připojit ke GitHubu",
     "Save logs": "Uložit protokoly",
     "Saving": "Ukládání",
-    "Logs saved": "Protokoly uloženy"
+    "Logs saved": "Protokoly uloženy",
+    "Edit": "Upravit",
+    "Edit source": "Upravit zdroj",
+    "Name": "Název"
   }
 }

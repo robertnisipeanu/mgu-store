@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Nem lehet csatlakozni a GitHubhoz",
     "Save logs": "Naplók mentése",
     "Saving": "Mentés",
-    "Logs saved": "Naplók mentve"
+    "Logs saved": "Naplók mentve",
+    "Edit": "Szerkesztés",
+    "Edit source": "Forrás szerkesztése",
+    "Name": "Név"
   }
 }

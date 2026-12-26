@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "تعذر الاتصال بـ GitHub",
     "Save logs": "حفظ السجلات",
     "Saving": "جارٍ الحفظ",
-    "Logs saved": "تم حفظ السجلات"
+    "Logs saved": "تم حفظ السجلات",
+    "Edit": "تعديل",
+    "Edit source": "تعديل المصدر",
+    "Name": "الاسم"
   }
 }

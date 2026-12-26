@@ -17,7 +17,7 @@
  * installed, has an update, or failed), and the privileged ones, which carry
  * the secret the updater leaves in this app's data folder: "reboot" (Restart
  * head unit, once confirmed), "uninstall" (a removable installed
- * component, once confirmed), "source-add", "source-probe", "source-remove", "token-add",
+ * component, once confirmed), "source-add", "source-probe", "source-edit" (a source's name, address or channel), "source-remove", "token-add",
  * "token-remove" (an account, once confirmed), "login-start" / "login-cancel" (GitHub
  * sign-in, which adds an account), "web" (Phone access on or off), and the
  * ones the updater relays to mgu-uplink: "wifi-enable", "wifi-5ghz" (Allow 5 GHz), "wifi-scan",
@@ -199,6 +199,7 @@ function isTrue(raw) {
 }
 
 const isPage = (name) => (p) => p.name === name;
+const isPickPage = (p) => p.name === 'pick' || p.name === 'branches';
 const isConfirm = (kind) => (p) => p.name === 'confirm' && p.kind === kind;
 
 function readFile(file) {
@@ -335,7 +336,7 @@ class Store extends OnlineApp {
         this._rows = { app: [], tool: [], source: [], token: [], pick: [], code: [], wifi: [], prefer: [], dns: [] };
         this._sizing = {};              // lists whose row count is being set
         this._sourceId = null;          // the source whose page is open
-        this._removingSource = null;    // the source this Store asked the updater to remove
+        this._removingSource = null;    // the source this Store asked the updater to remove, or to edit (another address makes it another source)
         this._removalRefused = false;
         this._focusedPage = null;       // the page the HMI last gave its focus: a widget state, or 'drawn:<page>'
         this._removeId = null;          // the component the Remove confirm step names
@@ -524,7 +525,7 @@ class Store extends OnlineApp {
                 this._endCodeAdd({ kind: 'refused', error: String(msg) });
             } else if (op === 'code-remove') {
                 this._codeMsg(this._codeRemoving, { kind: 'remove-refused', error: String(msg) });
-            } else if (op === 'source-add' || op === 'source-remove') {
+            } else if (op === 'source-add' || op === 'source-edit' || op === 'source-remove') {
                 // a refused removal goes back to Sources, which shows why
                 if (op === 'source-remove') {
                     this._removalRefused = true;
@@ -1050,6 +1051,9 @@ class Store extends OnlineApp {
                 this._sourceId = act.page.id;
                 this._removingSource = null;
                 this._removalRefused = false;
+                this._sourcesNote = '';
+            } else if (act.page.name === 'edit') {
+                this._sourcesNote = '';
             } else if (act.page.name === 'confirm' && act.page.kind === 'account-remove') {
                 this._tokenId = act.page.id;
             } else if (act.page.name === 'app') {
@@ -1086,6 +1090,9 @@ class Store extends OnlineApp {
         case 'setup': this._setup(act.id); break;
         case 'restart': this._restart(); break;
         case 'safe-mode-off': this._privileged({ op: 'safe-mode-off' }); break;
+        case 'source-name': this._editName(act.id); break;
+        case 'source-address': this._editAddress(act.id); break;
+        case 'source-channel': this._editChannel(act.id); break;
         case 'source-remove': this._sourceId = act.id; this._removeSource(); break;
         case 'account-remove': this._tokenId = act.id; this._removeAccount(); break;
         case 'add-source': this._addSource(); break;
@@ -1597,10 +1604,16 @@ class Store extends OnlineApp {
         }
     }
 
-    /* Closes the page of the source being removed once the HMI has given it
-     * the focus back (the confirm step closed): a close sent while the confirm
-     * step is still closing is lost. _render calls it again on every focus. */
+    /* Closes the page of the source being removed or edited away, its Edit
+     * page first, once the HMI has given it the focus back (the confirm step
+     * or the speller closed): a close sent while that is still closing is
+     * lost. _render calls it again on every focus. */
     _leaveRemovedSource() {
+        if (this._removingSource && this._drawnUi() && this._focusedPage === 'drawn:edit') {
+            this._focusedPage = null;
+            this._drawn.closePage(isPage('edit'));
+            return;
+        }
         const focused = this._drawnUi() ? this._focusedPage === 'drawn:source' : this._focusedPage === S.source;
         if (this._removingSource && this._removingSource === this._sourceId && focused && this._pageShown('source', isPage('source'))) {
             this._removingSource = null;
@@ -1624,6 +1637,13 @@ class Store extends OnlineApp {
         if (this._hmi === 'ID8' && this._drawnUi()) {
             return this._type(Object.assign({ title }, opts)).then((text) => (seq === this._spellSeq ? text : undefined));
         }
+        // the HMI's speller types the letter in focus when the push that opened it is let go
+        const released = this._drawn.released();
+        const open = () => (seq === this._spellSeq ? this._hmiSpell(seq, title, note, opts) : undefined);
+        return released ? released.then(open) : open();
+    }
+
+    _hmiSpell(seq, title, note, opts) {
         // the HMI gives the focus back to a page once the speller has closed (_showPick)
         this._focusedPage = null;
         // the speller is the HMI's: the renderer's layer is not drawn over it
@@ -1638,7 +1658,7 @@ class Store extends OnlineApp {
             }
         };
         // loaded with the first speller (mgu-app.json onDemand)
-        return require('./speller.js').spell(this, title, this._hmi).then((text) => {
+        return require('./speller.js').spell(this, title, this._hmi, opts && opts.text).then((text) => {
             closed();
             return text;
         }, (err) => {
@@ -1756,6 +1776,58 @@ class Store extends OnlineApp {
         });
     }
 
+    /* Edit source's rows: the speller opens with what the source has. OK with an
+     * empty name takes it away. */
+    _editName(id) {
+        const src = this._source(id);
+        if (!src) {
+            return;
+        }
+        this._note(null);
+        this._spell(tr("Name"), null, { text: src.name || '', layout: 'text', symbols: true, max: 64 }).then((text) => {
+            if (typeof text === 'string' && text.trim() !== (src.name || '')) {
+                this._sendEdit({ id, name: text.trim() });
+            }
+        });
+    }
+
+    _editAddress(id) {
+        const src = this._source(id);
+        if (!src) {
+            return;
+        }
+        this._note(null);
+        this._spell(tr("Address"), null, { text: src.label, max: 2048 }).then((text) => {
+            const typed = (text || '').trim();
+            if (!typed || typed === src.label) {
+                return;
+            }
+            const source = parseSource(typed);
+            if (source && source.type === 'github' && src.type === 'github' && !source.channel) {
+                this._startPick(source.repo, id);
+            } else if (source) {
+                this._sendEdit(Object.assign({ id }, source));
+            } else {
+                this._note({ kind: 'invalid-source', text: typed });
+            }
+        });
+    }
+
+    _editChannel(id) {
+        const src = this._source(id);
+        if (src) {
+            this._startPick(src.label, id);
+        }
+    }
+
+    _sendEdit(edit) {
+        logger.info(`edit source ${edit.id}`);
+        this._removingSource = edit.id;
+        if (!this._privileged(Object.assign({ op: 'source-edit' }, edit))) {
+            this._note({ kind: 'refused', op: 'source-edit', error: notSentWhy() });
+        }
+    }
+
     /* Add token: the speller's text goes to the updater, which asks GitHub
      * whose it is before it stores it; the status line says what came of it. */
     _addToken() {
@@ -1813,10 +1885,11 @@ class Store extends OnlineApp {
     /* A repo typed without a branch: the updater says what it has. Its page
      * opens only once the HMI has given the focus back from the speller (or
      * FOCUS_BACK_MS after it closed): a page opened while the speller is
-     * still closing is closed again by the focus coming back below it. */
-    _startPick(repo) {
+     * still closing is closed again by the focus coming back below it.
+     * edit: the source whose repo or channel is changed. */
+    _startPick(repo, edit) {
         this._endPick();
-        const pick = { repo, probe: null, tokens: '', back: false, open: false };
+        const pick = { repo, edit, probe: null, tokens: '', back: false, open: false };
         this._awaitFocus(pick);
         this._pick = pick;
         if (this._probe()) {
@@ -1849,7 +1922,7 @@ class Store extends OnlineApp {
         pick.tokens = this._tokenIds();
         clearTimeout(pick.answerTimer);
         logger.info(`probe ${pick.repo}`);
-        if (!this._privileged({ op: 'source-probe', repo: pick.repo })) {
+        if (!this._privileged(Object.assign({ op: 'source-probe', repo: pick.repo }, pick.edit ? { id: pick.edit } : {}))) {
             pick.probe = { status: 'refused', error: notSentWhy() };
         } else {
             pick.answerTimer = setTimeout(() => this._probeFailed('the updater did not answer'), PROBE_MS);
@@ -1920,7 +1993,7 @@ class Store extends OnlineApp {
             this._openPage('pick', { name: 'pick' });
         } else {
             this._endPick();
-            this._note({ kind: 'refused', op: 'source-add', error: probeStatus(pick.probe) });
+            this._note({ kind: 'refused', op: pick.edit ? 'source-edit' : 'source-add', error: probeStatus(pick.probe) });
         }
     }
 
@@ -1935,24 +2008,30 @@ class Store extends OnlineApp {
             this._render();
             return;
         }
-        if (this._drawnUi() && this._drawn.top().name === 'branches') {
+        // editing, the branches took the repo's page's place at the last depth
+        if (this._drawnUi() && !pick.edit && this._drawn.top().name === 'branches') {
             pick.selected = channel.slice('branch:'.length);
             this._drawn.pop();
         } else {
             this._endPick();
             if (pick.open) {
-                this._closePage('pick', isPage('pick'));
+                this._closePage('pick', isPickPage);
             }
         }
         this._note(null);
         // the repo as GitHub spells it (the speller types capitals first)
-        this._sendSource(Object.assign({ type: 'github', repo: (pick.probe && pick.probe.name) || pick.repo }, channel ? { channel } : {}));
+        const source = Object.assign({ type: 'github', repo: (pick.probe && pick.probe.name) || pick.repo }, channel ? { channel } : {});
+        if (pick.edit) {
+            this._sendEdit(Object.assign({ id: pick.edit }, source));
+        } else {
+            this._sendSource(source);
+        }
     }
 
     /* Whether the repo's page is open: on the drawn stack, or its state (or
      * the sign-in page opened from it) visible. */
     _pickShown() {
-        return this._drawnUi() ? this._drawn.stack.some(isPage('pick'))
+        return this._drawnUi() ? this._drawn.stack.some(isPickPage)
             : this._visibleStates.has(S.pick) || this._visibleStates.has(S.login);
     }
 

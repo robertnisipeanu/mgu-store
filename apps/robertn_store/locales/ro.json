@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Conectarea la GitHub a eșuat",
     "Save logs": "Salvează jurnalele",
     "Saving": "Se salvează",
-    "Logs saved": "Jurnale salvate"
+    "Logs saved": "Jurnale salvate",
+    "Edit": "Editare",
+    "Edit source": "Editare sursă",
+    "Name": "Nume"
   }
 }

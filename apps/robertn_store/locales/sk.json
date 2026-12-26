@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Nedá sa pripojiť k službe GitHub",
     "Save logs": "Uložiť záznamy",
     "Saving": "Ukladá sa",
-    "Logs saved": "Záznamy uložené"
+    "Logs saved": "Záznamy uložené",
+    "Edit": "Upraviť",
+    "Edit source": "Upraviť zdroj",
+    "Name": "Názov"
   }
 }

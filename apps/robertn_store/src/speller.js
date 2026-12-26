@@ -9,6 +9,7 @@
  * UseCaseRegistry in manifest.json.
  *
  *   spell(onlineApp, 'Add source', 'ID8').then((text) => ...)
+ *   spell(onlineApp, 'Address', 'ID7', 'owner/repo')     opens with that text in
  *
  * Resolves with the text the driver confirmed with OK, or null when they
  * left the speller without OK; rejects when it could not be opened. The
@@ -19,7 +20,7 @@ const SPELLERS = {
     ID7: { useCase: '02076b22-d19b-4aef-9e8c-0d7305d8b88c', endOnOk: false },
     ID8: { useCase: 'b67efc08-54bd-48e4-8e4b-4af3dc46b636', endOnOk: true }
 };
-const PARAM = { title: 4, input: 102, confirmed: 105 };
+const PARAM = { text: 0, title: 4, input: 102, confirmed: 105 };
 const FINAL = ['ABORTED', 'FAILED', 'COMPLETED'];
 const FACTORY_TIMEOUT_MS = 10000;
 const END_TIMEOUT_MS = 3000;
@@ -40,11 +41,11 @@ function withTimeout(promise, ms, what) {
     });
 }
 
-function spell(app, title, hmi) {
+function spell(app, title, hmi, start) {
     return new Promise((resolve, reject) => {
         let inst = null;
         let subscription = null;
-        let text = '';
+        let text = start || '';
         let done = false;
         const speller = SPELLERS[hmi] || SPELLERS.ID7;
         const finish = (err, result, end) => {
@@ -90,7 +91,7 @@ function spell(app, title, hmi) {
                     if (state !== 'READY') {
                         throw new Error(`speller is ${state}, not READY`);
                     }
-                    return inst.proxy.start({ token: inst.token, startParameters: new Map([[PARAM.title, title]]) });
+                    return inst.proxy.start({ token: inst.token, startParameters: new Map([[PARAM.title, title]].concat(start ? [[PARAM.text, start]] : [])) });
                 });
             })
             .catch((err) => finish(err));
