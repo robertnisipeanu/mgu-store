@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Repair missing or damaged tool files when reinstalling the same version. Bound the wait for the app manager to start.
+
 ## 0.8.54
 
 - Keep app data and registry entries together when recovering a failed update or undoing an install. Package cleanup distinguishes apps whose names end in a version number.

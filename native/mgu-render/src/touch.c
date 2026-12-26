@@ -61,14 +61,15 @@ static unsigned be32(const unsigned char *p) { return (unsigned)p[0] << 24 | p[1
 /* nft runs beside the render loop, never in it: one job at a time, a shell started with posix_spawn and looked at
  * (waitpid WNOHANG) every loop turn, killed with its process group after JOB_MS. A slow or failing nft only delays the
  * divert; the loop keeps drawing and beating. */
-enum { JOB_NONE, JOB_CLEAN, JOB_IN, JOB_OUT };
+enum { JOB_NONE, JOB_IN, JOB_OUT };
 static int job;                                /* the one running, JOB_NONE when idle */
 static pid_t job_pid;
 static double job_t;
 static int job_killed;
 static char job_file[32];                      /* the script's file while JOB_IN runs */
 static double failed = -1e9;                   /* when a load last failed */
-static int stray;                              /* a failed load may have put the rule in all the same */
+static double remove_failed = -1e9;
+static int stray;                              /* after a failed job the rule may still be in */
 
 static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 
@@ -111,7 +112,16 @@ static int rule_in_start(void)
 /* no file: taking the rule out must work with /tmp full; an absent table is not an error here */
 #define RULE_OUT "nft delete table " TABLE " >/dev/null 2>&1"
 static void rule_out(void) { if (system(RULE_OUT)) {} }
-static int rule_out_start(int kind) { return job_start(kind, RULE_OUT); }
+static void rule_out_start(void)
+{
+    /* A failed delete alone cannot distinguish an absent table from a failed nft. */
+    if (job_start(JOB_OUT, RULE_OUT " || { tables=$(nft list tables 2>/dev/null) && { "
+                  "printf '%s\\n' \"$tables\" | grep -Eq '^table[[:space:]]+(ip[[:space:]]+)?mgu_render([[:space:]]|$)'; "
+                  "[ $? -eq 1 ]; }; }") < 0) {
+        remove_failed = now_ms();
+        fprintf(stderr, "[mgu-render] touch: nft could not be started\n");
+    }
+}
 
 /* the running job: -1 still running, else 0 done and succeeded, 1 failed (or killed after JOB_MS) */
 static int job_poll(void)
@@ -205,7 +215,8 @@ int touch_init(const char *iface, const char *saddr, const int area[4])
     if (g < 0) { close(p[1]); return -1; }
     beat = p[1];
     fcntl(beat, F_SETFL, O_NONBLOCK);
-    if (rule_out_start(JOB_CLEAN) < 0) { /* a leftover from a crash: the guard or ExecStopPost took it out */ }
+    stray = 1;                                  /* a leftover from a crash */
+    rule_out_start();
     if (aw) fprintf(stderr, "[mgu-render] touch routing on %s, apps may claim %d,%d %dx%d\n", iface, ax, ay, aw, ah);
     else fprintf(stderr, "[mgu-render] touch routing on %s, apps may claim the whole screen\n", iface);
     return 0;
@@ -224,7 +235,7 @@ void touch_tick(int claimed)
         if (r >= 0) {
             if (was == JOB_IN && !r) {
                 if (!loaded || failing) fprintf(stderr, "[mgu-render] touch: diverted (an app claims an area)\n");
-                loaded = 1; failing = 0;
+                loaded = 1; stray = 0; failing = 0; remove_failed = -1e9;
             } else if (was == JOB_IN && loaded) {
                 fprintf(stderr, "[mgu-render] touch: refreshing the nft rule failed%s\n", job_killed ? " (no answer in 10 s)" : "");
             } else if (was == JOB_IN) {
@@ -232,9 +243,11 @@ void touch_tick(int claimed)
                 if (!failing) fprintf(stderr, "[mgu-render] touch: loading the nft rule failed%s, touch stays the HMI's; "
                                       "trying again every 5 s\n", job_killed ? " (no answer in 10 s)" : "");
                 failing = 1;
-            } else if (was == JOB_OUT && job_killed) {
-                fprintf(stderr, "[mgu-render] touch: taking the nft rule out gave no answer in 10 s; trying again\n");
-            } else if (was == JOB_OUT) {
+            } else if (r) {
+                loaded = 0; stray = 1; remove_failed = t;
+                fprintf(stderr, "[mgu-render] touch: taking the nft rule out failed%s, trying again in 5 s\n",
+                        job_killed ? " (no answer in 10 s)" : "");
+            } else {
                 if (loaded) fprintf(stderr, "[mgu-render] touch: nothing claimed, straight to the HMI\n");
                 loaded = 0; stray = 0;
             }
@@ -248,25 +261,24 @@ void touch_tick(int claimed)
         if (rule_in_start() < 0) fprintf(stderr, "[mgu-render] touch: refreshing the nft rule failed\n");
     }
     claimed = claimed != 0;
-    if (!job && (claimed != loaded || (!claimed && stray))) {
-        if (!claimed) { if (rule_out_start(JOB_OUT) < 0) fprintf(stderr, "[mgu-render] touch: nft could not be started\n"); }
-        else if (t - failed > RETRY_MS) {                     /* nft missing / refusing: not every loop turn */
-            refreshed = t;
-            if (rule_in_start() < 0) {
-                failed = t;
-                if (!failing) fprintf(stderr, "[mgu-render] touch: loading the nft rule failed, touch stays the HMI's; trying again every 5 s\n");
-                failing = 1;
-            }
+    if (!job && !claimed && (loaded || stray) && t - remove_failed > RETRY_MS) rule_out_start();
+    if (!job && claimed && !loaded && t - failed > RETRY_MS) {                     /* nft missing / refusing: not every loop turn */
+        refreshed = t;
+        if (rule_in_start() < 0) {
+            failed = t;
+            if (!failing) fprintf(stderr, "[mgu-render] touch: loading the nft rule failed, touch stays the HMI's; trying again every 5 s\n");
+            failing = 1;
         }
         last_beat = 0;
     }
     if (t - last_beat < 100) return;
     last_beat = t;
     /* '1' while the rule is or may be in: the loop never waits for nft, so a missing beat is a hang */
-    if (write(beat, loaded || stray || job == JOB_IN ? "1" : "0", 1) < 0) { /* full pipe: the guard is behind, it reads the latest */ }
+    if (write(beat, touch_guarded() ? "1" : "0", 1) < 0) { /* full pipe: the guard is behind, it reads the latest */ }
 }
 
 int touch_busy(void) { return job != JOB_NONE; }
+int touch_guarded(void) { return loaded || stray || job == JOB_IN; }
 
 void touch_forget(int slot) { if (owner == slot) owner = GONE; }   /* its fingers are still tracked, to the gesture's end */
 

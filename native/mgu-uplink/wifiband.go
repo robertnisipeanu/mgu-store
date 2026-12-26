@@ -79,7 +79,7 @@ func (p *wifiProvider) reviewBands(st *wifiStatus, ws map[string]string, sess pr
 	// nothing more this tick, and the time it gave none is no time a
 	// network in range stayed unjoined
 	if ws["wpa_state"] == "" {
-		p.stuckSince = time.Time{}
+		p.stuckSince = nil
 		return
 	}
 	p.mu.Lock()
@@ -88,11 +88,12 @@ func (p *wifiProvider) reviewBands(st *wifiStatus, ws map[string]string, sess pr
 	p.mu.Unlock()
 	if reset {
 		clear(p.dropped)
+		p.stuckSince = nil
 	}
 	now := time.Now()
 	on := st.Link == "connected" || st.Link == "connecting"
-	cur := unescape(ws["ssid"])
-	var stuck []string
+	searching := !on && !held
+	var waiting map[string]time.Time
 	lost := false
 	for ssid, was := range p.wpa.limited() {
 		b := p.bands[ssid]
@@ -105,14 +106,26 @@ func (p *wifiProvider) reviewBands(st *wifiStatus, ws map[string]string, sess pr
 		case b&bit5 != 0:
 			want = false // on 5 GHz only
 		}
-		if want && b&bit24 != 0 {
-			stuck = append(stuck, ssid)
+		if searching && want && b&bit24 != 0 {
+			since := p.stuckSince[ssid]
+			if since.IsZero() {
+				since = now
+			}
+			if now.Sub(since) > joinTimeout {
+				logf("wifi: %q in range on 2.4 GHz but not joined in %s: on every band", ssid, humanDuration(joinTimeout))
+				p.dropped[ssid], want = true, false
+			} else {
+				if waiting == nil {
+					waiting = make(map[string]time.Time)
+				}
+				waiting[ssid] = since
+			}
 		}
 		lost = lost || want && b == 0
 		// limit sets only what is not so already, and saves only then:
 		// a network half on 2.4 GHz only (one of the two lines) is put
 		// right even when it reads as wanted
-		if on && ssid == cur {
+		if on && ssid == st.SSID {
 			continue
 		}
 		now24, err := p.wpa.limit(ssid, want)
@@ -129,19 +142,7 @@ func (p *wifiProvider) reviewBands(st *wifiStatus, ws map[string]string, sess pr
 			logf("wifi: %q on every band", ssid)
 		}
 	}
-	searching := !on && !held
-	switch {
-	case !searching || len(stuck) == 0:
-		p.stuckSince = time.Time{}
-	case p.stuckSince.IsZero():
-		p.stuckSince = now
-	case now.Sub(p.stuckSince) > joinTimeout:
-		for _, ssid := range stuck {
-			logf("wifi: %q in range on 2.4 GHz but not joined in %s: on every band", ssid, humanDuration(joinTimeout))
-			p.dropped[ssid] = true
-		}
-		p.stuckSince = time.Time{}
-	}
+	p.stuckSince = waiting
 	if searching && lost && !sess.inUse() && now.After(p.bandScanAt) {
 		p.bandScanAt = now.Add(wifiBandScan)
 		if err := p.wpa.scan(); err != nil {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep a Wi-Fi tap on the network you chose when the list refreshes. Recover from interrupted scrolling and show the result of the latest licence check.
+
 ## 0.9.65
 
 - With an updater that reports a failed save, Phone access warns when the setting may change back after a restart.

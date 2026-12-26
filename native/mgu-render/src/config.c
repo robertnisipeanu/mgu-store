@@ -1,6 +1,7 @@
 #include "config.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,10 +62,10 @@ static int num(const char *v, long *out)
     return 0;
 }
 
-static int rect(int r[4], const char *v)
+static int rect(int r[4], const char *v, int min_size)
 {
     int a[4];
-    if (sscanf(v, "%d , %d , %d , %d", &a[0], &a[1], &a[2], &a[3]) != 4 || a[2] < 0 || a[3] < 0)
+    if (sscanf(v, "%d , %d , %d , %d", &a[0], &a[1], &a[2], &a[3]) != 4 || a[2] < min_size || a[3] < min_size)
         return -1;
     memcpy(r, a, sizeof a);
     return 0;
@@ -92,7 +93,7 @@ int cfg_set(struct cfg *c, const char *key, const char *value)
     STR("controller_lib", controller_lib);
     STR("record_dir", record_dir);
     if (!strcmp(key, "embed_area")) {
-        if (rect(c->embed_area, value) == 0 && c->embed_area[2] > 0 && c->embed_area[3] > 0)
+        if (rect(c->embed_area, value, 1) == 0)
             return 0;
         log_error("%s: x,y,w,h with a size expected", key);
         return -1;
@@ -103,40 +104,51 @@ int cfg_set(struct cfg *c, const char *key, const char *value)
             memset(r, 0, 4 * sizeof *r);
             return 0;
         }
-        if (rect(r, value) == 0)
+        if (rect(r, value, 0) == 0)
             return 0;
         log_error("%s: x,y,w,h or auto expected", key);
         return -1;
     }
     if (!strcmp(key, "shared_yield")) {
-        c->n_shared_yield = 0;
+        char paths[CFG_MAX_SHARED_YIELD][sizeof c->shared_yield[0]] = { 0 };
+        int count = 0;
         for (const char *p = value; *p;) {
             while (*p == ',' || isspace((unsigned char)*p))
                 p++;
             size_t n = strcspn(p, ", \t");
             if (!n)
                 break;
-            if (c->n_shared_yield == CFG_MAX_SHARED_YIELD || n >= sizeof c->shared_yield[0]) {
+            if (count == CFG_MAX_SHARED_YIELD || n >= sizeof c->shared_yield[0]) {
                 log_error("%s: at most %d paths of %d characters", key, CFG_MAX_SHARED_YIELD, (int)sizeof c->shared_yield[0] - 1);
                 return -1;
             }
-            snprintf(c->shared_yield[c->n_shared_yield++], sizeof c->shared_yield[0], "%.*s", (int)n, p);
+            snprintf(paths[count++], sizeof paths[0], "%.*s", (int)n, p);
             p += n;
         }
+        memcpy(c->shared_yield, paths, count * sizeof paths[0]);
+        c->n_shared_yield = count;
         return 0;
     }
     if (!strcmp(key, "yield_surfaces")) {
-        c->n_yield = 0;
-        for (const char *p = value; *p && c->n_yield < CFG_MAX_YIELD;) {
+        uint32_t ids[CFG_MAX_YIELD];
+        int count = 0;
+        const char *p = value;
+        while (isspace((unsigned char)*p)) p++;
+        while (*p) {
             char *e;
+            errno = 0;
             unsigned long id = strtoul(p, &e, 0);
-            if (e == p)
-                break;
-            c->yield_surfaces[c->n_yield++] = (uint32_t)id;
+            if (count == CFG_MAX_YIELD || *p == '-' || e == p || errno == ERANGE || id > UINT32_MAX ||
+                (*e && *e != ',' && !isspace((unsigned char)*e))) {
+                log_error("%s: at most %d unsigned surface IDs expected", key, CFG_MAX_YIELD);
+                return -1;
+            }
+            ids[count++] = (uint32_t)id;
             p = e;
-            while (*p == ',' || isspace((unsigned char)*p))
-                p++;
+            while (*p == ',' || isspace((unsigned char)*p)) p++;
         }
+        memcpy(c->yield_surfaces, ids, count * sizeof ids[0]);
+        c->n_yield = count;
         return 0;
     }
     if (num(value, &n)) {
@@ -177,13 +189,11 @@ int cfg_set(struct cfg *c, const char *key, const char *value)
     return 0;
 }
 
-int cfg_set_pair(struct cfg *c, const char *pair)
+static int parse_pair(struct cfg *c, char *buf)
 {
-    char buf[512];
-    snprintf(buf, sizeof buf, "%s", pair);
     char *eq = strchr(buf, '=');
     if (!eq) {
-        log_error("'%s': key=value expected", pair);
+        log_error("'%s': key=value expected", buf);
         return -1;
     }
     *eq = 0;
@@ -197,6 +207,15 @@ int cfg_set_pair(struct cfg *c, const char *pair)
     return cfg_set(c, k, v);
 }
 
+int cfg_set_pair(struct cfg *c, const char *pair)
+{
+    char *buf = strdup(pair);
+    if (!buf) return -1;
+    int rc = parse_pair(c, buf);
+    free(buf);
+    return rc;
+}
+
 int cfg_load(struct cfg *c, const char *path)
 {
     FILE *f = fopen(path, "r");
@@ -204,20 +223,23 @@ int cfg_load(struct cfg *c, const char *path)
         log_error("%s: cannot open", path);
         return -1;
     }
-    char line[512];
+    char *line = NULL;
+    size_t cap = 0;
     int rc = 0, ln = 0;
-    while (fgets(line, sizeof line, f)) {
+    while (getline(&line, &cap, f) >= 0) {
         ln++;
         char *p = line;
         while (isspace((unsigned char)*p)) p++;
         if (!*p || *p == '#')
             continue;
         p[strcspn(p, "\r\n")] = 0;
-        if (cfg_set_pair(c, p)) {
+        if (parse_pair(c, p)) {
             log_error("%s:%d: bad line", path, ln);
             rc = -1;
         }
     }
+    if (!feof(f)) rc = -1;
+    free(line);
     fclose(f);
     return rc;
 }

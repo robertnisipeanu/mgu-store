@@ -111,7 +111,10 @@ func TestResolveUIDs(t *testing.T) {
 	c.Apps = []string{"store", "missing", "doom"}
 	c.UIDs = []int{12990, 12207}
 	writeFile(t, c.uidsFile(), "12203=trigger_service\n12205=store\n12207=doom")
-	uids, byApp, missing := resolveUIDsWith(c, nil, nil)
+	uids, byApp, missing, err := resolveUIDsWith(c, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !reflect.DeepEqual(uids, []int{12205, 12207, 12990}) ||
 		!reflect.DeepEqual(byApp, map[string]int{"store": 12205, "doom": 12207}) ||
 		!reflect.DeepEqual(missing, []string{"missing"}) {

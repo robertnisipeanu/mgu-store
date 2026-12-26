@@ -5,7 +5,6 @@
  *   EGL_PLATFORM=surfaceless build/host/test_video
  */
 #include <GLES2/gl2.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,16 +15,29 @@
 static int fails;
 #define CHECK(cond, what) do { if (cond) printf("ok   %s\n", what); else { printf("FAIL %s\n", what); fails++; } } while (0)
 
-static const char *PATH = "/dev/shm/mgu-video-test-video";
+static char PATH[] = "/dev/shm/mgu-video-XXXXXX", P2[] = "/dev/shm/mgu-video-XXXXXX";
+static int first = -1, second = -1;
+
+static void cleanup(void) {
+    if (first >= 0) { close(first); unlink(PATH); }
+    if (second >= 0) { close(second); unlink(P2); }
+}
+
+/* The renderer keeps an open descriptor across frame changes. */
+static void write_header(int fd, const struct mgu_video_head *hd) {
+    if (ftruncate(fd, 0) < 0 || pwrite(fd, hd, sizeof *hd, 0) != sizeof *hd) { perror("video header"); exit(1); }
+}
 
 /* the header (seq) and `frames` whole frames of w x h */
-static void write_file(uint32_t w, uint32_t h, uint32_t seq, int frames) {
+static void write_frames(int fd, uint32_t w, uint32_t h, uint32_t seq, int frames) {
     struct mgu_video_head hd = { MGU_VIDEO_MAGIC, 1, w, h, seq, 0, 1, 0, 0, 0, { 0 } };
-    int fd = open(PATH, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd < 0 || write(fd, &hd, sizeof hd) != sizeof hd) { perror(PATH); exit(1); }
+    write_header(fd, &hd);
     size_t fsz = (size_t)w * h * 3 / 2;
-    if (ftruncate(fd, (off_t)(sizeof hd + frames * fsz)) < 0) { perror(PATH); exit(1); }
-    close(fd);
+    if (ftruncate(fd, (off_t)(sizeof hd + frames * fsz)) < 0) { perror("video size"); exit(1); }
+}
+
+static void write_file(uint32_t w, uint32_t h, uint32_t seq, int frames) {
+    write_frames(first, w, h, seq, frames);
 }
 
 /* a 16x16 frame of four quadrants (Y, U, V), I420 or NV12, as the file's only slot */
@@ -39,9 +51,8 @@ static void write_quads(uint32_t seq, uint32_t format) {
         if (format == MGU_VIDEO_NV12) { u[(y * 8 + x) * 2] = c[1]; u[(y * 8 + x) * 2 + 1] = c[2]; }
         else { u[y * 8 + x] = c[1]; v[y * 8 + x] = c[2]; }
     }
-    int fd = open(PATH, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd < 0 || write(fd, &hd, sizeof hd) != sizeof hd || write(fd, fr, sizeof fr) != sizeof fr) { perror(PATH); exit(1); }
-    close(fd);
+    write_header(first, &hd);
+    if (pwrite(first, fr, sizeof fr, sizeof hd) != sizeof fr) { perror(PATH); exit(1); }
 }
 
 static uint32_t fp(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
@@ -72,6 +83,11 @@ static int shown(gfx_client *c) {
 
 int main(void) {
     setup_egl(16, 0);
+    if (atexit(cleanup)) return 1;
+    first = mkstemp(PATH);
+    if (first < 0) { perror("mkstemp"); return 1; }
+    second = mkstemp(P2);
+    if (second < 0) { perror("mkstemp"); return 1; }
     uint32_t me = (uint32_t)getuid();
 
     /* short read: the header promises a 64x32 frame the file does not hold */
@@ -88,6 +104,13 @@ int main(void) {
     CHECK(!gfx_video_pending(&c) && video(&c, 1)->w == 64, "the next frame is shown");
     write_file(64, 32, 1, 1);
     CHECK(gfx_video_pending(&c), "a player that starts again at the seq once refused is not skipped");
+    write_file(16, 16, 3, 0);
+    draw(&c);
+    CHECK(video(&c, 1)->w == 64 && c.video_bytes == (64 * 32 + 16 * 16) * 3 / 2,
+          "a short smaller frame leaves the larger textures charged alongside the smaller upload buffer");
+    write_file(16, 16, 4, 1);
+    draw(&c);
+    CHECK(video(&c, 1)->w == 16 && c.video_bytes == 16 * 16 * 3, "a complete smaller frame releases the difference");
     gfx_client_free(&c);
     CHECK(c.video_bytes == 0, "dropping the video frees its bytes");
 
@@ -99,9 +122,7 @@ int main(void) {
     }
 
     /* limits: a video counts w*h*3 (its frame in memory and on the GPU): 1080p 5.9 MiB, 2048x2048 12 MiB */
-    static const char *P2 = "/dev/shm/mgu-video-test-video-2";
-    write_file(1920, 1080, 1, 1);
-    rename(PATH, P2);
+    write_frames(second, 1920, 1080, 1, 1);
     write_file(1920, 1080, 1, 1);
     gfx_video_def(&c, 1, PATH, me); gfx_video_def(&c, 2, P2, me);
     draw(&c);
@@ -117,7 +138,6 @@ int main(void) {
     draw(&c);
     CHECK(video(&c, 1)->w == 2048 && c.video_bytes == (size_t)2048 * 2048 * 3, "shown once the other video is dropped");
     gfx_client_free(&c);
-    unlink(P2);
 
     gfx_client k[3]; memset(k, 0, sizeof k);
     int all = 0;
@@ -128,6 +148,11 @@ int main(void) {
         all += shown(&k[i]);
     }
     CHECK(all == 2, "all apps show two 2048x2048 videos (32 MiB of video) and no third");
+    write_file(1536, 1536, 3, 0);
+    draw(&k[0]);
+    write_file(2048, 2048, 4, 1);
+    draw(&k[2]);
+    CHECK(!shown(&k[2]), "retained textures after a short read count against the shared limit");
     gfx_client on = {0};                                  /* an app on screen: the room of one in the background */
     on.name = "test"; on.rank = GFX_PROTECTED;
     gfx_video_def(&on, 1, PATH, me);
@@ -149,9 +174,16 @@ int main(void) {
     draw_read(&nc, nv12);
     CHECK(video(&nc, 1)->nv12 && video(&nc, 1)->seq == 2, "the NV12 frame is read");
     CHECK(memcmp(i420, blank, sizeof blank) != 0 && memcmp(i420, nv12, sizeof nv12) == 0, "an NV12 frame draws as the same frame in I420");
+    write_quads(3, MGU_VIDEO_I420);
+    draw_read(&nc, i420);
+    GLuint plane = video(&nc, 1)->tex[2];
+    CHECK(glIsTexture(plane), "switching to I420 allocates a V texture");
+    write_quads(4, MGU_VIDEO_NV12);
+    draw_read(&nc, nv12);
+    CHECK(!video(&nc, 1)->tex[2] && !glIsTexture(plane), "switching to NV12 frees the V texture");
+    CHECK(!memcmp(i420, nv12, sizeof i420), "switching formats in place keeps the pixels");
     gfx_client_free(&nc);
 
-    unlink(PATH);
     printf("%s\n", fails ? "FAILURES" : "video: all ok");
     return fails != 0;
 }

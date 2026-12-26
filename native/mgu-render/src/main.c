@@ -1000,7 +1000,7 @@ static void render_embed(void) {
         stats(c, now_us() - t0);
     }
     if (embed_can_commit()) {
-        embed_gl_resolve();
+        if (embed_gl_resolve() < 0) { embed_discard(); c->dirty = 1; return; }
         embed_commit();
         c->tr_committed = c->tr_drawn;
         if (trace_on()) trace(now_us(), "commit", c->app, c->tr_committed);
@@ -1880,6 +1880,23 @@ static void record(client *c, uint32_t type, const uint8_t *msg, uint32_t len) {
     if (c->rec) fwrite(msg, 1, 8 + (size_t)len, c->rec);
 }
 
+static int handle_words(client *c, uint32_t type, const uint8_t *msg, uint32_t len) {
+    record(c, type, msg, len);
+    /* A preceding byte payload can leave the word views unaligned. */
+    const uint8_t *pl = msg + 8;
+    uint8_t *tmp = NULL;
+    if ((uintptr_t)pl & 3) {
+        tmp = malloc(len + 4);
+        if (!tmp) return -1;
+        memcpy(tmp, pl, len);
+        pl = tmp;
+    }
+    int rc = handle(c, type, pl, len);
+    free(tmp);
+    if (rc < 0) log_warn("%s: bad message %u (len %u)", c->app, type, len);
+    return rc;
+}
+
 static void in_trim(client *c, uint64_t t) {
     if (c->inlen || c->incap <= IN_KEEP || t < c->last_msg + IN_IDLE_US) return;
     uint8_t *n = realloc(c->in, IN_KEEP);
@@ -1906,35 +1923,20 @@ static int client_read(client *c) {
         c->dialect = DIALECT_DBR;
         snprintf(c->app, sizeof c->app, "display-bridge app (uid %u)", c->uid);
     }
-    size_t off = 0;
-    if (c->dialect == DIALECT_DBR) {
-        while (c->inlen - off >= DBR_HEADER) {
-            unsigned type; uint32_t len, seq;
-            if (dbr_header(c->in + off, &type, &len, &seq) < 0) { log_warn("%s: bad message", c->app); return -1; }
-            if (len > MAX_MSG) return -1;
-            if (c->inlen - off - DBR_HEADER < len) {
-                if (c->incap < len + DBR_HEADER) {
-                    size_t ncap = len + DBR_HEADER + 65536;
-                    uint8_t *n = realloc(c->in, ncap);
-                    if (!n) return -1;
-                    c->in = n; c->incap = ncap;
-                }
-                break;
-            }
-            c->started = 1;
-            if (dbr_handle(c, type, seq, c->in + off + DBR_HEADER, len) < 0) return -1;
-            off += DBR_HEADER + len;
+    int dbr = c->dialect == DIALECT_DBR;
+    size_t header = dbr ? DBR_HEADER : 8, off = 0;
+    while (c->inlen - off >= header) {
+        const uint8_t *msg = c->in + off;
+        uint32_t type, len, seq;
+        if (dbr) {
+            if (dbr_header(msg, &type, &len, &seq) < 0) { log_warn("%s: bad message", c->app); return -1; }
+        } else {
+            memcpy(&type, msg, 4); memcpy(&len, msg + 4, 4);
         }
-        if (off) { memmove(c->in, c->in + off, c->inlen - off); c->inlen -= off; }
-        return 0;
-    }
-    while (c->inlen - off >= 8) {
-        uint32_t type, len;
-        memcpy(&type, c->in + off, 4); memcpy(&len, c->in + off + 4, 4);
         if (len > MAX_MSG) return -1;
-        if (c->inlen - off - 8 < len) {
-            if (c->incap < len + 8) {
-                size_t ncap = len + 8 + 65536;
+        if (c->inlen - off < header + len) {
+            if (c->incap < header + len) {
+                size_t ncap = header + len + 65536;
                 uint8_t *n = realloc(c->in, ncap);
                 if (!n) return -1;
                 c->in = n; c->incap = ncap;
@@ -1942,20 +1944,9 @@ static int client_read(client *c) {
             break;
         }
         c->started = 1;
-        record(c, type, c->in + off, len);
-        /* payload must be 4-byte aligned for the word views: copy if it is not */
-        const uint8_t *pl = c->in + off + 8;
-        uint8_t *tmp = NULL;
-        if (((uintptr_t)pl & 3) != 0) {
-            tmp = malloc(len + 4);
-            if (!tmp) return -1;
-            memcpy(tmp, pl, len);
-            pl = tmp;
-        }
-        int rc = handle(c, type, pl, len);
-        free(tmp);
-        if (rc < 0) { log_warn("%s: bad message %u (len %u)", c->app, type, len); return -1; }
-        off += 8 + len;
+        int rc = dbr ? dbr_handle(c, type, seq, msg + header, len) : handle_words(c, type, msg, len);
+        if (rc < 0) return -1;
+        off += header + len;
     }
     if (off) { memmove(c->in, c->in + off, c->inlen - off); c->inlen -= off; }
     return 0;
@@ -2335,6 +2326,7 @@ int main(int argc, char **argv) {
             else if (cfg.embed && embed_connecting()) SOONER(now + 1000000ull);
             #undef SOONER
         }
+        if (touch_on && touch_guarded() && (wait_ms < 0 || wait_ms > 250)) wait_ms = 250;
         if (touch_on && touch_busy() && (wait_ms < 0 || wait_ms > 20)) wait_ms = 20;   /* nft's answer, seen within 20 ms */
         for (int i = 0; i < MAX_CLIENTS; i++) if (clients[i]) {   /* in time for a capped app's waiting frame */
             uint64_t us = cap_wait(clients[i], tnow), t = clients[i]->tick_at;

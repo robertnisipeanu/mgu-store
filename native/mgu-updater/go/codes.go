@@ -11,6 +11,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -68,11 +69,15 @@ func (c *codes) read() map[string][]code {
 	return out
 }
 
-func (c *codes) save() error {
+func (c *codes) save(list map[string][]code) error {
 	if err := mkdirPrivate(c.dir); err != nil {
 		return err
 	}
-	return writePrivate(filepath.Join(c.dir, "codes.json"), []byte(toJSONIndent(c.list, 2)+"\n"), true)
+	if err := writePrivate(filepath.Join(c.dir, "codes.json"), []byte(toJSONIndent(list, 2)+"\n"), true); err != nil {
+		return err
+	}
+	c.list = list
+	return nil
 }
 
 // of: a source's codes, in the order they were added.
@@ -105,8 +110,12 @@ func (c *codes) add(source, text string) (string, error) {
 			break
 		}
 	}
-	c.list[source] = append(have, code{ID: id, Code: text, AddedAt: nowMs()})
-	return id, c.save()
+	next := maps.Clone(c.list)
+	next[source] = append(have, code{ID: id, Code: text, AddedAt: nowMs()})
+	if err := c.save(next); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 // remove: a source's code by its id; false when there is none.
@@ -124,19 +133,22 @@ func (c *codes) remove(source, id string) (bool, error) {
 	if !found {
 		return false, nil
 	}
+	next := maps.Clone(c.list)
 	if len(left) > 0 {
-		c.list[source] = left
+		next[source] = left
 	} else {
-		delete(c.list, source)
+		delete(next, source)
 	}
-	return true, c.save()
+	err := c.save(next)
+	return err == nil, err
 }
 
 // removeSource: every code of a source (the source is removed).
 func (c *codes) removeSource(source string) error {
 	if _, ok := c.list[source]; ok {
+		// The source removal is already committed, even if cleanup fails.
 		delete(c.list, source)
-		return c.save()
+		return c.save(c.list)
 	}
 	return nil
 }

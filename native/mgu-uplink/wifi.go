@@ -201,7 +201,8 @@ type wifiProvider struct {
 	// the band joins use (wifiband.go), with reqMu held
 	bands      map[string]int  // each name's bands in the latest scan
 	dropped    map[string]bool // on every band after a join on 2.4 GHz did not work
-	stuckSince time.Time
+	stuckSince map[string]time.Time
+	saveRetry  time.Time // joined, but enabling or saving networks failed (reqMu)
 	bandScanAt time.Time
 	auto       autoScan // the search for the saved networks on the car's wlan0 (autoscan.go)
 
@@ -516,10 +517,11 @@ func (p *wifiProvider) up(st *wifiStatus) {
 		st.Link = "idle"
 	}
 	if st.Link == "connected" || st.Link == "connecting" {
-		st.SSID = unescape(ws["ssid"])
+		st.SSID = ws["ssid"]
 	}
 	idle := ws["wpa_state"] == "SCANNING" || ws["wpa_state"] == "INACTIVE" || ws["wpa_state"] == "DISCONNECTED"
 	if p.backHeld {
+		p.stuckSince = nil
 		// SelectNetwork leaves the pending join enabled even when saved
 		// networks are paused. Reloading here would start another search.
 		if (idle || st.Link == "connecting") && p.joining != "" {
@@ -548,6 +550,22 @@ func (p *wifiProvider) up(st *wifiStatus) {
 	p.logBand(st)
 }
 
+// A failed save must not tear down the association or let band changes
+// save a partially enabled set of networks. With reqMu held.
+func (p *wifiProvider) finishJoin(now time.Time, st *wifiStatus) bool {
+	if !now.Before(p.saveRetry) {
+		err := p.wpa.joined()
+		if err == nil {
+			return true
+		}
+		logf("wifi: save %q: %v", st.SSID, err)
+		p.saveRetry = now.Add(wifiRetry)
+	}
+	msg := "Could not save Wi-Fi settings."
+	st.Error = &msg
+	return false
+}
+
 func (p *wifiProvider) updateNetworks(st *wifiStatus, ws map[string]string, idle bool) {
 	p.scanOnce()
 	sess := p.session()
@@ -568,12 +586,23 @@ func (p *wifiProvider) updateNetworks(st *wifiStatus, ws map[string]string, idle
 	joining, joinNew, joinedAt, joinLimit, joinAuto := p.joining, p.joinNew, p.joinedAt, p.joinLimit, p.joinAuto
 	p.mu.Unlock()
 	if joining != "" {
+		p.stuckSince = nil
 		switch {
 		case st.Link == "connected" && st.SSID == joining:
-			if err := p.wpa.joined(); err != nil {
-				logf("wifi: save %q: %v", joining, err)
+			if p.finishJoin(now, st) {
+				logf("wifi: joined %q", joining)
+				joining = ""
+			} else if joinNew {
+				st.Saved = without(st.Saved, joining)
 			}
-			logf("wifi: joined %q", joining)
+		case !p.saveRetry.IsZero():
+			if ws["wpa_state"] == "" {
+				return
+			}
+			// The association ended. Don't retry a save for another network.
+			if st.Link != "connected" {
+				p.wpa.reload()
+			}
 			joining = ""
 		case joinLimit && now.Sub(joinedAt) > joinTimeout/2:
 			// not joined on 2.4 GHz: the same network on every band, for a whole joinTimeout
@@ -612,7 +641,7 @@ func (p *wifiProvider) updateNetworks(st *wifiStatus, ws map[string]string, idle
 		}
 		p.mu.Lock()
 		if joining == "" {
-			p.joining = ""
+			p.joining, p.saveRetry = "", time.Time{}
 		}
 		p.mu.Unlock()
 	}
@@ -625,7 +654,7 @@ func (p *wifiProvider) updateNetworks(st *wifiStatus, ws map[string]string, idle
 	// scans off the groups' band.
 	// They go on as usual as soon as neither is so, for a scan request, and
 	// never under a join the owner asked for.
-	if joining == "" {
+	if joining == "" || !p.saveRetry.IsZero() {
 		p.mu.Lock()
 		other := p.other
 		p.mu.Unlock()
@@ -653,7 +682,9 @@ func (p *wifiProvider) updateNetworks(st *wifiStatus, ws map[string]string, idle
 		if held && h.session != "" && !searching {
 			st.Paused = h.session
 		}
-		p.reviewBands(st, ws, sess, held)
+		if joining == "" {
+			p.reviewBands(st, ws, sess, held)
+		}
 	}
 }
 
@@ -1088,6 +1119,7 @@ func (p *wifiProvider) release(why error, toCar bool) {
 	p.mu.Lock()
 	owned, l := p.owned, p.link
 	p.owned, p.joining, p.link = false, "", nil
+	p.saveRetry, p.stuckSince = time.Time{}, nil
 	p.mu.Unlock()
 	if l != nil {
 		l.end(why)
@@ -1298,7 +1330,7 @@ func (p *wifiProvider) forget(ssid string) error {
 func (p *wifiProvider) cancelJoin() {
 	p.mu.Lock()
 	joining := p.joining
-	p.joining = ""
+	p.joining, p.saveRetry = "", time.Time{}
 	p.mu.Unlock()
 	if joining != "" {
 		p.wpa.reload()

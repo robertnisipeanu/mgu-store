@@ -3,39 +3,21 @@
 const DESIGN = { w: 2880, h: 960 };
 const APP_AREA = { x: 0, y: 76, w: 2880, h: 764 };
 
-const F = (key, kind, def) => ({ key, kind, def });
-const SIZE = F('size', 'int', 0);
-
-const ELEMENTS = {
-    text: { fields: [F('text', 'text', 'Hello'), F('size', 'int', 48), F('font', 'select', 'label'),
-        F('align', 'select', 'left'), F('color', 'color', 'text'), F('wrap', 'bool', false)] },
-    rect: { fields: [F('color', 'color', 'panelTop'), F('radius', 'num', 16)] },
-    tabs: { fields: [F('items', 'text', 'Comfort,Cluster,Lighting,Multimedia'), F('sel', 'int', 0),
-        F('style', 'select', 'joined'), SIZE, F('color', 'color', '')] },
-    field: { fields: [F('text', 'text', 'Turn on the fog lights'), F('label', 'text', ''), F('caret', 'bool', false),
-        F('focus', 'bool', false), F('align', 'select', 'left'), SIZE] },
-    progress: { fields: [F('label', 'text', 'Recording storage'), F('right', 'text', 'Free 82 GB'),
-        F('sub', 'text', 'USB · 128 GB'), F('min', 'num', 0), F('max', 'num', 100), F('value', 'num', 36),
-        F('percent', 'bool', true), SIZE, F('color', 'color', '')] },
-    appIcon: { fields: [F('icon', 'text', ''), F('vicon', 'vicon', 'gauge'), F('letter', 'text', ''),
-        F('kind', 'select', 'app'), F('colors', 'text', '#ff4b55,#a8101c'), F('badge', 'select', ''), F('progress', 'num', -1)] },
-    appGrid: { fields: [F('items', 'lines',
-        'Car Data, Update 1.1.4, gauge, #ff4b55\nFault Codes, Installed, wrench, #ffc24d\nDrag Timer, 1.1.2 · 0.9 MB, stopwatch, #5fb4ff'),
-    F('cols', 'int', 5), F('tileH', 'int', 274), F('top', 'int', 0), F('empty', 'text', 'No apps')] },
-    appList: { fields: [F('items', 'lines',
-        'Car Data, 1.1.3 → 1.1.4, chip:Update, gauge\nFault Codes, 1.1.1, chevron, wrench'),
-    F('rowH', 'int', 120), F('top', 'int', 0), F('empty', 'text', 'Nothing here')] },
-    chips: { fields: [F('items', 'text', 'Version 1.1.4|text; 0.9 MB|text; App|#3d9bff'), F('align', 'select', 'left')] },
-    sideNav: { fields: [F('items', 'lines', 'Store, grid\nInstalled, check, 2\nUSB, usb\nSettings, gear'), F('sel', 'int', 0)] },
-    vbutton: { fields: [F('text', 'text', 'Install'), F('vicon', 'vicon', 'arrowDown'), F('style', 'select', 'primary'),
-        F('color', 'color', ''), F('disabled', 'bool', false), SIZE] },
-    keyboard: { fields: [F('shift', 'bool', false), F('layout', 'select', 'url'), F('go', 'text', 'Next'),
-        F('symbols', 'bool', false), F('sym', 'bool', false)] },
-    qr: { fields: [F('text', 'text', '')] },
-    sheet: { fields: [F('dim', 'num', 0.55), F('radius', 'num', 32)] },
+const DEFAULTS = {
+    text: { text: 'Hello', size: 48, font: 'label', align: 'left', color: 'text', wrap: false },
+    rect: { color: 'panelTop', radius: 16 },
+    tabs: { items: 'Comfort,Cluster,Lighting,Multimedia', sel: 0, style: 'joined', size: 0 },
+    field: { text: 'Turn on the fog lights', label: '', caret: false, focus: false, align: 'left', size: 0 },
+    progress: { label: 'Recording storage', right: 'Free 82 GB', sub: 'USB · 128 GB', min: 0, max: 100, value: 36, percent: true, size: 0 },
+    appIcon: { icon: '', vicon: 'gauge', letter: '', kind: 'app', colors: '#ff4b55,#a8101c', badge: '', progress: -1 },
+    appGrid: { cols: 5, tileH: 274, top: 0, empty: 'No apps' },
+    appList: { rowH: 120, top: 0, empty: 'Nothing here' },
+    chips: { align: 'left' },
+    sideNav: { sel: 0 },
+    vbutton: { text: 'Install', vicon: 'arrowDown', style: 'primary', disabled: false, size: 0 },
+    keyboard: { shift: false, layout: 'url', go: 'Next', symbols: false, sym: false },
+    qr: { text: '' },
+    sheet: { dim: 0.55, radius: 32 }
 };
 
-// reduce, not Object.fromEntries: runs in apps on the car (Node 8)
-const defaults = (type) => ELEMENTS[type].fields.reduce((o, f) => { o[f.key] = f.def; return o; }, {});
-
-module.exports = { DESIGN, APP_AREA, ELEMENTS, defaults };
+module.exports = { DESIGN, APP_AREA, DEFAULTS };

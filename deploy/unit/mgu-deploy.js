@@ -788,14 +788,12 @@ var carrySpentMs = 0, carryLater = false;
  * (clock ticks after boot, USER_HZ 100) plus the boot time, to the 10 ms
  * of /proc/uptime (btime, whole seconds, when that is unreadable). */
 function processStart(pid) {
-    var bt = bootTime(), text, rest, up;
+    var bt = bootTime(), up;
     try { up = parseFloat(fs.readFileSync(path.join(CFG.proc, 'uptime'), 'utf8')); } catch (e) { up = 0; }
     if (up > 0) bt = nowS() - up;
     if (bt === null) return null;
-    try { text = fs.readFileSync(path.join(CFG.proc, String(pid), 'stat'), 'utf8'); } catch (e) { return null; }
-    rest = text.slice(text.lastIndexOf(')') + 2).split(' ');
-    var ticks = Number(rest[19]);
-    return isFinite(ticks) && rest.length > 19 ? bt + ticks / 100 : null;
+    var st = procStatInfo(pid), ticks = st && Number(st.ticks);
+    return st && isFinite(ticks) ? bt + ticks / 100 : null;
 }
 /* oapcontroller counts every death of the app manager's node child as a
  * crash and forgets the count only once the respawned child has stayed up
@@ -2987,7 +2985,7 @@ function foreignStore(a) {
     if (a.id === 'mgu-updater') {
         var conf = {};
         text('updater.conf').split('\n').forEach(function (l) {
-            var m = /^(\w+)\s*=\s*(.*?)\s*$/.exec(l);
+            var m = /^[ \t\r\f]*([a-z_]+)[ \t\r\f]*=[ \t\r\f]*(.*?)[ \t\r\f]*$/.exec(l);
             if (m) conf[m[1]] = m[2];
         });
         if (conf.store_app && conf.store_app !== STORE_APP) why = conf.store_app;
@@ -4392,10 +4390,14 @@ function placeTool(a, state, tx) {
     (c.enable || []).forEach(function (en) {
         if (/\.socket$/.test(en.unit)) tx.socketsActive[en.unit] = unitState(en.unit, 'is-active') === 'active';
     });
-    /* The manifest holds every file's checksum: the same version with the
-     * same manifest is the running payload. */
+    /* A repair from the kept copy only lays the units and drop-ins. Only
+     * a full artifact can replace a damaged payload under the same manifest. */
     var samePayload = before === c.version &&
-        bytesEqualFile(fs.readFileSync(path.join(a.dir, 'component.json')), path.join(dest, 'component.json'));
+        bytesEqualFile(fs.readFileSync(path.join(a.dir, 'component.json')), path.join(dest, 'component.json')) &&
+        (a.repair || c.files.every(function (f) {
+            var p = path.join(dest, f.path), st = lstatOrNull(p);
+            return st && st.isFile() && (st.mode & 0o7777) === octalMode(f.mode) && sha256File(p) === f.sha256;
+        }));
     say('installing tool ' + c.id + ' ' + c.version);
     if (!samePayload) {
         var partial = dest + '.partial-' + process.pid, aside = dest + '.old-' + process.pid;
@@ -5794,15 +5796,16 @@ function customAppsRemove(id) {
     writeCustomApps(c);
     return true;
 }
-function placePreinstalled(a) {
+function placePreinstalled(a, withDas) {
+    var sha = withDas && sha256File(a.file);
     requireStorage(CFG.rootfs, fs.statSync(a.file).size, 1);
-    var dest = path.join(preinstalledDir(), a.id + '@' + a.version + '.tgz');
-    var sha = sha256File(a.file), ops = [];
+    var dest = path.join(preinstalledDir(), a.id + '@' + a.version + '.tgz'), ops = [];
+    if (!withDas) sha = sha256File(a.file);
     preinstalledFor(a.id).forEach(function (p) {
         if (p !== dest) ops.push({ type: 'delete', path: p });
     });
     ops.push({ type: 'copy', src: a.file, path: dest, mode: 0o644, uid: 0, gid: 0 });
-    rootfsWindow(ops);
+    rootfsWindow(withDas ? ops.concat(dasOps(dasEdits(a.id, true))) : ops);
     if (sha256File(dest) !== sha) throw fail('preinstalled package checksum mismatch at ' + dest);
 }
 /* Whether the app manager records where it installed an app from (its
@@ -5902,10 +5905,12 @@ function managerStale() {
  * younger than the bounce minimum (a bounce of this run, app-privacy's
  * among them, or a boot just now) is given until then. */
 function waitStartedUp(what) {
-    var m = managerStart(), told = -Infinity;
-    for (;;) {
-        if (!m) return;
-        var left = m.started === null ? CFG.bounceMinUpS : m.started + CFG.bounceMinUpS - nowS();
+    var m = managerStart(), told = -Infinity, from = monoS();
+    while (m) {
+        // Observing the same pid bounds the wait even without a readable start time.
+        var age = monoS() - from;
+        if (m.started !== null) age = Math.max(age, nowS() - m.started);
+        var left = CFG.bounceMinUpS - age;
         if (left <= 0) return;
         if (monoMs() - told >= CFG.inplaceReportMs) {
             say('waiting ' + Math.ceil(left) + 's more for the app manager (pid ' + m.pid + '), up ' +
@@ -5915,7 +5920,7 @@ function waitStartedUp(what) {
         }
         sleepMs(Math.min(1000, Math.ceil(left * 1000)));
         var now = managerStart();
-        if (now && m && now.pid !== m.pid) told = -Infinity;
+        if (now && now.pid !== m.pid) { told = -Infinity; from = monoS(); }
         m = now;
     }
 }
@@ -7639,9 +7644,17 @@ function ensureBootUnit(state, unit, name) {
     var src = path.join(HERE, unit);
     if (!fs.existsSync(src)) throw refuse(unit + ' missing beside mgu-deploy.js');
     selfInstall(); // the unit runs the installed tool through its shim
+    var ops = bootUnitOps(state, unit, name, src, APPLY_WANTS);
+    if (ops.length) {
+        rootfsWindow(ops);
+        runOk(CFG.systemctl, ['daemon-reload']);
+        say(unit + ' installed');
+    }
+}
+function bootUnitOps(state, unit, name, src, wants) {
     // its recmgr entry on disk before the unit and its link
     var rec = recmgrOp([name], []), ops = rec ? [rec] : [];
-    var unitDest = path.join(CFG.systemd, unit), link = path.join(CFG.systemd, APPLY_WANTS, unit), cur = null;
+    var unitDest = path.join(CFG.systemd, unit), link = path.join(CFG.systemd, wants, unit), cur = null;
     if (!bytesEqualFile(fs.readFileSync(src), unitDest)) {
         ops.push({ type: 'copy', src: src, path: unitDest, mode: 0o644 });
     }
@@ -7651,11 +7664,7 @@ function ensureBootUnit(state, unit, name) {
         ops.push({ type: 'mkdir', path: path.dirname(link) });
         ops.push({ type: 'symlink', path: link, target: '../' + unit });
     }
-    if (ops.length) {
-        rootfsWindow(ops);
-        runOk(CFG.systemctl, ['daemon-reload']);
-        say(unit + ' installed');
-    }
+    return ops;
 }
 /* MainApp-21 gives an app a tile, and lets it start, only when its
  * rhmiData/application.json has an appletId. The app's tile registers with
@@ -8186,17 +8195,6 @@ function rollbackAppId8(backup, state, tx) {
             ' is back from the next start of the head unit');
     }
 }
-/* The package and the das lines in one rootfs window, the custom_apps.json
- * entry after them; what they replace is in the install's snapshot. */
-function placeId8(a) {
-    var dest = path.join(preinstalledDir(), a.id + '@' + a.version + '.tgz'), sha = sha256File(a.file);
-    requireStorage(CFG.rootfs, fs.statSync(a.file).size, 1);
-    var ops = preinstalledFor(a.id).filter(function (p) { return p !== dest; }).map(function (p) { return { type: 'delete', path: p }; });
-    ops.push({ type: 'copy', src: a.file, path: dest, mode: 0o644, uid: 0, gid: 0 });
-    rootfsWindow(ops.concat(dasOps(dasEdits(a.id, true))));
-    if (sha256File(dest) !== sha) throw fail('preinstalled package checksum mismatch at ' + dest);
-    customAppsPut(a.id, null, ID8_START_TYPE);
-}
 /* True once the running MainApp-21 installed or updated the app in place;
  * false when it is to be queued instead, with what was placed for it put
  * back from the install's snapshot. Throws when MainApp-21's installer
@@ -8222,7 +8220,8 @@ function installLiveId8(a, existing, state, backup) {
     a.noKeychain = existing && !(kc && kc.size > 0) ? existing.uid : null;
     var placed = DAS.map(dasFile).concat([customAppsFile()], id8LiveTouched(a.id, a.version)
         .filter(function (p) { return path.dirname(p) === preinstalledDir(); }));
-    placeId8(a);
+    placePreinstalled(a, true);
+    customAppsPut(a.id, null, ID8_START_TYPE);
     var r = installInPlace(a, existing), uid = r.uid;
     if (r.ranFailed) {
         throw fail('MainApp-21 could not ' + (existing ? 'update ' : 'install ') + a.id + ' ' + a.version + ': ' +
@@ -9297,19 +9296,7 @@ function ensureFallback(state, keepRunning) {
     var was = fallbackPresent();
     if (!fs.existsSync(fallbackUnitSource())) throw refuse(FALLBACK_UNIT + ' missing beside mgu-deploy.js');
     selfInstall(); // the boot unit runs current/fallback_build.js
-    // its recmgr entry on disk before the unit and its link
-    var rec = recmgrOp([FALLBACK_NAME], []), ops = rec ? [rec] : [];
-    var unitDest = path.join(CFG.systemd, FALLBACK_UNIT);
-    var link = path.join(CFG.systemd, 'multi-user.target.wants', FALLBACK_UNIT), cur = null;
-    if (!bytesEqualFile(fs.readFileSync(fallbackUnitSource()), unitDest)) {
-        ops.push({ type: 'copy', src: fallbackUnitSource(), path: unitDest, mode: 0o644 });
-    }
-    try { cur = fs.readlinkSync(link); } catch (e) { /* not enabled */ }
-    if (cur !== '../' + FALLBACK_UNIT) {
-        if (!fs.existsSync(path.dirname(link))) noteCreatedDir(state, path.dirname(link));
-        ops.push({ type: 'mkdir', path: path.dirname(link) });
-        ops.push({ type: 'symlink', path: link, target: '../' + FALLBACK_UNIT });
-    }
+    var ops = bootUnitOps(state, FALLBACK_UNIT, FALLBACK_NAME, fallbackUnitSource(), 'multi-user.target.wants');
     if (ops.length) {
         rootfsWindow(ops);
         daemonReload();

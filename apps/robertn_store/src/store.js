@@ -139,7 +139,7 @@ const ID8_CELLS = { Text: 'PrimaryText', Text1stCol: 'PrimaryText', Text2ndCol: 
 const ID8_LABELS = new Set(['storeStatus', 'storeSourcesStatus', 'storeSrcError', 'storeAccountsStatus', 'storeAccountName',
     'storeAccountSources', 'storeLoginCode', 'storeLoginUrl', 'storeLoginStatus', 'storeRemoveName', 'storeRemoveTools', 'storePhoneUrl',
     'storePhoneError', 'storeSrcAppLabel', 'storeSrcAppUrl', 'storePickStatus', 'storeSrcCodeNote', 'storeCodeName', 'storeOfferNote', 'storeOfferDesc',
-    'storeWifiStatus', 'storeWifiNote', 'storePreferStatus']);
+    'storeWifiStatus', 'storeWifiNote', 'storePreferStatus', 'storeDNSStatus']);
 
 /* tools/gen_rhmi.js */
 const S = {
@@ -366,7 +366,8 @@ class Store extends OnlineApp {
         this._offer = null;             // the offer whose widget page is open: { source, id }
         this._codeId = null;            // the code the Remove licence code confirm step names (of _sourceId)
         this._codeNote = null;          // the last code's progress or refusal: { source, text, error }
-        this._codeAdding = null;        // a code-add sent: { source, before (the code ids then), timer }
+        this._codeSeq = 0;
+        this._codeAdding = null;        // a code-add sent: { source, rid, timer }
         this._codeRemoving = null;      // the source of the last code-remove sent
         this._qr = { login: { key: null, file: null, chain: Promise.resolve() },
             phone: { key: null, file: null, chain: Promise.resolve() }, app: { key: null, file: null, chain: Promise.resolve() },
@@ -435,7 +436,9 @@ class Store extends OnlineApp {
             this._st = localized(st);
             this._drawn.setSources(st.sources);
             this._tokenAdded(st);
-            this._codeAdded(st);
+            if (this._codeAdding && st.rid === this._codeAdding.rid) {
+                this._endCodeAdd({ kind: 'added' });
+            }
             this._reprobe();
             this._render();
         });
@@ -475,7 +478,7 @@ class Store extends OnlineApp {
                 away();
             }
         });
-        this._client.on('reply-error', (msg, op) => {
+        this._client.on('reply-error', (msg, op, rid) => {
             // an updater before 0.8.7 does not know hello: nothing to do
             if (op === 'hello') {
                 return;
@@ -485,12 +488,6 @@ class Store extends OnlineApp {
             if (op === 'login-start' && this._login.waiting) {
                 this._login = { waiting: false, refusal: String(msg) };
                 this._render();
-            } else if (op === 'source-probe' && this._pick && /^unknown op/.test(String(msg))) {
-                // an updater before 0.7.0: the repo is added as typed, and the updater picks
-                const repo = this._pick.repo;
-                this._endPick();
-                this._note(null);
-                this._sendSource({ type: 'github', repo });
             } else if (op === 'source-probe' && this._pick && !this._pick.probe) {
                 this._probed({ type: 'probe', repo: this._pick.repo, status: 'refused', error: String(msg) });
             } else if (UPLINK_OPS.indexOf(op) >= 0) {
@@ -520,7 +517,7 @@ class Store extends OnlineApp {
                 this._render();
             } else if (op === 'token-add' && this._tokenAdding) {
                 this._endTokenAdd({ kind: 'refused', error: String(msg) });
-            } else if (op === 'code-add' && this._codeAdding) {
+            } else if (op === 'code-add' && this._codeAdding && rid === this._codeAdding.rid) {
                 this._endCodeAdd({ kind: 'refused', error: String(msg) });
             } else if (op === 'code-remove') {
                 this._codeMsg(this._codeRemoving, { kind: 'remove-refused', error: String(msg) });
@@ -1488,24 +1485,15 @@ class Store extends OnlineApp {
                 return;
             }
             logger.info(`add a code to ${sourceId}`);
-            if (!this._connected || !this._st || !this._privileged({ op: 'code-add', source: sourceId, code })) {
+            // A previous lookup can still finish, even for this same source.
+            const rid = ++this._codeSeq;
+            if (!this._connected || !this._st || !this._privileged({ op: 'code-add', source: sourceId, code, rid })) {
                 note({ kind: 'refused', error: notSentWhy() });
                 return;
             }
-            const now = this._source(sourceId);
-            const before = new Set((now && now.codes || []).map((c) => c.id));
-            this._codeAdding = { source: sourceId, before, timer: setTimeout(() => this._endCodeAdd(null), CODE_ADD_MS) };
+            this._codeAdding = { source: sourceId, rid, timer: setTimeout(() => this._endCodeAdd(null), CODE_ADD_MS) };
             note({ kind: 'checking' });
         });
-    }
-
-    /* A state whose source has a code it did not have before the code-add ends it. */
-    _codeAdded(st) {
-        const pending = this._codeAdding;
-        const src = pending && (st.sources || []).find((x) => x.id === pending.source);
-        if (src && (src.codes || []).some((c) => !pending.before.has(c.id))) {
-            this._endCodeAdd({ kind: 'added' });
-        }
     }
 
     _endCodeAdd(m) {
@@ -2057,23 +2045,34 @@ class Store extends OnlineApp {
         Object.keys(this._qr).forEach((k) => { this._qr[k].key = null; });
     }
 
-    /* Writes a cell only when its value changed, so the state stream (every
-     * 250 ms while downloading) costs the HMI one write per changed cell. */
-    _set(name, cell, value, type, row = 0) {
+    /* The updater can send the same values every 250 ms during downloads.
+     * A late failure must not invalidate a newer write of the same value. */
+    async _write(name, key, value, send) {
         const comp = this._components[name];
+        const last = this._written[key];
+        if (!comp || (last && last.value === value) || !this._writable(name)) {
+            return;
+        }
+        const write = { value };
+        this._written[key] = write;
+        try {
+            await send(comp);
+        } catch (err) {
+            if (this._written[key] === write) {
+                delete this._written[key];
+            }
+            logger.warn(`${key} failed: ${err && err.message}`);
+        }
+    }
+
+    _set(name, cell, value, type, row = 0) {
         if (this._hmi === 'ID8' && !ID8_LABELS.has(name)) {
             if (cell === 'Progress') {
                 return;
             }
             cell = ID8_CELLS[cell] || cell;
         }
-        const key = `${name}.${row}.${cell}`;
-        if (!comp || this._written[key] === value || !this._writable(name)) {
-            return;
-        }
-        this._written[key] = value;
-        Promise.resolve(comp.setValue(row, cell, value, type))
-            .catch((err) => logger.warn(`render ${key} failed: ${err && err.message}`));
+        this._write(name, `${name}.${row}.${cell}`, value, (comp) => comp.setValue(row, cell, value, type));
     }
 
     _show(name, visible) {
@@ -2085,14 +2084,7 @@ class Store extends OnlineApp {
     }
 
     _boolProperty(name, property, on) {
-        const comp = this._components[name];
-        const key = `${name}.${property.toLowerCase()}`;
-        if (!comp || this._written[key] === on || !this._writable(name)) {
-            return;
-        }
-        this._written[key] = on;
-        Promise.resolve(comp.setProperty(property, on ? 1 : 0, 'UInt'))
-            .catch((err) => logger.warn(`${key} failed: ${err && err.message}`));
+        this._write(name, `${name}.${property.toLowerCase()}`, on, (comp) => comp.setProperty(property, on ? 1 : 0, 'UInt'));
     }
 
     /* A label: shown with its text, hidden when there is none. */
@@ -2417,24 +2409,28 @@ class Store extends OnlineApp {
      * _cols gives). A cell written to a row past the count makes the SDK
      * grow the list to that row, which would undo a larger count still being
      * set; so cells wait until the count is set. */
-    _renderList(name, rows) {
+    async _renderList(name, rows) {
         const comp = this._components[name];
         this._show(name, rows.length > 0);
         if (!comp || this._sizing[name] || !this._writable(name)) {
             return;
         }
         const countKey = `${name}.rows`;
-        if (this._written[countKey] !== rows.length) {
-            Object.keys(this._written).filter((k) => k.indexOf(`${name}.`) === 0)
-                .forEach((k) => delete this._written[k]);
-            this._written[countKey] = rows.length;
+        const written = this._written;
+        if (written[countKey] !== rows.length) {
+            Object.keys(written).filter((k) => k.indexOf(`${name}.`) === 0)
+                .forEach((k) => delete written[k]);
             this._sizing[name] = true;
-            Promise.resolve(comp.setRowCount(rows.length))
-                .catch((err) => logger.warn(`row count ${name} failed: ${err && err.message}`))
-                .then(() => {
-                    this._sizing[name] = false;
-                    this._render();
-                });
+            try {
+                await comp.setRowCount(rows.length);
+                written[countKey] = rows.length;
+            } catch (err) {
+                logger.warn(`row count ${name} failed: ${err && err.message}`);
+                return;
+            } finally {
+                this._sizing[name] = false;
+            }
+            this._render();
             return;
         }
         rows.forEach(([label, state], i) => this._pair(name, label, state, i));

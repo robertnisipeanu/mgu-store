@@ -398,7 +398,18 @@ $lines" ;;
 		esac
 	done < "$OUT/layouts"
 fi
-key_of() { (cd "$OUT" && cat "$@") | md5sum | cut -d' ' -f1; }
+key_of() {
+	cd "$OUT" || return 1
+	# /bin/sh reports only md5sum's status. Send cat's success ahead of the digest, outside the pipe.
+	result=$(
+		exec 3>&1
+		{ cat "$@" && printf 'ok ' >&3; } | md5sum
+	) || return 1
+	case $result in 'ok '*) result=${result#ok } ;; *) return 1 ;; esac
+	digest=${result%% *}
+	case $digest in *[!0-9a-f]*) return 1 ;; esac
+	[ "${#digest}" = 32 ] && echo "$digest"
+}
 # with_wide FILES WHAT: the page layout's template with the wide ones FILES (each led by a space) may be mounted (0),
 # or not: no key, its set dropped, or marked failed now (then recorded as dropped, the ones kept of this stamp, and
 # logged: the HMI failed with WHAT).

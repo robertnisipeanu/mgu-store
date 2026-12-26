@@ -253,15 +253,15 @@ eq(own(f), ['Back'], 'nothing to press while it downloads');
 eq([f.values.progress.label, f.values.progress.right, f.values.icon.progress], ['Downloading', '42 %', 0.42]);
 // an app install queued for the next start (iDrive 8): Restart pending and Restart head unit, no Install or Update
 const later = Object.assign(fixture.state(), { busy: null });
-later.components = [Object.assign({}, later.components[3], { pendingReboot: true }), Object.assign({}, later.components[1], { pendingReboot: true })];
+later.components = [later.components[3], later.components[1]].map((c) => Object.assign({}, c, { pendingReboot: true, nextStart: 'install' }));
 const laterOf = (over) => frame(fixture.model(over, later), { textScale: 1, focus: 0, scroll: {} });
 f = laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'car_vitals' }] });
-eq([f.items.map((i) => i.label).slice(0, -4), text(f, 'note1')], [['Restart head unit', 'Back'], 'Restart pending'], 'first install');
+eq([f.items.map((i) => i.label).slice(0, -4), text(f, 'note1')], [['Restart head unit', 'Remove', 'Back'], 'Restart pending'], 'a queued first install can be removed');
 eq(laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'doom' }] }).items.map((i) => i.label).slice(0, -4),
     ['Restart head unit', 'Remove', 'Back'], 'update of an installed app');
 later.busy = { id: 'other', op: 'install', phase: 'install' };
 f = laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'car_vitals' }] });
-eq([f.values.primary.text, f.values.primary.disabled, f.items.map((i) => i.label).slice(0, -4)], ['Restart head unit', true, ['Back']], 'greyed out while another install runs');
+eq([f.values.primary.text, f.values.primary.disabled, f.items.map((i) => i.label).slice(0, -4)], ['Restart head unit', true, ['Remove', 'Back']], 'greyed out while another install runs');
 later.busy = null;
 f = laterOf({});
 eq([f.values.grid.items.map((t) => [t.id, t.sub, t.badge]), f.values.nav.items[1].badge],
@@ -289,11 +289,8 @@ eq([text(f, 'note1'), f.items[0].label], ['Needs setup', 'Set up'], 'its page sa
 setup.components[0].error = 'setup failed: activate exited 3';
 f = frame(fixture.model({ stack: [{ name: 'main' }, { name: 'app', id: 'doom' }] }, setup), { textScale: 1, focus: 0, scroll: {} });
 eq([f.items[0].label, JSON.stringify(f.items[0].act)], ['Try again', JSON.stringify({ do: 'setup', id: 'doom' })], 'a failed Set up: Try again sets it up again');
-// with the updater's nextStart: a queued first install has Remove (drops it), a queued removal none; a failed apply shows why
-later.components = [Object.assign({}, later.components[0], { nextStart: 'install' }),
-    Object.assign({}, later.components[1], { status: 'installed', installed: '1.0.1', nextStart: 'remove' })];
-eq(laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'car_vitals' }] }).items.map((i) => i.label).slice(0, -4),
-    ['Restart head unit', 'Remove', 'Back'], 'a queued first install can be removed');
+// a queued removal cannot be requested again
+later.components[1] = Object.assign({}, later.components[1], { status: 'installed', installed: '1.0.1', nextStart: 'remove' });
 eq(laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'doom' }] }).items.map((i) => i.label).slice(0, -4),
     ['Restart head unit', 'Back'], 'a queued removal: not offered again');
 eq(text(laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'car_vitals' }, { name: 'confirm', kind: 'remove', id: 'car_vitals' }] }), 'title'),

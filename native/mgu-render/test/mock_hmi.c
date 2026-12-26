@@ -22,6 +22,7 @@
 
 #include <wayland-server.h>
 
+#include "rgb_crc.h"
 #include "ivi-application-server-protocol.h"
 #include "wayland-drm-server-protocol.h"
 
@@ -30,17 +31,6 @@ static int opt_drm, opt_prime = 1, opt_refuse, opt_refuse_w;
 struct dbuf { int fd; int w, h; uint32_t stride; int held; };
 /* current_gone: the shown buffer destroyed (a client that goes away destroys its buffers before its surface) */
 struct surf { struct wl_resource *pending, *current; struct wl_list frames; struct wl_listener current_gone; int watching; };
-
-static uint32_t crc_table[256];
-static uint32_t crc32_rgb(const uint8_t *p, int w, int h, uint32_t stride)
-{
-    uint32_t c = 0xffffffffu;
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++)
-            for (int k = 0; k < 3; k++)
-                c = crc_table[(c ^ p[(size_t)y * stride + (size_t)x * 4 + k]) & 0xff] ^ (c >> 8);
-    return c ^ 0xffffffffu;
-}
 
 static void destroy_res(struct wl_client *c, struct wl_resource *r) { (void)c; wl_resource_destroy(r); }
 
@@ -287,11 +277,7 @@ static void on_term(int s) { (void)s; quit = 1; }
 
 int main(int argc, char **argv)
 {
-    for (uint32_t i = 0; i < 256; i++) {
-        uint32_t c = i;
-        for (int k = 0; k < 8; k++) c = c & 1 ? 0xedb88320u ^ (c >> 1) : c >> 1;
-        crc_table[i] = c;
-    }
+    crc32_rgb_init();
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--drm")) opt_drm = 1;
         else if (!strcmp(argv[i], "--no-prime")) opt_prime = 0;

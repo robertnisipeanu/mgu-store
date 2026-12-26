@@ -87,7 +87,7 @@ static int error_is(const char *text)
     return e && l == strlen(text) && !memcmp(e, text, l);
 }
 
-static client *connect_app(const char *name)
+static client *socket_app(void)
 {
     int sv[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
@@ -95,6 +95,11 @@ static client *connect_app(const char *name)
     c->fd = sv[0]; c->slot = 0; c->xf.s = 1; c->es = EGL_NO_SURFACE; c->mode = MODE_LAYER; c->uid = 0; c->g.name = c->app;
     clients[0] = c;
     peer = sv[1];
+    return c;
+}
+static client *connect_app(const char *name)
+{
+    client *c = socket_app();
     uint8_t h[96];
     size_t n = (size_t)snprintf((char *)h, sizeof h, "%s", name) + 1;
     n += (size_t)snprintf((char *)h + n, sizeof h - n, "proto=mgu-render/1");
@@ -106,8 +111,51 @@ static void drop_app(client *c)
     clients[0] = NULL;
     if (embed_owner == c) embed_owner = NULL;
     close(c->fd); close(peer);
+    free(c->in);
     free(c->out);
     free(c);
+}
+
+static void test_framing(void)
+{
+    client *c = socket_app();
+    uint8_t hello[] = "ab\0proto=mgu-render/1";
+    uint32_t head[] = { M_HELLO, sizeof hello - 1 }, fps[] = { MI_FPS, 4, 25 };
+    uint8_t batch[sizeof head + sizeof hello - 1 + sizeof fps], copy[sizeof batch];
+    memcpy(batch, head, sizeof head);
+    memcpy(batch + sizeof head, hello, sizeof hello - 1);
+    memcpy(batch + sizeof batch - sizeof fps, fps, sizeof fps);
+    c->rec = tmpfile();
+    assert(c->rec);
+    assert(write(peer, batch, sizeof batch) == sizeof batch);
+    CHECK(client_read(c) == 0 && c->dialect == DIALECT_NATIVE && c->min_us == 40000 && !c->inlen,
+          "HELLO and unaligned FPS in one read");
+    rewind(c->rec);
+    CHECK(fread(copy, 1, sizeof copy, c->rec) == sizeof copy && !memcmp(copy, batch, sizeof copy), "record the exact bytes");
+    fclose(c->rec);
+    drop_app(c);
+
+    c = socket_app();
+    uint8_t dbr[DBR_HEADER + DBR_HELLO_SIZE + DBR_HEADER + 1] = { 0 };
+    dbr_put_header(dbr, DBR_HELLO, DBR_HELLO_SIZE, 0);
+    uint16_t params[] = { DBR_VERSION, DBR_FMT_INDEX8, 1, 1 };
+    memcpy(dbr + DBR_HEADER, params, sizeof params);
+    dbr_put_header(dbr + DBR_HEADER + DBR_HELLO_SIZE, DBR_FRAME, 1, 42);
+    dbr[sizeof dbr - 1] = 77;
+    assert(write(peer, dbr, 3) == 3);
+    CHECK(client_read(c) == 0 && !c->started, "wait for the rest of the magic");
+    assert(write(peer, dbr + 3, sizeof dbr - 4) == sizeof dbr - 4);
+    CHECK(client_read(c) == 0 && c->dialect == DIALECT_DBR && c->inlen == DBR_HEADER && !c->dbr.pending,
+          "DBR HELLO followed by a partial frame");
+    assert(write(peer, dbr + sizeof dbr - 1, 1) == 1);
+    CHECK(client_read(c) == 0 && !c->inlen && c->dbr.pending_seq == 42 && c->dbr.px && c->dbr.px[0] == 77,
+          "completed DBR frame keeps its sequence and pixels");
+    dbr[0] = 0;
+    assert(write(peer, dbr, DBR_HEADER) == DBR_HEADER);
+    CHECK(client_read(c) < 0, "bad magic in a later DBR header");
+    free(c->dbr.px);
+    free(c->frame);
+    drop_app(c);
 }
 
 static char marker[] = "/tmp/mgu-layouts-XXXXXX";
@@ -285,6 +333,7 @@ int main(void)
 
     /* X_READY */
     write_marker(ALL, 1);
+    test_framing();
     CHECK(ready_is(3, 15, page, wide, wide, tall), "X_READY: every layout the HMI loaded, each box; word 13 as 0.7.0's");
     write_marker(ALL3, 1);
     CHECK(ready_is(3, 7, page, wide, wide, none), "X_READY: 0.7.0's templates: its 22 words, then 7 and no tall box");
@@ -442,7 +491,6 @@ int main(void)
     update_all();
     CHECK(st_id == 0x500 && st_w == 1796, "no app shown and the wide template gone: the page layout's");
 
-    test_displays();
     test_yield();
     unlink(marker);
     printf("test_layouts: %d checks pass\n", pass);

@@ -291,6 +291,19 @@ func TestScanPruneGoneDevices(t *testing.T) {
 	}
 }
 
+type watchedLink struct {
+	*fakeLink
+	waiting chan struct{}
+}
+
+func (l *watchedLink) Done() <-chan struct{} {
+	select {
+	case l.waiting <- struct{}{}:
+	default:
+	}
+	return l.done
+}
+
 func TestScanUeventAndFallback(t *testing.T) {
 	for msg, want := range map[string]bool{
 		"add@/devices/usb1/1-2\x00ACTION=add\x00SUBSYSTEM=usb\x00DEVTYPE=usb_device\x00": true,
@@ -329,9 +342,21 @@ func TestScanUeventAndFallback(t *testing.T) {
 	listenUevent = func() (*ueventMonitor, error) { return &ueventMonitor{C: uevCh}, nil }
 
 	u := newScanUplink(defaults())
-	l := u.watchPreferred(newFakeLink(), candidate{kind: kindIPhone})
+	attach := func() Link {
+		// Wait for the initial scan so only the uevent or timer can discover the stick.
+		link := &watchedLink{newFakeLink(), make(chan struct{}, 1)}
+		l := u.watchPreferred(link, candidate{kind: kindIPhone})
+		select {
+		case <-link.waiting:
+		case <-time.After(time.Second):
+			l.Close()
+			t.Fatal("watcher did not start")
+		}
+		usbDev(t, "1-5", "12d1", "14dc", 5, hilinkDesc())
+		return l
+	}
+	l := attach()
 	defer l.Close()
-	fakeUSBSysfs(t) // adds kindECM which outranks kindIPhone
 	uevCh <- struct{}{}
 	select {
 	case <-l.Done():
@@ -346,9 +371,8 @@ func TestScanUeventAndFallback(t *testing.T) {
 	// When uevent creation fails, watchPreferred falls back to preferEvery.
 	sysBusUSB = t.TempDir()
 	listenUevent = func() (*ueventMonitor, error) { return nil, errors.New("denied") }
-	l2 := u.watchPreferred(newFakeLink(), candidate{kind: kindIPhone})
+	l2 := attach()
 	defer l2.Close()
-	fakeUSBSysfs(t)
 	select {
 	case <-l2.Done():
 		var pe *preferredError
