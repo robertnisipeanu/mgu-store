@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.6
+
 - Reject a change in frame dimensions during replay. The test installer checks the head unit and the installed build before restoring the Store.
 
 ## 0.8.5

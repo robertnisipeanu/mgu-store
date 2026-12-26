@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.35
+
 - Handle Wi-Fi connection replies that include information elements before the first association. Check imported library versions in the head unit build.
 
 ## 0.7.34

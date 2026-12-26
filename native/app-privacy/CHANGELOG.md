@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.8.3
+
 - Restore the affected files after a partial write or a failed directory sync. Give each settings update its own temporary file.
 
 ## 1.8.2

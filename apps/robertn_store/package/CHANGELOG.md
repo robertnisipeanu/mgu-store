@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.65
+
 - With an updater that reports a failed save, Phone access warns when the setting may change back after a restart.
 
 ## 0.9.64
