@@ -16,7 +16,8 @@
  *                                                     upload new versions, then the catalog
  *
  * A component in GATED publishes a new version to GitHub only when its
- * source commit has a successful commit status release-check/<id>.
+ * source commit has a successful commit status release-check/<id>, and
+ * waits for a check that has no result yet.
  *
  * Builds run on a clean `git archive HEAD` export, never on the working tree,
  * with SOURCE_DATE_EPOCH set to the last commit that touched what the
@@ -41,6 +42,9 @@ const OUT = path.join(__dirname, 'out');
 // what draws an app's picture and what installs every update: published only with a passing
 // release-check/<id> status on its source
 const GATED = ['mgu-render', 'robertn_store', 'mgu-updater', 'mgu-deploy'];
+// how long a publish waits for the release checks that have no result yet, and how often it looks
+const CHECK_WAIT_MINUTES = 60;
+const CHECK_POLL_MS = 20000;
 // what a component carries of the gated ones: published only with theirs passing
 const CARRIES = { 'mgu-store-guard': ['mgu-deploy', 'mgu-updater'] };
 // an app's staged tree (mgu-app.json "tree"); the build names it <id>@<version> (stageTree)
@@ -49,6 +53,10 @@ const DEPLOY = path.join('deploy', 'hu');
 const publishTarget = require('./publish');
 const { compareVersions, hmiList, textsOf, SEMVER, ID } = require('../native/mgu-updater/js/catalog.js');
 const { entryIcons, isIcon } = require('../native/mgu-updater/js/sources.js');
+
+function sleep(ms) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 
 function readJson(file) {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -383,9 +391,35 @@ function gateProblem(c, status, source) {
         return `${where} is missing`;
     }
     if (status.state !== 'success') {
-        return `${where} is ${status.state}`;
+        return `${where} is ${status.state}${status.description ? `: ${status.description}` : ''}`;
     }
     return null;
+}
+
+/* The newest release-check/<id> status of a component's source commit,
+ * waited for until the time `until` (ms) while there is none or it is
+ * pending: the check takes minutes, and a release may start before it ends.
+ * A read that fails during the wait is tried again. */
+function awaitCheck(id, source, until, read = publishTarget.commitStatus, pause = sleep) {
+    const context = `release-check/${id}`;
+    for (let waiting = false; ; waiting = true) {
+        let status = null;
+        try {
+            status = read(source, context);
+        } catch (e) {
+            if (!waiting || Date.now() >= until) {
+                throw e;
+            }
+            console.log(`${e.message}; trying again`);
+        }
+        if ((status && status.state !== 'pending') || Date.now() >= until) {
+            return status;
+        }
+        if (!waiting) {
+            console.log(`waiting up to ${CHECK_WAIT_MINUTES} minutes for ${context} on ${source.slice(0, 12)}`);
+        }
+        pause(CHECK_POLL_MS);
+    }
 }
 
 /* A commit's tree (HEAD's) in a new folder. */
@@ -1089,6 +1123,7 @@ function cmdPublish(ids, dryRun, stamped) {
         const built = stamped && !ids.length ? [] : build(ids, staging, skipped, carried);
         const again = built.length ? build(built.map((e) => e.id), (stagingB = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-publish-b-'))), skipped) : [];
         const uploads = [];
+        const checkUntil = Date.now() + CHECK_WAIT_MINUTES * 60000;
         built.forEach((e) => {
             const p = current.get(e.id);
             const c = all.find((x) => x.id === e.id);
@@ -1100,7 +1135,7 @@ function cmdPublish(ids, dryRun, stamped) {
             const checked = gated.length && publishTarget.describe().startsWith('github:') && (!p || p.version !== e.version);
             const gate = checked && gated.map((x) => {
                 const source = sourceCommit(x, REPO, inputs ? inputs.revision : 'HEAD');
-                const why = gateProblem(x, source ? publishTarget.commitStatus(source, `release-check/${x.id}`) : null, source);
+                const why = gateProblem(x, source ? awaitCheck(x.id, source, checkUntil) : null, source);
                 return why && x !== c ? `${c.id}@${c.version} carries ${why}` : why;
             }).find(Boolean);
             if (!b || b.artifact.sha256 !== e.artifact.sha256) {
@@ -1213,5 +1248,5 @@ if (require.main === module) {
     }
 }
 
-module.exports = { buildRevision, buildIn, components, catalogTexts, catalogEntry, compareVersions, unmetRequires, sourceCommit, gateProblem, GATED, bumpVersion,
+module.exports = { buildRevision, buildIn, components, catalogTexts, catalogEntry, compareVersions, unmetRequires, sourceCommit, gateProblem, awaitCheck, GATED, bumpVersion,
     releaseChangelog, plan, writePlan, prLabels, highWater, regression, setHighest };
