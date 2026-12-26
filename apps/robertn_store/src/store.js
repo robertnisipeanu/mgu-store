@@ -1816,6 +1816,9 @@ class Store extends OnlineApp {
 
     _sendEdit(edit) {
         logger.info(`edit source ${edit.id}`);
+        // with another address it is another source: its page closes once the updater has changed it (_leaveRemovedSource)
+        this._drawn.closePage(isPage('edit'));
+        this._removingSource = edit.id;
         if (!this._privileged(Object.assign({ op: 'source-edit' }, edit))) {
             this._note({ kind: 'refused', op: 'source-edit', error: notSentWhy() });
         }

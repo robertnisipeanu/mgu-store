@@ -208,7 +208,7 @@ func (u *updater) checkSource(id string, read *readWith) *future {
 			})
 		}
 		if u.src[id] != rt {
-			// removed, or its address changed, while it was read
+			// removed, or its channel changed, while it was read
 			rt.checking = nil
 			f.resolve()
 			return

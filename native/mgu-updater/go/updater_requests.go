@@ -32,8 +32,8 @@ var (
 	kindRe  = regexp.MustCompile(`^[a-z]{0,16}$`)
 	pskRe   = regexp.MustCompile(`^[\x20-\x7e]{8,63}$`)
 	labelRe = regexp.MustCompile(`^[^\x00-\x1f\x7f]{0,64}$`)
-	// a source's name cannot read as a repository or an address: no slash or one that looks like it, nothing unseen
-	sourceNameRe = regexp.MustCompile(`^[^\p{C}/\\⁄∕⧸／]{0,64}$`)
+	// letters, digits and a few signs: a source's name does not read as a repository or an address
+	sourceNameRe = regexp.MustCompile(`^[\p{L}\p{M}\p{N} _'&()+-]{0,64}$`)
 )
 
 func ssidOK(v any) bool {
@@ -261,9 +261,10 @@ func (u *updater) sourceAdd(req O, want string) any {
 	return nil
 }
 
-// sourceEdit: a stored source's display name (name, "" for none), and with its
-// type where it is read. It keeps its id, so what is installed from it stays
-// its own.
+// sourceEdit: a stored source's name (name, "" for none), and with its type
+// where it is read. Another address makes it a new source in its place, for
+// which nothing may be installed from it: what is installed shows the address
+// it came from.
 func (u *updater) sourceEdit(req O) any {
 	id := jsStr(req["id"])
 	at := -1
@@ -283,7 +284,7 @@ func (u *updater) sourceEdit(req O) any {
 	if v, has := req["name"]; has {
 		name, ok := v.(string)
 		if name = strings.TrimSpace(name); !ok || !sourceNameRe.MatchString(name) {
-			return "a name is up to 64 characters, without a /"
+			return "a name is up to 64 letters, digits, spaces and - _ ' & ( ) +"
 		}
 		next["name"] = name
 	}
@@ -296,19 +297,24 @@ func (u *updater) sourceEdit(req O) any {
 			return why
 		}
 		next = merged(address, O{"id": id, "name": next["name"]})
+		moved := sourceLabel(next) != sourceLabel(def) && !(next["type"] == "github" && strings.EqualFold(sourceLabel(next), sourceLabel(def)))
+		if moved {
+			if u.installsFrom(id) {
+				return "apps are installed from it: add the other address as a new source"
+			}
+			if len(u.codes.of(id)) > 0 {
+				return "Remove its licence codes before changing its address"
+			}
+			want := ""
+			if next["type"] == "github" {
+				want = repoID(str(next, "repo"))
+			}
+			next["id"] = u.freeSourceID(want, sourceLabel(next))
+		}
 	}
 	next, err := checkStored(next)
 	if err != nil {
 		return err.Error()
-	}
-	// what is installed shows the address it came from, which no edit changes
-	same := sourceLabel(next) == sourceLabel(def) || next["type"] == "github" && strings.EqualFold(sourceLabel(next), sourceLabel(def))
-	if !same && u.installsFrom(id) {
-		return "apps are installed from it: add the other address as a new source"
-	}
-	// a code goes only to the server it was entered for
-	if len(u.codes.of(id)) > 0 && sourceHost(next) != sourceHost(def) {
-		return "Remove its licence codes before changing its server"
 	}
 	list := append([]O(nil), u.stored...)
 	list[at] = next
@@ -320,24 +326,28 @@ func (u *updater) sourceEdit(req O) any {
 		u.changed()
 		return nil
 	}
-	u.dropListing(id)
-	u.adoptOrigins(next)
+	if next["id"] == id {
+		u.dropListing(id)
+	} else {
+		u.forgetSource(def)
+		u.reclaimOrigins(next)
+	}
 	u.addRuntime(next)
 	ch := ""
 	if c := str(next, "channel"); c != "" {
 		ch = ", " + c
 	}
-	logLine(fmt.Sprintf("source %s: %s is %s%s", id, sourceLabel(def), sourceLabel(next), ch))
-	u.checkSource(id, nil)
+	logLine(fmt.Sprintf("source %s: %s is %s (%s%s)", id, sourceLabel(def), str(next, "id"), sourceLabel(next), ch))
+	u.checkSource(str(next, "id"), nil)
 	u.prepareAhead()
 	return nil
 }
 
-// installsFrom: whether something from a source is installed, at the next start
-// too, or an install from it runs or waits.
+// installsFrom: whether anything is recorded as installed from a source, or an
+// install from it runs or waits.
 func (u *updater) installsFrom(id string) bool {
-	for c, v := range u.origins {
-		if obj(v)["source"] == id && (contains(u.pending, c) || u.installedOf(c, "", false) != nil) {
+	for _, v := range u.origins {
+		if obj(v)["source"] == id {
 			return true
 		}
 	}
@@ -356,32 +366,6 @@ func (u *updater) installsFrom(id string) bool {
 		}
 	}
 	return false
-}
-
-// adoptOrigins: what is installed from a removed source of def's repo or URL
-// is def's.
-func (u *updater) adoptOrigins(def O) {
-	changed := false
-	for _, c := range u.origins {
-		o := obj(c)
-		if r, ok := o["removed"].(string); ok && strings.EqualFold(r, sourceLabel(def)) {
-			o["source"] = def["id"]
-			delete(o, "removed")
-			changed = true
-		}
-	}
-	if changed {
-		u.saveOrigins()
-	}
-}
-
-// sourceHost: the server an https source is read from, or "".
-func sourceHost(def O) string {
-	p, err := url.Parse(str(def, "url"))
-	if err != nil {
-		return ""
-	}
-	return strings.ToLower(p.Host)
 }
 
 // sourceProbe: what a GitHub repo offers to be added on, or, with the id of
@@ -728,9 +712,12 @@ func (u *updater) codeAdd(req O, reply replyFn) any {
 			}
 			return
 		}
-		// the answer is from the address the source had: a code goes to no other
-		if u.src[sid] != rt {
-			fail("the source was changed or removed")
+		still := false
+		for _, d := range u.stored {
+			still = still || d["id"] == sid
+		}
+		if !still {
+			fail("no source " + sid)
 			return
 		}
 		u.withCodes(func() { _, err = u.codes.add(sid, code) })

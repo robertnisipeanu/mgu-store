@@ -517,9 +517,6 @@ func (u *updater) withCodes(f func()) {
 
 func (u *updater) setTokenID(rt *runtime, id any) {
 	rt.tokenID = id
-	if now := u.src[str(rt.def, "id")]; now != nil && now != rt {
-		return // a read of the address the source had
-	}
 	if s, ok := id.(string); ok && s != "" {
 		u.tokenIDs.Store(str(rt.def, "id"), s)
 	} else {
