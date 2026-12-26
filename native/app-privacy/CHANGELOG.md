@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.8.4
+
 - Maintenance update for installing and removing privacy settings on older software versions.
 
 ## 1.8.3

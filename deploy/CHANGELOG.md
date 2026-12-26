@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.55
+
 - Repair missing or damaged tool files when reinstalling the same version. Bound the wait for the app manager to start.
 
 ## 0.8.54

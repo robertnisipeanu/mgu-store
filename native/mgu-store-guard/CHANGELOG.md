@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.0.1
+
 - Read the configured Store name correctly when a settings file contains trailing spaces or Windows line endings.
 
 ## 1.0.0

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.36
+
 - Retry saving Wi-Fi settings without dropping the connection. Preserve phone pairing when the stored identity cannot be read, and follow changes to the preferred connection during startup.
 
 ## 0.7.35
