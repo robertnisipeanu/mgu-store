@@ -15,7 +15,18 @@ FROM node:${UNIT_NODE}-stretch AS unit
 FROM node:22.12.0-bookworm
 COPY --from=unit /usr/local/bin/node /usr/local/bin/node8
 DOCKERFILE
-docker run --rm -v "$PWD:/src:ro" -e MGU_TEST_UNIT_NODE=/usr/local/bin/node8 -e MGU_TEST_ONLY -e MGU_TEST_INSTALL_EXE mgu-deploy-test \
-    sh -c 'cp -R /src /w && cd /w && node deploy/test/run.js'
-docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined -v "$PWD:/src:ro" -e MGU_TEST_UNIT_NODE=/usr/local/bin/node8 -e MGU_TEST_MOUNTS=1 mgu-deploy-test \
-    sh -c 'cp -R /src /w && cd /w && node deploy/test/run.js'
+# Tests build artifacts in their own writable tree. A local checkout can
+# carry gigabytes of renderer frames and unrelated native builds.
+run_tests() {
+    docker run --rm -v "$PWD:/src:ro" -w /w -e MGU_TEST_UNIT_NODE=/usr/local/bin/node8 "$@" mgu-deploy-test \
+        bash -eo pipefail -c '
+            tar -C /src --exclude=./.git --exclude="./native/*/build" --exclude=./release/out --exclude=./release/published -cf - . | tar -xf -
+            exec node deploy/test/run.js'
+}
+
+if [ "${MGU_TEST_ONLY:-}" != testId8Mounts ]; then
+    run_tests -e MGU_TEST_ONLY -e MGU_TEST_INSTALL_EXE
+fi
+case ,${MGU_TEST_ONLY:-}, in
+    ,,|*,testId8Mounts,*) run_tests --cap-add SYS_ADMIN --security-opt apparmor=unconfined -e MGU_TEST_MOUNTS=1 ;;
+esac
