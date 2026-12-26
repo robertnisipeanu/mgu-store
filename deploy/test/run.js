@@ -15312,6 +15312,9 @@ if (MOUNTS) SUITES.push(testId8Mounts);
 const ONLY = MOUNTS ? ['testId8Mounts'] : (process.env.MGU_TEST_ONLY || '').split(',').filter(Boolean);
 let crashed = null;
 try {
+    for (const name of ONLY) {
+        if (name !== 'testId8Mounts' && !SUITES.some((f) => f.name === name)) throw new Error('unknown deploy test: ' + name);
+    }
     // what a suite started ends with it: a fake manager holds one of the user's inotify instances (128 by default,
     // shared by every process of the user on the host), and a hook without one takes requests only at its 5 s poll
     SUITES.filter((f) => !ONLY.length || ONLY.indexOf(f.name) >= 0).forEach((f) => {
