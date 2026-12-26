@@ -33,7 +33,7 @@ var (
 	pskRe   = regexp.MustCompile(`^[\x20-\x7e]{8,63}$`)
 	labelRe = regexp.MustCompile(`^[^\x00-\x1f\x7f]{0,64}$`)
 	// letters, digits and a few signs: a source's name does not read as a repository or an address
-	sourceNameRe = regexp.MustCompile(`^[\p{L}\p{M}\p{N} _'&()+-]{0,64}$`)
+	sourceNameRe = regexp.MustCompile(`^[\p{L}\p{M}\p{N} _'’&()+-]{0,64}$`)
 )
 
 func ssidOK(v any) bool {

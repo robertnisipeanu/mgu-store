@@ -890,6 +890,21 @@ function run() {
         eq(sent.map(secretless), [{ op: 'source-edit', id: 'idrive7-apps', type: 'https', url: 'https://example.org/c.json' }]);
         app._client.emit('reply-error', 'this is another source: add it instead', 'source-edit');
         eq(app._sourcesNote, 'Edit source failed: this is another source: add it instead');
+        // another address made it another source: its Edit page closes once the speller has given the focus back, then its own
+        const stack = [{ name: 'main' }, { name: 'source', id: 'gone' }, { name: 'edit', id: 'gone' }];
+        const real = [app._drawnUi, app._drawn.stack, app._drawn.mode, app._drawn.pop];
+        app._drawnUi = () => true;
+        Object.assign(app._drawn, { stack, mode: 'embed', pop() { stack.pop(); } });
+        app._sourceId = app._removingSource = 'gone';
+        const left = [null, 'drawn:edit', null, 'drawn:source'].map((page) => {
+            app._focusedPage = page;
+            app._leaveRemovedSource();
+            return stack.length;
+        });
+        eq([left, app._removingSource], [[3, 2, 2, 1], null]);
+        app._drawnUi = real[0];
+        Object.assign(app._drawn, { stack: real[1], mode: real[2] });
+        delete app._drawn.pop;
         // nor is an https source's repo asked about
         app._client.emit('state', Object.assign({}, ST, { sources: [{ id: 'shop', type: 'https', label: 'https://example.org/s.json', name: null, status: 'ok' }] }));
         reset();

@@ -336,7 +336,7 @@ class Store extends OnlineApp {
         this._rows = { app: [], tool: [], source: [], token: [], pick: [], code: [], wifi: [], prefer: [], dns: [] };
         this._sizing = {};              // lists whose row count is being set
         this._sourceId = null;          // the source whose page is open
-        this._removingSource = null;    // the source this Store asked the updater to remove
+        this._removingSource = null;    // the source this Store asked the updater to remove, or to edit (another address makes it another source)
         this._removalRefused = false;
         this._focusedPage = null;       // the page the HMI last gave its focus: a widget state, or 'drawn:<page>'
         this._removeId = null;          // the component the Remove confirm step names
@@ -1604,10 +1604,16 @@ class Store extends OnlineApp {
         }
     }
 
-    /* Closes the page of the source being removed once the HMI has given it
-     * the focus back (the confirm step closed): a close sent while the confirm
-     * step is still closing is lost. _render calls it again on every focus. */
+    /* Closes the page of the source being removed or edited away, its Edit
+     * page first, once the HMI has given it the focus back (the confirm step
+     * or the speller closed): a close sent while that is still closing is
+     * lost. _render calls it again on every focus. */
     _leaveRemovedSource() {
+        if (this._removingSource && this._drawnUi() && this._focusedPage === 'drawn:edit') {
+            this._focusedPage = null;
+            this._drawn.closePage(isPage('edit'));
+            return;
+        }
         const focused = this._drawnUi() ? this._focusedPage === 'drawn:source' : this._focusedPage === S.source;
         if (this._removingSource && this._removingSource === this._sourceId && focused && this._pageShown('source', isPage('source'))) {
             this._removingSource = null;
@@ -1816,8 +1822,6 @@ class Store extends OnlineApp {
 
     _sendEdit(edit) {
         logger.info(`edit source ${edit.id}`);
-        // with another address it is another source: its page closes once the updater has changed it (_leaveRemovedSource)
-        this._drawn.closePage(isPage('edit'));
         this._removingSource = edit.id;
         if (!this._privileged(Object.assign({ op: 'source-edit' }, edit))) {
             this._note({ kind: 'refused', op: 'source-edit', error: notSentWhy() });
