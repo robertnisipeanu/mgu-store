@@ -599,9 +599,14 @@ function requiresOf(source) {
         const name = m[2];
         if (names.has(name) || source[m.index - 1] === '$') continue;
         const before = source.slice(0, m.index);
-        if (/\.\s*$/.test(before) && !/\.\.\.\s*$/.test(before)) continue;
+        const after = source.slice(m.index + 'require'.length);
         try {
-            nodeCheck('module.js', before + '@' + source.slice(m.index + 7));
+            nodeCheck('module.js', before + '(require)' + after);
+        } catch (e) {
+            continue; // A member name cannot be parenthesized.
+        }
+        try {
+            nodeCheck('module.js', before + '@' + after);
         } catch (e) {
             names.add(name);
         }
