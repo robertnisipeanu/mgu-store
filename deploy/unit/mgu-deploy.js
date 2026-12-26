@@ -7434,8 +7434,8 @@ function touchedForUninstall(id) {
  *              new one (confirmId8);
  *   uninstall  its packages, das lines, vsomeip policy folder, uids.txt
  *              line, diag status entries, registry entry, home and personal copies.
- * What goes is moved to id8/trash/<time>/ (the 3 newest kept). The
- * package is installed in npm format (files under package/), with what
+ * The three newest id8/trash/<time>/ folders and any with unfinished
+ * recovery are kept. Packages use npm format (files under package/), with what
  * MainApp-21 needs and it lacks added (id8Complete). */
 var ID8_DIR = path.join(DEPLOY_DIR, 'id8');
 var ID8_PENDING = path.join(ID8_DIR, 'pending.json');
@@ -8263,7 +8263,9 @@ function uninstallLiveId8(id) {
         rmrf(appEntryFile(id) + '.tmp');
         discardOrKeep(home);
         queueId8({ id: id });
-        writePending(readPending(), readUnconfirmed().filter(function (u) { return u.id !== id; }));
+        var pending = readUnconfirmed();
+        writePending(readPending(), pending.filter(function (u) { return u.id !== id; }));
+        pending.forEach(function (u) { if (u.id === id) finishId8Recovery(u); });
         listLocalOnly(id);
     } catch (e) {
         e.taken = true;
@@ -8593,12 +8595,10 @@ function applyId8(c, bin, log) {
     edits = dasEdits(c.id, install);
     var entry = readJsonOrNull(appEntryFile(c.id)), uid = entry && Number(entry.userId) > 0 ? entry.userId : null;
     var paths = [appEntryFile(c.id)].concat(uid ? id8AppFolders(uid) : [], preinstalledFor(c.id)), undo = [];
-    var recovery;
     if (install && uid) {
         kept = keepPreviousId8(c, uid, bin);
         // If undo also fails, this can be the only copy of the user's data.
-        recovery = path.join(bin, '.recover-' + c.id);
-        writeAtomic(recovery, JSON.stringify(kept) + '\n', 0o600);
+        writeAtomic(path.join(bin, '.recover-' + c.id), JSON.stringify(kept) + '\n', 0o600);
     }
     function move(p) { trashPath(p, bin, ops, log, moved); }
     try {
@@ -8623,7 +8623,7 @@ function applyId8(c, bin, log) {
             var changed = edits.filter(function (d) { return fs.readFileSync(d.path, 'utf8') !== d.before; });
             changed.forEach(function (d) { d.text = d.before; });
             rootfsWindow(back.concat(dasOps(changed)));
-            fs.unlinkSync(recovery);
+            finishId8Recovery(kept);
         }
         throw e;
     }
@@ -8646,6 +8646,13 @@ function keepPreviousId8(c, uid, bin) {
     kept.acl = path.join(bin, c.id + '.acl');
     aclRecord(present, kept.acl);
     return kept;
+}
+function finishId8Recovery(u) {
+    // Older versions write pending.json without a recovery marker.
+    if (!u || typeof u.bin !== 'string' || path.dirname(path.resolve(u.bin)) !== ID8_TRASH ||
+        typeof u.id !== 'string' || path.basename(u.id) !== u.id) return;
+    try { fs.unlinkSync(path.join(u.bin, '.recover-' + u.id)); }
+    catch (e) { if (e.code !== 'ENOENT') warn(e.message); }
 }
 function restoreId8Op(bin, p) {
     var from = path.join(bin, p);
@@ -8729,8 +8736,9 @@ function recoverId8(r, bin) {
             if (c !== null) say(r.id + ': back, with its data');
         } else {
             if (!fs.existsSync(r.file) || sha256File(r.file) !== r.sha256) throw fail('its kept package is missing or changed');
-            applyId8({ action: 'install', id: r.id, version: r.version, file: r.file, sha256: r.sha256 }, bin,
+            var previous = applyId8({ action: 'install', id: r.id, version: r.version, file: r.file, sha256: r.sha256 }, bin,
                 function (l) { res.log.push(l); });
+            finishId8Recovery(previous);
             say(r.id + ' ' + r.version + ': installed for MainApp after a reinstall cut short; its data follows at the next start');
         }
         res.ok = true;
@@ -8761,7 +8769,11 @@ function cmdApplyPending() {
     changes = readPending();
     /* each update is looked at once: its record goes before anything moves */
     if (unconfirmed.length) writePending(changes, []);
-    unconfirmed.forEach(function (u) { var r = confirmId8(u, bin); if (r) results.push(r); });
+    unconfirmed.forEach(function (u) {
+        var r = confirmId8(u, bin);
+        if (!r || r.ok) finishId8Recovery(u);
+        if (r) results.push(r);
+    });
     var waiting = changes.filter(updateWaitsForHook);
     waiting.forEach(function (c) {
         say(c.id + ' ' + c.version + ': waits for MainApp-21 to update it in place; ' +
@@ -8790,9 +8802,6 @@ function cmdApplyPending() {
     if (results.length) writeAtomic(ID8_LAST, JSON.stringify({ at: new Date().toISOString(), results: results }, null, 2) + '\n', 0o644);
     changes.forEach(function (c) { if (c.file && waiting.indexOf(c) < 0) rmrf(c.file); });
     writePending(waiting, kept);
-    kept.forEach(function (k) {
-        try { fs.unlinkSync(path.join(bin, '.recover-' + k.id)); } catch (e) { warn(e.message); }
-    });
     if (fs.existsSync(ID8_TRASH)) {
         var keep = kept.map(function (k) { return path.basename(k.bin); });
         var old = fs.readdirSync(ID8_TRASH).sort().filter(function (n) {
