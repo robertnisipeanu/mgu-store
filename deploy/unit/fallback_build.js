@@ -24,7 +24,9 @@
  * install(), update() or uninstall(), so only that app stops and starts
  * (or stops and goes, its tile with it). The request file defaults
  * to /var/opt/mgu-deploy/inplace/request.json; the manager answers in
- * mgu-deploy-inplace.json beside custom_apps.json.
+ * mgu-deploy-inplace.json beside custom_apps.json. On iDrive 7 it also
+ * takes several updates in one request and makes BATCH_AT_ONCE of them at
+ * a time (batchHook).
  *
  * Both fallback anchors must occur exactly once in the stock file. Any
  * other count refuses the build: exit 3, nothing written, so the boot unit
@@ -180,12 +182,23 @@ var HOOK = 'if(!__mguDeployGuard.on);else if(isMainapp&&section===mainAppSection
  * of the requested app's and of the others' each; and when it started
  * that child (early: a start already under way when the hook came up). While a request runs, the status file
  * carries that trace each second, with the manager's network-retry count
- * and whether a retry delay or an NSM resume is pending. */
+ * and whether a retry delay or an NSM resume is pending.
+ *
+ * A request that says when it was written (boot, up: the boot id and the
+ * uptime) is refused by a manager that started after it: the one it was for
+ * is gone. On iDrive 7 an update waits until MainApp's provisioning has
+ * reached the app (batchHook's enabled), which MainApp refuses before as that
+ * of a disabled app, and fails as NOT_PROVISIONED after ENABLE_WAIT_S.
+ *
+ * On iDrive 7 the status file's batch says how many updates the hook makes
+ * at once (0: it takes none together), for a request {id, action: "batch",
+ * apps: [...], pid, notAfter, boot, up} of registered apps, whose own answer
+ * is under apps in the status file (batchHook). */
 /* iDrive 7: the AppManagerStub is the controller's appManager, or on
  * MainApp 6.5.5 and 6.4.8, which have no controller (ID7_NO_CONTROLLER), the hook's
  * appManager itself. */
-var ID7 = { start: 'const g=global.__mguDeployGuard;if(g&&!g.on)return void put({state:"off",why:g.why});', stub: '_',
-    stamp: ',boot:(()=>{try{return fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim()}catch(e){return null}})(),up:require("os").uptime()', installer: 'mgr&&mgr.appManager', run: '"update"===r.action?mgr.update(r.app,"PLATFORM"):' +
+var ID7 = { batch: true, start: 'const g=global.__mguDeployGuard;if(g&&!g.on)return void put({state:"off",why:g.why});', stub: '_',
+    stamp: ',boot:(()=>{try{return fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim()}catch(e){return null}})(),up:require("os").uptime()', installer: 'mgr&&mgr.appManager', run: '"update"===r.action?B.reached(r.app).then(()=>mgr.update(r.app,"PLATFORM")):' +
     '"uninstall"===r.action?mgr.uninstall(r.app):mgr.install(r.app)', args: '(appManager,appRegistry,logger)' };
 var ID7_NO_CONTROLLER = Object.assign({}, ID7, { installer: 'mgr&&(mgr.appManager||mgr)' });
 /* MainApp-21: its provisioning handler's anchor, the hook's (the start-up's
@@ -299,6 +312,242 @@ function tracerSource(s) {
         'stub.' + s + 'forkPromise&&(tr.fork={t:Date.now(),early:!0},end(tr.fork,stub.' + s + 'forkPromise))}';
 }
 
+/* How many apps the hook updates at once (iDrive 7). */
+var BATCH_AT_ONCE = 2;
+/* Several updates in one slot of the AppManagerStub's own queue (iDrive 7).
+ * In the copy as its source text, called with the stub, the _callMethod its
+ * queue runs, the registry, the hook's manager and its log. size: how many
+ * at once, 0 where MainApp has not all it needs; run(r, wanted, said)
+ * settles once every app of r.apps has ended or is left ("left": not begun;
+ * with alone, for a request of its own).
+ *
+ * BMW's own installs and an owner's uninstall wait behind the slot, as
+ * behind any single update. Only updates: a fresh install takes the lowest
+ * free uid, which two at once would share. What the updates share:
+ *  - uids.txt, which each writes twice from the registry: the writes go one
+ *    after another, and once more at the end;
+ *  - trigger_service, which MainApp 8.2.0 and later updates first whenever
+ *    it installs an app: checked once before, then the AppManagement child
+ *    is told it is disabled, which ends its own checks;
+ *  - the installation status file: one write at the end.
+ * The ping before each call would replace a child that is busy for 3 s with
+ * a second one: answered here while the updates run.
+ *
+ * oapcontroller looks at MainApp and its child every second, and treats
+ * them as crashed at 25 % of all cores for 30 s or at a memory limit, which
+ * restarts every app: load() measures as it does (utime and stime; the
+ * private memory, RssAnon and VmSwap in kB). The memory limit is the
+ * provisioned hu_ma_memory_out, which oapcontroller also gives MainApp at its
+ * start as --max_old_space_size, divided by 1024. It measures from the
+ * request on, and no app begins before there are figures; MainApp found at
+ * 25 % may have been so for long, and counts as hot until it is not. An app
+ * begins only when there is room, else after WAIT_S one at a time.
+ *
+ * An app MainApp has as disabled is not begun but left alone, one its
+ * provisioning has not reached after WAIT_S with no other to begin.
+ *
+ * Once the child is gone, no other app begins: those it was updating failed.
+ * wanted(): whether the deploy tool still waits for the rest. */
+function batchHook(stub, callMethod, registry, mgr, log, atOnce) {
+    const fs = require("fs"), path = require("path"), TRS = "trigger_service", WAIT_S = 30, ENABLE_WAIT_S = 300;
+    const fn = (o, m) => !!o && "function" === typeof o[m];
+    const text = f => fs.readFileSync(f, "latin1");
+    /* true, false, or null while provisioning has not reached app id: since MainApp's start, or since
+     * the app's last update, which registers it anew. MainApp takes it in through the queue of its app
+     * starts and entry points, which can take minutes. */
+    const enabled = id => {
+        try {
+            const app = registry.getById(id), on = fn(app, "isEnabled") ? app.isEnabled() : true;
+            return null === on ? null : !!on && (!fn(app, "isAllowed") || !!app.isAllowed());
+        } catch (e) { return true; }
+    };
+    const size = fn(stub, "update") && fn(stub, "_fork") && "function" === typeof callMethod && stub._appRegistry === registry &&
+        fn(registry, "getById") && fn(registry, "writeUidAppNameMappingFile") ? atOnce : 0;
+    /* puts o[k] in place of what is there; returns what takes it out again */
+    const put = (o, k, v) => {
+        const own = Object.prototype.hasOwnProperty.call(o, k), was = o[k];
+        o[k] = v;
+        return () => { own ? o[k] = was : delete o[k]; };
+    };
+    /* whether the child looks at trigger_service at each install; true when its code cannot be read */
+    const childUpdatesTrs = () => {
+        try {
+            const dir = path.join(path.dirname(process.argv[1]), "AppManagement");
+            return fs.readdirSync(dir).some(n => /\.js$/.test(n) && text(path.join(dir, n)).indexOf("_updateTriggerServiceIfNecessary") >= 0);
+        } catch (e) { return true; }
+    };
+    const load = () => {
+        const heap = /--max_old_space_size=(\d+)/.exec(process.execArgv.join(" ")), limitKb = heap ? 1024 * heap[1] : 0;
+        const seen = [], top = { cpu: 0, hotS: 0, memKb: 0, idle: 100, limitKb: limitKb };
+        let hotS = 0, hotBefore = true, idle = null, memKb = 0, tries = 0;
+        const sample = () => {
+            tries++;
+            try {
+                const cpu = text("/proc/stat").split("\n")[0].trim().split(/\s+/).slice(1, 9).map(Number);
+                const now = { at: process.uptime(), all: cpu.reduce((a, b) => a + b, 0), idle: cpu[3] + (cpu[4] || 0), ours: {} };
+                memKb = 0;
+                [process.pid, stub._childProcess && stub._childProcess.pid].forEach(pid => {
+                    if (!pid) return;
+                    try {
+                        const st = text(`/proc/${pid}/stat`), f = st.slice(st.lastIndexOf(")") + 2).split(" ");
+                        now.ours[pid] = Number(f[11]) + Number(f[12]);
+                        text(`/proc/${pid}/status`).replace(/^(?:RssAnon|VmSwap):\s*(\d+)/gm, (m, kb) => { memKb += Number(kb); });
+                    } catch (e) { /* gone */ }
+                });
+                const last = seen[seen.length - 1];
+                if (last && now.all > last.all) {
+                    const used = Object.keys(now.ours).reduce((n, p) => n + (p in last.ours ? now.ours[p] - last.ours[p] : 0), 0);
+                    const share = 100 * used / (now.all - last.all);
+                    hotS = share >= 25 ? hotS + now.at - last.at : 0;
+                    hotBefore = hotBefore && share >= 25;
+                    top.cpu = Math.max(top.cpu, share);
+                    top.hotS = Math.max(top.hotS, hotS);
+                }
+                top.memKb = Math.max(top.memKb, memKb);
+                seen.push(now);
+                if (seen.length > 3) seen.shift();
+                if (seen.length === 3 && now.all > seen[0].all) {
+                    idle = 100 * (now.idle - seen[0].idle) / (now.all - seen[0].all);
+                    top.idle = Math.min(top.idle, idle);
+                }
+            } catch (e) { /* no /proc to read: no rule */ }
+        };
+        sample();
+        /* figures: there are some, or none can be read */
+        return { sample: sample, top: top, figures: () => idle !== null || tries > 5, why: () => idle !== null && idle < 15 ? "the CPU is busy" :
+            idle !== null && (hotS >= 10 || hotBefore) ? "the app manager is busy" : limitKb && memKb > .75 * limitKb ? "the app manager's memory" : null };
+    };
+    const run = (r, wanted, said, at) => new Promise(resolve => {
+        const left = r.apps.slice(), apps = {}, undo = [];
+        const state = { apps: apps, atOnce: 0, waitedS: 0, enabledS: null, slow: null, stopped: null, load: at.top };
+        let most = size, running = 0, ready = false, over = false, since = null, idleSince = null, armed = null, uids = Promise.resolve();
+        left.forEach(a => { apps[a] = { state: "waiting" }; });
+        const oneByOne = why => { most = 1; state.slow = state.slow || why; };
+        const write = registry.writeUidAppNameMappingFile;
+        const writeUids = function () {
+            const p = uids.then(() => write.apply(registry, arguments));
+            uids = p.catch(() => {});
+            return p;
+        };
+        undo.push(put(registry, "writeUidAppNameMappingFile", writeUids));
+        /* the child that is there, before each app: a new one after a sleep of the head unit */
+        const arm = () => (stub._resumePromise || Promise.resolve()).then(() => stub._fork()).then(() => {
+            const ipc = stub._ipc, app = ipc && ipc._instances && ipc._instances.app;
+            if (ipc && ipc === armed) return;
+            armed = ipc;
+            if (fn(ipc, "ping")) undo.push(put(ipc, "ping", () => Promise.resolve()));
+            else oneByOne("no ping to answer");
+            if (!trs) return;
+            if (!fn(app, "isEnabled")) return oneByOne("trigger_service is not settled");
+            const was = app.isEnabled;
+            undo.push(put(app, "isEnabled", function (id) { return id === TRS ? Promise.resolve(false) : was.apply(app, arguments); }));
+        });
+        const begin = id => {
+            const a = apps[id];
+            let child = null;
+            running++;
+            state.atOnce = Math.max(state.atOnce, running);
+            const from = process.uptime(); // the clock can be set meanwhile
+            a.state = "running";
+            said("running", state);
+            arm().then(() => { child = stub._childProcess; return callMethod.call(stub, "update", id, "PLATFORM"); }).then(() => { a.state = "done"; }, e => {
+                Object.assign(a, { state: "failed", error: String(e && (e.reason || e.message) || e),
+                    cause: e && e.reason && e.message ? String(e.message).slice(0, 4e3) : null });
+                if (!child || child !== stub._childProcess) state.stopped = "the app manager's installer stopped";
+            }).then(() => {
+                a.s = process.uptime() - from;
+                running--;
+                said("running", state);
+                step();
+            });
+        };
+        const end = () => {
+            over = true;
+            clearInterval(timer);
+            left.forEach(id => { apps[id].state = "left"; });
+            const status = {}, ended = r.apps.filter(id => "left" !== apps[id].state);
+            Promise.all(ended.map(id => Promise.resolve().then(() => registry.getById(id).getSettings()).then(s => s.version, () => undefined).then(version => {
+                status[id] = { installationStatus: "done" === apps[id].state ? "succeeded" : "failed", version: version, timestamp: Date.now() };
+            }))).then(() => fn(mgr, "persistInstallationStatus") && mgr.persistInstallationStatus(status)).catch(() => {})
+                .then(() => ended.reduce((p, id) => p.then(() => "done" === apps[id].state && mgr && fn(mgr.appUpdateCache, "removeEntry") &&
+                    mgr.appUpdateCache.removeEntry(id)).catch(() => {}), Promise.resolve()))
+                .then(() => writeUids()).catch(() => {})
+                .then(() => { undo.reverse().forEach(f => { try { f(); } catch (e) { /* as it is */ } }); resolve(state); });
+        };
+        const aside = id => { left.splice(left.indexOf(id), 1); Object.assign(apps[id], { state: "left", alone: true }); };
+        /* one app begins at a time: what it takes shows in the next second's sample */
+        const step = () => {
+            const now = process.uptime();
+            if (over) return;
+            if (null === state.enabledS && r.apps.every(id => "waiting" === apps[id].state ? enabled(id) : "left" !== apps[id].state)) state.enabledS = Math.round(now);
+            if (!ready || !at.figures()) return;
+            if (left.length && !state.stopped && !wanted()) state.stopped = "the deploy tool does not wait for the rest";
+            if (!state.stopped) left.filter(id => false === enabled(id)).forEach(aside);
+            const next = left.find(id => enabled(id));
+            if (left.length && !next && !state.stopped) {
+                idleSince = null === idleSince ? now : idleSince;
+                if (now - idleSince < WAIT_S) return;
+                left.slice().forEach(aside);
+            }
+            if (!left.length || state.stopped) { running || end(); return; }
+            idleSince = null;
+            if (running >= most) return;
+            const why = most > 1 ? at.why() : null;
+            if (why) {
+                since = since === null ? now : since;
+                if (now - since < WAIT_S) return;
+                oneByOne(why);
+            }
+            if (since !== null) { state.waitedS += now - since; since = null; }
+            if (running < most) { left.splice(left.indexOf(next), 1); begin(next); }
+        };
+        const timer = setInterval(() => { at.sample(); step(); }, 1e3);
+        /* pinged as ever: an idle child that does not answer is replaced before the updates. What
+         * makes them go one at a time is known before the first. */
+        const trs = childUpdatesTrs();
+        Promise.resolve().then(() => trs && registry.getById(TRS) && callMethod.call(stub, "update", TRS, "PLATFORM")).catch(() => {})
+            .then(() => { if (trs && !registry.getById(TRS)) oneByOne("trigger_service is not settled"); return arm(); })
+            .catch(() => {}).then(() => { ready = true; step(); });
+    });
+    const mark = { toString: () => "several apps" };
+    let job = null;
+    return { size: size, mark: mark, take: () => { const j = job; job = null; return j ? j() : Promise.reject(new Error("no batch")); },
+        run: (r, wanted, said) => {
+            const at = load(), early = setInterval(at.sample, 1e3);
+            job = () => { clearInterval(early); return run(r, wanted, said, at); };
+            return stub.update(mark);
+        },
+        reached: id => new Promise((resolve, reject) => {
+            const until = process.uptime() + ENABLE_WAIT_S;
+            const look = () => {
+                if (null !== enabled(id)) return resolve();
+                if (process.uptime() < until) return void setTimeout(look, 1e3);
+                reject(Object.assign(new Error(`provisioning has not reached ${id}`), { reason: "NOT_PROVISIONED" }));
+            };
+            look();
+        }) };
+}
+
+/* In the hook: its batchHook (B), which the wrapped _callMethod (SLOT_SOURCE) hands the slot to; off: a MainApp of
+ * this boot died during a batch, so none is taken until the next start; born: this one's start by the
+ * uptime. The deploy tool wants the rest while its request is there and it runs. */
+var BATCH_SOURCE = 'const boot=(()=>{try{return fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim()}catch(e){return null}})(),' +
+    'born=(()=>{try{const s=fs.readFileSync("/proc/self/stat","latin1");return Number(s.slice(s.lastIndexOf(")")+2).split(" ")[19])/100}catch(e){return 0}})(),' +
+    'off=(()=>{try{const s=JSON.parse(fs.readFileSync(OUT,"utf8"));return s.boot===boot&&s.pid!==process.pid&&!!(s.batchOff||"batch"===s.action&&"running"===s.state)}catch(e){return!1}})(),' +
+    'B=(' + batchHook + ')(stub,stub&&stub._callMethod,registry,mgr,log,off?0:' + BATCH_AT_ONCE + ');';
+var SLOT_SOURCE = 'if(B.size){const run=stub._callMethod;stub._callMethod=function(m,app){return app===B.mark?B.take():run.apply(this,arguments)}}';
+var SEVERAL_SOURCE = 'several=r=>{const bad=a=>"string"!=typeof a||!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(a)||"trigger_service"===a,' +
+    'why=!B.size?"no batch":!Array.isArray(r.apps)||!r.apps.length||r.apps.some(bad)||new Set(r.apps).size!==r.apps.length?"malformed":' +
+    'r.apps.some(a=>!registry.getById(a))?"not registered":null;' +
+    'if(why)return tell(r,"refused",why);' +
+    'const said=(state,s)=>put(Object.assign({request:r.id,action:"batch",state:state},s)),' +
+    'wanted=()=>{try{if(!own(REQ,!1)||JSON.parse(fs.readFileSync(REQ,"utf8")).id!==r.id)return!1}catch(e){return!1}' +
+    'try{process.kill(r.pid,0)}catch(e){return"ESRCH"!==e.code}return!0},' +
+    'note=t=>{try{log.info(`mgu-deploy in-place batch ${r.apps.join(", ")}: ${t}`)}catch(e){}};' +
+    'busy=!0,note("running"),said("running",{apps:r.apps.reduce((o,a)=>(o[a]={state:"waiting"},o),{})});' +
+    'const ended=(state,s)=>{busy=!1,said(state,s),note(state);try{poll()}catch(e){}};' +
+    'B.run(r,wanted,said).then(s=>ended("done",s),e=>ended("failed",{error:String(e&&e.message||e),apps:{}}))},';
+
 function inplaceSource(requestPath, statusPath, v) {
     var s = v.stub, dir = path.dirname(requestPath), pdir = path.dirname(dir), base = path.basename(dir);
     return INPLACE_MARK + 'try{(function(mgr,registry,log){' +
@@ -314,9 +563,11 @@ function inplaceSource(requestPath, statusPath, v) {
         'trace=()=>({ops:reqOps.concat(ops).sort((a,b)=>a.t-b.t),fork:tr.fork,child:!!(stub&&stub.' + s + 'childProcess),retries:mgr&&mgr.retries,' +
         'backoff:!!(mgr&&mgr.clearBackOff),resuming:!!(stub&&stub.' + s + 'resumePromise)});' +
         (v.start ? '' : tracerSource(s)) +
+        (v.batch ? BATCH_SOURCE : '') +
         'const put=o=>{try{const k=JSON.stringify(o);if(k===lastPut)return;' +
         'fs.writeFileSync(OUT+".tmp",JSON.stringify(Object.assign(' +
-        '{pid:process.pid,start:start,at:Date.now()' + (v.stamp || '') + '},o))+"\\n");fs.renameSync(OUT+".tmp",OUT);lastPut=k}catch(e){}},' +
+        '{pid:process.pid,start:start,at:Date.now()' + (v.stamp || '') + (v.batch ? ',batch:B.size,batchOff:off||void 0' : '') +
+        '},o))+"\\n");fs.renameSync(OUT+".tmp",OUT);lastPut=k}catch(e){}},' +
         'own=(p,dir)=>{const s=fs.lstatSync(p);return(dir?s.isDirectory():s.isFile())&&' +
         '(0===s.uid||s.uid===process.getuid())&&!(18&s.mode)},' +
         'tell=(r,state,why,cause)=>{cur={request:r.id,app:r.app,action:r.action,state:state,error:why||null,cause:cause||null,' +
@@ -328,6 +579,8 @@ function inplaceSource(requestPath, statusPath, v) {
         'r=JSON.parse(fs.readFileSync(REQ,"utf8"))}catch(e){return}' +
         'if(!r||"string"!=typeof r.id||r.id===last)return;last=r.id;' +
         'if(!(Date.now()<=r.notAfter))return tell(r,"refused","expired");' +
+        (v.batch ? 'if("number"==typeof r.up&&(r.boot!==boot||r.up<born))return tell(r,"refused","written before the app manager started");' +
+            'if("batch"===r.action)return several(r);' : '') +
         'if("string"!=typeof r.app||!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(r.app)||' +
         '"install"!==r.action&&"update"!==r.action&&"uninstall"!==r.action)return tell(r,"refused","malformed");' +
         'if(!registry.getById(r.app)!==("install"===r.action))' +
@@ -338,6 +591,7 @@ function inplaceSource(requestPath, statusPath, v) {
         'Promise.resolve().then(()=>' + v.run + ')' +
         '.then(()=>{done(r,"done")},e=>{done(r,"failed",String(e&&(e.reason||e.message)||e),' +
         'e&&e.reason&&e.message?String(e.message).slice(0,4e3):null)})},' +
+        (v.batch ? SEVERAL_SOURCE : '') +
         'unwatch=()=>{if(w){try{w.close()}catch(e){}w=null}if(pw){try{pw.close()}catch(e){}pw=null}},' +
         'arm=()=>{if(!w&&!fb){fb=setInterval(()=>{try{watch(),poll()}catch(e){}},5e3);fb&&fb.unref&&fb.unref()}},' +
         'watch=()=>{if(w)return;try{w=fs.watch(DIR,{persistent:!1},ev=>{try{poll();if("rename"===ev&&!fs.existsSync(DIR))unwatch(),watch()}catch(e){}});' +
@@ -345,7 +599,7 @@ function inplaceSource(requestPath, statusPath, v) {
         'if(!pw){try{pw=fs.watch(PDIR,{persistent:!1},(ev,fn)=>{if(!fn||fn===BASE)try{watch()}catch(e){}});' +
         'pw.on("error",()=>{if(pw){try{pw.close()}catch(e){}pw=null}arm()});' +
         'try{fs.lstatSync(DIR),watch()}catch(e){}}catch(e){pw=null}}if(!w&&!pw)arm()};' +
-        (v.start ? v.start + tracerSource(s) : '') + 'put({state:"ready"}),watch()' +
+        (v.start ? v.start + (v.batch ? SLOT_SOURCE : '') + tracerSource(s) : '') + 'put({state:"ready"}),watch()' +
         '})' + v.args + '}catch(e){}' + INPLACE_MARK + ';';
 }
 

@@ -140,13 +140,15 @@ function install(id, how, source) {
         return null;
     }
     unpack(pkg.file, path.join(h, 'source'));
+    givePermissions(id);
     write(path.join(h, 'someipInterfaces', 'acl.json'), '{}\n');
     // $FAKE_MGR_MAKES_DATA: the app writes its data folder as it starts
     if (env.FAKE_MGR_MAKES_DATA) write(path.join(h, 'data', 'made.json'), '{}\n');
     if (!env.FAKE_MGR_NO_KEYCHAIN) {
         write(path.join(h, 'security', 'joynrKeyChain.json'), '{"fake":true}\n');
     }
-    fs.appendFileSync(path.join(mgr, 'security', 'uids.txt'), `${uid}=${id}\n`);
+    const uids = path.join(mgr, 'security', 'uids.txt'), had = fs.readFileSync(uids, 'utf8');
+    fs.appendFileSync(uids, `${had && !had.endsWith('\n') ? '\n' : ''}${uid}=${id}\n`);
     if (env.FAKE_MGR_UID_ONLY) {
         log(`install ${id} ${pkg.version} stopped before its entry`);
         return null;
@@ -170,6 +172,7 @@ function update(id, how) {
     const have = readJson(path.join(source, 'package.json'));
     if (!have || !newer(pkg.version, have.version)) return false;
     unpack(pkg.file, source);
+    givePermissions(id);
     if (!env.FAKE_MGR_NO_SOURCE) fs.writeFileSync(e.file, JSON.stringify(Object.assign(e.entry, { installationSource: 'PREINSTALLED' })));
     log(`update ${id} ${pkg.version} uid ${e.entry.userId}${how || ''}`);
     return true;
@@ -189,12 +192,43 @@ function rejectedUpdate(id) {
     log(`rejected update ${id} uid ${e.entry.userId}`);
 }
 
+/* The permissions the head unit's services hold for an app, which aclManager.js
+ * (the stand-in fakeRoot writes) gives: a file for each app that has them. */
+/* Process pid as the kernel shows MainApp's: its user and groups, a child of oapcontroller. */
+const asManager = (pid) => {
+    const dir = (p) => path.join(env.MGU_DEPLOY_PROC, String(p));
+    write(path.join(dir(pid), 'status'), 'Name:\tnode\nPPid:\t800000\nUid:\t12201\t12201\t12201\t12201\nGid:\t12201\t12201\t12201\t12201\nGroups:\t903 905 12201 12202 \n');
+    fs.mkdirSync(dir(800000), { recursive: true });
+    try { fs.symlinkSync('/usr/bin/oapcontroller', path.join(dir(800000), 'exe')); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+};
+const permissionFile = (id) => path.join(`${env.FAKE_MGR_PIDFILE}.permissions`, id);
+const givePermissions = (id) => write(permissionFile(id), '');
+const takePermissions = (id) => fs.rmSync(permissionFile(id), { force: true });
+
+/* An update in steps: the app unregistered as by rejectedUpdate, then back
+ * from its newer package under its uid. */
+function unregister(id) {
+    const e = entries().find((x) => x.id === id);
+    rejectedUpdate(id);
+    return e.entry;
+}
+function registerAgain(id, entry) {
+    const pkg = packageOf(id), h = home(entry.userId);
+    unpack(pkg.file, path.join(h, 'source'));
+    write(path.join(h, 'someipInterfaces', 'acl.json'), '{}\n');
+    write(path.join(appsDir, `${id}.json`), JSON.stringify(Object.assign({}, entry, { installationSource: 'PREINSTALLED' })));
+    log(`update ${id} ${pkg.version} uid ${entry.userId} in place`);
+}
+/* uids.txt's lines, as MainApp writes them from its registry. */
+const uidLines = () => entries().filter((e) => e.entry && e.entry.userId).map((e) => `${e.entry.userId}=${e.id}`);
+
 /* The uninstall of a registered app: its entry, its home and its
  * uids.txt line go; whether it was registered. */
 function uninstall(id, how) {
     const e = entries().find((x) => x.id === id);
     if (!e || !e.entry || !e.entry.userId) return false;
     fs.rmSync(home(e.entry.userId), { recursive: true, force: true });
+    takePermissions(id);
     fs.unlinkSync(e.file);
     const uids = path.join(mgr, 'security', 'uids.txt');
     fs.writeFileSync(uids, fs.readFileSync(uids, 'utf8').split('\n').filter((l) => l !== `${e.entry.userId}=${id}`).join('\n'));
@@ -215,7 +249,10 @@ function startupPass() {
     log('start-up pass');
     const custom = customApps();
     entries().forEach(({ id, entry }) => {
-        if (entry && entry.installationSource === 'PREINSTALLED' && id in custom) update(id, ' at start');
+        // as MainApp's: each app it registers writes the lines of all
+        if (entry && entry.installationSource === 'PREINSTALLED' && id in custom && update(id, ' at start')) {
+            fs.writeFileSync(path.join(mgr, 'security', 'uids.txt'), uidLines().join('\n'));
+        }
     });
 }
 
@@ -249,6 +286,7 @@ function bounce() {
     const ticks = Math.round((now / 1000 - btime) * 100);
     write(path.join(env.MGU_DEPLOY_PROC, String(pid), 'stat'),
         `${pid} (node) S 1 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${ticks} 0 0\n`);
+    asManager(pid);
     fs.writeFileSync(env.FAKE_MGR_PIDFILE, String(pid));
     const crashed = `${env.FAKE_MGR_PIDFILE}.crashed`;
     if (env.FAKE_MGR_CRASH_MS && !fs.existsSync(crashed) && (!env.FAKE_MGR_CRASH_AT || killsBefore() === Number(env.FAKE_MGR_CRASH_AT))) {
@@ -309,7 +347,7 @@ function bounce() {
     }
 }
 
-module.exports = { install, update, uninstall, rejectedUpdate, startupPass, log };
+module.exports = { install, update, uninstall, rejectedUpdate, unregister, registerAgain, givePermissions, takePermissions, uidLines, startupPass, asManager, log };
 /* The child pid dies $FAKE_MGR_CRASH_MS after it started; the next pid is respawned. */
 function crash(pid) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(env.FAKE_MGR_CRASH_MS));
