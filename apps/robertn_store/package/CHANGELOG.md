@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Simplify the Store’s page rendering and request handling and consolidate the checks for both iDrive layouts.
+
 ## 0.9.64
 
 - Other Stores can no longer take over the updater and leave this Store failing with `forbidden`: the Store guard puts it back at the next start of the head unit.

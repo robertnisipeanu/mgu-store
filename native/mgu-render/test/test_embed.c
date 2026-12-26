@@ -14,7 +14,6 @@
  *   EGL_PLATFORM=surfaceless build/host/test_embed build/host/mock_hmi
  */
 #define _GNU_SOURCE
-#include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 #include <poll.h>
@@ -27,7 +26,7 @@
 
 #include "embed.h"
 #include "embed_gl.h"
-#include "gfx.h"
+#include "test_egl.h"
 #include "proto.h"
 
 #include <dirent.h>
@@ -106,7 +105,7 @@ static void reference(uint32_t crc[FRAMES], int w, int h, int check)
     glGenFramebuffers(1, &fbo); glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
     size_t np = (size_t)w * h;
-    uint8_t *td = malloc(np * 4), *up = malloc(np * 4), *x = malloc(np * 4);
+    uint8_t *td = malloc(np * 4), *up = check ? malloc(np * 4) : NULL, *x = malloc(np * 4);
     uint32_t ops[256];
     for (int k = 0; k < FRAMES; k++) {
         gfx_draw(&g, &xf, w, h, ops, frame_ops(k, ops), GFX_CLEAR | GFX_TOP_DOWN);
@@ -206,21 +205,13 @@ static int run(const struct scenario *sc, const char *mock)
     char line[256];
     if (!fgets(line, sizeof line, mo)) { printf("FAIL %s: mock did not start\n", sc->name); return 1; }
 
-    EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    EGLint ca[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE }, n;
-    EGLint xa[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE }, pa[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
-    EGLConfig cfg;
-    if (!eglInitialize(d, NULL, NULL) || !eglChooseConfig(d, ca, &cfg, 1, &n) || n < 1) { puts("FAIL no EGL"); return 1; }
-    eglBindAPI(EGL_OPENGL_ES_API);
-    EGLContext ctx = eglCreateContext(d, cfg, EGL_NO_CONTEXT, xa);
-    EGLSurface pb = eglCreatePbufferSurface(d, cfg, pa);
-    if (!eglMakeCurrent(d, pb, pb, ctx) || gfx_init() < 0) { puts("FAIL no GL context"); return 1; }
+    struct test_egl egl = setup_egl(16, 0);
     define_layer();
     uint32_t ref[FRAMES], wref[FRAMES], tref[FRAMES];
-    reference(ref, W, H, sc->check);
-    reference(wref, FW, H, 0);
+    if (sc->relayout != RELAYOUT_IN_CALLBACK) reference(ref, W, H, sc->check);
+    if (sc->relayout != RELAYOUT_NONE) reference(wref, FW, H, 0);
     if (sc->relayout == RELAYOUT_TALL) reference(tref, FW, TH, 0);
-    embed_gl_init(d, pb, ctx, sc->pbo, 0);
+    embed_gl_init(egl.display, egl.surface, egl.context, sc->pbo, 0);
 
     want_in_cb = sc->relayout == RELAYOUT_IN_CALLBACK;
     embed_connect("hmi", 0x500, W, H, sc->zero_copy);

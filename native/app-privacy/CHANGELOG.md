@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Restore the affected files after a partial write or a failed directory sync. Give each settings update its own temporary file.
+
 ## 1.8.2
 
 - With a deploy tool that has "Restart pending" for it, an update on iDrive 7 takes effect at the next start of the head unit, with no restart of the apps; `check` reports `nextStart` until then.

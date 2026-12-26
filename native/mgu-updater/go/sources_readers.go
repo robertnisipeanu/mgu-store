@@ -13,13 +13,10 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -261,7 +258,7 @@ func catalogListing(p *parsedCatalog) *listing {
 	if offers == nil {
 		offers = []O{}
 	}
-	return &listing{Mode: "catalog", Commit: p.commit, Components: comps, Offers: offers, Codes: p.codes, Skipped: orSkips(p.skipped)}
+	return &listing{Mode: "catalog", Commit: p.commit, Components: comps, Offers: offers, Codes: p.codes, Skipped: orStrings(p.skipped)}
 }
 
 func (r *folderReader) artifact(entry O, onProgress progressFn, opts artOpts) (*got, error) {
@@ -272,7 +269,7 @@ func (r *folderReader) artifact(entry O, onProgress progressFn, opts artOpts) (*
 	}
 	size, _ := num(a, "size")
 	if strings.HasPrefix(u, "https://") {
-		return r.ctx.net.get(req{url: u, headers: ua(r.ctx.version), name: str(a, "name"), maxBytes: int64(size), onProgress: onProgress, fresh: opts.fresh, work: opts.work, to: opts.to})
+		return r.ctx.net.request(req{url: u, headers: ua(r.ctx.version), name: str(a, "name"), maxBytes: int64(size), onProgress: onProgress, fresh: opts.fresh, work: opts.work, to: opts.to})
 	}
 	rel := strings.TrimPrefix(u, "./")
 	if opts.to != nil {
@@ -362,7 +359,7 @@ func (r *folderReader) files(commit string, onProgress progressFn, under string,
 func (r *folderReader) icon(entry O) ([]byte, error) {
 	ref := str(obj(entry["icon"]), "ref")
 	if strings.HasPrefix(ref, "https://") {
-		g, err := r.ctx.net.get(req{url: ref, headers: ua(r.ctx.version), name: "icon.png", maxBytes: iconBytes})
+		g, err := r.ctx.net.request(req{url: ref, headers: ua(r.ctx.version), name: "icon.png", maxBytes: iconBytes})
 		if err != nil {
 			return nil, err
 		}
@@ -607,7 +604,7 @@ func (r *httpsReader) fromIndex2(doc O) *listing {
 		}
 	}
 	r.prune(newest, nil)
-	return &listing{Mode: "index", Commit: nil, Skipped: orSkips(skipped), Components: sortedByID(newest), Offers: []O{}}
+	return &listing{Mode: "index", Commit: nil, Skipped: orStrings(skipped), Components: sortedByID(newest), Offers: []O{}}
 }
 
 func (r *httpsReader) fromIndex(doc O) *listing {
@@ -666,7 +663,7 @@ func (r *httpsReader) fromIndex(doc O) *listing {
 				if kept {
 					data, _ = os.ReadFile(cf)
 				} else {
-					g, err := r.ctx.net.get(req{url: u, headers: r.headersFor(u, nil), name: name, maxBytes: indexPackageBytes})
+					g, err := r.ctx.net.request(req{url: u, headers: r.headersFor(u, nil), name: name, maxBytes: indexPackageBytes})
 					if err != nil {
 						return err
 					}
@@ -730,7 +727,7 @@ func (r *httpsReader) fromIndex(doc O) *listing {
 			r.ctx.log(fmt.Sprintf("source %s: index.json not written: %s", str(r.s, "id"), err.Error()))
 		}
 	}
-	return &listing{Mode: "index", Commit: nil, Skipped: orSkips(skipped), Components: sortedByID(newest), Offers: []O{}}
+	return &listing{Mode: "index", Commit: nil, Skipped: orStrings(skipped), Components: sortedByID(newest), Offers: []O{}}
 }
 
 func (r *httpsReader) catalog(codes []string) (*listing, error) {
@@ -739,7 +736,7 @@ func (r *httpsReader) catalog(codes []string) (*listing, error) {
 	var g *got
 	var err error
 	if _, withCodes := h["MGU-Codes"]; withCodes {
-		g, err = r.ctx.net.get(rq)
+		g, err = r.ctx.net.request(rq)
 	} else {
 		g, err = r.ctx.net.cached(rq)
 	}
@@ -813,10 +810,10 @@ func (r *httpsReader) artifact(entry O, onProgress progressFn, opts artOpts) (*g
 	rq := req{url: u, headers: r.headersFor(u, nil), name: str(a, "name"), maxBytes: int64(size), onProgress: onProgress, work: opts.work}
 	if index == 0 {
 		rq.fresh, rq.to = opts.fresh, opts.to
-		return r.ctx.net.get(rq)
+		return r.ctx.net.request(rq)
 	}
 	rq.fresh = opts.fresh
-	g, err := r.ctx.net.get(rq)
+	g, err := r.ctx.net.request(rq)
 	if err != nil {
 		return nil, err
 	}
@@ -843,7 +840,7 @@ func (r *httpsReader) icon(entry O) ([]byte, error) {
 	if u == "" || !strings.HasPrefix(u, "https://") {
 		return nil, errors.New("an icon needs an https url")
 	}
-	g, err := r.ctx.net.get(req{url: u, headers: r.headersFor(u, nil), name: "icon.png", maxBytes: iconBytes})
+	g, err := r.ctx.net.request(req{url: u, headers: r.headersFor(u, nil), name: "icon.png", maxBytes: iconBytes})
 	if err != nil {
 		return nil, err
 	}
@@ -1054,12 +1051,8 @@ func packagedIcon(data []byte, entry O, max int64) ([]byte, error) {
 }
 
 type looseReader struct {
-	root   string
-	ctx    *sourceCtx
-	folder *folderReader
+	*folderReader
 }
-
-func (r *looseReader) isNetwork() bool { return false }
 
 func (r *looseReader) catalog([]string) (*listing, error) {
 	var skipped []string
@@ -1070,7 +1063,6 @@ func (r *looseReader) catalog([]string) (*listing, error) {
 			names = append(names, n)
 		}
 	}
-	sort.Strings(names)
 	if len(names) > 256 {
 		names = names[:256]
 	}
@@ -1101,15 +1093,7 @@ func (r *looseReader) catalog([]string) (*listing, error) {
 			skipped = append(skipped, fmt.Sprintf("%s: %s", name, err.Error()))
 		}
 	}
-	return &listing{Mode: "catalog", Commit: nil, Skipped: orSkips(skipped), Components: sortedByID(newest), Offers: []O{}}, nil
-}
-
-func (r *looseReader) artifact(entry O, p progressFn, o artOpts) (*got, error) {
-	return r.folder.artifact(entry, p, o)
-}
-
-func (r *looseReader) files(c string, p progressFn, u string, paths []string, w work) ([]tarFile, bool, error) {
-	return r.folder.files(c, p, u, paths, w)
+	return &listing{Mode: "catalog", Commit: nil, Skipped: orStrings(skipped), Components: sortedByID(newest), Offers: []O{}}, nil
 }
 
 func (r *looseReader) icon(entry O) ([]byte, error) {
@@ -1376,7 +1360,3 @@ func (b *batchCache) drop() {
 	}
 	b.disk = nil
 }
-
-var _ = hex.EncodeToString
-var _ = sha256.New
-var _ = path.Join

@@ -35,6 +35,7 @@ import (
 	"bufio"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -323,295 +324,292 @@ func runBuild(o buildOpts) (*got, error) {
 	}
 	killAll(uid, gid)
 	defer retire()
-	res, err := func() (*got, error) {
-		scriptPath := str(script, "node")
-		if python {
-			scriptPath = str(script, "python")
-		}
-		found := false
-		for _, f := range o.files {
-			found = found || f.name == scriptPath
-		}
-		if !found {
-			return nil, fmt.Errorf("the build script %s is not in the repo", scriptPath)
-		}
-		if python && !exists(interpreter) {
-			return nil, fmt.Errorf("needs Python (%s): install mgu-python", interpreter)
-		}
-		if err := mkdirp(base, 0o755); err != nil {
+	scriptPath := str(script, "node")
+	if python {
+		scriptPath = str(script, "python")
+	}
+	found := false
+	for _, f := range o.files {
+		found = found || f.name == scriptPath
+	}
+	if !found {
+		return nil, fmt.Errorf("the build script %s is not in the repo", scriptPath)
+	}
+	if python && !exists(interpreter) {
+		return nil, fmt.Errorf("needs Python (%s): install mgu-python", interpreter)
+	}
+	if err := mkdirp(base, 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return nil, err
+	}
+	for _, d := range []string{repo, out, tmp} {
+		if err := os.Mkdir(d, 0o700); err != nil {
 			return nil, err
 		}
-		if err := os.Mkdir(dir, 0o755); err != nil {
+	}
+	var total int64
+	for _, f := range o.files {
+		total += int64(len(f.data))
+		if total > maxBytes {
+			return nil, &buildErr{msg: fmt.Sprintf("the repo is more than %d bytes", maxBytes), overRoom: room != 0}
+		}
+		to := filepath.Join(repo, f.name)
+		if err := mkdirp(filepath.Dir(to), 0o755); err != nil {
 			return nil, err
 		}
-		for _, d := range []string{repo, out, tmp} {
-			if err := os.Mkdir(d, 0o700); err != nil {
-				return nil, err
-			}
+		mode := os.FileMode(0o644)
+		if f.mode&0o111 != 0 {
+			mode = 0o755
 		}
-		var total int64
-		for _, f := range o.files {
-			total += int64(len(f.data))
-			if total > maxBytes {
-				return nil, &buildErr{msg: fmt.Sprintf("the repo is more than %d bytes", maxBytes), overRoom: room != 0}
-			}
-			to := filepath.Join(repo, f.name)
-			if err := mkdirp(filepath.Dir(to), 0o755); err != nil {
-				return nil, err
-			}
-			mode := os.FileMode(0o644)
-			if f.mode&0o111 != 0 {
-				mode = 0o755
-			}
-			if err := os.WriteFile(to, f.data, mode); err != nil {
-				return nil, err
-			}
-			if err := os.Chmod(to, mode); err != nil {
-				return nil, err
-			}
+		if err := os.WriteFile(to, f.data, mode); err != nil {
+			return nil, err
 		}
-		if sdkDir := str(script, "sdk"); sdkDir != "" {
-			if o.sdk == "" {
-				return nil, errString("no oap-sdk module for the build (needs mgu-deploy 0.3.2 or newer)")
-			}
-			to := filepath.Join(repo, sdkDir)
-			if err := mkdirp(to, 0o755); err != nil {
-				return nil, err
-			}
-			for _, n := range []string{"index.js", "package.json"} {
-				b, err := os.ReadFile(filepath.Join(o.sdk, n))
-				if err != nil {
-					return nil, err
-				}
-				if err := os.WriteFile(filepath.Join(to, n), b, 0o644); err != nil {
-					return nil, err
-				}
-			}
+		if err := os.Chmod(to, mode); err != nil {
+			return nil, err
 		}
-		if asRoot {
-			if err := exec.Command("chown", "-R", fmt.Sprintf("%d:%d", uid, gid), repo, out, tmp).Run(); err != nil {
-				return nil, err
-			}
+	}
+	if sdkDir := str(script, "sdk"); sdkDir != "" {
+		if o.sdk == "" {
+			return nil, errString("no oap-sdk module for the build (needs mgu-deploy 0.3.2 or newer)")
 		}
-		args := strList(script["args"])
-		lang := "node"
-		if python {
-			lang = "python"
+		to := filepath.Join(repo, sdkDir)
+		if err := mkdirp(to, 0o755); err != nil {
+			return nil, err
 		}
-		withNet := ""
-		if truthy(script["network"]) {
-			withNet = " (with internet)"
-		}
-		log(fmt.Sprintf("build %s@%s: %s %s%s", str(entry, "id"), str(entry, "version"), lang, strings.Join(append([]string{scriptPath}, args...), " "), withNet))
-		if truthy(script["network"]) {
-			p, err := startBuildProxy(conf, o.lease, say, str(entry, "id"))
+		for _, n := range []string{"index.js", "package.json"} {
+			b, err := os.ReadFile(filepath.Join(o.sdk, n))
 			if err != nil {
 				return nil, err
 			}
-			proxy = p
+			if err := os.WriteFile(filepath.Join(to, n), b, 0o644); err != nil {
+				return nil, err
+			}
 		}
-		path := []string{filepath.Dir(nodePath(conf))}
-		if python {
-			path = append(path, filepath.Dir(interpreter))
+	}
+	if asRoot {
+		if err := exec.Command("chown", "-R", fmt.Sprintf("%d:%d", uid, gid), repo, out, tmp).Run(); err != nil {
+			return nil, err
 		}
-		path = append(path, "/usr/bin", "/bin")
-		env := []string{"MGU_SDK_DONOR=" + o.donor, "MGU_OUT=" + out, "HOME=" + tmp, "TMPDIR=" + tmp, "PATH=" + strings.Join(path, ":")}
-		if python {
-			env = append(env, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1", "PYTHONPATH="+o.pyDir,
-				"SSL_CERT_FILE="+filepath.Join(filepath.Dir(filepath.Dir(interpreter)), "ssl", "cacert.pem"))
-		}
-		if proxy != nil {
-			env = append(env, "http_proxy="+proxy.url, "https_proxy="+proxy.url, "HTTP_PROXY="+proxy.url, "HTTPS_PROXY="+proxy.url,
-				"no_proxy=localhost,127.0.0.1", "NO_PROXY=localhost,127.0.0.1")
-		}
-		cmd := exec.Command(interpreter, append([]string{scriptPath}, args...)...)
-		cmd.Dir = repo
-		cmd.Env = env
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		if asRoot {
-			cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}}
-		}
-		// pipes of its own: its exit does not cut what it wrote last from being read
-		stdout, outW, err := os.Pipe()
+	}
+	args := strList(script["args"])
+	lang := "node"
+	if python {
+		lang = "python"
+	}
+	withNet := ""
+	if truthy(script["network"]) {
+		withNet = " (with internet)"
+	}
+	log(fmt.Sprintf("build %s@%s: %s %s%s", str(entry, "id"), str(entry, "version"), lang, strings.Join(append([]string{scriptPath}, args...), " "), withNet))
+	if truthy(script["network"]) {
+		p, err := startBuildProxy(conf, o.lease, say, str(entry, "id"))
 		if err != nil {
 			return nil, err
 		}
-		stderr, errW, err := os.Pipe()
-		if err != nil {
-			closeRead(stdout)
-			closeRead(outW)
-			return nil, err
-		}
-		defer closeRead(stdout)
-		defer closeRead(stderr)
-		cmd.Stdout, cmd.Stderr = outW, errW
-		err = cmd.Start()
+		proxy = p
+	}
+	path := []string{filepath.Dir(nodePath(conf))}
+	if python {
+		path = append(path, filepath.Dir(interpreter))
+	}
+	path = append(path, "/usr/bin", "/bin")
+	env := []string{"MGU_SDK_DONOR=" + o.donor, "MGU_OUT=" + out, "HOME=" + tmp, "TMPDIR=" + tmp, "PATH=" + strings.Join(path, ":")}
+	if python {
+		env = append(env, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1", "PYTHONPATH="+o.pyDir,
+			"SSL_CERT_FILE="+filepath.Join(filepath.Dir(filepath.Dir(interpreter)), "ssl", "cacert.pem"))
+	}
+	if proxy != nil {
+		env = append(env, "http_proxy="+proxy.url, "https_proxy="+proxy.url, "HTTP_PROXY="+proxy.url, "HTTPS_PROXY="+proxy.url,
+			"no_proxy=localhost,127.0.0.1", "NO_PROXY=localhost,127.0.0.1")
+	}
+	cmd := exec.Command(interpreter, append([]string{scriptPath}, args...)...)
+	cmd.Dir = repo
+	cmd.Env = env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if asRoot {
+		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}}
+	}
+	// pipes of its own: its exit does not cut what it wrote last from being read
+	stdout, outW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	stderr, errW, err := os.Pipe()
+	if err != nil {
+		closeRead(stdout)
 		closeRead(outW)
-		closeRead(errW)
-		if err != nil {
-			if python {
-				code := err.Error()
-				var pe *os.PathError
-				if errorsAs(err, &pe) {
-					code = errnoName(pe.Err)
-				}
-				hint := ""
-				if code == "ENOENT" {
-					hint = ": update mgu-python"
-				}
-				return nil, fmt.Errorf("Python (%s) cannot start (%s)%s", interpreter, code, hint)
+		return nil, err
+	}
+	defer closeRead(stdout)
+	defer closeRead(stderr)
+	cmd.Stdout, cmd.Stderr = outW, errW
+	err = cmd.Start()
+	closeRead(outW)
+	closeRead(errW)
+	if err != nil {
+		if python {
+			code := err.Error()
+			var pe *os.PathError
+			if errors.As(err, &pe) {
+				code = errnoName(pe.Err)
 			}
+			hint := ""
+			if code == "ENOENT" {
+				hint = ": update mgu-python"
+			}
+			return nil, fmt.Errorf("Python (%s) cannot start (%s)%s", interpreter, code, hint)
+		}
+		return nil, err
+	}
+	// the script is still loading: what it starts takes this over
+	if err := syscall.Setpriority(prioPgrp, cmd.Process.Pid, buildNice); err != nil {
+		log(fmt.Sprintf("build %s: priority not lowered: %s", str(entry, "id"), err.Error()))
+	}
+	var wg sync.WaitGroup
+	feed := func(r io.Reader) {
+		defer wg.Done()
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 64<<10), 1<<20)
+		for sc.Scan() {
+			if l := strings.TrimSuffix(sc.Text(), "\r"); l != "" {
+				say(fmt.Sprintf("build %s: %s", str(entry, "id"), l))
+			}
+		}
+	}
+	wg.Add(2)
+	go feed(stdout)
+	go feed(stderr)
+	var stopMu sync.Mutex
+	stopped := ""
+	over := false
+	g := newProcGroup(cmd.Process.Pid)
+	stop := func(why string) {
+		stopMu.Lock()
+		defer stopMu.Unlock()
+		if stopped == "" && g.send(syscall.SIGKILL, nil) {
+			stopped = why
+			go killAll(uid, gid)
+		}
+	}
+	done := make(chan struct{})
+	sized := make(chan struct{}) // the size check has ended
+	timer := time.AfterFunc(time.Duration(timeoutS*1000)*time.Millisecond, func() {
+		stop(fmt.Sprintf("took longer than %s s", conf["build_timeout_s"]))
+	})
+	go func() {
+		defer close(sized)
+		defer logPanic("build size")
+		t := time.NewTicker(2 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-o.stop:
+				stop("was stopped")
+				return
+			case <-t.C:
+				if room == 0 {
+					if err := checkSpace(base, 0, 0); err != nil {
+						stop(err.Error())
+						return
+					}
+				}
+				if duBytes(dir) > maxBytes {
+					stopMu.Lock()
+					already := stopped != ""
+					if !already {
+						over = room != 0
+					}
+					stopMu.Unlock()
+					if !already {
+						stop(fmt.Sprintf("wrote more than %d bytes", maxBytes))
+					}
+				}
+			}
+		}
+	}()
+	// exit, not the end of its output: a process the script started may hold it open
+	werr := cmd.Wait()
+	g.exit()
+	close(done)
+	<-sized
+	timer.Stop()
+	killAll(uid, gid)
+	waitTimeout(&wg, 2*time.Second)
+	code, signal := exitInfo(cmd.ProcessState, werr)
+	stopMu.Lock()
+	why := stopped
+	stopMu.Unlock()
+	// the size check has ended: over is this goroutine's now
+	if room != 0 && (why != "" || code != 0) && freeBytes(dir) < 1<<20 {
+		over = true
+	}
+	if (work{stop: o.stop}).stopped() {
+		return nil, errStopped
+	}
+	if why != "" {
+		return nil, &buildErr{msg: "the build " + why, overRoom: over}
+	}
+	if code != 0 || signal != "" {
+		what := fmt.Sprintf("exit %d", code)
+		if signal != "" {
+			what = signal
+		}
+		return nil, &buildErr{msg: fmt.Sprintf("the build failed (%s)", what), overRoom: over}
+	}
+	if outRel := str(script, "output"); outRel != "" {
+		self, _ := selfBinary()
+		c := exec.Command(self, "copy-output", filepath.Join(repo, outRel), filepath.Join(out, name), strconv.FormatInt(maxBytes, 10))
+		if room == 0 {
+			c.Args = append(c.Args, "disk")
+		}
+		c.Env = []string{}
+		if asRoot {
+			asUid(c, uid, gid)
+		}
+		var why strings.Builder
+		c.Stderr = &why
+		if err := c.Start(); err != nil {
 			return nil, err
 		}
-		// the script is still loading: what it starts takes this over
-		if err := syscall.Setpriority(prioPgrp, cmd.Process.Pid, buildNice); err != nil {
-			log(fmt.Sprintf("build %s: priority not lowered: %s", str(entry, "id"), err.Error()))
-		}
-		var wg sync.WaitGroup
-		feed := func(r io.Reader) {
-			defer wg.Done()
-			sc := bufio.NewScanner(r)
-			sc.Buffer(make([]byte, 64<<10), 1<<20)
-			for sc.Scan() {
-				if l := strings.TrimSuffix(sc.Text(), "\r"); l != "" {
-					say(fmt.Sprintf("build %s: %s", str(entry, "id"), l))
-				}
+		t := time.AfterFunc(60*time.Second, func() { c.Process.Kill() })
+		err := c.Wait()
+		t.Stop()
+		if err != nil {
+			w := strings.TrimSpace(why.String())
+			if w == "" {
+				w = "not copied within 60 s"
 			}
+			return nil, fmt.Errorf("%s: %s", outRel, w)
 		}
-		wg.Add(2)
-		go feed(stdout)
-		go feed(stderr)
-		var stopMu sync.Mutex
-		stopped := ""
-		over := false
-		g := newProcGroup(cmd.Process.Pid)
-		stop := func(why string) {
-			stopMu.Lock()
-			defer stopMu.Unlock()
-			if stopped == "" && g.send(syscall.SIGKILL, nil) {
-				stopped = why
-				go killAll(uid, gid)
-			}
+	}
+	left := listDir(out)
+	if len(left) != 1 || left[0] != name {
+		what := "nothing"
+		if len(left) > 0 {
+			what = strings.Join(left, ", ")
 		}
-		done := make(chan struct{})
-		sized := make(chan struct{}) // the size check has ended
-		timer := time.AfterFunc(time.Duration(timeoutS*1000)*time.Millisecond, func() {
-			stop(fmt.Sprintf("took longer than %s s", conf["build_timeout_s"]))
-		})
-		go func() {
-			defer close(sized)
-			defer logPanic("build size")
-			t := time.NewTicker(2 * time.Second)
-			defer t.Stop()
-			for {
-				select {
-				case <-done:
-					return
-				case <-o.stop:
-					stop("was stopped")
-					return
-				case <-t.C:
-					if room == 0 {
-						if err := checkSpace(base, 0, 0); err != nil {
-							stop(err.Error())
-							return
-						}
-					}
-					if duBytes(dir) > maxBytes {
-						stopMu.Lock()
-						already := stopped != ""
-						if !already {
-							over = room != 0
-						}
-						stopMu.Unlock()
-						if !already {
-							stop(fmt.Sprintf("wrote more than %d bytes", maxBytes))
-						}
-					}
-				}
-			}
-		}()
-		// exit, not the end of its output: a process the script started may hold it open
-		werr := cmd.Wait()
-		g.exit()
-		close(done)
-		<-sized
-		timer.Stop()
-		killAll(uid, gid)
-		waitTimeout(&wg, 2*time.Second)
-		code, signal := exitInfo(cmd.ProcessState, werr)
-		stopMu.Lock()
-		why := stopped
-		stopMu.Unlock()
-		// the size check has ended: over is this goroutine's now
-		if room != 0 && (why != "" || code != 0) && freeBytes(dir) < 1<<20 {
-			over = true
+		return nil, fmt.Errorf("the build left %s in MGU_OUT, not %s alone", what, name)
+	}
+	src := filepath.Join(out, name)
+	sizeErr := fmt.Sprintf("%s is not a file of at most %d bytes", name, maxBytes)
+	if o.to != nil {
+		r, err := copyFileHashed(src, o.room.handoff(func() int64 { return duBytes(dir) }, o.to), maxBytes, true, sizeErr)
+		if err != nil {
+			return nil, err
 		}
-		if (work{stop: o.stop}).stopped() {
-			return nil, errStopped
-		}
-		if why != "" {
-			return nil, &buildErr{msg: "the build " + why, overRoom: over}
-		}
-		if code != 0 || signal != "" {
-			what := fmt.Sprintf("exit %d", code)
-			if signal != "" {
-				what = signal
-			}
-			return nil, &buildErr{msg: fmt.Sprintf("the build failed (%s)", what), overRoom: over}
-		}
-		if outRel := str(script, "output"); outRel != "" {
-			self, _ := selfBinary()
-			c := exec.Command(self, "copy-output", filepath.Join(repo, outRel), filepath.Join(out, name), strconv.FormatInt(maxBytes, 10))
-			if room == 0 {
-				c.Args = append(c.Args, "disk")
-			}
-			c.Env = []string{}
-			if asRoot {
-				asUid(c, uid, gid)
-			}
-			var why strings.Builder
-			c.Stderr = &why
-			if err := c.Start(); err != nil {
-				return nil, err
-			}
-			t := time.AfterFunc(60*time.Second, func() { c.Process.Kill() })
-			err := c.Wait()
-			t.Stop()
-			if err != nil {
-				w := strings.TrimSpace(why.String())
-				if w == "" {
-					w = "not copied within 60 s"
-				}
-				return nil, fmt.Errorf("%s: %s", outRel, w)
-			}
-		}
-		left := listDir(out)
-		if len(left) != 1 || left[0] != name {
-			what := "nothing"
-			if len(left) > 0 {
-				what = strings.Join(left, ", ")
-			}
-			return nil, fmt.Errorf("the build left %s in MGU_OUT, not %s alone", what, name)
-		}
-		src := filepath.Join(out, name)
-		sizeErr := fmt.Sprintf("%s is not a file of at most %d bytes", name, maxBytes)
-		if o.to != nil {
-			r, err := copyFileHashed(src, o.room.handoff(func() int64 { return duBytes(dir) }, o.to), maxBytes, true, sizeErr)
-			if err != nil {
-				return nil, err
-			}
-			log(fmt.Sprintf("build %s@%s: %s, %d bytes", str(entry, "id"), str(entry, "version"), name, r.size))
-			return r, nil
-		}
-		b, err := readSmall(src, maxBytes)
-		if err != nil || len(b) == 0 {
-			return nil, errString(sizeErr)
-		}
-		log(fmt.Sprintf("build %s@%s: %s, %d bytes", str(entry, "id"), str(entry, "version"), name, len(b)))
-		return &got{data: b, inMemory: true}, nil
-	}()
-	return res, err
+		log(fmt.Sprintf("build %s@%s: %s, %d bytes", str(entry, "id"), str(entry, "version"), name, r.size))
+		return r, nil
+	}
+	b, err := readSmall(src, maxBytes)
+	if err != nil || len(b) == 0 {
+		return nil, errString(sizeErr)
+	}
+	log(fmt.Sprintf("build %s@%s: %s, %d bytes", str(entry, "id"), str(entry, "version"), name, len(b)))
+	return &got{data: b, inMemory: true}, nil
 }
 
 func waitTimeout(wg *sync.WaitGroup, d time.Duration) {
@@ -672,11 +670,11 @@ func copyOutputMain(args []string) int {
 	in, err := os.OpenFile(from, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		var pe *os.PathError
-		if errorsAs(err, &pe) && pe.Err == syscall.ENOENT {
+		if errors.As(err, &pe) && pe.Err == syscall.ENOENT {
 			fmt.Fprint(os.Stderr, "the build left no such file")
 		} else {
 			code := err.Error()
-			if errorsAs(err, &pe) {
+			if errors.As(err, &pe) {
 				code = errnoCode(pe.Err)
 			}
 			fmt.Fprint(os.Stderr, "not a file the build left ("+code+")")

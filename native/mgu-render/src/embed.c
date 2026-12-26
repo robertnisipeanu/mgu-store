@@ -207,7 +207,6 @@ static int shm_buffers(void)
     for (int i = 0; i < NSHM; i++) {
         S.buf[i] = wl_shm_pool_create_buffer(pool, (int32_t)(one * i), E.w, E.h, E.w * 4, WL_SHM_FORMAT_XRGB8888);
         wl_buffer_add_listener(S.buf[i], &buf_listener, (void *)(intptr_t)i);
-        S.held[i] = 0;
     }
     S.made = 1; S.id = E.id; S.w = E.w; S.h = E.h;
     wl_shm_pool_destroy(pool);
@@ -233,7 +232,6 @@ static int gpu_buffers(void)
             S.buf[NSHM + i] = wl_drm_create_prime_buffer(E.drm, fd[i], E.w, E.h, WL_DRM_FORMAT_XRGB8888,
                                                           0, (int32_t)stride[i], 0, 0, 0, 0);
             wl_buffer_add_listener(S.buf[NSHM + i], &buf_listener, (void *)(intptr_t)(NSHM + i));
-            S.held[NSHM + i] = 0;
         }
         S.ngpu = NGPU;
         S.made = 1; S.id = E.id; S.w = E.w; S.h = E.h;
@@ -261,10 +259,7 @@ static void free_set(void)
    0 ready, -1 failed */
 static int set_buffers(void)
 {
-    if (S.made) {
-        for (int i = 0; i < NB; i++) S.held[i] = 0;   /* its surface went before the compositor's last answer */
-        return 0;
-    }
+    if (S.made) return 0;
     if (gpu_buffers()) return 1;
     embed_gl_release();                           /* GPU buffers kept from an earlier connection are not used */
     return shm_buffers();

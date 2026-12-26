@@ -91,47 +91,33 @@ function mkdirp(dir) {
 
 function get(reqUrl, file, redirects) {
     return new Promise((resolve, reject) => {
-        let done = false;
-        const fail = (err) => {
-            if (done) {
-                return;
-            }
-            done = true;
-            reject(err);
-        };
         const req = https.get(reqUrl, { headers: { 'User-Agent': 'mgu-python-build' }, timeout: HTTP_TIMEOUT_MS }, (res) => {
             if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects < 5) {
                 res.resume();
-                done = true;
                 resolve(get(new (require('url').URL)(res.headers.location, reqUrl).toString(), file, redirects + 1));
                 return;
             }
             if (res.statusCode !== 200) {
                 res.resume();
-                fail(new Error(`${reqUrl}: HTTP ${res.statusCode}`));
+                reject(new Error(`${reqUrl}: HTTP ${res.statusCode}`));
                 return;
             }
             const out = fs.createWriteStream(file);
             res.on('error', (err) => {
                 out.destroy();
-                fail(err);
+                reject(err);
             });
             out.on('error', (err) => {
                 res.destroy();
-                fail(err);
+                reject(err);
             });
-            out.on('finish', () => {
-                if (!done) {
-                    done = true;
-                    resolve();
-                }
-            });
+            out.once('finish', resolve);
             res.pipe(out);
         });
         req.on('timeout', () => {
             req.destroy(new Error(`${reqUrl}: timed out after ${HTTP_TIMEOUT_MS} ms`));
         });
-        req.on('error', fail);
+        req.on('error', reject);
     });
 }
 
@@ -233,15 +219,7 @@ function zip(entries) {
         const head = Buffer.alloc(46);
         head.writeUInt32LE(0x02014b50, 0);
         head.writeUInt16LE(0x0314, 4); // made by: Unix
-        head.writeUInt16LE(20, 6);
-        head.writeUInt16LE(0, 8);
-        head.writeUInt16LE(8, 10);
-        head.writeUInt16LE(0, 12);
-        head.writeUInt16LE(DOS_DATE, 14);
-        head.writeUInt32LE(crc, 16);
-        head.writeUInt32LE(data.length, 20);
-        head.writeUInt32LE(e.data.length, 24);
-        head.writeUInt16LE(name.length, 28);
+        local.copy(head, 6, 4, 28); // version needed through filename length are identical in both ZIP headers
         head.writeUInt32LE(((0o100644 << 16) >>> 0), 38);
         head.writeUInt32LE(offset, 42);
         parts.push(local, name, data);
@@ -316,10 +294,6 @@ function main() {
         cp.execFileSync('tar', ['-xzf', tgz, '-C', stage]);
         const py = path.join(stage, 'python');
         const lib = path.join(py, 'lib', STDLIB);
-        const copy = (from, to, mode) => {
-            mkdirp(path.dirname(path.join(OUT, to)));
-            fs.writeFileSync(path.join(OUT, to), fs.readFileSync(path.join(py, from)), { mode });
-        };
         mkdirp(path.join(OUT, 'bin'));
         fs.writeFileSync(path.join(OUT, 'bin', 'python3'), setLoader(fs.readFileSync(path.join(py, 'bin', STDLIB)), LOADER), { mode: 0o755 });
         const files = stdlibFiles(lib);
@@ -336,7 +310,8 @@ function main() {
         mkdirp(path.join(OUT, 'lib', STDLIB, 'lib-dynload'));
         fs.writeFileSync(path.join(OUT, 'lib', STDLIB, 'lib-dynload', '.empty'), '');
         const certifi = `lib/${STDLIB}/site-packages/pip/_vendor/certifi`;
-        copy(`${certifi}/cacert.pem`, 'ssl/cacert.pem', 0o644);
+        mkdirp(path.join(OUT, 'ssl'));
+        fs.writeFileSync(path.join(OUT, 'ssl', 'cacert.pem'), fs.readFileSync(path.join(py, certifi, 'cacert.pem')), { mode: 0o644 });
         const texts = fs.readdirSync(LICENSES_DIR).sort().map((n) => [n, fs.readFileSync(path.join(LICENSES_DIR, n))])
             .concat([['LICENSE.certifi.txt (ssl/cacert.pem)', fs.readFileSync(path.join(py, certifi, 'LICENSE'))]]);
         fs.writeFileSync(path.join(OUT, 'LICENSES.txt'), Buffer.concat(texts.map(([n, t]) =>

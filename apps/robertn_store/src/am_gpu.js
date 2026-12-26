@@ -42,11 +42,10 @@ Object.keys(E.ELEMENTS).forEach((k) => {
 
 /**
  * Record one frame of a renderer screen. opts: { textScale (device px per design px),
- * view (head unit 'id8' | 'id7': where its app area is), design ({ w, h }: the layout's size,
- * DESIGN when absent), area (the app area there, view's when absent), rec (Recorder to reuse) }.
+ * design and area (layout size and app bounds, default to iDrive 8), rec (Recorder to reuse) }.
  */
 function record(st, opts = {}) {
-    const tg = opts.design || E.DESIGN, t = kitTheme(st.theme), area = opts.area || E.appArea(opts.view);
+    const tg = opts.design || E.DESIGN, t = kitTheme(st.theme), area = opts.area || E.APP_AREA;
     const rec = opts.rec ? opts.rec.reset() : new Recorder(tg.w, tg.h, { textScale: opts.textScale || 1 });
     rec.w = tg.w | 0; rec.h = tg.h | 0; rec.textScale = opts.textScale || 1; rec.errors = null;
     rec.clear([0, 0, 0, 0]);

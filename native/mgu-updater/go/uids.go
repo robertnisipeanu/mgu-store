@@ -173,7 +173,7 @@ func mainappConfig(conf map[string]string) *mainappCfg {
 	}
 	cands := []any{c["usableUidsAndGids"]}
 	rse := obj(c["usableUidsAndGidsRse"])
-	for _, k := range jsKeys(rse) {
+	for _, k := range sortedKeys(rse) {
 		cands = append(cands, rse[k])
 	}
 	cfg := &mainappCfg{}
@@ -201,9 +201,6 @@ func mainappConfig(conf map[string]string) *mainappCfg {
 func takenIDs(conf map[string]string, cfg *mainappCfg, withProcs bool) map[int]bool {
 	ids := map[int]bool{}
 	add := func(s string) {
-		if strings.TrimSpace(s) == "" {
-			return
-		}
 		if n, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil && isIDNum(n) {
 			ids[int(n)] = true
 		}
@@ -346,8 +343,6 @@ func legacyUplink(conf map[string]string) bool {
 	return isLegacyVersion(version)
 }
 
-func writeIfChanged(file, text string) error { return writeDurable(file, text) }
-
 type serviceUids struct {
 	conf      map[string]string
 	log       func(string)
@@ -380,9 +375,6 @@ func (s *serviceUids) ensure() []uidChange {
 	conf := cloneConf(s.conf)
 	file := filepath.Join(conf["state_dir"], "uids.json")
 	kept, _ := readJSONObj(file)
-	if kept == nil {
-		kept = O{}
-	}
 	cfg := mainappConfig(conf)
 	inRange := func(u int) bool {
 		if cfg == nil {
@@ -464,9 +456,6 @@ func (s *serviceUids) ensure() []uidChange {
 		var from float64
 		if s.started {
 			from = numOf(conf[r+"_uid"])
-			if _, ok := conf[r+"_uid"]; !ok {
-				from = 0
-			}
 		} else {
 			from = numOf(kept[r])
 		}
@@ -497,7 +486,7 @@ func (s *serviceUids) ensure() []uidChange {
 	if !sameUids(save, kept) {
 		err := mkdirp(conf["state_dir"], 0o755)
 		if err == nil {
-			err = writeIfChanged(file, "{"+strings.Join(parts, ",")+"}\n")
+			err = writeDurable(file, "{"+strings.Join(parts, ",")+"}\n")
 		}
 		if err != nil {
 			s.log("uids: not kept: " + err.Error())
@@ -602,14 +591,14 @@ func (s *serviceUids) internet() {
 	}
 	text := fu + "\n"
 	_ = mkdirp(conf["state_dir"], 0o755) // the write says why it fails
-	if err := writeIfChanged(filepath.Join(conf["state_dir"], "internet-uids"), text); err != nil {
+	if err := writeDurable(filepath.Join(conf["state_dir"], "internet-uids"), text); err != nil {
 		s.log("uids: the uplink drop-in: " + err.Error())
 		return
 	}
 	uplink := filepath.Join(confOr(conf, "tool_root", "/var/opt"), confOr(conf, "uplink_tool", "mgu-uplink"))
 	if lexists(filepath.Join(uplink, "current")) {
 		_ = mkdirp(filepath.Join(uplink, "uids.d"), 0o755) // the write says why it fails
-		if err := writeIfChanged(filepath.Join(uplink, "uids.d", "mgu-updater"), text); err != nil {
+		if err := writeDurable(filepath.Join(uplink, "uids.d", "mgu-updater"), text); err != nil {
 			s.log("uids: the uplink drop-in: " + err.Error())
 		}
 	}

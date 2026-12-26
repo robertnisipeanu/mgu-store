@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -963,14 +962,10 @@ type slowIconReader struct {
 	mu       sync.Mutex
 	in, most int
 	listing  *listing
-	catalogs int
 }
 
 func (r *slowIconReader) isNetwork() bool { return false }
 func (r *slowIconReader) catalog([]string) (*listing, error) {
-	r.mu.Lock()
-	r.catalogs++
-	r.mu.Unlock()
 	return r.listing.clone(), nil
 }
 func (r *slowIconReader) icon(O) ([]byte, error) {
@@ -1048,10 +1043,7 @@ func TestCheckedKept(t *testing.T) {
 }
 
 func TestBuildStreams(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("no node to build with")
-	}
+	node := buildNode(t)
 	dir := t.TempDir()
 	pkg, _ := tgz([]tarFile{{"package/package.json", []byte(`{"name":"bapp","version":"1.0.0"}`), 0o644}}, 1)
 	script := "const fs = require('fs'), path = require('path');\n" +
@@ -1178,12 +1170,6 @@ func installed(t *testing.T, u *updater, id string) string {
 	}
 }
 
-func scratchUsed(u *updater) int64 {
-	u.scratch.mu.Lock()
-	defer u.scratch.mu.Unlock()
-	return u.scratch.used
-}
-
 // TestFaultsReleaseMore: a fault in an install once its trial, download and
 // room are taken, or in its build, fails it as an install, and each of them
 // is put back.
@@ -1210,7 +1196,7 @@ func TestFaultsReleaseMore(t *testing.T) {
 	var taken []bool
 	u.stub.deployTool = func(args []string) int {
 		verified = args[2]
-		taken = []bool{exists(trial), exists(verified), scratchUsed(u) > 0}
+		taken = []bool{exists(trial), exists(verified), u.scratch.usedNow() > 0}
 		panic("bad deploy")
 	}
 	u.mu.Lock()
@@ -1219,8 +1205,8 @@ func TestFaultsReleaseMore(t *testing.T) {
 	u.next()
 	u.mu.Unlock()
 	why := installed(t, u, self)
-	if why != internalError || !reflect.DeepEqual(taken, []bool{true, true, true}) || exists(trial) || exists(verified) || scratchUsed(u) != 0 {
-		t.Errorf("install: fails as %q; trial, download and room taken %v, then put back: %v %v %d", why, taken, exists(trial), exists(verified), scratchUsed(u))
+	if why != internalError || !reflect.DeepEqual(taken, []bool{true, true, true}) || exists(trial) || exists(verified) || u.scratch.usedNow() != 0 {
+		t.Errorf("install: fails as %q; trial, download and room taken %v, then put back: %v %v %d", why, taken, exists(trial), exists(verified), u.scratch.usedNow())
 	}
 
 	rt.components = []O{{"id": "bapp", "kind": "app", "title": "B", "version": "1.0.0", "path": "apps/bapp", "script": O{"node": "build.js"},
@@ -1233,8 +1219,8 @@ func TestFaultsReleaseMore(t *testing.T) {
 	u.mu.Lock()
 	building := len(u.building) > 0
 	u.mu.Unlock()
-	if why != internalError || building || r.reads != 2 || scratchUsed(u) != 0 {
-		t.Errorf("build: fails as %q, building %v after %d reads, room %d", why, building, r.reads, scratchUsed(u))
+	if why != internalError || building || r.reads != 2 || u.scratch.usedNow() != 0 {
+		t.Errorf("build: fails as %q, building %v after %d reads, room %d", why, building, r.reads, u.scratch.usedNow())
 	}
 }
 
@@ -1250,7 +1236,7 @@ func TestBuildInRoom(t *testing.T) {
 		_, _ = u.buildIn(&prep{slot: "build"}, room{}, roomOf(made, 1<<20), made, nil, nil)
 		t.Error("buildIn: no fault without a donor")
 	}()
-	if n := scratchUsed(u); n != 0 {
+	if n := u.scratch.usedNow(); n != 0 {
 		t.Errorf("buildIn: room left taken after a fault: %d", n)
 	}
 }
@@ -1408,7 +1394,7 @@ func TestRestoreFault(t *testing.T) {
 	var taken []bool
 	u.stub.deployTool = func(args []string) int {
 		verified = args[2]
-		taken = []bool{exists(verified), scratchUsed(u) > 0}
+		taken = []bool{exists(verified), u.scratch.usedNow() > 0}
 		panic("bad deploy")
 	}
 	u.mu.Lock()
@@ -1422,8 +1408,8 @@ func TestRestoreFault(t *testing.T) {
 		}()
 		u.restore(O{"id": "a", "version": "1.0.0", "package": pkg})
 	}()
-	if !reflect.DeepEqual(taken, []bool{true, true}) || exists(verified) || scratchUsed(u) != 0 || u.errors["a"] != internalError || u.busy != nil {
-		t.Errorf("restore: copy and room taken %v, then put back (%v %d); failure %q, busy %v", taken, exists(verified), scratchUsed(u), u.errors["a"], u.busy)
+	if !reflect.DeepEqual(taken, []bool{true, true}) || exists(verified) || u.scratch.usedNow() != 0 || u.errors["a"] != internalError || u.busy != nil {
+		t.Errorf("restore: copy and room taken %v, then put back (%v %d); failure %q, busy %v", taken, exists(verified), u.scratch.usedNow(), u.errors["a"], u.busy)
 	}
 }
 

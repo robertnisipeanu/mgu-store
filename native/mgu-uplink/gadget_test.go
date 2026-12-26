@@ -6,16 +6,14 @@ package main
 // in a Linux VM (test/vm-gadget.sh): FunctionFS functions in a configfs
 // gadget with Apple's ids, four configurations like an iPhone in its default
 // mode (PTP in 1-3; PTP and the hotspot interface in 4), and the hotspot
-// interface bridged to a TAP device on which the VM runs a DHCP server. The
-// phone needs no host-side pairing; with MGU_FAKEPHONE_SILENT=1 it sends
-// nothing (as if Trust has not been tapped or the hotspot is off), so the
-// uplink reports trust-needed. It runs only when MGU_FAKEPHONE_FFS names the
-// FunctionFS mounts:
+// interface bridged to a TAP device on which the VM runs a DHCP server.
+// The phone has no pairing interface. Silent mode withholds traffic, so
+// DHCP gets no reply. MGU_FAKEPHONE_FFS names the FunctionFS mounts:
 //
 //	MGU_FAKEPHONE_FFS=/dev/ffs-ptp1,/dev/ffs-ptp2,/dev/ffs-ptp3,/dev/ffs-iphone
 //	MGU_FAKEPHONE_TAP=iph0          the TAP device to create
 //	MGU_FAKEPHONE_RX=ncm|legacy     how the phone frames what it sends
-//	MGU_FAKEPHONE_SILENT=1          send nothing (untrusted / hotspot off)
+//	MGU_FAKEPHONE_SILENT=1          withhold traffic
 
 import (
 	"bytes"
@@ -38,7 +36,6 @@ const (
 	ffsHasHS        = 2
 	ffsAllCtrlRecip = 64
 
-	ffsEvBind    = 0
 	ffsEvUnbind  = 1
 	ffsEvEnable  = 2
 	ffsEvDisable = 3
@@ -47,10 +44,6 @@ const (
 
 func ifaceD(num, alt, neps, class, sub, proto byte) []byte {
 	return []byte{9, 4, num, alt, neps, class, sub, proto, 1}
-}
-
-func epD(addr byte, mps uint16) []byte {
-	return []byte{7, 5, addr, 2, byte(mps), byte(mps >> 8), 0}
 }
 
 // ffsDescriptors is a v2 descriptor blob with the same interfaces at full
@@ -89,12 +82,11 @@ func ptpInterface(mps uint16) [][]byte { return [][]byte{ifaceD(0, 0, 0, 0x06, 0
 func iphoneInterfaces(mps uint16) [][]byte {
 	return [][]byte{
 		ifaceD(0, 0, 0, 0x06, 0x01, 0x01),
-		ifaceD(1, 0, 2, 0xff, 0xfd, 0x01), epD(0x01, mps), epD(0x82, mps),
+		ifaceD(1, 0, 2, 0xff, 0xfd, 0x01), endpointDesc(0x01, mps), endpointDesc(0x82, mps),
 	}
 }
 
 type gadgetPhone struct {
-	t      *testing.T
 	ncmRx  bool
 	silent bool
 	mac    []byte
@@ -110,7 +102,7 @@ func TestGadgetFakePhone(t *testing.T) {
 	if mounts[0] == "" {
 		t.Skip("MGU_FAKEPHONE_FFS not set")
 	}
-	g := &gadgetPhone{t: t, ncmRx: os.Getenv("MGU_FAKEPHONE_RX") != "legacy",
+	g := &gadgetPhone{ncmRx: os.Getenv("MGU_FAKEPHONE_RX") != "legacy",
 		silent: os.Getenv("MGU_FAKEPHONE_SILENT") == "1", mac: []byte{0x02, 0xac, 0x05, 0x12, 0xa8, 0x01}}
 	tap, err := openTAP(os.Getenv("MGU_FAKEPHONE_TAP"))
 	if err != nil {
@@ -307,7 +299,8 @@ func (g *gadgetPhone) tapToHost() {
 		var out []byte
 		if g.ncmRx {
 			seq++
-			out = iosNTBFrame(seq, buf[:n])
+			out = iosNTB(buf[:n])
+			binary.LittleEndian.PutUint16(out[6:], seq)
 		} else {
 			out = append([]byte{0, 0}, buf[:n]...)
 		}
@@ -326,22 +319,6 @@ func writeZLP(ep *os.File, b []byte) error {
 		return err
 	}
 	return nil
-}
-
-func iosNTBFrame(seq uint16, frame []byte) []byte {
-	le := binary.LittleEndian
-	b := make([]byte, iphethNCMHeader, iphethNCMHeader+len(frame))
-	le.PutUint32(b, nth16Sign)
-	le.PutUint16(b[4:], 12)
-	le.PutUint16(b[6:], seq)
-	le.PutUint16(b[10:], 12)
-	le.PutUint32(b[12:], ndp16NoCRC)
-	le.PutUint16(b[16:], 96)
-	le.PutUint16(b[20:], iphethNCMHeader)
-	le.PutUint16(b[22:], uint16(len(frame)))
-	b = append(b, frame...)
-	le.PutUint16(b[8:], uint16(len(b)))
-	return b
 }
 
 func openTAP(name string) (*os.File, error) {

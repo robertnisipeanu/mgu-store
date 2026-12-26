@@ -21,7 +21,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -138,12 +137,12 @@ func rtJSON(u *updater, rt *runtime) O {
 		"reader": O{"network": rt.reader.isNetwork()}}
 }
 
-func anyStrings(l []string) []any {
-	out := []any{}
-	for _, s := range l {
-		out = append(out, s)
+func mapOfO[T any](m map[string]T) O {
+	o := O{}
+	for k, v := range m {
+		o[k] = v
 	}
-	return out
+	return o
 }
 
 func storeTrialJSON(t *storeTrial) any {
@@ -169,11 +168,7 @@ func testGet(u *updater, name string) any {
 	case "busy":
 		return nilO(u.busy)
 	case "errors":
-		o := O{}
-		for k, v := range u.errors {
-			o[k] = v
-		}
-		return o
+		return mapOfO(u.errors)
 	case "src":
 		o := O{}
 		for id, rt := range u.src {
@@ -187,11 +182,7 @@ func testGet(u *updater, name string) any {
 	case "secret":
 		return u.secret
 	case "conf":
-		o := O{}
-		for k, v := range u.conf {
-			o[k] = v
-		}
-		return o
+		return mapOfO(u.conf)
 	case "adopted":
 		return u.adopted
 	case "storeTrial":
@@ -199,39 +190,23 @@ func testGet(u *updater, name string) any {
 	case "unit":
 		return u.unit
 	case "providers":
-		o := O{}
-		for k, v := range u.providers {
-			o[k] = v
-		}
-		return o
+		return mapOfO(u.providers)
 	case "nextStart":
-		o := O{}
-		for k, v := range u.nextStart {
-			o[k] = v
-		}
-		return o
+		return mapOfO(u.nextStart)
 	case "pending":
-		return anyStrings(u.pending)
+		return arr(u.pending)
 	case "previous":
-		o := O{}
-		for k, v := range u.previous {
-			o[k] = v
-		}
-		return o
+		return mapOfO(u.previous)
 	case "stale":
 		return mapOfO(u.stale)
 	case "setup":
-		o := O{}
-		for k, v := range u.setup {
-			o[k] = v
-		}
-		return o
+		return mapOfO(u.setup)
 	case "lost":
 		return orOList(u.lost)
 	case "own":
-		return anyStrings(u.own)
+		return arr(u.own)
 	case "ownApps":
-		return anyStrings(u.ownApps)
+		return arr(u.ownApps)
 	case "boot":
 		return u.boot
 	case "guard":
@@ -277,7 +252,7 @@ func testGet(u *updater, name string) any {
 		for k, v := range u.lastApply.failed {
 			f[k] = v
 		}
-		return O{"at": u.lastApply.at, "failed": f, "installed": anyStrings(u.lastApply.installed)}
+		return O{"at": u.lastApply.at, "failed": f, "installed": arr(u.lastApply.installed)}
 	case "applySeen":
 		return u.applySeen
 	case "stats":
@@ -640,7 +615,7 @@ func testCall(u *updater, req O) any {
 	case "freeSourceId":
 		u.locked(func() { out = u.freeSourceID(s(0), s(1)) })
 	case "requiredAlone":
-		u.locked(func() { out = anyStrings(u.requiredAlone(s(0), u.resolved())) })
+		u.locked(func() { out = arr(u.requiredAlone(s(0), u.resolved())) })
 	case "installedStamp":
 		u.locked(func() { out = u.installedStamp() })
 	case "installedNow":
@@ -793,13 +768,13 @@ func testCall(u *updater, req O) any {
 			}
 		})
 	case "tokensRemoveLegacy":
-		u.locked(func() { u.tokens.removeLegacy(u.log) })
+		u.locked(func() { u.tokens.removeLegacy(logLine) })
 	case "answers":
 		u.locked(func() {
 			st, pr := u.answers(b(0))
 			var p any
 			if pr != nil {
-				p = O{"state": pr.state, "files": anyStrings(pr.files)}
+				p = O{"state": pr.state, "files": arr(pr.files)}
 			}
 			out = []any{nilO(st), p}
 		})
@@ -826,7 +801,7 @@ func testCall(u *updater, req O) any {
 	case "storeHello":
 		u.locked(func() { u.storeHello(obj(arg(0))) })
 	case "providerIds":
-		u.locked(func() { out = anyStrings(u.providerIDs(s(0))) })
+		u.locked(func() { out = arr(u.providerIDs(s(0))) })
 	case "tokensRemove":
 		u.locked(func() { u.tokens.remove(s(0)) })
 	case "readArtifact":
@@ -931,10 +906,6 @@ func testCall(u *updater, req O) any {
 	}
 	return O{"value": out}
 }
-
-var _ = filepath.Join
-var _ = strconv.Itoa
-var _ = strings.Join
 
 func orOList(l []O) []O {
 	if l == nil {

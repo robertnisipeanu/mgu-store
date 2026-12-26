@@ -326,7 +326,7 @@ function splitInProcess(text, spec) {
     let keep = rawIds;
     if (spec) {
         if (Array.isArray(spec.names)) {
-            ids = namesPick(spec.names)(depMods);
+            ids = namesPick(depMods, spec.names);
         } else if (spec.api === true) {
             ids = apiPick(depMods);
         } else {
@@ -389,12 +389,10 @@ function closureOf(mods, roots) {
 }
 
 /* Bundle mode: every require name resolves to exactly one module id. */
-function namesPick(names) {
-    return (mods) => {
-        const ids = {};
-        names.forEach((n) => { ids[n] = resolveName(mods, n); });
-        return ids;
-    };
+function namesPick(mods, names) {
+    const ids = {};
+    names.forEach((n) => { ids[n] = resolveName(mods, n); });
+    return ids;
 }
 
 /* Module mode: the module ids of the public API names. A module has a
@@ -1029,7 +1027,7 @@ function readManifest(srcDir) {
     }
     if (m.onDemand !== undefined && !(Array.isArray(m.onDemand) && m.onDemand.every((f, i) =>
         m.modules.indexOf(f) > 0 && m.onDemand.indexOf(f) === i &&
-        ['app.js', 'build.json', 'runnerConfig.json'].indexOf(path.basename(f)) < 0))) {
+        path.basename(f) !== 'app.js'))) {
         throw bad('onDemand must name modules other than the entry, each once');
     }
     if (m.fastStart !== undefined && typeof m.fastStart !== 'boolean') {
@@ -1075,8 +1073,7 @@ function copyTree(from, to) {
  * judges it (shebang line, then BOM, stripped; the module wrapper around
  * it; compiled, never run), in this process: a Node per file costs a third
  * of a second each on the unit. */
-function nodeCheck(file) {
-    let text = fs.readFileSync(file, 'utf8');
+function nodeCheck(file, text = fs.readFileSync(file, 'utf8')) {
     if (text.charAt(0) === '#' && text.charAt(1) === '!') {
         const nl = text.slice(2).search(/[\r\n]/);
         text = nl < 0 ? '' : text.slice(nl + 2);
@@ -1105,7 +1102,7 @@ function build(srcDir, outFile, opts) {
     const onDemand = m.onDemand || [];
     const all = m.modules.map((f) => ({ name: `./${path.basename(f)}`, file: f,
         source: fs.readFileSync(path.join(srcDir, f), 'utf8') }));
-    m.modules.forEach((f) => nodeCheck(path.join(srcDir, f)));
+    all.forEach((x) => nodeCheck(path.join(srcDir, x.file), x.source));
     const modules = all.filter((x) => onDemand.indexOf(x.file) < 0);
     const apart = all.filter((x) => onDemand.indexOf(x.file) >= 0);
     apart.forEach((x) => requiresOf(x.source).forEach((name) => {

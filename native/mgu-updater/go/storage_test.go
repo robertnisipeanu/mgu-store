@@ -26,13 +26,7 @@ func newWearUnit(t *testing.T) *wearUnit {
 
 func (w *wearUnit) file(rel, text string) {
 	w.t.Helper()
-	p := filepath.Join(w.dir, rel)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		w.t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
-		w.t.Fatal(err)
-	}
+	writeFiles(w.t, w.dir, map[string]string{rel: text})
 }
 
 // disk: /proc/diskstats with the eMMC's sectors written (a 2026-11-24 head unit's lines otherwise).
@@ -87,19 +81,11 @@ func (w *wearUnit) block(disk, bus string, parts map[string]string) {
 // disks: /proc/diskstats with each disk's sectors written, a partition of each too.
 func (w *wearUnit) disks(sectors map[string]int) {
 	text := ""
-	for _, d := range sortedKeys(toAny(sectors)) {
+	for _, d := range sortedKeys(sectors) {
 		text += fmt.Sprintf("   8       0 %s 2328 188 464284 35798 1687 162150 %d 120828 0 44146 156496\n", d, sectors[d])
 		text += fmt.Sprintf("   8       1 %s1 2328 188 464284 35798 1687 162150 %d 120828 0 44146 156496\n", d, sectors[d]/2)
 	}
 	w.file("proc/diskstats", text)
-}
-
-func toAny(m map[string]int) O {
-	o := O{}
-	for k, v := range m {
-		o[k] = v
-	}
-	return o
 }
 
 // fd: a file a process holds open: what it points to, its position, flags (octal) and mount id.
@@ -467,11 +453,8 @@ func TestWearNames(t *testing.T) {
 	conf := map[string]string{"oap_root": filepath.Join(dir, "oap"), "mainapp_uid": "12201", "tool_root": filepath.Join(dir, "opt"),
 		"store_app": "robertn_store"}
 	put := func(rel, text string) {
-		p := filepath.Join(dir, rel)
-		os.MkdirAll(filepath.Dir(p), 0o755)
-		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		t.Helper()
+		writeFiles(t, dir, map[string]string{rel: text})
 	}
 	put("oap/oap_12201/data/apps/robertn_store.json", `{"userId":12210}`)
 	put("oap/oap_12201/data/apps/doom.json", `{"userId":"12239"}`)

@@ -631,19 +631,7 @@ class Drawn extends EventEmitter {
             r = frame(m, { textScale: this.scale, focus: this.focus, scroll: this.scroll, layout: this.layout });
         }
         if (t0) { this.timing.model += tm - t0; this.timing.layout += msNow() - tm; }
-        let scrollChanged = false;
-        const sk = Object.keys(this.scroll);
-        if (sk.length !== Object.keys(prevScroll).length) {
-            scrollChanged = true;
-        } else {
-            for (let i = 0; i < sk.length; i++) {
-                if (this.scroll[sk[i]] !== prevScroll[sk[i]]) {
-                    scrollChanged = true;
-                    break;
-                }
-            }
-        }
-        if (!modelSame || (!same && scrollChanged)) {
+        if (!modelSame || (!same && !deepEqual(this.scroll, prevScroll))) {
             this.gen++;
         }
         const rec = r.rec;
@@ -750,6 +738,10 @@ class Drawn extends EventEmitter {
             this.timing.trace('send', n, '', ts);
         }
         if (t1) { this.timing.frames++; this.timing.send += msNow() - t1; }
+        this._dropRetired();
+    }
+
+    _dropRetired() {
         this.retired.forEach((L) => {
             kit.dropLayer(L);
             this.gpu.dropLayer(L.layerId);
@@ -765,7 +757,6 @@ class Drawn extends EventEmitter {
      * gen: the page's as the touch started. */
     _dragFrame(key, gen) {
         if (!this.on_) {
-            this.render();
             return;
         }
         const now = Date.now();
@@ -825,11 +816,7 @@ class Drawn extends EventEmitter {
     /* Hidden: the drag's layers and those retired dropped now (the next frame, once shown, is built whole). */
     _dropKept() {
         this._dragEnd();
-        this.retired.forEach((L) => {
-            kit.dropLayer(L);
-            this.gpu.dropLayer(L.layerId);
-        });
-        this.retired = [];
+        this._dropRetired();
     }
 
     /* The drag's layers retired: dropped after the next frame sent. */
@@ -1044,20 +1031,18 @@ class Drawn extends EventEmitter {
         this.pics.set(f, { img: pic, used: Date.now() });
         if (decoded) {
             this._evict();
-        }
-        // while a new page waits for its visible pictures, wait until the last one finishes (or PICTURES_MS fires)
-        if (this.held && this.visibleIcons.some((k) => this.decoding.has(k))) {
-            if (decoded) {
-                this.picDecoded = true;
-            }
-            return;
-        }
-        if (decoded) {
             this.picDecoded = true;
         }
-        if (!decoded && !this.held) {
+        // A held page waits for its last visible picture or PICTURES_MS.
+        if (this.held && this.visibleIcons.some((k) => this.decoding.has(k))) {
             return;
         }
+        if (decoded || this.held) {
+            this._schedulePictureRefresh();
+        }
+    }
+
+    _schedulePictureRefresh() {
         if (!this.picRefresh) {
             this.picRefresh = setImmediate(() => {
                 const needRefresh = this.picDecoded;
@@ -1082,13 +1067,7 @@ class Drawn extends EventEmitter {
                 kit.dropImage(v.img);
                 v.img = null;
                 this.picDecoded = true;
-                if (!this.picRefresh) {
-                    this.picRefresh = setImmediate(() => {
-                        this.picRefresh = null;
-                        this.picDecoded = false;
-                        this.refresh(true);
-                    });
-                }
+                this._schedulePictureRefresh();
             }
         });
     }

@@ -37,7 +37,7 @@ func TestNTBParams(t *testing.T) {
 func TestBuildNTB16(t *testing.T) {
 	p, _ := parseNTBParams(gadgetNTBParams())
 	frame := bytes.Repeat([]byte{0x5a}, 98)
-	b := buildNTB16(9, frame, p)
+	b := buildNTB16Into(nil, 9, frame, p)
 	le := binary.LittleEndian
 	if le.Uint32(b) != nth16Sign || le.Uint16(b[4:]) != 12 || le.Uint16(b[6:]) != 9 ||
 		int(le.Uint16(b[8:])) != len(b) || le.Uint16(b[10:]) != 12 {
@@ -60,7 +60,7 @@ func TestBuildNTB16(t *testing.T) {
 	if ndp != 16 || dg != 34 {
 		t.Fatalf("layout %d %d", ndp, dg)
 	}
-	b = buildNTB16(1, frame, p)
+	b = buildNTB16Into(nil, 1, frame, p)
 	got = nil
 	if err := parseNTB16(b, func(f []byte) { got = append(got, f) }); err != nil || len(got) != 1 || !bytes.Equal(got[0], frame) {
 		t.Fatalf("aligned round trip: %v %d", err, len(got))

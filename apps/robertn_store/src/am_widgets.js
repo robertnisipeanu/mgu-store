@@ -4,8 +4,6 @@
  * Recorder API. Every widget takes (cv, t, b, o): surface, kit theme, box { x, y, w, h }, options.
  */
 const { withAlpha, mix } = require('./kit_canvas.js');
-const png = require('./kit_png.js');
-const { makeImage, dropImage } = require('./kit_record.js');
 
 const C = (t, c, d) => (c ? t[c] || c : d);
 const isNum = (x) => typeof x === 'number' && isFinite(x);
@@ -52,23 +50,20 @@ function wrap(cv, s, x, y, w, size, c, max, font) {
     return n;
 }
 
-/** Tab cells: count, gap between them, cell width. */
 function tabCells(b, o) {
-    const n = list(o.items).length || 1, gap = o.style === 'chips' ? Math.round(b.h * 0.25) : 0;
-    return { n, gap, cw: (b.w - gap * (n - 1)) / n };
+    const n = list(o.items).length || 1;
+    return { n, gap: 0, cw: b.w / n };
 }
 
 function tabs(cv, t, b, o) {
     const items = list(o.items), acc = C(t, o.color, t.accent), sz = o.size || Math.round(b.h * 0.34);
-    const style = o.style || 'joined', { gap, cw } = tabCells(b, o), r = Math.min(12, b.h / 2);
-    if (style === 'joined') { cv.roundRect(b.x, b.y, b.w, b.h, r, withAlpha(t.panelBottom, 0.92)); cv.strokeRoundRect(b.x, b.y, b.w, b.h, r, 1.5, t.panelEdge); }
-    if (style === 'underline') cv.fillRect(b.x, b.y + b.h - 2, b.w, 2, t.panelEdge);
+    const { cw } = tabCells(b, o), r = Math.min(12, b.h / 2);
+    cv.roundRect(b.x, b.y, b.w, b.h, r, withAlpha(t.panelBottom, 0.92));
+    cv.strokeRoundRect(b.x, b.y, b.w, b.h, r, 1.5, t.panelEdge);
     items.forEach((s, i) => {
-        const x = b.x + i * (cw + gap), on = i === (o.sel | 0);
-        if (style === 'chips' && !on) { cv.roundRect(x, b.y, cw, b.h, r, withAlpha(t.panelTop, 0.9)); cv.strokeRoundRect(x, b.y, cw, b.h, r, 1.5, t.panelEdge); }
-        if (on && style === 'underline') cv.roundRect(x + cw * 0.15, b.y + b.h - 5, cw * 0.7, 5, 2.5, acc);
-        else if (on) { cv.card(x, b.y, cw, b.h, r, [[0, withAlpha(acc, 0.32)], [1, withAlpha(acc, 0.12)]]); cv.strokeRoundRect(x, b.y, cw, b.h, r, 2, acc); }
-        else if (style === 'joined' && i) cv.fillRect(x, b.y + b.h * 0.22, 1.5, b.h * 0.56, t.panelEdge);
+        const x = b.x + i * cw, on = i === (o.sel | 0);
+        if (on) { cv.card(x, b.y, cw, b.h, r, [[0, withAlpha(acc, 0.32)], [1, withAlpha(acc, 0.12)]]); cv.strokeRoundRect(x, b.y, cw, b.h, r, 2, acc); }
+        else if (i) cv.fillRect(x, b.y + b.h * 0.22, 1.5, b.h * 0.56, t.panelEdge);
         const font = on ? 'bold' : 'label';
         const ts = shrink(cv, s, cw - 16, sz, font);
         mid(cv, fit(cv, s, cw - 16, ts, font), x + cw / 2, b.y + b.h / 2, ts, on ? t.text : t.dim, { align: 'center', font });
@@ -100,8 +95,6 @@ function progress(cv, t, b, o) {
     if (o.percent) mid(cv, Math.round(f * 100) + '%', b.x + b.w, by + bh / 2, ps, t.text, { align: 'right' });
 }
 
-// pictures (element image): decoded once per src; the 32 most recent srcs are kept, older ones dropped
-const pictures = new Map();          // src -> record.js picture, or null (unreadable)
 // pictures an app hands over at run time (e.g. store icons): elements name them 'key:<name>'; one not handed over yet is
 // asked of the app's source (setPictureSource) as the frame is built
 const keyed = new Map();
@@ -110,18 +103,9 @@ function setPicture(key, img) { if (img) keyed.set(key, img); else keyed.delete(
 function setPictureSource(fn) { source = fn; }
 function picture(src) {
     if (/^key:/.test(src)) return keyed.get(src.slice(4)) || (source && source(src.slice(4))) || null;
-    let img = pictures.get(src);
-    if (img !== undefined) return img;
-    try {
-        const m = /^data:image\/png;base64,(.+)$/.exec(src);
-        const p = m && png.decode(Buffer.from(m[1], 'base64'));
-        img = p ? makeImage(p.w, p.h, p.data) : null;
-    } catch (e) { img = null; }
-    pictures.set(src, img);
-    if (pictures.size > 32) { const [k, old] = pictures.entries().next().value; pictures.delete(k); if (old) dropImage(old); }
-    return img;
+    return null;
 }
 
 const DRAW = { tabs, field, progress };
 
-module.exports = { DRAW, chevron, wrap, fit, shrink, picture, setPicture, setPictureSource, tabCells };
+module.exports = { DRAW, C, mid, chevron, wrap, fit, shrink, picture, setPicture, setPictureSource, tabCells };

@@ -38,8 +38,8 @@ function read() {
 }
 
 /* Runtime metadata index only; words live in package/locales/<code>.json and rhmiTexts are build-time only. */
-function index() {
-    return read().map((l) => {
+function index(all) {
+    return all.map((l) => {
         const meta = { code: l.code, hmiLanguages: l.hmiLanguages };
         if (l.font) {
             meta.font = l.font;
@@ -51,14 +51,13 @@ function index() {
     });
 }
 
-function source() {
+function source(all = read()) {
     return "'use strict';\n/* The Store's language index, written by tools/gen_locales.js from locales/*.json. */\n" +
-        `module.exports = ${JSON.stringify(index(), null, 1)};\n`;
+        `module.exports = ${JSON.stringify(index(all), null, 1)};\n`;
 }
 
-function write() {
-    const all = read();
-    fs.writeFileSync(OUT, source());
+function write(all = read()) {
+    fs.writeFileSync(OUT, source(all));
     fs.mkdirSync(PKG_DIR, { recursive: true });
     const keep = new Set(all.map((l) => `${l.code}.json`));
     fs.readdirSync(PKG_DIR).filter((n) => /\.json$/.test(n) && !keep.has(n))
@@ -67,8 +66,9 @@ function write() {
 }
 
 if (require.main === module) {
-    write();
-    console.log(`wrote ${path.relative(process.cwd(), OUT)} and ${path.relative(process.cwd(), PKG_DIR)}: ${read().map((l) => l.code).join(', ')}`);
+    const all = read();
+    write(all);
+    console.log(`wrote ${path.relative(process.cwd(), OUT)} and ${path.relative(process.cwd(), PKG_DIR)}: ${all.map((l) => l.code).join(', ')}`);
 }
 
-module.exports = { read, index, source, write, DIR, OUT, PKG_DIR };
+module.exports = { read, source, write, OUT, PKG_DIR };

@@ -309,7 +309,6 @@ type iphethFramer struct {
 	pairDir string
 	gotRx   int32 // a transfer has arrived, or the phone trusts the unit: carrier checks begin
 	rxData  int32 // a transfer with data has arrived
-	carrier int32 // 0 unknown, 1 on, 2 off
 }
 
 func (f *iphethFramer) pipe() usbPipe { return f.p }
@@ -394,6 +393,7 @@ func (f *iphethFramer) background(stop <-chan struct{}, fail func(error)) {
 	buf := make([]byte, 64)
 	var trustedAt time.Time
 	var stallWait time.Duration
+	var lastCarrier int // 0 unknown, 1 on, 2 off
 	dataSeen := false
 	for {
 		select {
@@ -412,7 +412,7 @@ func (f *iphethFramer) background(stop <-chan struct{}, fail func(error)) {
 			dataSeen = true
 			iphoneDataFlows(f.sysName, f.devnum)
 		}
-		if !trustedAt.IsZero() && !dataSeen && atomic.LoadInt32(&f.carrier) != 2 &&
+		if !trustedAt.IsZero() && !dataSeen && lastCarrier != 2 &&
 			time.Since(trustedAt) > stallWait {
 			iphoneFailed(f.sysName, f.devnum, false)
 			fail(fmt.Errorf("the iPhone trusts the unit but sent nothing in %s; taking it again", stallWait))
@@ -423,11 +423,12 @@ func (f *iphethFramer) background(stop <-chan struct{}, fail func(error)) {
 			continue
 		}
 		on := carrierOn(buf[:n])
-		state := int32(2)
+		state := 2
 		if on {
 			state = 1
 		}
-		if atomic.SwapInt32(&f.carrier, state) != state {
+		if lastCarrier != state {
+			lastCarrier = state
 			if on {
 				logf("iPhone: Personal Hotspot carrier on")
 				setLinkNote("")
@@ -563,11 +564,7 @@ func iphoneStallWait(sysName string, devnum int) time.Duration {
 }
 
 func stallWait(fails int) time.Duration {
-	d := iphoneStallAfter
-	for i := 0; i < fails && d < iphoneStallMax; i++ {
-		d *= 2
-	}
-	return min(d, iphoneStallMax)
+	return doubled(iphoneStallAfter, iphoneStallMax, fails+1)
 }
 
 // iphoneFailed counts a failed link; with holdOff the phone is not taken

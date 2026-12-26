@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 )
@@ -20,13 +19,8 @@ import (
 const grantDevice = "urn:ietf:params:oauth:grant-type:device_code"
 
 func form(fields map[string]string) string {
-	keys := make([]string, 0, len(fields))
-	for k := range fields {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	var parts []string
-	for _, k := range keys {
+	for _, k := range sortedKeys(fields) {
 		parts = append(parts, url.QueryEscape(k)+"="+url.QueryEscape(fields[k]))
 	}
 	return strings.Join(parts, "&")

@@ -97,8 +97,6 @@ type buildProxy struct {
 	port      int
 }
 
-func (p *buildProxy) emit(obj map[string]any) { emitLine(obj) }
-
 // count: whether n more bytes stay within maxBytes.
 func (p *buildProxy) count(n int) bool {
 	return p.passed.Add(int64(n)) <= int64(p.job.MaxBytes)
@@ -264,7 +262,7 @@ func (p *buildProxy) serveConn(c net.Conn) {
 
 func (p *buildProxy) serveConnect(c net.Conn, br *bufio.Reader, req *http.Request) {
 	refuse := func(code int, text string) {
-		p.emit(map[string]any{"refused": text})
+		emitLine(map[string]any{"refused": text})
 		fmt.Fprintf(c, "HTTP/1.1 %d %s\r\n\r\n", code, strings.NewReplacer("\r", " ", "\n", " ").Replace(text))
 	}
 	if why := p.allowed(req, c); why != "" {
@@ -276,7 +274,7 @@ func (p *buildProxy) serveConnect(c net.Conn, br *bufio.Reader, req *http.Reques
 		refuse(403, "CONNECT only to port 443: "+req.RequestURI)
 		return
 	}
-	p.emit(map[string]any{"request": "CONNECT " + m[1] + ":" + m[2]})
+	emitLine(map[string]any{"request": "CONNECT " + m[1] + ":" + m[2]})
 	port, _ := strconv.Atoi(m[2])
 	up, err := p.connectTo(m[1], port)
 	if err != nil {
@@ -300,7 +298,7 @@ func (p *buildProxy) serveConnect(c net.Conn, br *bufio.Reader, req *http.Reques
 			if n > 0 {
 				wd.Reset(p.idle)
 				if !p.count(n) {
-					p.emit(map[string]any{"refused": fmt.Sprintf("more than %d bytes", int64(p.job.MaxBytes))})
+					emitLine(map[string]any{"refused": fmt.Sprintf("more than %d bytes", int64(p.job.MaxBytes))})
 					kill()
 					return
 				}
@@ -329,18 +327,8 @@ func (p *buildProxy) serveConnect(c net.Conn, br *bufio.Reader, req *http.Reques
 }
 
 func (p *buildProxy) serveGet(c net.Conn, req *http.Request) {
-	refused := false
-	headersSent := false
 	refuse := func(code int, text string) {
-		if refused {
-			return
-		}
-		refused = true
-		p.emit(map[string]any{"refused": text})
-		if headersSent {
-			c.Close()
-			return
-		}
+		emitLine(map[string]any{"refused": text})
 		body := text + "\n"
 		fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
 			code, http.StatusText(code), len(body), body)
@@ -355,7 +343,7 @@ func (p *buildProxy) serveGet(c net.Conn, req *http.Request) {
 		refuse(403, fmt.Sprintf("only http GET and HEAD to port 80, and CONNECT to port 443: %s %s", req.Method, req.RequestURI))
 		return
 	}
-	p.emit(map[string]any{"request": fmt.Sprintf("%s http://%s%s", req.Method, target.Hostname(), target.EscapedPath())})
+	emitLine(map[string]any{"request": fmt.Sprintf("%s http://%s%s", req.Method, target.Hostname(), target.EscapedPath())})
 	port := 80
 	if target.Port() != "" {
 		port, _ = strconv.Atoi(target.Port())
@@ -388,7 +376,6 @@ func (p *buildProxy) serveGet(c net.Conn, req *http.Request) {
 	defer res.Body.Close()
 	res.Close = true
 	res.Body = &meteredBody{r: res.Body, p: p, onOver: func() { c.Close(); up.Close() }}
-	headersSent = true
 	_ = res.Write(c) // the client gone: nothing to tell
 }
 
@@ -424,7 +411,7 @@ func (m *meteredBody) Read(b []byte) (int, error) {
 	n, err := m.r.Read(b)
 	if n > 0 && !m.p.count(n) {
 		m.over = true
-		m.p.emit(map[string]any{"refused": fmt.Sprintf("more than %d bytes", int64(m.p.job.MaxBytes))})
+		emitLine(map[string]any{"refused": fmt.Sprintf("more than %d bytes", int64(m.p.job.MaxBytes))})
 		m.onOver()
 		return 0, io.ErrUnexpectedEOF
 	}
@@ -462,7 +449,7 @@ func proxyMain() int {
 		return 1
 	}
 	p.port = l.Addr().(*net.TCPAddr).Port
-	p.emit(map[string]any{"listening": p.port})
+	emitLine(map[string]any{"listening": p.port})
 	for {
 		c, err := l.Accept()
 		if err != nil {

@@ -90,6 +90,19 @@ function byName(a, b) {
 
 /* ---- artifact ------------------------------------------------------------------ */
 
+function buildTool(cmd, dir, rel, id) {
+    if (!Array.isArray(cmd) || !cmd.length) {
+        return null;
+    }
+    const label = cmd.join(' ');
+    process.stderr.write(`${id}: ${label} (in ${rel})\n`);
+    const r = cp.spawnSync(cmd[0], cmd.slice(1), { cwd: dir, stdio: ['ignore', 2, 2] });
+    if (r.status !== 0) {
+        throw new Error(`${id}: build "${label}" in ${rel} failed (${r.error ? r.error.message : r.signal || `exit ${r.status}`})`);
+    }
+    return label;
+}
+
 /* Builds and packs the tool in a folder holding its component.json
  * (native/<id>, or deploy for the deploy tool itself) into
  * <outDir>/<id>@<version>.tgz: the artifact's component.json (sha256 per
@@ -107,14 +120,7 @@ function buildArtifact(compDir, outDir) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(id || '') || c.kind !== 'tool' || !SEMVER.test(c.version || '')) {
         throw new Error(`${rel}/component.json: needs an id of a-z, 0-9 and -, kind "tool" and a x.y.z version`);
     }
-    const buildCmd = Array.isArray(c.build) && c.build.length ? c.build : null;
-    if (buildCmd) {
-        process.stderr.write(`${id}: ${buildCmd.join(' ')} (in ${rel})\n`);
-        const r = cp.spawnSync(buildCmd[0], buildCmd.slice(1), { cwd: dir, stdio: ['ignore', 2, 2] });
-        if (r.status !== 0) {
-            throw new Error(`${id}: build "${buildCmd.join(' ')}" in ${rel} failed (${r.error ? r.error.message : r.signal || `exit ${r.status}`})`);
-        }
-    }
+    const buildCmd = buildTool(c.build, dir, rel, id);
     const entries = [];
     const files = (c.files || []).map((f) => {
         if (!safeRel(f.path) || !/^[0-7]{3,4}$/.test(f.mode || '')) {
@@ -123,7 +129,7 @@ function buildArtifact(compDir, outDir) {
         const from = path.join(dir, f.from || f.path);
         if (!fs.existsSync(from) || !fs.statSync(from).isFile()) {
             throw new Error(`${id}: ${path.relative(dir, from)} is missing` +
-                (buildCmd ? ` (built by "${buildCmd.join(' ')}" in ${rel})` : ''));
+                (buildCmd ? ` (built by "${buildCmd}" in ${rel})` : ''));
         }
         const data = fs.readFileSync(from);
         entries.push({ name: `files/${f.path}`, data, mode: parseInt(f.mode, 8) });
@@ -233,8 +239,7 @@ function appArtifact(c) {
             throw new Error(`${c.id}: cannot build ${c.artifact}; build it with: cd ${c.dir} && ${c.release.build}`);
         }
     }
-    const data = fs.readFileSync(file);
-    return { id: c.id, kind: 'app', version: c.version, file, sha256: sha256(data) };
+    return file;
 }
 
 /* The artifacts as <id>@<version>.tgz in dir. */
@@ -243,11 +248,10 @@ function buildArtifacts(list, dir) {
         if (c.kind === 'tool') {
             return buildArtifact(path.join(REPO, c.dir), dir);
         }
-        const a = appArtifact(c);
         const dest = path.join(dir, `${c.id}@${c.version}.tgz`);
         fs.mkdirSync(dir, { recursive: true });
-        fs.copyFileSync(a.file, dest);
-        return Object.assign(a, { file: dest });
+        fs.copyFileSync(appArtifact(c), dest);
+        return { file: dest };
     });
 }
 
@@ -255,12 +259,8 @@ function buildArtifacts(list, dir) {
 function unitFiles() {
     const comp = readJson(SELF_COMPONENT.from);
     /* a file its build makes (the crash wipe guard's library) is built first when it is not there */
-    if ((comp.files || []).some((f) => !fs.existsSync(path.join(__dirname, f.from || f.path))) && Array.isArray(comp.build) && comp.build.length) {
-        process.stderr.write(`mgu-deploy: ${comp.build.join(' ')} (in deploy)\n`);
-        const r = cp.spawnSync(comp.build[0], comp.build.slice(1), { cwd: __dirname, stdio: ['ignore', 2, 2] });
-        if (r.status !== 0) {
-            throw new Error(`mgu-deploy: build "${comp.build.join(' ')}" in deploy failed (${r.error ? r.error.message : r.signal || `exit ${r.status}`})`);
-        }
+    if ((comp.files || []).some((f) => !fs.existsSync(path.join(__dirname, f.from || f.path)))) {
+        buildTool(comp.build, __dirname, 'deploy', 'mgu-deploy');
     }
     return (comp.files || []).map((f) => ({
         name: f.path,
@@ -591,7 +591,6 @@ function parse(argv) {
     for (let i = 0; i < opts.pass.length; i += 1) {
         const a = opts.pass[i];
         if (a === '--artifact') opts.artifacts.push(opts.pass[++i]);
-        else if (a === '--remove' && opts.command === 'updater-token' && i + 1 < opts.pass.length) opts.rest.push(a, opts.pass[++i]);
         else if (a.startsWith('--')) opts.rest.push(a);
         else opts.ids.push(a);
     }

@@ -28,6 +28,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path"
@@ -301,15 +302,10 @@ func readInside(root, rel string, max int64) ([]byte, error) {
 		return nil, &fetchErr{msg: fmt.Sprintf("%s: more than %d bytes", rel, max), tooBig: true}
 	}
 	buf := make([]byte, st.Size())
-	n := 0
-	for n < len(buf) {
-		k, err := f.ReadAt(buf[n:], int64(n))
-		n += k
-		if err != nil || k == 0 {
-			break
-		}
+	if _, err := io.ReadFull(f, buf); err != nil {
+		return nil, fmt.Errorf("%s: %w", rel, err)
 	}
-	return buf[:n], nil
+	return buf, nil
 }
 
 func isFileInside(root, rel string) bool {
@@ -343,9 +339,12 @@ func walkInside(root, rel string, maxBytes int64) ([]tarFile, error) {
 	}
 	var walk func(dir, prefix string) error
 	walk = func(dir, prefix string) error {
-		names := listDir(dir)
-		sort.Strings(names)
-		for _, name := range names {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
 			if skipName(name) {
 				continue
 			}
@@ -378,6 +377,9 @@ func walkInside(root, rel string, maxBytes int64) ([]tarFile, error) {
 				data, err := readInside(root, path.Join(rel, relName), st.Size())
 				if err != nil {
 					return err
+				}
+				if int64(len(data)) != st.Size() {
+					return fmt.Errorf("%s: size changed while packing", relName)
 				}
 				out = append(out, tarFile{name: relName, data: data, mode: int(st.Mode().Perm())})
 			}
@@ -457,7 +459,6 @@ func usbSources(mountsFile string, roots []string) []O {
 		}
 		if isDir("mgu-repo") {
 			names := listDir(filepath.Join(mp, "mgu-repo"))
-			sort.Strings(names)
 			if len(names) > 64 {
 				names = names[:64]
 			}

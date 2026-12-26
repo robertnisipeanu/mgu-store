@@ -51,17 +51,6 @@ func bandBit(freq int) int {
 	return 0
 }
 
-// bandsOf is each name's bands among rows.
-func bandsOf(rows []wifiNetwork) map[string]int {
-	out := map[string]int{}
-	for _, r := range rows {
-		if r.SSID != "" {
-			out[r.SSID] |= r.bands
-		}
-	}
-	return out
-}
-
 // only24 says whether a freq_list holds 2.4 GHz channels only.
 func only24(list string) bool {
 	f := strings.Fields(list)

@@ -384,21 +384,20 @@ class Armed:
         except BaseException:
             self._disarm()
             self.hz.close()
+            self.hz = None
             raise
-        self.cache.save(hu)
-        log(f"[+] debug armed; HU {hu}; gateway {gw}; iface {iface}")
-        threading.Thread(target=self._keepalive, daemon=True).start()
         try:
+            self.cache.save(hu)
+            log(f"[+] debug armed; HU {hu}; gateway {gw}; iface {iface}")
+            threading.Thread(target=self._keepalive, daemon=True).start()
             self.relay = Relay(self.lport, hu, HU_SSH_PORT, iface)
+            if wait_ssh("127.0.0.1", self.relay.lport, self.tries, self.interval):
+                return Link("127.0.0.1", self.relay.lport, hu, f"enet {iface}, debug armed")
         except BaseException:
             self.close()
             raise
-        if not wait_ssh("127.0.0.1", self.relay.lport, self.tries, self.interval):
-            self.stop.set()
-            self.relay.close()
-            self.hz.close()
-            raise Unreachable(REBOOT_HINT)
-        return Link("127.0.0.1", self.relay.lport, hu, f"enet {iface}, debug armed")
+        self.close(for_reboot=True)
+        raise Unreachable(REBOOT_HINT)
 
     def _keepalive(self):
         while not self.stop.is_set():
@@ -417,16 +416,18 @@ class Armed:
             except Exception as e:
                 log(f"[!] disarm (31 02 A0 FD) failed ({e}); debug may still be armed")
 
-    def close(self):
+    def close(self, for_reboot=False):
+        if not self.hz:
+            return
         self.stop.set()
         if self.relay:
             self.relay.close()
-        if self.hz:
-            if self.keep_armed:
-                log("[.] --keep-armed: debug stays armed")
-            else:
-                self._disarm()
-            self.hz.close()
+        if self.keep_armed:
+            log("[.] --keep-armed: debug stays armed")
+        elif not for_reboot:
+            self._disarm()
+        self.hz.close()
+        self.hz = None
 
 
 # ---- command line ---------------------------------------------------------------------------
@@ -474,6 +475,13 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, _interrupt)
     try:
         link = session.open()
+        print(f"READY {link.host} {link.port} {link.hu_ip} {link.via}", flush=True)
+        if link.via != "wifi":
+            try:
+                sys.stdin.buffer.read()
+            except KeyboardInterrupt:
+                pass
+        return 0
     except Refused as e:
         log(str(e))
         return 2
@@ -488,18 +496,10 @@ def main(argv=None):
     except Exception as e:
         log(f"[!] {e}")
         return 1
-    print(f"READY {link.host} {link.port} {link.hu_ip} {link.via}", flush=True)
-    if link.via == "wifi":
-        return 0
-    try:
-        sys.stdin.buffer.read()
-    except KeyboardInterrupt:
-        pass
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         session.close()
-    return 0
 
 
 if __name__ == "__main__":

@@ -75,49 +75,39 @@ for d in upstream iterio; do
     done
 done
 
-# native pixmaps vs the same pictures sent as iterio pictures, a native video vs the same as iterio messages, both
-# through mgu-render
-for k in index8 rgba video; do
+# Compare each native session with the same pixels sent as iterio messages to both daemons.
+native_log_ok() {
+    case $k in
+        packed)
+            grep -q 'picture 4: png: not a PNG file' "$o.log" && [ "$(grep -c 'png:' "$o.log")" = 1 ] ;;
+        unpacked)
+            grep -qx a "$o.types" && grep -qx 4 "$o.types" && ! grep -qE '^4d52000[78]$' "$o.types" ;;
+        *) ! grep -q 'cannot open' "$o.log" ;;
+    esac
+}
+for k in index8 rgba video packed unpacked; do
     o=$W/native-$k
     run "$B/mgu-render" "$W/synthetic/native-$k.bin" "$o"; a=$rc
     run "$B/mgu-render" "$W/synthetic/native-$k-ref.bin" "$o.ref"; b=$rc
     run "$B/ref-iterio" "$W/synthetic/native-$k-ref.bin" "$o.orig"; c=$rc
+    if [ "$k" = unpacked ]; then
+        node "$S/gen_sessions.js" --types "$W/synthetic/native-unpacked.bin" > "$o.types" || exit 1
+    fi
     n=$((n + 1))
     if [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && cmp -s "$o.rgba" "$o.ref.rgba" && cmp -s "$o.rgba" "$o.orig.rgba" &&
-        grep -q 'native dialect' "$o.log" && ! grep -q 'cannot open' "$o.log"; then
-        if [ $k = video ]; then echo "ok   native/video: the client's video = the same as iterio messages in both daemons"
-        else echo "ok   native/$k: pixmap regions + palette = the same pictures in both daemons"; fi
+        grep -q 'native dialect' "$o.log" && native_log_ok; then
+        case $k in
+            packed) echo "ok   native/packed: PNG pictures + compressed atlas = the same pixels sent plain in both daemons" ;;
+            unpacked) echo "ok   native/unpacked: to a renderer without caps 512, plain pictures and atlas only, the same pixels in both daemons" ;;
+            video) echo "ok   native/video: the client's video = the same as iterio messages in both daemons" ;;
+            *) echo "ok   native/$k: pixmap regions + palette = the same pictures in both daemons" ;;
+        esac
     else
-        echo "FAIL native/$k: exits $a $b $c"; sed 's/^/     /' "$o.log"; python3 "$S/pamdiff.py" "$o.ref.pam" "$o.pam"; fail=1
+        echo "FAIL native/$k: exits $a $b $c"
+        if [ "$k" = unpacked ]; then echo "types $(tr '\n' ' ' < "$o.types")"; fi
+        sed 's/^/     /' "$o.log"; python3 "$S/pamdiff.py" "$o.ref.pam" "$o.pam"; fail=1
     fi
 done
-
-# pictures as PNG files and an atlas as a zlib stream vs the same pixels sent plain; the file that is no PNG refused
-o=$W/native-packed
-run "$B/mgu-render" "$W/synthetic/native-packed.bin" "$o"; a=$rc
-run "$B/mgu-render" "$W/synthetic/native-packed-ref.bin" "$o.ref"; b=$rc
-run "$B/ref-iterio" "$W/synthetic/native-packed-ref.bin" "$o.orig"; c=$rc
-n=$((n + 1))
-if [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && cmp -s "$o.rgba" "$o.ref.rgba" && cmp -s "$o.rgba" "$o.orig.rgba" &&
-    grep -q 'native dialect' "$o.log" && grep -q 'picture 4: png: not a PNG file' "$o.log" && [ "$(grep -c 'png:' "$o.log")" = 1 ]; then
-    echo "ok   native/packed: PNG pictures + compressed atlas = the same pixels sent plain in both daemons"
-else
-    echo "FAIL native/packed: exits $a $b $c"; sed 's/^/     /' "$o.log"; python3 "$S/pamdiff.py" "$o.ref.pam" "$o.pam"; fail=1
-fi
-
-# a kit like it to a renderer without caps 512: no X_PNG or X_ATLAS_Z sent, the pixels of the plain messages
-o=$W/native-unpacked
-run "$B/mgu-render" "$W/synthetic/native-unpacked.bin" "$o"; a=$rc
-run "$B/mgu-render" "$W/synthetic/native-unpacked-ref.bin" "$o.ref"; b=$rc
-run "$B/ref-iterio" "$W/synthetic/native-unpacked-ref.bin" "$o.orig"; c=$rc
-node "$S/gen_sessions.js" --types "$W/synthetic/native-unpacked.bin" > "$o.types"
-n=$((n + 1))
-if [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && cmp -s "$o.rgba" "$o.ref.rgba" && cmp -s "$o.rgba" "$o.orig.rgba" &&
-    grep -q 'native dialect' "$o.log" && grep -qx a "$o.types" && grep -qx 4 "$o.types" && ! grep -qE '^4d52000[78]$' "$o.types"; then
-    echo "ok   native/unpacked: to a renderer without caps 512, plain pictures and atlas only, the same pixels in both daemons"
-else
-    echo "FAIL native/unpacked: exits $a $b $c, types $(tr '\n' ' ' < "$o.types")"; sed 's/^/     /' "$o.log"; python3 "$S/pamdiff.py" "$o.ref.pam" "$o.pam"; fail=1
-fi
 
 # a frame file the app's uid does not own: refused (as the original draws iterio-refused-path), shown to its owner
 cp /dev/shm/mgu-video-replay-a /dev/shm/mgu-video-replay-owner || exit 1
@@ -134,6 +124,14 @@ if [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && grep -q "is not the app's (owner ui
 else
     echo "FAIL refused-owner: exits $a $b $c"; sed 's/^/     /' "$o.log" "$o.own.log"; fail=1
 fi
+
+# A resize after the first frame would invalidate both raw rows and the final PAM.
+for name in resize resize-trailing; do
+    run "$B/mgu-render" "$W/synthetic/$name.bin" "$W/$name"
+    if [ "$rc" != 1 ] || ! grep -q 'replay size changed' "$W/$name.log"; then
+        echo "FAIL $name: expected resize refusal, exit $rc"; fail=1
+    fi
+done
 
 # the two originals cannot read each other's sessions: what the dialect detection is for
 run "$B/ref-iterio" "$W/recorded/upstream/doom.bin" "$W/control-iterio"; a=$rc

@@ -214,17 +214,16 @@ const targets = {
          * last one is the repository's Latest. */
         uploadArtifact(entry, file) {
             const tag = `${entry.id}@${entry.version}`;
-            const view = () => releaseOf(tag);
-            let release = view();
+            let release = releaseOf(tag);
             if (!release) {
                 const commit = cp.execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO, encoding: 'utf8' }).trim();
                 gh(['release', 'create', tag, file, '-R', WHERE, '--target', commit, '--latest',
                     '--title', `${entry.title} ${entry.version}`, '--notes', entry.description || tag]);
-                release = view();
+                release = releaseOf(tag);
             } else if (release.assets.length !== 1 || assetSha256(tag) !== entry.artifact.sha256) {
                 release.assets.forEach((a) => gh(['api', '-X', 'DELETE', `repos/${WHERE}/releases/assets/${a.id}`]));
                 gh(['release', 'upload', tag, file, '-R', WHERE]);
-                release = view();
+                release = releaseOf(tag);
             }
             const asset = release && release.assets.length === 1 && release.assets[0];
             if (!asset || asset.size !== entry.artifact.size) {
@@ -238,8 +237,7 @@ const targets = {
             gh(['release', 'upload', CATALOG_TAG, '-R', WHERE, '--clobber', file]);
         },
         uploadCatalog(catalogFile) {
-            catalogRelease();
-            gh(['release', 'upload', CATALOG_TAG, '-R', WHERE, '--clobber', catalogFile]);
+            targets.github.uploadCatalogAsset(catalogFile);
         }
     }
 };

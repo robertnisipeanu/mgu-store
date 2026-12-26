@@ -91,9 +91,6 @@ func checkScript(b any, vars map[string]string) (O, error) {
 			network = network && isStr(x)
 		}
 	}
-	if _, has := bo["network"]; !has {
-		network = true
-	}
 	script := bo["node"]
 	if !hasNode {
 		script = bo["python"]
@@ -167,7 +164,7 @@ func checkService(v any) (O, error) {
 	if sv == nil {
 		return nil, bad
 	}
-	var args []any
+	args := []any{}
 	if a, ok := sv["args"]; ok && a != nil {
 		l, isL := a.([]any)
 		if !isL {
@@ -191,7 +188,7 @@ func checkService(v any) (O, error) {
 		}
 	}
 	user := sv["user"]
-	if !fileNameRe.MatchString(str(sv, "exec")) || !wordsOK(anyList(args, sv["args"] != nil), wordRe) ||
+	if !fileNameRe.MatchString(str(sv, "exec")) || !wordsOK(args, wordRe) ||
 		!(user == nil || user == "root" || user == "dynamic") || !wordsOK(sv["groups"], groupNameRe) || !envOK ||
 		(sv["runtimeDirectory"] != nil && !runtimeDirRe.MatchString(str(sv, "runtimeDirectory"))) ||
 		!wordsOK(sv["after"], unitRe) || (sv["wantedBy"] != nil && !unitRe.MatchString(str(sv, "wantedBy"))) {
@@ -199,9 +196,6 @@ func checkService(v any) (O, error) {
 	}
 	if user == nil {
 		user = "root"
-	}
-	if args == nil {
-		args = []any{}
 	}
 	groups := sv["groups"]
 	if groups == nil {
@@ -220,16 +214,6 @@ func checkService(v any) (O, error) {
 	}
 	return O{"exec": sv["exec"], "args": args, "user": user, "groups": groups, "environment": env,
 		"runtimeDirectory": orNull(sv["runtimeDirectory"]), "after": after, "wantedBy": wanted}, nil
-}
-
-func anyList(l []any, present bool) any {
-	if !present {
-		return nil
-	}
-	if l == nil {
-		return []any{}
-	}
-	return l
 }
 
 // checkPreload: a preload tool of mgu-repo.json.
@@ -672,7 +656,7 @@ func repoCatalog(readFile repoReadFile, commit, revision string, list repoListDi
 	if err != nil {
 		return nil, err
 	}
-	var components []O
+	components := []O{}
 	for _, s := range slots {
 		if s.comp != nil {
 			components = append(components, s.comp)
@@ -714,31 +698,14 @@ func repoCatalog(readFile repoReadFile, commit, revision string, list repoListDi
 	for _, c := range specs {
 		cs := obj(c["contentSpec"])
 		if tree != nil {
-			c["content"] = orNullStr(contentOf(tree, cs))
-			cs["repoId"] = orNullStr(repoIDOf(tree))
+			c["content"] = nilIfEmpty(contentOf(tree, cs))
+			cs["repoId"] = nilIfEmpty(repoIDOf(tree))
 		} else {
 			c["content"] = nil
 			cs["repoId"] = nil
 		}
 	}
-	if components == nil {
-		components = []O{}
-	}
-	return &listing{Mode: "repo", Commit: orNullStr(commit), Components: components, Offers: []O{}, Skipped: orSkips(skipped)}, nil
-}
-
-func orSkips(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
-}
-
-func orNullStr(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
+	return &listing{Mode: "repo", Commit: nilIfEmpty(commit), Components: components, Offers: []O{}, Skipped: orStrings(skipped)}, nil
 }
 
 func nilO(o O) any {

@@ -51,8 +51,7 @@ ok(I8.scale > 1 && I8.scale < 1.02 && !I8.layout, 'iDrive 8: the design scaled i
 Object.keys(UNITS).forEach((unit) => fixture.screens().forEach(([name, over, stOver]) => {
     const p = UNITS[unit];
     const vp = p.viewport;
-    const st = stOver ? Object.assign(fixture.state(), stOver) : undefined;
-    const m = fixture.model(over, st);
+    const m = fixture.model(over, stOver);
     const f = frame(m, { textScale: p.scale, focus: m.focus, scroll: {}, layout: p.layout });
     ok(!f.rec.errors, `${unit} ${name}: every element draws (${f.rec.errors})`);
     ok(f.items.length && f.items.every((it) => it.label && (it.act || it.keepPlace)), `${unit} ${name}: every item has a label, and a press or a greyed-out button's place`);
@@ -316,21 +315,13 @@ eq([f.items.map((i) => i.label).slice(0, -4), f.items[0].act], [['Try again', 'B
 
 // an error of about 200 characters is drawn in full, in either unit's box: on a component's page above its description,
 // on a source's page
-const { Recorder } = require(path.join(__dirname, '..', 'src', 'kit_record.js'));
 const LONG = fixture.LONG_ERROR;
 Object.keys(UNITS).forEach((unit) => {
     const p = UNITS[unit];
     const shown = (name) => {
         const s = fixture.screens().find((x) => x[0] === name);
-        const m = fixture.model(s[1], Object.assign(fixture.state(), s[2] || {}));
-        const texts = [];
-        const draw = Recorder.prototype.text;
-        Recorder.prototype.text = function (str) { texts.push(str); return draw.apply(this, arguments); };
-        try {
-            return Object.assign(frame(m, { textScale: p.scale, focus: -1, scroll: {}, layout: p.layout }), { texts: texts.join(' ') });
-        } finally {
-            Recorder.prototype.text = draw;
-        }
+        const { frame, texts } = fixture.capture(fixture.model(s[1], s[2]), p, -1);
+        return Object.assign(frame, { texts: texts.join(' ') });
     };
     let e = shown('app-failed');
     ok(e.texts.indexOf(`Failed: ${LONG}`) >= 0, `${unit}: the page's failure in full (${e.texts})`);
@@ -407,10 +398,9 @@ Object.keys(UNITS).forEach((unit) => {
     const def = (p.layout || SCREENS).screens.find((x) => x.name === 'store').components.find((c) => c.name === 'grid');
     const items = frame(fixture.model({}), { textScale: p.scale, focus: -1, scroll: {}, layout: p.layout }).values.grid.items;
     const texts = [];
-    const shapes = [];
     const cv = new Proxy({}, { get: (o, k) => (k === 'text' ? (str, x, y, size) => texts.push({ str, y, size })
         : k === 'textWidth' ? (str, size) => String(str).length * size * 0.55
-            : (x, y, w, h) => shapes.push({ y, h: h === undefined ? 0 : h })) });
+            : () => {}) });
     DRAW.appGrid(cv, { text: '#fff', dim: '#888' }, { x: def.x, y: def.y, w: def.w, h: def.h }, Object.assign({}, def.opts, { items }));
     const th = def.opts.tileH;
     // the first row's texts but the letter tiles' letters
@@ -471,7 +461,7 @@ eq(screen('settings-logs-saved').labels.slice(4), ['Wi-Fi', 'Accounts', 'Phone a
 Object.keys(UNITS).forEach((unit) => {
     const p = UNITS[unit];
     // every row of the right column there
-    const st = Object.assign(fixture.state(), fixture.screens().find((x) => x[0] === 'settings-logs-saved')[2]);
+    const st = fixture.screens().find((x) => x[0] === 'settings-logs-saved')[2];
     const m = fixture.model({ tab: 'settings' }, st);
     const buttons = frame(m, { textScale: p.scale, focus: m.focus, scroll: {}, layout: p.layout }).items.slice(4);
     buttons.forEach((b, n) => {
@@ -502,7 +492,7 @@ eq([restartOff(screen('settings', {}, idle), 'restart'), restartOff(screen('sett
 eq(screen('settings', {}, { components: idle.components }).labels.indexOf('Restart head unit'), -1, 'greyed out: not pressed');
 ['iDrive 7 embed', 'iDrive 8'].forEach((u) => {
     const box = (stOver) => {
-        const g = frame(fixture.model({ tab: 'settings' }, Object.assign(fixture.state(), stOver)),
+        const g = frame(fixture.model({ tab: 'settings' }, stOver),
             { textScale: UNITS[u].scale, focus: 0, scroll: {}, layout: UNITS[u].layout });
         return g.values.restart;
     };
@@ -551,24 +541,24 @@ eq([shown(screen('installed-restart', { held: { apps: [], services: [], restart:
     shown(screen('installed-restart', { held: { apps: [], services: [], restart: true } }, restarted)),
     shown(screen('installed', { held: { apps: [], services: [], restart: true } }, { rebooting: true }))], [false, true, false],
 'Installed\'s held rows: Restart now as drawn, while the unit is not restarting');
+function at(p, name, stOver) {
+    const s = fixture.screens().find((x) => x[0] === name);
+    const m = fixture.model(s[1], Object.assign(fixture.state(), s[2], stOver));
+    return frame(m, { textScale: p.scale, focus: -1, scroll: {}, layout: p.layout });
+}
 const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 Object.keys(UNITS).forEach((unit) => {
     const p = UNITS[unit];
-    const at = (name, stOver) => {
-        const s = fixture.screens().find((x) => x[0] === name);
-        const m = fixture.model(s[1], Object.assign(fixture.state(), s[2], stOver || {}));
-        return frame(m, { textScale: p.scale, focus: -1, scroll: {}, layout: p.layout });
-    };
     const item = (g, label) => g.items.find((it) => it.label === label);
-    const both = at('installed-restart');
+    const both = at(p, 'installed-restart');
     const [all, now] = [item(both, 'Update all (3)'), item(both, 'Restart now')];
     eq([now.w, now.h, now.y], [all.w, all.h, all.y], `${unit} Installed: Restart now as wide, high and placed as Update all`);
     ok(all.x + all.w < now.x, `${unit} Installed: Update all, then Restart now, side by side`);
-    eq(item(at('installed-restart', { components: idle.components.map((c) => Object.assign({}, c, { status: 'installed' })) }), 'Restart now').x,
+    eq(item(at(p, 'installed-restart', { components: idle.components.map((c) => Object.assign({}, c, { status: 'installed' })) }), 'Restart now').x,
         now.x, `${unit} Installed: Restart now alone where it is beside Update all`);
-    eq(item(at('installed-restart', restarted), 'Update all (3)').x + all.w, now.x + now.w,
+    eq(item(at(p, 'installed-restart', restarted), 'Update all (3)').x + all.w, now.x + now.w,
         `${unit} Installed: Update all alone at the right edge`);
-    const st = at('store-restart');
+    const st = at(p, 'store-restart');
     const filters = item(st, 'All');
     ok(item(st, 'Restart now').x + item(st, 'Restart now').w < filters.x, `${unit} Store: Restart now left of the filters`);
     [[both, 'Installed'], [st, 'Store']].forEach(([g, name]) => {
@@ -590,14 +580,9 @@ eq(screen('store-restart').labels.indexOf('Leave safe mode'), -1, 'none out of s
 eq(['installed', 'sources', 'settings'].map((n) => screen(n, {}, SAFE).labels.indexOf('Leave safe mode')), [-1, -1, -1], 'on Store only');
 Object.keys(UNITS).forEach((unit) => {
     const p = UNITS[unit];
-    const at = (name) => {
-        const s = fixture.screens().find((x) => x[0] === name);
-        const m = fixture.model(s[1], Object.assign(fixture.state(), s[2]));
-        return frame(m, { textScale: p.scale, focus: -1, scroll: {}, layout: p.layout });
-    };
-    const g = at('store-safe-mode');
+    const g = at(p, 'store-safe-mode');
     const it = g.items[4];
-    const now = at('store-restart').items.find((o) => o.label === 'Restart now');
+    const now = at(p, 'store-restart').items.find((o) => o.label === 'Restart now');
     eq([it.label, it.x + it.w, it.y, it.h], ['Leave safe mode', now.x + now.w, now.y, now.h], `${unit} Store: Leave safe mode where Restart now is`);
     eq(g.items.filter((o) => o !== it && !o.box && overlap(it, o)).map((o) => o.label), [], `${unit} Store: Leave safe mode overlaps no other button`);
 });
@@ -827,8 +812,8 @@ eq(f.values.rows.items.map((i) => [i.title, i.sub]), [['Preferred connection', '
 eq(f.items.find((i) => i.label === 'Proxy').act, { do: 'open', page: { name: 'proxy' } });
 ok(screen('network', {}, { proxy: undefined }).labels.indexOf('Proxy') < 0, 'no Proxy row with an updater before 0.8.27');
 eq(screen('settings-proxy-on').values.rows.items[1].sub, '192.168.8.1:7891');
-eq([screen('proxy-error').values.access, screen('network', {}, { proxy: { on: true, kind: 'http', address: '10.0.0.1:3128', error: 'x' } })
-    .values.rows.items[1].sub], [undefined, 'Error']);
+eq(screen('network', {}, { proxy: { on: true, kind: 'http', address: '10.0.0.1:3128', error: 'x' } })
+    .values.rows.items[1].sub, 'Error');
 f = screen('proxy');
 eq([own(f), f.values.rows.items.map((i) => [i.title, i.sub, i.right]), text(f, 'error')],
     [['Proxy', 'Address', 'Back'], [['Proxy', '', 'toggle:off'], ['Address', 'None', 'chevron']], '']);
@@ -866,20 +851,7 @@ eq([f.values.grid.items[0].icon, f.icons], ['key:/run/mgu-updater/icons/doom.png
 Object.keys(UNITS).forEach((u) => {
     const p = UNITS[u];
     const s = fixture.screens().find((x) => x[0] === 'offer-long-status');
-    const m = fixture.model(s[1], Object.assign(fixture.state(), s[2]));
-    // the texts drawn, as drawn
-    const drawnTexts = [];
-    const text = Recorder.prototype.text;
-    Recorder.prototype.text = function (str, ...rest) {
-        drawnTexts.push(String(str));
-        return text.call(this, str, ...rest);
-    };
-    let f;
-    try {
-        f = frame(m, { textScale: p.scale, focus: 0, scroll: {}, layout: p.layout });
-    } finally {
-        Recorder.prototype.text = text;
-    }
+    const { frame: f, texts: drawnTexts } = fixture.capture(fixture.model(s[1], s[2]), p, 0);
     const v = f.values;
     eq([!!v.status.hidden, v.qr.text, v.qrLabel.text, !!v.code.hidden], [false, '', '', true],
         `${u}: an offer with a status and a buyUrl shows the status alone`);

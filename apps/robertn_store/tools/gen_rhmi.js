@@ -9,69 +9,10 @@
  * iDrive 7, LT_State_Wide_List with LT_Button_MediaEntry_1Row rows on
  * iDrive 8):
  *
- *   1  ST_OnlineApps_Store             the entry state: a status line, Leave
- *                                      safe mode (in safe mode), Check for
- *                                      updates, the progress of the running
- *                                      install, the rows Apps, Head-unit tools,
- *                                      Wi-Fi, Preferred connection, Sources and
- *                                      Phone access, and Restart head unit
- *   2  ST_OnlineApps_StoreApps         one list, a row (name | state) per app
- *   3  ST_OnlineApps_StoreTools        one list, a row per head-unit tool
- *   4  ST_OnlineApps_StoreRestart      the confirm step of Restart head unit:
- *                                      Cancel (focused first) and Restart
- *   5  ST_OnlineApps_StoreSources      a status line, one list, a row (name |
- *                                      status or account) per source, Add
- *                                      source (the HMI's speller,
- *                                      src/speller.js), Accounts and Phone
- *                                      access
- *   6  ST_OnlineApps_StoreSource       one source: its name and status, Channel,
- *                                      Account, Components, its error, Remove,
- *                                      and the GitHub App's install page (QR
- *                                      code and address) while it needs one;
- *                                      an https source's codes (a row each),
- *                                      Add licence code (the speller) and its status
- *  36  ST_OnlineApps_StoreCodeRemove   the confirm step of a code's Remove: the
- *                                      code, Cancel, Remove
- *  35  ST_OnlineApps_StoreOffer        an offer (an app a source lists without
- *                                      a download): its name | its status, else
- *                                      Not owned, Enter licence code (the speller;
- *                                      none while it has a status) and
- *                                      the code's status, the QR code (Scan to buy) of its
- *                                      buyUrl, the description
- *  34  ST_OnlineApps_StoreSourcePick   a GitHub repo being added: a status line
- *                                      (the repo, Checking, Not found or
- *                                      private, ...), one list, a row (name |
- *                                      kind) per channel it has (Releases,
- *                                      Tags, each branch), Sign in with
- *                                      GitHub, Add token, Try again
- *  32  ST_OnlineApps_StoreAccounts     a status line (Add token's), the
- *                                      updater's tokens: one list, a row
- *                                      (name | sources) per account, Sign in
- *                                      with GitHub, Add token (the speller)
- *  33  ST_OnlineApps_StoreAccountRemove the confirm step of an account's
- *                                      Remove: its name, its sources, Cancel,
- *                                      Remove
- *   7  ST_OnlineApps_StoreLogin        GitHub sign-in: Cancel (first, so the
- *                                      focus on it scrolls nothing away), the
- *                                      QR code of the sign-in page with the
- *                                      code beside it, the code and page as
- *                                      text, the status
- *   8  ST_OnlineApps_StoreSourceRemove the confirm step of a source's Remove
- *   9  ST_OnlineApps_StoreRemove       the confirm step of a component's Remove:
- *                                      its name, the tools only it uses,
- *                                      Cancel, Remove, and Remove all while it
- *                                      lists tools
- *  30  ST_OnlineApps_StorePhone        Phone access: On/Off, the page's QR code,
- *                                      its address, its error
- *  37  ST_OnlineApps_StoreWifi         the uplink's Wi-Fi: its state, the
- *                                      uplink's error, Use Wi-Fi (On/Off), Allow
- *                                      5 GHz (On/Off), Scan, one list, a row
- *                                      (name | state) per network; a secured
- *                                      one's password in the speller
- *  38  ST_OnlineApps_StorePrefer       the preferred connection: what the uplink
- *                                      is online through, one list, a row per
- *                                      group (Automatic, Wi-Fi, USB, Phone),
- *                                      Phone over USB (On/Off)
+ * See WIDGET_STATES for the pages and src/store.js for their bindings.
+ * Confirmations focus Cancel by default. On the sign-in page Cancel comes
+ * first so focusing it keeps the QR code in view. Text entry on widget
+ * pages opens the HMI's speller (src/speller.js).
  *
  * The host states of the screens mgu-render draws (src/am_screens.js),
  * one per page depth: ST_OnlineApps_StoreLayer1..3 (LT_State_Wide, under the
@@ -329,11 +270,6 @@ function statesFor(hmi) {
     return states;
 }
 
-/* The widget, type and cells of component c on hmi. */
-function widgetOf(hmi, c) {
-    return WIDGETS[hmi][c.kind](c);
-}
-
 function xml(hmi) {
     const lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<application>'];
     statesFor(hmi).forEach((s) => {
@@ -349,7 +285,7 @@ function xml(hmi) {
             `        <layoutGroup id="${101 + 2 * s.id}" name="List">`,
             '            <property id="3" value="1"/>');
         s.components.forEach((c) => {
-            const w = widgetOf(hmi, c);
+            const w = WIDGETS[hmi][c.kind](c);
             lines.push(`            <component id="${c.id}" type="${w.type}"${w.widget ? ` widget="${w.widget}"` : ''}>`,
                 `                <property id="2" value="${c.visible === 0 ? 0 : 1}"/>`,
                 `                <property id="3" value="${c.focusable}"/>`,
@@ -373,7 +309,7 @@ function uiDescription(hmi) {
             }
         };
         s.components.forEach((c) => {
-            const w = widgetOf(hmi, c);
+            const w = WIDGETS[hmi][c.kind](c);
             const cells = {};
             Object.keys(w.cells).forEach((k) => {
                 const v = w.cells[k];
@@ -440,4 +376,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { write, texts, sid, statesFor, widgetOf, hostName, proxyName, PROXIES, ID7, ID8 };
+module.exports = { write, texts, sid, hostName, proxyName, PROXIES, ID7, ID8 };

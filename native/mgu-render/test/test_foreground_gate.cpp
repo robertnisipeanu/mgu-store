@@ -1,6 +1,7 @@
 /* The native foreground gate's logic: where it finds the interface description, which apps it maps to uuids, the
  * HMI's payloads (as an iDrive 7 HMI sent them), and which apps it reports in front and covered for the HMI's
  * events. */
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "gate_core.hpp"
+#include "hmi_payloads.hpp"
 
 using namespace fg;
 
@@ -60,46 +62,6 @@ static std::string mapped(const std::map<std::string, uint32_t> &apps)
     return s;
 }
 
-/* ---- SOME/IP payloads ---- */
-static void u32(std::vector<uint8_t> &b, uint32_t v)
-{
-    for (int i = 3; i >= 0; i--)
-        b.push_back((uint8_t)(v >> (i * 8)));
-}
-static void utf8d(std::vector<uint8_t> &b, const std::string &s)
-{
-    u32(b, (uint32_t)s.size() + 4);
-    b.insert(b.end(), {0xef, 0xbb, 0xbf});
-    b.insert(b.end(), s.begin(), s.end());
-    b.push_back(0);
-}
-/* applicationStack: { ROOT_APP: ids } or {} */
-static std::vector<uint8_t> stack_payload(const std::vector<uint32_t> *ids)
-{
-    std::vector<uint8_t> entries, b;
-    if (ids) {
-        utf8d(entries, "ROOT_APP");
-        u32(entries, (uint32_t)ids->size() * 4);
-        for (uint32_t id : *ids)
-            u32(entries, id);
-    }
-    u32(b, (uint32_t)entries.size());
-    b.insert(b.end(), entries.begin(), entries.end());
-    return b;
-}
-/* notify: eventType, sourceId, { 0: booleanValue } */
-static std::vector<uint8_t> notify_payload(uint32_t type, uint32_t source, bool value)
-{
-    std::vector<uint8_t> b;
-    u32(b, type);
-    u32(b, source);
-    u32(b, 13);
-    u32(b, 0);
-    u32(b, 1);
-    u32(b, 5);
-    b.push_back(value);
-    return b;
-}
 static std::vector<uint8_t> hex(const char *s)
 {
     std::vector<uint8_t> b;
@@ -110,6 +72,11 @@ static std::vector<uint8_t> hex(const char *s)
 
 int main()
 {
+    Json config;
+    if (!read_json("test/RemoteHmiApplication.json", MAX_INTERFACE_JSON, config)) {
+        fprintf(stderr, "FAIL cannot read or parse test/RemoteHmiApplication.json\n");
+        return 1;
+    }
     char tmpl[] = "/tmp/gate-XXXXXX";
     root = mkdtemp(tmpl);
     const std::string ID7 = "de_bmw_infotainment_hmi_remote_RemoteHmiApplication.json";
@@ -173,20 +140,20 @@ int main()
     Log log = [&](const std::string &s) { logged += s + "\n"; };
     claim(12210, "store");
     claim(12211, "other");
-    CHECK(mapped(read_apps(apps, log)) == "other=12211 store=12210 ", "one folder a uuid");
+    CHECK(mapped(AppsReader(apps, log)()) == "other=12211 store=12210 ", "one folder a uuid");
     claim(12246, "store");
-    CHECK(mapped(read_apps(apps, log)) == "other=12211 ", "two folders, none registered: left out");
+    CHECK(mapped(AppsReader(apps, log)()) == "other=12211 ", "two folders, none registered: left out");
     CHECK(logged.find("uuid store in folders 12210, 12246; no registration found") != std::string::npos, "and logged");
     reg("robertn_store", 12246);
     reg("other", 12211);
-    CHECK(mapped(read_apps(apps, log)) == "other=12211 store=12246 ", "two folders, one registered: the registered one");
+    CHECK(mapped(AppsReader(apps, log)()) == "other=12211 store=12246 ", "two folders, one registered: the registered one");
     reg("robertn_store_copy", 12210);
-    CHECK(mapped(read_apps(apps, log)) == "other=12211 ", "two folders, both registered: left out");
+    CHECK(mapped(AppsReader(apps, log)()) == "other=12211 ", "two folders, both registered: left out");
     unlink((apps + "/oap_12201/data/apps/robertn_store_copy.json").c_str());
     put(apps + "/oap_12201/data/apps/broken.json", "{ not json");
-    CHECK(mapped(read_apps(apps, log)) == "other=12211 store=12246 ", "a broken registry entry is passed over");
+    CHECK(mapped(AppsReader(apps, log)()) == "other=12211 store=12246 ", "a broken registry entry is passed over");
     mkdirs(apps + "/oap_12212/rhmiData/application.json");
-    CHECK(mapped(read_apps(apps, log)) == "other=12211 store=12246 ", "an application.json that is not a file");
+    CHECK(mapped(AppsReader(apps, log)()) == "other=12211 store=12246 ", "an application.json that is not a file");
 
     /* ---- the cached lookup refreshes on new or edited apps ---- */
     AppsReader get_apps(apps, log);
@@ -215,25 +182,7 @@ int main()
 
     /* ---- the HMI's payloads, as an iDrive 7 HMI sent them ---- */
     /* what the gate reads of the HMI's description, with the ids an iDrive 7 HMI uses */
-    const char *rha = R"({"name":"RemoteHmiApplication","serviceId":64680,"version":{"major":1,"minor":0},
-        "instances":{"RemoteHmiApplicationInst1":128,"RemoteHmiApplicationInst10":137},
-        "fields":{"uuid":{"schema":{"t":"Utf8D"},"getter":{"id":1}},
-            "applicationStack":{"schema":{"t":"Map","k":{"t":"Utf8D"},"v":{"t":"ArrayD","e":{"t":"UInt32"}}},
-                "getter":{"id":3},"event":{"id":32769,"groups":[1]}}},
-        "events":{"notify":{"id":32771,"groups":[3],"schema":{"t":"Struct","e":[
-            {"n":"eventType","t":"Enum","e":{"ACTION":0,"FOCUS":1,"DATA_REQUEST":2,"VISIBLE":3}},
-            {"n":"sourceId","t":"UInt32"},
-            {"n":"parameterMap","t":"Map","k":{"t":"UInt32"},"v":{"t":"Union","e":[
-                {"n":"signedInteger32Value","t":"Struct","e":[{"n":"value","t":"Int32"}]},
-                {"n":"unsignedInteger32Value","t":"Struct","e":[{"n":"value","t":"UInt32"}]},
-                {"n":"signedInteger64Value","t":"Struct","e":[{"n":"value","t":"Int64"}]},
-                {"n":"unsignedInteger64Value","t":"Struct","e":[{"n":"value","t":"UInt64"}]},
-                {"n":"booleanValue","t":"Bool"},
-                {"n":"float32Value","t":"Struct","e":[{"n":"value","t":"Float"}]},
-                {"n":"stringUtf8Value","t":"Utf8D"}]}}]}}}})";
-    Json config;
     std::string error;
-    CHECK(Json::parse(rha, strlen(rha), config), "the test's interface description");
     Hmi hmi;
     CHECK(hmi.load(config, error), "an iDrive 7 interface description");
     CHECK(hmi.service == 0xfca8 && hmi.major == 1 && hmi.uuid_getter == 1 && hmi.stack_event == 0x8001 &&
@@ -242,12 +191,12 @@ int main()
           hmi.instances.size() == 2 && hmi.instances.count(137), "its ids");
     {
         /* a description without the notify event: the app in front is still reported */
-        std::string bare(rha);
-        bare = bare.substr(0, bare.find(",\n        \"events\"")) + "}";
-        Json nc;
+        Json nc = config;
+        nc.members.erase(std::remove_if(nc.members.begin(), nc.members.end(),
+                                       [](const auto &m) { return m.first == "events"; }), nc.members.end());
         Hmi hn;
         std::string err;
-        CHECK(Json::parse(bare.data(), bare.size(), nc) && hn.load(nc, err) && !hn.notify_schema && hn.stack_event == 0x8001,
+        CHECK(hn.load(nc, err) && !hn.notify_schema && hn.stack_event == 0x8001,
               "no notify event: usable, without covered reports");
     }
     Value v;
@@ -276,7 +225,7 @@ int main()
     auto settle = [&]() { if (armed >= 0) { armed = -1; gate.settled(); } };
     auto store_uuid = [&]() { std::vector<uint8_t> u; utf8d(u, "store"); gate.uuid(137, u.data(), u.size()); };
     auto stack = [&](std::vector<uint32_t> ids) {
-        auto p = stack_payload(ids.empty() ? nullptr : &ids);
+        auto p = stack_payload(ids);
         if (gate.stack(137, p.data(), p.size()))
             store_uuid();
     };
@@ -315,9 +264,7 @@ int main()
     CHECK(since() == "foreground 12246|", "back again, not covered");
     gate.unavailable(137);
     CHECK(since() == "foreground|", "its instance withdrawn");
-    auto p = stack_payload(nullptr);
-    std::vector<uint32_t> ids = {54};
-    p = stack_payload(&ids);
+    auto p = stack_payload({54});
     CHECK(gate.stack(128, p.data(), p.size()), "another instance in front");
     std::vector<uint8_t> u;
     utf8d(u, "no-such-app");

@@ -76,23 +76,6 @@ type dbusProp struct {
 // dbusProps is an a{sv} in the order given.
 type dbusProps []dbusProp
 
-// dbusCall calls dest's member on path/iface with string arguments over the
-// system bus, all within timeout. A reply is nil; an error reply is a
-// *dbusErrorReply.
-func dbusCall(timeout time.Duration, dest, path, iface, member string, args ...string) error {
-	c, err := dialBus(timeout)
-	if err != nil {
-		return err
-	}
-	defer c.close()
-	vals := make([]any, len(args))
-	for i, a := range args {
-		vals[i] = a
-	}
-	_, err = c.call(dest, objPath(path), iface, member, strings.Repeat("s", len(args)), vals...)
-	return err
-}
-
 // dbusConn is one connection to the system bus. Each call has the
 // connection's timeout; any error but an error reply leaves it unusable.
 // signal, when set, gets the signals that arrive while a call waits for

@@ -35,16 +35,13 @@ fs.mkdirSync(SRC);
 fs.mkdirSync(DATA);
 fs.readdirSync(path.join(__dirname, '..', 'src')).forEach((n) =>
     fs.copyFileSync(path.join(__dirname, '..', 'src', n), path.join(SRC, n)));
-fs.copyFileSync(path.join(__dirname, '..', 'lib', 'mgu_render_client.js'), path.join(SRC, 'mgu_render_client.js'));
 const TREE_SRC = path.join(__dirname, '..', require('../mgu-app.json').tree);
-const LOCALE_SRC = path.join(TREE_SRC, 'locales');
-const LOCALE_DST = path.join(ROOT, 'app', 'locales');
-fs.mkdirSync(LOCALE_DST);
-fs.readdirSync(LOCALE_SRC).forEach((n) => fs.copyFileSync(path.join(LOCALE_SRC, n), path.join(LOCALE_DST, n)));
-const FONT_SRC = path.join(TREE_SRC, 'fonts');
-const FONT_DST = path.join(ROOT, 'app', 'fonts');
-fs.mkdirSync(FONT_DST);
-fs.readdirSync(FONT_SRC).forEach((n) => fs.copyFileSync(path.join(FONT_SRC, n), path.join(FONT_DST, n)));
+['locales', 'fonts'].forEach((dir) => {
+    const src = path.join(TREE_SRC, dir);
+    const dst = path.join(ROOT, 'app', dir);
+    fs.mkdirSync(dst);
+    fs.readdirSync(src).forEach((n) => fs.copyFileSync(path.join(src, n), path.join(dst, n)));
+});
 
 const languageModule = path.join(SRC, 'i18n.js');
 const standalone = require(languageModule);
@@ -198,16 +195,15 @@ class RenderClient extends EventEmitter {
         this.visible = false;
         this.waiting = false;
         this.claims = [];
-        this.grabbing = false;
     }
     connect() { gpuLog.push('connect'); }
     close() { gpuLog.push('close'); this.emit('close'); }
-    mode(m) { if (m) { gpuLog.push(`mode ${m}`); this.wantMode = m; } return this.wantMode; }
+    mode(m) { if (m) gpuLog.push(`mode ${m}`); }
     place(p) { gpuLog.push(`place ${p.x},${p.y} ${p.w}x${p.h} ${p.scale.toFixed(3)}`); this.placement = p; }
     show(on) { this.visible = on; gpuLog.push(`show ${on}`); }
     claim(r) { this.claims = r; }
     fps(n) { fpsAsked = n; }
-    grab(on) { this.grabbing = on; }
+    grab() {}
     alive() {}
     frame(rec) { frames.push(rec); return true; }
     dropLayer(id) { dropped.push(id); }
@@ -259,8 +255,7 @@ const tick = (ms) => new Promise((r) => setTimeout(r, ms || 15));
 const HIDE_MS = 800;                    // src/store.js HIDE_SETTLE_MS
 const comp = (o) => Object.assign({ id: 'doom', kind: 'app', title: 'DOOM', version: '1.0.1', installed: '1.0.1',
     status: 'installed', queued: false, error: null, uninstallable: true }, o);
-const LONG = 'the build failed (exit 1): no oap-sdk donor among the installed apps carries OnlineApp.js, ' +
-    'so robertn_doom@1.0.1 cannot be linked; install any stock app again, or another app that ships the SDK';
+const LONG = require('./fixture.js').LONG_ERROR;
 const base = { type: 'state', online: true, busy: null, rebooting: false, catalog: { checking: false, checkedAt: 1 } };
 const ST = Object.assign({}, base, {
     components: [comp({})],
@@ -275,6 +270,7 @@ const ST = Object.assign({}, base, {
     web: { enabled: false, urls: [], error: null }
 });
 const last = (re) => writes.filter((w) => re.test(w)).pop();
+const checkLabel = () => (last(/^storeCheck\.0\.Text=/) || '').split('=')[1];
 /* A row's name and state as written (row: a list's row, 0 for a row of its own), null for what was not written
  * since the last reset: on iDrive 8 the state follows the name. */
 const listRow = (name, row) => {
@@ -293,6 +289,11 @@ let checks = 0;
 const eq = (got, want, msg) => { checks += 1; assert.deepStrictEqual(got, want, msg); };
 
 function run() {
+    const addSource = (answer) => {
+        spellerAnswers.push(answer);
+        app._addSource();
+        return tick();
+    };
     return app._setupRhmi().then(() => app._setupController()).then(() => {
         eq(nameLookups, 1, 'components found by id: only a name the description lacks is searched for');
         app._setVisible(true);
@@ -394,9 +395,7 @@ function run() {
 
         // without the secret nothing is sent
         reset();
-        spellerAnswers.push('https://example.org/c.json');
-        app._addSource();
-        return tick();
+        return addSource('https://example.org/c.json');
     }).then(() => {
         eq(sent, [], 'nothing sent without the secret');
         eq(last(/storeSourcesStatus\.0\.Text/), 'storeSourcesStatus.0.Text=Add source failed: no updater secret');
@@ -498,9 +497,7 @@ function run() {
 
         // owner/repo: the updater says what it has; its page opens once the focus is back from the speller
         reset();
-        spellerAnswers.push(' robertnisipeanu/new-repo ');
-        app._addSource();
-        return tick();
+        return addSource(' robertnisipeanu/new-repo ');
     }).then(() => {
         eq(spellerTitles, ['Add source']);
         eq(spellerUseCases, [HMI === 'ID8' ? 'b67efc08-54bd-48e4-8e4b-4af3dc46b636' : '02076b22-d19b-4aef-9e8c-0d7305d8b88c']);
@@ -543,16 +540,12 @@ function run() {
 
         // a github.com address, with a branch
         reset();
-        spellerAnswers.push('https://github.com/o/r/tree/dev');
-        app._addSource();
-        return tick();
+        return addSource('https://github.com/o/r/tree/dev');
     }).then(() => {
         eq(sent.map(secretless), [{ op: 'source-add', type: 'github', repo: 'o/r', channel: 'branch:dev' }], '.../tree/<branch>: added at once');
 
         reset();
-        spellerAnswers.push('o/one');
-        app._addSource();
-        return tick();
+        return addSource('o/one');
     }).then(() => {
         app._states.ST_OnlineApps_StoreSources.emit('focus', { focus: true });
         app._client.emit('probe', { type: 'probe', repo: 'o/one', status: 'ok', releases: false, tags: false, defaultBranch: 'trunk',
@@ -583,9 +576,7 @@ function run() {
 
         // offline: the status line says so; an answer for another repo is not this one's
         reset();
-        spellerAnswers.push('o/off');
-        app._addSource();
-        return tick();
+        return addSource('o/off');
     }).then(() => {
         app._client.emit('probe', { type: 'probe', repo: 'o/other', status: 'ok', releases: true, branches: ['main'] });
         app._client.emit('probe', { type: 'probe', repo: 'o/off', status: 'offline' });
@@ -598,9 +589,7 @@ function run() {
         eq(last(/storeSourcesStatus\.0\.Text/), 'storeSourcesStatus.0.Text=Add source failed: Offline');
         // an updater without source-probe: added as typed
         reset();
-        spellerAnswers.push('o/old');
-        app._addSource();
-        return tick();
+        return addSource('o/old');
     }).then(() => {
         app._client.emit('reply-error', 'unknown op source-probe', 'source-probe');
         return tick();
@@ -609,9 +598,7 @@ function run() {
         eq([states, app._pick], [[], null]);
         // already a source: the updater refuses the probe
         reset();
-        spellerAnswers.push('someone/idrive7-apps');
-        app._addSource();
-        return tick();
+        return addSource('someone/idrive7-apps');
     }).then(() => {
         app._client.emit('reply-error', 'someone/idrive7-apps is already a source', 'source-probe');
         app._states.ST_OnlineApps_StoreSources.emit('focus', { focus: true });
@@ -622,9 +609,7 @@ function run() {
 
         // a private repo no account reaches: its page offers Sign in and Add token; a token added asks again
         reset();
-        spellerAnswers.push('https://github.com/o/priv');
-        app._addSource();
-        return tick();
+        return addSource('https://github.com/o/priv');
     }).then(() => {
         app._client.emit('probe', { type: 'probe', repo: 'o/priv', status: 'auth-needed' });
         app._states.ST_OnlineApps_StoreSources.emit('focus', { focus: true });
@@ -669,9 +654,7 @@ function run() {
         // Add token's status from elsewhere does not show on a repo's page; one from the page shows until the next answer
         reset();
         app._accountNote({ kind: 'added', label: 'earlier' });
-        spellerAnswers.push('o/stale');
-        app._addSource();
-        return tick();
+        return addSource('o/stale');
     }).then(() => {
         app._client.emit('probe', { type: 'probe', repo: 'o/stale', status: 'auth-needed' });
         app._states.ST_OnlineApps_StoreSources.emit('focus', { focus: true });
@@ -710,9 +693,7 @@ function run() {
 
         // nothing a channel takes (a branch named so no channel takes it): added as typed
         reset();
-        spellerAnswers.push('o/odd');
-        app._addSource();
-        return tick();
+        return addSource('o/odd');
     }).then(() => {
         app._client.emit('probe', { type: 'probe', repo: 'o/odd', name: 'O/odd', status: 'ok', releases: false, tags: false,
             defaultBranch: null, branches: [], more: false });
@@ -724,9 +705,7 @@ function run() {
 
         // no answer: the status line says so after PROBE_MS; the updater going away says so at once
         reset();
-        spellerAnswers.push('o/slow');
-        app._addSource();
-        return tick();
+        return addSource('o/slow');
     }).then(() => {
         app._pick.answerTimer._onTimeout();
         app._states.ST_OnlineApps_StoreSources.emit('focus', { focus: true });
@@ -735,9 +714,7 @@ function run() {
         eq(last(/storeSourcesStatus\.0\.Text/), 'storeSourcesStatus.0.Text=Add source failed: the updater did not answer');
         eq(app._pick, null);
         reset();
-        spellerAnswers.push('o/gone');
-        app._addSource();
-        return tick();
+        return addSource('o/gone');
     }).then(() => {
         app._states.ST_OnlineApps_StoreSources.emit('focus', { focus: true });
         app._client.emit('down');
@@ -747,9 +724,7 @@ function run() {
         app._client.emit('state', ST);
         // on an open page: Try again
         reset();
-        spellerAnswers.push('o/page');
-        app._addSource();
-        return tick();
+        return addSource('o/page');
     }).then(() => {
         app._client.emit('probe', { type: 'probe', repo: 'o/page', status: 'auth-needed' });
         app._states.ST_OnlineApps_StoreSources.emit('focus', { focus: true });
@@ -780,9 +755,7 @@ function run() {
 
         // what is neither: the status line says so
         reset();
-        spellerAnswers.push('https://github.com/o');
-        app._addSource();
-        return tick();
+        return addSource('https://github.com/o');
     }).then(() => {
         eq(sent, []);
         eq(last(/storeSourcesStatus\.0\.Text/), 'storeSourcesStatus.0.Text=Not owner/repo or https://host/path: https://github.com/o');
@@ -862,9 +835,7 @@ function run() {
 
         // an https address is added as it is
         reset();
-        spellerAnswers.push('https://example.org/repo/catalog.json');
-        app._addSource();
-        return tick();
+        return addSource('https://example.org/repo/catalog.json');
     }).then(() => {
         eq(sent.map(secretless), [{ op: 'source-add', type: 'https', url: 'https://example.org/repo/catalog.json' }]);
         eq(states, [], 'no chooser for https');
@@ -872,9 +843,7 @@ function run() {
         // the updater went away while the speller was up
         reset();
         socketUp = false;
-        spellerAnswers.push('https://example.org/c.json');
-        app._addSource();
-        return tick();
+        return addSource('https://example.org/c.json');
     }).then(() => {
         socketUp = true;
         eq(sent, []);
@@ -894,9 +863,7 @@ function run() {
 
         // invalid input
         reset();
-        spellerAnswers.push('foo bar');
-        app._addSource();
-        return tick();
+        return addSource('foo bar');
     }).then(() => {
         eq(sent, []);
         eq(last(/storeSourcesStatus\.0\.Text/), 'storeSourcesStatus.0.Text=Not owner/repo or https://host/path: foo bar');
@@ -904,17 +871,13 @@ function run() {
 
         // the speller cannot be opened
         reset();
-        spellerAnswers.push(new Error('use case factory timed out'));
-        app._addSource();
-        return tick();
+        return addSource(new Error('use case factory timed out'));
     }).then(() => {
         eq(last(/storeSourcesStatus\.0\.Text/), 'storeSourcesStatus.0.Text=Text entry failed: use case factory timed out');
 
-        // the updater's refusal, with and without the op in the reply
+        // refusals when adding and removing sources
         reset();
-        spellerAnswers.push('https://example.org/c.json');
-        app._addSource();
-        return tick();
+        return addSource('https://example.org/c.json');
     }).then(() => {
         app._client.emit('reply-error', 'https://example.org/c.json is already a source', 'source-add');
         return tick();
@@ -924,7 +887,7 @@ function run() {
         reset();
         app._sourceId = 'idrive7-apps';
         app._removeSource();
-        app._client.emit('reply-error', 'forbidden');
+        app._client.emit('reply-error', 'forbidden', 'source-remove');
         return tick();
     }).then(() => {
         eq(sent.map(secretless), [{ op: 'source-remove', id: 'idrive7-apps' }]);
@@ -998,8 +961,8 @@ function run() {
         reset();
         app._onRow('app', 0);
         app._remove();
-        app._send({ op: 'check' });
-        app._client.emit('reply-error', 'busy');
+        app._checkNow();
+        app._client.emit('reply-error', 'busy', 'check');
         return tick();
     }).then(() => {
         eq(writes.filter((w) => /storeSourcesStatus/.test(w)), []);
@@ -1028,7 +991,7 @@ function run() {
         // sign-in (Accounts): a refusal shows; an earlier done does not close a new page
         reset();
         app._signIn();
-        app._client.emit('reply-error', 'forbidden');
+        app._client.emit('reply-error', 'forbidden', 'login-start');
         return tick();
     }).then(() => {
         eq(sent.map(secretless), [{ op: 'login-start' }], 'a sign-in names no source');
@@ -1074,6 +1037,13 @@ function run() {
     });
 }
 
+function finishInstall(st, id, changes) {
+    app._client.emit('state', Object.assign({}, st, { busy: { id, op: 'install', phase: 'install' } }));
+    const done = Object.assign({}, st, { components: st.components.map((c) => (c.id === id ? Object.assign({}, c, changes) : c)) });
+    app._client.emit('state', done);
+    app._client.emit('state', done);
+}
+
 /* The widget screens: compatibility, a second renderer, Sign in with GitHub, the GitHub App's install page. */
 function runWidgetsExtra() {
     const renderer = comp({ id: 'mgu-render', kind: 'tool', title: 'Renderer', version: '0.1.0', installed: null, status: 'available',
@@ -1100,22 +1070,14 @@ function runWidgetsExtra() {
         return tick();
     }).then(() => {
         eq([states, sent], [[], [{ op: 'install', id: 'mgu-render' }]], 'a second renderer installs beside the first, no confirm step');
-        // an install or removal of id running, then ending with its row changed by o
-        const ends = (id, o, op) => {
-            const done = Object.assign({}, st, { components: [comp({}), id8only, id8installed, renderer, held]
-                .map((c) => (c.id === id ? Object.assign({}, c, o) : c)) });
-            app._client.emit('state', Object.assign({}, st, { busy: { id, op: op || 'install', phase: 'install' } }));
-            app._client.emit('state', done);
-            app._client.emit('state', done);
-        };
         // a tool pending a restart, an app install queued for the next start: nothing opens by itself
         reset();
-        ends('mgu-render', { installed: '0.1.0', status: 'installed', pendingReboot: true });
+        finishInstall(st, 'mgu-render', { installed: '0.1.0', status: 'installed', pendingReboot: true });
         app._client.emit('state', Object.assign({}, st, { components: [comp({ installed: '1.0.0', status: 'update' }), id8only, id8installed,
             renderer, held] }));
         app._install('doom');
         reset();
-        ends('doom', { pendingReboot: true, nextStart: 'install' });
+        finishInstall(st, 'doom', { pendingReboot: true, nextStart: 'install' });
         eq(states, [], 'no restart step opens by itself');
         app._client.emit('state', st);
         // a queued first install (the updater's nextStart): its row asks to remove it, and Remove drops it
@@ -1369,6 +1331,28 @@ function runDrawn() {
     const host = (d) => `ST_OnlineApps_Store${mode === 'embed' ? 'Embed' : 'Layer'}${d}`;
     const proxy = (d, i) => `store${mode === 'embed' ? 'Embed' : 'Layer'}${d}P${i}`;
     const lastText = (name) => (last(new RegExp(`^${name}\\.0\\.Text=`)) || '').split('=').slice(1).join('=');
+    // the HMI showing host state d over d - 1, and closing it back to d - 1
+    const enter = (d) => {
+        app._states[host(d - 1)].emit('focus', { focus: false });
+        app._states[host(d)].emit('visible', { visible: true });
+        app._states[host(d)].emit('focus', { focus: true });
+    };
+    const leave = (d) => {
+        app._states[host(d)].emit('focus', { focus: false });
+        app._states[host(d)].emit('visible', { visible: false });
+        app._states[host(d - 1)].emit('focus', { focus: true });
+    };
+    const typeIn = (text) => {
+        if (HMI === 'ID7') {
+            spellerAnswers.push(text);
+            return tick();
+        }
+        return tick().then(() => {
+            drawn.top().text = text;
+            app._act({ do: 'key', key: 'OK' });
+            return tick();
+        });
+    };
     // a tap (down and up) on the drawn key showing label
     const tap = (label) => {
         const k = (label === 'Sources' ? drawn.items.slice(4) : drawn.items).find((i) => i.label === label);
@@ -1382,13 +1366,6 @@ function runDrawn() {
             comp({ id: 'mgu-render', kind: 'tool', title: 'Renderer', version: '0.1.0', installed: null, status: 'available',
                 provides: 'renderer' }),
             comp({ id: 'mgu-renderd', kind: 'tool', title: 'GPU renderer', version: '1.1.0', installed: '1.1.0', provides: 'renderer' })] });
-    // an install of id running, then ending with its row changed by o
-    const ends = (id, o) => {
-        app._client.emit('state', Object.assign({}, st, { busy: { id, op: 'install', phase: 'install' } }));
-        const done = Object.assign({}, st, { components: st.components.map((c) => (c.id === id ? Object.assign({}, c, o) : c)) });
-        app._client.emit('state', done);
-        app._client.emit('state', done);
-    };
     app._entryUuid = 'entry';
     reset();
     gpuLog.length = 0;
@@ -1743,9 +1720,7 @@ function runDrawn() {
         eq(states, [`open ${host(2)}`], 'the app page is the next host state');
         eq({ name: drawn.top().name, id: drawn.top().id }, { name: 'app', id: 'doom' });
         // as the HMI reports it: the state below loses the focus but stays visible
-        app._states[host(1)].emit('focus', { focus: false });
-        app._states[host(2)].emit('visible', { visible: true });
-        app._states[host(2)].emit('focus', { focus: true });
+        enter(2);
         return tick();
     }).then(() => {
         const labels = drawn.items.map((i) => i.label);
@@ -1778,9 +1753,7 @@ function runDrawn() {
         eq(states, [`close ${host(3)}`], 'and the dialog closes');
         eq(drawn.stack.length, 2);
         // BACK: as the HMI reports it, the page's state loses the focus and hides, the one below gets the focus
-        app._states[host(2)].emit('focus', { focus: false });
-        app._states[host(2)].emit('visible', { visible: false });
-        app._states[host(1)].emit('focus', { focus: true });
+        leave(2);
         return tick();
     }).then(() => {
         eq(drawn.stack.length, 1, 'BACK leaves the page');
@@ -1805,7 +1778,7 @@ function runDrawn() {
         app._act({ do: 'filter', filter: 'app' });
         // the install ends with the tool pending a restart: nothing opens; its page offers Restart head unit
         reset();
-        ends('mgu-render', { installed: '0.1.0', status: 'installed', pendingReboot: true });
+        finishInstall(st, 'mgu-render', { installed: '0.1.0', status: 'installed', pendingReboot: true });
         return tick();
     }).then(() => {
         eq([states, drawn.top().name], [[], 'app'], 'none for a tool pending a restart');
@@ -1815,7 +1788,7 @@ function runDrawn() {
         drawn.pop();
         drawn.push({ name: 'app', id: 'doom' });
         reset();
-        ends('doom', { pendingReboot: true, nextStart: 'install' });
+        finishInstall(st, 'doom', { pendingReboot: true, nextStart: 'install' });
         return tick();
     }).then(() => {
         eq([states, drawn.top().name, drawn.items.map((i) => i.label).indexOf('Restart head unit') >= 0], [[], 'app', true],
@@ -1850,7 +1823,6 @@ function runDrawn() {
         eq(sent.map(secretless), [{ op: 'cancel', id: 'doom' }], 'Cancel asks for the waiting update to be cancelled');
         drawn.pop();
         app._client.emit('state', st);
-        // a drag scrolls without pressing
         reset();
         app._act({ do: 'tab', tab: 'settings' });
         const checkIndex = drawn.items.findIndex((i) => i.label === 'Check now');
@@ -1881,9 +1853,7 @@ function runDrawn() {
         reset();
         tap('Add source');
         eq([states, drawn.top().title, gpu.visible], [[`open ${host(2)}`], 'Add source', true], 'the keyboard\'s page over Sources');
-        app._states[host(1)].emit('focus', { focus: false });
-        app._states[host(2)].emit('visible', { visible: true });
-        app._states[host(2)].emit('focus', { focus: true });
+        enter(2);
         ['o', '/', 'r'].forEach(tap);
         eq(drawn.top().text, 'o/r', 'a tap types one character');
         tap('OK');
@@ -1906,9 +1876,7 @@ function runDrawn() {
     }).then(() => {
         eq(states, [`open ${host(2)}`], 'the picker once the focus is back');
         eq(drawn.top(), { name: 'pick' });
-        app._states[host(1)].emit('focus', { focus: false });
-        app._states[host(2)].emit('visible', { visible: true });
-        app._states[host(2)].emit('focus', { focus: true });
+        enter(2);
         return tick();
     }).then(() => {
         eq(drawn.items.map((i) => i.label).filter((l) => /Sign in|Add token|Try again/.test(l)), ['Sign in with GitHub', 'Add token'],
@@ -1924,9 +1892,7 @@ function runDrawn() {
         }
         app._act(drawn.items.find((i) => i.label === 'Add token').act);
         eq([states, drawn.top().title, drawn.top().secret], [[`open ${host(3)}`], 'GitHub token', true]);
-        app._states[host(2)].emit('focus', { focus: false });
-        app._states[host(3)].emit('visible', { visible: true });
-        app._states[host(3)].emit('focus', { focus: true });
+        enter(3);
         ['g', 'h', 'p', '_', 'd', 'r', 'a', 'w', 'n', 'OK'].forEach(tap);
         eq(states.slice(-1), [`close ${host(3)}`]);
         app._states[host(3)].emit('focus', { focus: false });
@@ -1949,9 +1915,7 @@ function runDrawn() {
         const labels = drawn.items.map((i) => i.label);
         eq(labels.slice(0, -4), ['Releases', 'Tags', 'Branch', 'Back']);
         tap('Branch');
-        app._states[host(2)].emit('focus', { focus: false });
-        app._states[host(3)].emit('visible', { visible: true });
-        app._states[host(3)].emit('focus', { focus: true });
+        enter(3);
         eq(drawn.top().name, 'branches');
         tap('5–8 / 9');
         eq(drawn.items.length, 12, 'all branches and paging actions fit the third host');
@@ -2005,26 +1969,18 @@ function runDrawn() {
         reset();
         const typed = app._type({ title: 'Password', layout: 'text', symbols: true, go: 'Connect', max: 63 });
         eq(states, [`open ${host(2)}`]);
-        app._states[host(1)].emit('focus', { focus: false });
-        app._states[host(2)].emit('visible', { visible: true });
-        app._states[host(2)].emit('focus', { focus: true });
+        enter(2);
         ['Shift', 'W', 'Shift', 'i', '#+=', '-', '\\', '"', '`', 'abc', 'Space', 'x', 'Delete', '!', 'Connect'].forEach(tap);
         return typed;
     }).then((text) => {
         eq(text, 'Wi-\\"` !', 'typed as shown');
         eq(states.slice(-1), [`close ${host(2)}`]);
-        app._states[host(2)].emit('focus', { focus: false });
-        app._states[host(2)].emit('visible', { visible: false });
-        app._states[host(1)].emit('focus', { focus: true });
+        leave(2);
         // BACK leaves it with nothing
         const left = app._type({ title: 'Password', layout: 'text', symbols: true, go: 'Connect' });
-        app._states[host(1)].emit('focus', { focus: false });
-        app._states[host(2)].emit('visible', { visible: true });
-        app._states[host(2)].emit('focus', { focus: true });
+        enter(2);
         tap('a');
-        app._states[host(2)].emit('focus', { focus: false });
-        app._states[host(2)].emit('visible', { visible: false });
-        app._states[host(1)].emit('focus', { focus: true });
+        leave(2);
         return left;
     }).then((text) => {
         eq([text, drawn.stack.length, sent], [null, 1, []], 'BACK: no text, nothing sent');
@@ -2035,9 +1991,7 @@ function runDrawn() {
         tap('Wi-Fi');
         eq([states, drawn.top().name, sent.map(secretless), !!sent[0].secret], [[`open ${host(2)}`], 'wifi', [{ op: 'wifi-scan' }], true],
             'Wi-Fi: its page, a scan asked for, with the updater secret');
-        app._states[host(1)].emit('focus', { focus: false });
-        app._states[host(2)].emit('visible', { visible: true });
-        app._states[host(2)].emit('focus', { focus: true });
+        enter(2);
         reset();
         tap('Cafe');
         eq(sent.map(secretless), [{ op: 'wifi-connect', ssid: 'Cafe' }], 'an open network: joined at once');
@@ -2057,17 +2011,13 @@ function runDrawn() {
         // iDrive 8: the keyboard's page, word keys and symbols, Connect from 8 characters
         tap('Home');
         eq([states, drawn.top().name, drawn.top().title, drawn.top().go], [[`open ${host(3)}`], 'type', 'Home', 'Connect']);
-        app._states[host(2)].emit('focus', { focus: false });
-        app._states[host(3)].emit('visible', { visible: true });
-        app._states[host(3)].emit('focus', { focus: true });
+        enter(3);
         ['p', '#+=', '@', 'Connect'].forEach(tap);
         eq([drawn.top().name, sent], ['type', []], 'Connect under 8 characters does nothing');
         ['abc', 's', 's', 'Space', '#+=', '"', 'abc', 'w', '0', 'r', 'd', '#+=', '\\', 'abc', 'Space', '#+=', '{', 'abc', 'x', '#+=', '}',
             'Connect'].forEach(tap);
         eq(states.slice(-1), [`close ${host(3)}`]);
-        app._states[host(3)].emit('focus', { focus: false });
-        app._states[host(3)].emit('visible', { visible: false });
-        app._states[host(2)].emit('focus', { focus: true });
+        leave(3);
         return tick();
     }).then(() => {
         eq([sent.map(secretless), !!sent[0].secret, drawn.top().name], [[{ op: 'wifi-connect', ssid: 'Home', psk: WIFI_PSK }], true, 'wifi'],
@@ -2108,18 +2058,14 @@ function runDrawn() {
         app._states[host(1)].emit('focus', { focus: true });
         reset();
         tap('Network options');
-        app._states[host(1)].emit('focus', { focus: false });
-        app._states[host(2)].emit('visible', { visible: true });
-        app._states[host(2)].emit('focus', { focus: true });
+        enter(2);
         reset();
         const row = drawn.items.find((i) => i.label === 'Preferred connection');
         eq(!row.reveal, true, 'Preferred connection: in view');
         tap('Preferred connection');
         eq([states, drawn.top().name, app._drawnModel().uplinkNote], [[`open ${host(3)}`], 'prefer', null],
             'the page opens without the Wi-Fi page\'s refusal');
-        app._states[host(2)].emit('focus', { focus: false });
-        app._states[host(3)].emit('visible', { visible: true });
-        app._states[host(3)].emit('focus', { focus: true });
+        enter(3);
         tap('USB');
         tap('Phone over USB');
         eq(sent.map(secretless), [{ op: 'uplink-prefer', kind: 'usb' }, { op: 'usb-phone', on: false }]);
@@ -2139,14 +2085,8 @@ function runDrawn() {
         app._client.emit('reply-error', 'Cannot connect to GitHub', 'dns-set');
         eq(app._drawnModel().dnsNote, 'Cannot connect to GitHub');
         tap('Custom');
-        if (HMI === 'ID7') spellerAnswers.push('192.168.1.1');
-        return tick().then(() => {
-            if (HMI === 'ID8') {
-                drawn.top().text = '192.168.1.1';
-                app._act({ do: 'key', key: 'OK' });
-            }
-            return tick();
-        }).then(() => {
+        // On iDrive 7 the speller answers on the tick after setup.
+        return typeIn('192.168.1.1').then(() => HMI === 'ID7' ? tick() : null).then(() => {
             eq(sent.map(secretless)[1], { op: 'dns-set', server: '192.168.1.1' });
             drawn.pop();
             drawn.pop();
@@ -2155,17 +2095,6 @@ function runDrawn() {
         // the proxy: its address typed (iDrive 7: the speller; iDrive 8: the keyboard page), checked here, sent to the updater
         const proxied = (p) => app._client.emit('state', Object.assign({}, st, { proxy: Object.assign({ on: false, kind: null, address: null,
             auth: false, error: null }, p) }));
-        const typeIn = (text) => {
-            if (HMI === 'ID7') {
-                spellerAnswers.push(text);
-                return tick();
-            }
-            return tick().then(() => {
-                drawn.top().text = text;
-                app._act({ do: 'key', key: 'OK' });
-                return tick();
-            });
-        };
         proxied({});
         reset();
         logged.length = 0;
@@ -2204,17 +2133,6 @@ function runDrawn() {
         if (HMI === 'ID7') {
             return null;
         }
-        // the HMI showing host state d over d - 1, and closing it back to d - 1
-        const enter = (d) => {
-            app._states[host(d - 1)].emit('focus', { focus: false });
-            app._states[host(d)].emit('visible', { visible: true });
-            app._states[host(d)].emit('focus', { focus: true });
-        };
-        const leave = (d) => {
-            app._states[host(d)].emit('focus', { focus: false });
-            app._states[host(d)].emit('visible', { visible: false });
-            app._states[host(d - 1)].emit('focus', { focus: true });
-        };
         const names = () => drawn.stack.map((p) => p.name);
         const tokensSent = () => sent.map(secretless).filter((m) => m.op === 'token-add');
         // the repo's page on the third level: the keyboard takes its place while the token is typed and gives it
@@ -2443,13 +2361,15 @@ function runDrawn() {
         app._client.emit('state', inst(done));
         eq([rows(), focused()], [['DOOM', 'Alpha', 'Beta'], 'Beta'], 'the focus on a row: the rows stay, the focus on Beta');
         eq(drawn.items.some((i) => i.label === 'Restart now'), true, 'the focus on a row: Restart now stays as drawn');
-        app._client.emit('state', Object.assign(inst(done), { components: inst(done).components.concat([
-            comp({ id: 'gamma', title: 'Gamma', version: '1.0.0', installed: '1.0.0', status: 'installed' })]) }));
+        const all4 = (o) => {
+            const state = inst(o);
+            state.components.push(comp({ id: 'gamma', title: 'Gamma', version: '1.0.0', installed: '1.0.0', status: 'installed' }));
+            return state;
+        };
+        app._client.emit('state', all4(done));
         eq(drawn.items.map((i) => i.label).filter((l) => ['Alpha', 'Beta', 'DOOM', 'Gamma'].indexOf(l) >= 0), ['DOOM', 'Alpha', 'Beta', 'Gamma'],
             'a row installed meanwhile: after them');
         // a page opened from a row comes back to it
-        const all4 = (o) => Object.assign(inst(o), { components: inst(o).components.concat([
-            comp({ id: 'gamma', title: 'Gamma', version: '1.0.0', installed: '1.0.0', status: 'installed' })]) });
         app._client.emit('state', all4({}));
         const doomAt = drawn.items.findIndex((i) => i.label === 'DOOM');
         app._components[proxy(1, doomAt)].emit('focus', { value: true });
@@ -2565,8 +2485,6 @@ function runTiming() {
 
 /* The words follow the HMI's display language, English without a translation. */
 function runLanguage() {
-    const i18n = require(path.join(SRC, 'i18n.js'));
-    const check = () => (last(/^storeCheck\.0\.(Text|PrimaryText)=/) || '').split('=')[1];
     const nav = () => listRow('storeNavApps', 0)[1];
     app._setupLanguage();
     app._setVisible(true);
@@ -2574,34 +2492,32 @@ function runLanguage() {
     app._client.emit('state', Object.assign({}, ST, { components: [comp({ status: 'update', version: '1.0.2' })] }));
     return tick().then(() => {
         eq(hmiContext, [OWN_CONTEXT], 'the HMI context of this iDrive only');
-        eq([check(), nav()], ['Check for updates', '1 update'], 'English');
+        eq([checkLabel(), nav()], ['Check for updates', '1 update'], 'English');
         sent.length = 0;
         displayLanguage('CHINESISCH_SIMPLE');
         return tick();
     }).then(() => {
-        eq([check(), nav()], ['检查更新', '1 项更新'], 'Simplified Chinese: the widget screens follow');
+        eq([checkLabel(), nav()], ['检查更新', '1 项更新'], 'Simplified Chinese: the widget screens follow');
         eq(sent.filter((r) => r.op === 'hello').map((r) => r.language), ['zh-CN'], 'the updater is told the language whose texts to send');
         displayLanguage('DEUTSCH');
         return tick();
     }).then(() => {
-        eq([check(), nav()], ['Nach Updates suchen', '1 Update'], 'German');
+        eq([checkLabel(), nav()], ['Nach Updates suchen', '1 Update'], 'German');
         displayLanguage('KEINE_SPRACHE');
         return tick();
     }).then(() => {
-        eq([check(), nav()], ['Check for updates', '1 update'], 'no language: English');
+        eq([checkLabel(), nav()], ['Check for updates', '1 update'], 'no language: English');
         displayLanguage('CHINESISCH_SIMPLE');
         displayLanguage(255);
         return tick();
     }).then(() => {
-        eq(check(), 'Check for updates', 'an invalid value: English');
-        i18n.setHmiLanguage(null);
+        eq(checkLabel(), 'Check for updates', 'an invalid value: English');
+        withFonts.setHmiLanguage(null);
     });
 }
 
 /* A head unit without its iDrive's HMI context, or without either: the other's language, else English. */
 function runAbsentContext() {
-    const i18n = require(path.join(SRC, 'i18n.js'));
-    const check = () => (last(/^storeCheck\.0\.(Text|PrimaryText)=/) || '').split('=')[1];
     hmiContext.length = 0;
     displayLanguage = null;
     absent.add(OWN_CONTEXT.split(' ')[0]);
@@ -2611,8 +2527,8 @@ function runAbsentContext() {
         displayLanguage('CHINESISCH_SIMPLE');
         return tick();
     }).then(() => {
-        eq(check(), '检查更新', 'the language follows the one HMI context');
-        i18n.setHmiLanguage(null);
+        eq(checkLabel(), '检查更新', 'the language follows the one HMI context');
+        withFonts.setHmiLanguage(null);
         app._forgetWritten();
         app._render();
         hmiContext.length = 0;
@@ -2620,7 +2536,7 @@ function runAbsentContext() {
         app._setupLanguage();
         return tick();
     }).then(() => {
-        eq([hmiContext.length, check()], [0, 'Check for updates'], 'no HMI context: English');
+        eq([hmiContext.length, checkLabel()], [0, 'Check for updates'], 'no HMI context: English');
         absent.clear();
     });
 }
@@ -2688,39 +2604,30 @@ function runEntryOpen() {
     const rhmi = app.rhmiApplication;
     let before = null;                  // the writes made when the entry state was asked for
     const own = rhmi.openEntryState;
-    rhmi.openEntryState = () => {
-        states.push('open entry');
-        return Promise.reject(new Error("RemoteError: 'INVALID_UUID'"));
-    };
-    // each tap after the Store was hidden
-    const tap = (fallback) => {
+    // Each tap after the Store was hidden.
+    const refusedTap = (message, fallback) => {
+        rhmi.openEntryState = () => {
+            states.push('open entry');
+            return Promise.reject(new Error(message));
+        };
         app._setVisible(false);
         states.length = 0;
         return app._onEntryPointExecute('tile-uuid', fallback);
     };
-    return tap().then(() => {
+    return refusedTap("RemoteError: 'INVALID_UUID'").then(() => {
         const root = app._ui === 'widgets' ? 'ST_OnlineApps_Store' : app._hosts.find((h) => h.mode === app._ui && h.depth === 1).name;
         eq(states, ['open entry', `open ${root}`], 'refused: the root screen opens directly');
         states.length = 0;
         return app._onEntryPointExecute('tile-uuid');
     }).then(() => {
         eq(states, [], 'the same tap again (as the visibility change): nothing else opens');
-        rhmi.openEntryState = () => Promise.reject(new Error('timeout'));
-        return tap();
+        return refusedTap('timeout');
     }).then(() => {
-        eq(states, [], 'another failure: nothing else opens');
-        rhmi.openEntryState = () => {
-            states.push('open entry');
-            return Promise.reject(new Error("RemoteError: 'INVALID_COMPONENTID'"));
-        };
-        return tap();
+        eq(states, ['open entry'], 'another failure: nothing else opens');
+        return refusedTap("RemoteError: 'INVALID_COMPONENTID'");
     }).then(() => {
         eq(states, ['open entry'], 'INVALID_COMPONENTID: nothing else opens');
-        rhmi.openEntryState = () => {
-            states.push('open entry');
-            return Promise.reject(new Error("RemoteError: 'INVALID_UUID'"));
-        };
-        return tap(false);
+        return refusedTap("RemoteError: 'INVALID_UUID'", false);
     }).then(() => {
         eq(states, ['open entry'], 'a start without a tap: a refused entry state opens nothing');
         // the updater's state changed while the Store was hidden: the open goes out before the changes

@@ -38,15 +38,10 @@ type Lease struct {
 	Updated   string   `json:"updated"`
 }
 
-// resolveUIDs maps the configured and dropped-in app names through the OAP
+// resolveUIDsWith maps the configured and dropped-in app names through the OAP
 // manager's uids.txt ("<uid>=<app>" per line; a reinstall can assign a new
 // uid) and adds the static and dropped-in uids. Names not installed yet are
 // returned as missing.
-func resolveUIDs(c config) (uids []int, byApp map[string]int, missing []string) {
-	dUIDs, dApps, _ := dropIns(c)
-	return resolveUIDsWith(c, dUIDs, dApps)
-}
-
 func resolveUIDsWith(c config, dUIDs []int, dApps []string) (uids []int, byApp map[string]int, missing []string) {
 	c.Apps = union(c.Apps, dApps)
 	c.UIDs = union(c.UIDs, dUIDs)
@@ -227,18 +222,13 @@ func readAppState(dir int) []byte {
 	return b
 }
 
-// sameLease reports whether two leases' JSON differ at most in when they
-// were renewed: a renewal that changes nothing else leaves an app's file as
-// it is.
-func sameLease(a, b []byte) bool {
-	if bytes.Equal(a, b) {
+// Renewals that only change Updated leave an app's file untouched.
+func sameAppLease(cur, encoded []byte, lease *Lease) bool {
+	if bytes.Equal(cur, encoded) {
 		return true
 	}
-	var la, lb Lease
-	if a == nil || json.Unmarshal(a, &la) != nil || json.Unmarshal(b, &lb) != nil {
-		return false
-	}
-	return sameLeaseCore(&la, &lb)
+	var old Lease
+	return cur != nil && lease != nil && json.Unmarshal(cur, &old) == nil && sameLeaseCore(&old, lease)
 }
 
 // writeAppState makes the app's uplink.json hold b (for lease l), as root:<uid> 0640.
@@ -248,15 +238,8 @@ func writeAppState(c config, uid int, l *Lease, b []byte) error {
 		return fmt.Errorf("lease for uid %d: data dir: %w", uid, err)
 	}
 	defer unix.Close(dir)
-	cur := readAppState(dir)
-	if bytes.Equal(cur, b) {
+	if sameAppLease(readAppState(dir), b, l) {
 		return nil
-	}
-	if cur != nil && l != nil {
-		var la Lease
-		if json.Unmarshal(cur, &la) == nil && sameLeaseCore(&la, l) {
-			return nil
-		}
 	}
 	tmp := appStateName + ".tmp"
 	unix.Unlinkat(dir, tmp, 0)

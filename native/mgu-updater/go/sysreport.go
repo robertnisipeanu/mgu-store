@@ -342,20 +342,7 @@ func readProc(pid int) *procSample {
 // cgroupService: the systemd unit a process runs in, from /proc/<pid>/cgroup
 // (the name=systemd hierarchy, or cgroup v2's "0::"); "-" for the root.
 func cgroupService(text string) string {
-	path := ""
-	for _, l := range strings.Split(text, "\n") {
-		parts := strings.SplitN(l, ":", 3)
-		if len(parts) != 3 {
-			continue
-		}
-		if parts[1] == "name=systemd" {
-			path = parts[2]
-			break
-		}
-		if parts[0] == "0" && parts[1] == "" {
-			path = parts[2]
-		}
-	}
+	path := cgroupPath(strings.Split(text, "\n"))
 	path = strings.TrimSpace(path)
 	if path == "" || path == "/" {
 		return "-"

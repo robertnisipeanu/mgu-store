@@ -26,7 +26,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 )
 
@@ -42,6 +41,7 @@ type tokens struct {
 	key      string
 	external bool
 	list     []O
+	retire   map[string]bool
 }
 
 // tokenRe: a token's text: 1 to 1024 printable characters without spaces.
@@ -61,19 +61,6 @@ func newTokens(dir string) *tokens {
 
 func (t *tokens) file(id string) string { return filepath.Join(t.dir, "token-"+id) }
 
-func (t *tokens) names() []string {
-	ents, err := os.ReadDir(t.dir)
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, e := range ents {
-		out = append(out, e.Name())
-	}
-	sort.Strings(out)
-	return out
-}
-
 func readText(file string) string {
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -89,7 +76,7 @@ func (t *tokens) read() []O {
 		doc = arr(v)
 	}
 	var files []string
-	for _, n := range t.names() {
+	for _, n := range listDir(t.dir) {
 		if m := tokenFileRe.FindStringSubmatch(n); m != nil {
 			files = append(files, m[1])
 		}
@@ -105,11 +92,7 @@ func (t *tokens) read() []O {
 		seen[id] = true
 		tk := O{"id": id, "kind": "github"}
 		for _, k := range tokenFields {
-			if v, ok := e[k]; ok {
-				tk[k] = v
-			} else {
-				tk[k] = nil
-			}
+			tk[k] = e[k]
 		}
 		out = append(out, tk)
 	}
@@ -131,7 +114,7 @@ func (t *tokens) read() []O {
 
 func (t *tokens) diskKey() string {
 	var parts []string
-	for _, n := range t.names() {
+	for _, n := range listDir(t.dir) {
 		if n == "tokens.json" || tokenFileRe.MatchString(n) {
 			m := "-"
 			if st, err := os.Stat(filepath.Join(t.dir, n)); err == nil {
@@ -289,13 +272,13 @@ type legacyToken struct {
 
 func (t *tokens) legacy() []legacyToken {
 	var out []legacyToken
-	for _, n := range t.names() {
+	for _, n := range listDir(t.dir) {
 		if !idRe.MatchString(n) || n == "tokens.json" || strings.HasPrefix(n, "token-") {
 			continue
 		}
 		meta, err := readJSONObj(filepath.Join(t.dir, n+".json"))
-		if err != nil || meta == nil {
-			meta = O{}
+		if err != nil && !os.IsNotExist(err) {
+			continue
 		}
 		l := legacyToken{source: n, file: filepath.Join(t.dir, n), text: readText(filepath.Join(t.dir, n)), meta: meta}
 		if l.text != "" {
@@ -308,6 +291,7 @@ func (t *tokens) legacy() []legacyToken {
 // convert: each distinct text of a GitHub source's per-source file becomes a token: { <source id>: <token id> }.
 func (t *tokens) convert(stored []O, log func(string)) map[string]string {
 	out := map[string]string{}
+	t.retire = map[string]bool{}
 	for _, l := range t.legacy() {
 		var def O
 		for _, s := range stored {
@@ -316,7 +300,8 @@ func (t *tokens) convert(stored []O, log func(string)) map[string]string {
 			}
 		}
 		kind := str(l.meta, "kind")
-		if (def != nil && def["type"] != "github") || (def == nil && kind != "" && kind != "github") || !tokenRe.MatchString(l.text) {
+		if (def != nil && def["type"] != "github") || (def == nil && kind != "" && kind != "github") {
+			t.retire[l.source] = true
 			continue
 		}
 		m := l.meta
@@ -325,19 +310,15 @@ func (t *tokens) convert(stored []O, log func(string)) map[string]string {
 			fields["login"], fields["label"] = m["login"], m["login"]
 		}
 		if truthy(m["expiresAt"]) {
-			orNil := func(v any) any {
-				if truthy(v) {
-					return v
-				}
-				return nil
-			}
-			assign(fields, O{"expiresAt": m["expiresAt"], "refreshToken": orNil(m["refreshToken"]),
-				"refreshExpiresAt": orNil(m["refreshExpiresAt"]), "device": truthy(m["refreshToken"])})
+			assign(fields, O{"expiresAt": m["expiresAt"], "refreshToken": orNull(m["refreshToken"]),
+				"refreshExpiresAt": orNull(m["refreshExpiresAt"]), "device": truthy(m["refreshToken"])})
 		}
 		id, added, err := t.add(l.text, fields)
 		if err != nil {
+			log(fmt.Sprintf("tokens: could not convert %s: %s", l.source, err))
 			continue
 		}
+		t.retire[l.source] = true
 		out[l.source] = id
 		if added {
 			log(fmt.Sprintf("tokens: %s's token is token %s", l.source, id))
@@ -351,6 +332,9 @@ func (t *tokens) convert(stored []O, log func(string)) map[string]string {
 // removeLegacy: the per-source files, once their tokens are stored.
 func (t *tokens) removeLegacy(log func(string)) {
 	for _, l := range t.legacy() {
+		if !t.retire[l.source] {
+			continue
+		}
 		os.Remove(l.file)
 		os.Remove(l.file + ".json")
 		log(fmt.Sprintf("tokens: removed %s's own token file", l.source))

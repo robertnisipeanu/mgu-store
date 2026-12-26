@@ -39,8 +39,6 @@ void pools_refresh(struct pools *p, struct pools_app *const *apps, int n, uint64
 /* the sequence number a rank carries */
 static uint64_t number(uint64_t rank) { return rank >= POOLS_ON_SCREEN ? rank - POOLS_ON_SCREEN : rank; }
 
-int pools_may_take_screen(const gfx_client *g) { return !g->dropped; }
-
 int pools_recover(const struct pools *p, struct pools_app *const *apps, int n, int i, uint64_t now) {
     const struct pools_app *a = apps[i];
     if (!a->shown || !a->g->dropped) return 0;

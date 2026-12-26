@@ -310,7 +310,6 @@ function statesOf(states, comps) {
 class Store extends OnlineApp {
     constructor() {
         super();
-        this._state = null;
         this._states = {};
         this._visibleStates = new Set();
         this._hideTimer = null;
@@ -344,7 +343,6 @@ class Store extends OnlineApp {
         /* The sign-in this app started: waiting until the updater reports it
          * pending, or the updater's refusal. */
         this._login = { waiting: false, refusal: null };
-        this._lastOp = null;            // the last request sent, which a reply without its op answers
         this._spellSeq = 0;             // only the latest speller's text counts
         this._sourcesNote = '';         // the Sources page's status line
         this._accountsNote = { text: '', error: false };   // the Accounts page's status line
@@ -426,18 +424,16 @@ class Store extends OnlineApp {
             if (reconnecting || st.rebooting || st.rebootError) {
                 this._restartNote = null;
             }
-            if (reconnecting || st !== this._stRaw) {
-                const link = st.uplink && st.uplink.wifi && st.uplink.wifi.link;
-                if (link) {
-                    if (this._uplinkNote && this._uplinkNote.wifi && this._wifiLink && link !== this._wifiLink) {
-                        this._uplinkNote = null;
-                    }
-                    this._wifiLink = link;
+            const link = st.uplink && st.uplink.wifi && st.uplink.wifi.link;
+            if (link) {
+                if (this._uplinkNote && this._uplinkNote.wifi && this._wifiLink && link !== this._wifiLink) {
+                    this._uplinkNote = null;
                 }
-                this._stRaw = st;
-                this._st = localized(st);
-                this._drawn.setSources(st.sources);
+                this._wifiLink = link;
             }
+            this._stRaw = st;
+            this._st = localized(st);
+            this._drawn.setSources(st.sources);
             this._tokenAdded(st);
             this._codeAdded(st);
             this._reprobe();
@@ -485,58 +481,55 @@ class Store extends OnlineApp {
                 return;
             }
             dropSecret();
-            // replies come in request order, so one without its op answers the last request
-            const forOp = op || this._lastOp;
-            this._lastOp = null;
-            logger.warn(`updater refused ${forOp}: ${msg}`);
-            if (forOp === 'login-start' && this._login.waiting) {
+            logger.warn(`updater refused ${op}: ${msg}`);
+            if (op === 'login-start' && this._login.waiting) {
                 this._login = { waiting: false, refusal: String(msg) };
                 this._render();
-            } else if (forOp === 'source-probe' && this._pick && /^unknown op/.test(String(msg))) {
+            } else if (op === 'source-probe' && this._pick && /^unknown op/.test(String(msg))) {
                 // an updater before 0.7.0: the repo is added as typed, and the updater picks
                 const repo = this._pick.repo;
                 this._endPick();
                 this._note(null);
                 this._sendSource({ type: 'github', repo });
-            } else if (forOp === 'source-probe' && this._pick && !this._pick.probe) {
+            } else if (op === 'source-probe' && this._pick && !this._pick.probe) {
                 this._probed({ type: 'probe', repo: this._pick.repo, status: 'refused', error: String(msg) });
-            } else if (UPLINK_OPS.indexOf(forOp) >= 0) {
-                this._uplinkNote = { text: String(msg), wifi: forOp.startsWith('wifi-') };
+            } else if (UPLINK_OPS.indexOf(op) >= 0) {
+                this._uplinkNote = { text: String(msg), wifi: op.startsWith('wifi-') };
                 this._render();
-            } else if (forOp === 'uninstall') {
+            } else if (op === 'uninstall') {
                 // the component that needs it, by the untranslated title the updater names it with
                 const by = (this._stRaw && this._stRaw.components || []).find((c) => c.title === neededBy(msg));
-                this._actionNote = { id: this._removeId, op: forOp, error: String(msg), by: by ? by.id : null };
+                this._actionNote = { id: this._removeId, op, error: String(msg), by: by ? by.id : null };
                 this._render();
-            } else if (forOp === 'rollback') {
-                this._actionNote = { id: this._undoId, op: forOp, error: String(msg), by: null };
+            } else if (op === 'rollback') {
+                this._actionNote = { id: this._undoId, op, error: String(msg), by: null };
                 this._render();
-            } else if (forOp === 'reboot' && !(this._st && this._st.rebootError === msg)) {
+            } else if (op === 'reboot' && !(this._st && this._st.rebootError === msg)) {
                 // the refusals rebootError carries go with it; the Store keeps the others
                 this._restartNote = String(msg);
                 this._render();
-            } else if (forOp === 'dns-set' || forOp === 'dns-test') {
+            } else if (op === 'dns-set' || op === 'dns-test') {
                 this._dnsNote = msg === 'Enter a valid IPv4 address' ? tr("Enter a valid IPv4 address")
                     : msg === 'Cannot connect to GitHub' ? tr("Cannot connect to GitHub") : tr("Failed, retry");
                 this._render();
-            } else if (forOp === 'proxy-set') {
+            } else if (op === 'proxy-set') {
                 this._proxyNote = String(msg);
                 this._render();
-            } else if (forOp === 'logs-save') {
+            } else if (op === 'logs-save') {
                 this._logsNote = String(msg);
                 this._render();
-            } else if (forOp === 'token-add' && this._tokenAdding) {
+            } else if (op === 'token-add' && this._tokenAdding) {
                 this._endTokenAdd({ kind: 'refused', error: String(msg) });
-            } else if (forOp === 'code-add' && this._codeAdding) {
+            } else if (op === 'code-add' && this._codeAdding) {
                 this._endCodeAdd({ kind: 'refused', error: String(msg) });
-            } else if (forOp === 'code-remove') {
+            } else if (op === 'code-remove') {
                 this._codeMsg(this._codeRemoving, { kind: 'remove-refused', error: String(msg) });
-            } else if (forOp === 'source-add' || forOp === 'source-remove') {
+            } else if (op === 'source-add' || op === 'source-remove') {
                 // a refused removal goes back to Sources, which shows why
-                if (forOp === 'source-remove') {
+                if (op === 'source-remove') {
                     this._removalRefused = true;
                 }
-                this._note({ kind: 'refused', op: forOp, error: String(msg) });
+                this._note({ kind: 'refused', op, error: String(msg) });
             }
         });
 
@@ -733,7 +726,6 @@ class Store extends OnlineApp {
                 return Promise.reject(new Error(`uiDescription has no ${name}`));
             }
         }
-        this._state = this._states[S.main];
         this._hmi = byName('storeHmiID8') ? 'ID8' : 'ID7';
         // the drawn screens' host states this HMI's description has (iDrive 8: no embed)
         const hosts = [];
@@ -827,10 +819,7 @@ class Store extends OnlineApp {
             this._dnsNote = null;
             this._openState(S.dns);
         });
-        this._bind(C.dnsList, (row) => {
-            const act = this._rows.dns[row];
-            if (act) this._act(act);
-        });
+        this._bind(C.dnsList, (row) => this._act(this._rows.dns[row]));
         this._bind(C.navPrefer, () => this._openUplinkPage('prefer'));
         this._bind(C.wifiPower, () => this._act({ do: 'wifi-power' }));
         this._bind(C.wifi5, () => this._act({ do: 'wifi-5ghz' }));
@@ -1295,7 +1284,7 @@ class Store extends OnlineApp {
 
     _checkNow() {
         if (this._connected && this._st && !this._st.catalog.checking) {
-            this._send({ op: 'check' });
+            this._client.send({ op: 'check' });
         }
     }
 
@@ -1320,12 +1309,7 @@ class Store extends OnlineApp {
             logger.warn(`${req.op}: no updater secret in ${SECRET_FILE}`);
             return false;
         }
-        return this._send(Object.assign({}, req, { secret }));
-    }
-
-    _send(req) {
-        this._lastOp = req.op;
-        return this._client.send(req);
+        return this._client.send(Object.assign({}, req, { secret }));
     }
 
     _bind(name, handler) {
@@ -1423,7 +1407,7 @@ class Store extends OnlineApp {
         const row = this._component(id);
         if (row && rowAction(row, this._st.busy) === 'install') {
             logger.info(`install ${row.id} ${row.version}`);
-            this._send({ op: 'install', id: row.id });
+            this._client.send({ op: 'install', id: row.id });
         }
     }
 
@@ -2093,25 +2077,22 @@ class Store extends OnlineApp {
     }
 
     _show(name, visible) {
-        const comp = this._components[name];
-        const key = `${name}.visible`;
-        if (!comp || this._written[key] === visible || !this._writable(name)) {
-            return;
-        }
-        this._written[key] = visible;
-        Promise.resolve(comp.setProperty('Visible', visible ? 1 : 0, 'UInt'))
-            .catch((err) => logger.warn(`visibility ${name} failed: ${err && err.message}`));
+        this._boolProperty(name, 'Visible', visible);
     }
 
     _enable(name, on) {
+        this._boolProperty(name, 'Enabled', on);
+    }
+
+    _boolProperty(name, property, on) {
         const comp = this._components[name];
-        const key = `${name}.enabled`;
+        const key = `${name}.${property.toLowerCase()}`;
         if (!comp || this._written[key] === on || !this._writable(name)) {
             return;
         }
         this._written[key] = on;
-        Promise.resolve(comp.setProperty('Enabled', on ? 1 : 0, 'UInt'))
-            .catch((err) => logger.warn(`enabled ${name} failed: ${err && err.message}`));
+        Promise.resolve(comp.setProperty(property, on ? 1 : 0, 'UInt'))
+            .catch((err) => logger.warn(`${key} failed: ${err && err.message}`));
     }
 
     /* A label: shown with its text, hidden when there is none. */
@@ -2170,9 +2151,11 @@ class Store extends OnlineApp {
         this._enable(C.restart, canRestart(restart));
         this._enable(C.restartConfirm, canRestart(restart));
 
+        const components = connected ? withSources(st.components.filter(listed), st.sources) : [];
+        const offers = connected ? withSources(offersOf(st), st.sources) : [];
         KINDS.forEach((kind) => {
-            const rows = connected ? withSources(st.components.filter(listed), st.sources).filter((c) => c.kind === kind) : [];
-            const offered = connected ? withSources(offersOf(st), st.sources).filter((o) => o.kind === kind) : [];
+            const rows = components.filter((c) => c.kind === kind);
+            const offered = offers.filter((o) => o.kind === kind);
             this._stateRow(LISTS[kind].nav, tr(LISTS[kind].label), groupState(rows, busy));
             this._show(LISTS[kind].nav, connected);
             const note = this._actionNote;
@@ -2295,11 +2278,10 @@ class Store extends OnlineApp {
         this._set(name, 'Text2ndCol', second, 'Text');
     }
 
-    /* A row of its own whose name changes too (a source's, an offer's). */
-    _pair(name, label, state) {
+    _pair(name, label, state, row) {
         const [first, second] = this._cols(label, state);
-        this._set(name, 'Text1stCol', first, 'Text');
-        this._set(name, 'Text2ndCol', second, 'Text');
+        this._set(name, 'Text1stCol', first, 'Text', row);
+        this._set(name, 'Text2ndCol', second, 'Text', row);
     }
 
     _renderSource(src) {
@@ -2455,11 +2437,7 @@ class Store extends OnlineApp {
                 });
             return;
         }
-        rows.forEach((r, i) => {
-            const [first, second] = this._cols(r[0], r[1]);
-            this._set(name, 'Text1stCol', first, 'Text', i);
-            this._set(name, 'Text2ndCol', second, 'Text', i);
-        });
+        rows.forEach(([label, state], i) => this._pair(name, label, state, i));
     }
 
     /* Shows text's QR code (with a caption) on a picture component, written
@@ -2529,7 +2507,7 @@ class Store extends OnlineApp {
             this._render();
             if (this._connected) {
                 // opening the Store is a good moment to look at the sources (the updater keeps the deploy tool's last word)
-                this._send({ op: 'check', open: true });
+                this._client.send({ op: 'check', open: true });
             }
         }
         if (!this._initialized || !this._appStatusService) {

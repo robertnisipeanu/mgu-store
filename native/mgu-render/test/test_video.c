@@ -4,14 +4,13 @@
  * frame drawn with the same pixels as the same frame in I420.
  *   EGL_PLATFORM=surfaceless build/host/test_video
  */
-#include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include "gfx.h"
+#include "test_egl.h"
 #include "proto.h"
 
 static int fails;
@@ -25,9 +24,8 @@ static void write_file(uint32_t w, uint32_t h, uint32_t seq, int frames) {
     int fd = open(PATH, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0 || write(fd, &hd, sizeof hd) != sizeof hd) { perror(PATH); exit(1); }
     size_t fsz = (size_t)w * h * 3 / 2;
-    uint8_t *fr = calloc(1, fsz);
-    for (int k = 0; k < frames; k++) if (write(fd, fr, fsz) != (ssize_t)fsz) { perror(PATH); exit(1); }
-    free(fr); close(fd);
+    if (ftruncate(fd, (off_t)(sizeof hd + frames * fsz)) < 0) { perror(PATH); exit(1); }
+    close(fd);
 }
 
 /* a 16x16 frame of four quadrants (Y, U, V), I420 or NV12, as the file's only slot */
@@ -73,15 +71,7 @@ static int shown(gfx_client *c) {
 }
 
 int main(void) {
-    EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    EGLint ca[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE }, n;
-    EGLint xa[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE }, pa[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
-    EGLConfig cfg;
-    if (!eglInitialize(d, NULL, NULL) || !eglChooseConfig(d, ca, &cfg, 1, &n) || n < 1) { puts("FAIL no EGL"); return 1; }
-    eglBindAPI(EGL_OPENGL_ES_API);
-    EGLContext ctx = eglCreateContext(d, cfg, EGL_NO_CONTEXT, xa);
-    EGLSurface pb = eglCreatePbufferSurface(d, cfg, pa);
-    if (!eglMakeCurrent(d, pb, pb, ctx) || gfx_init() < 0) { puts("FAIL no GL context"); return 1; }
+    setup_egl(16, 0);
     uint32_t me = (uint32_t)getuid();
 
     /* short read: the header promises a 64x32 frame the file does not hold */

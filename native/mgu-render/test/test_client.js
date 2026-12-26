@@ -10,7 +10,7 @@ const { RenderClient, LAYOUTS } = require('../js/mgu_render_client');
 let pass = 0;
 const ok = (what, f) => { f(); pass++; console.log(`ok   ${what}`); };
 const X_MODE = 0x4d520001, X_READY = 0x4d520101, X_STATE = 0x4d520102, E_READY = 101;
-const PLACE = 2, SHOW = 3, CLAIM = 9, FRAME = 7, PIXMAP = 0x4d520003;
+const PLACE = 2, SHOW = 3, CLAIM = 9, PIXMAP = 0x4d520003;
 const PAGE = [104, 88, 1796, 632], WIDE = [0, 88, 1920, 632], TALL = [0, 76, 1920, 644];
 const u32 = (w) => { const b = Buffer.alloc(w.length * 4); w.forEach((v, i) => b.writeUInt32LE(v >>> 0, i * 4)); return b; };
 /* X_READY: this renderer's (layouts: bits of LAYOUT_*), mgu-render 0.7.0's 22 words (words: 22), or an older one's 13
@@ -22,11 +22,10 @@ const ready = (caps, layouts, modes, words) => {
     return u32(words === 22 ? w22 : w22.concat([layouts], layouts & 8 ? TALL : [0, 0, 0, 0]));
 };
 const E_READY_MSG = u32([1, 1920, 720, 1]);
-const client = (opts) => {
-    const c = new RenderClient('test_app', { warn() {}, info() {}, error() {} }, opts);
+const client = (opts, Client = RenderClient, id = 'test_app') => {
+    const c = new Client(id, { warn() {}, info() {}, error() {} }, opts);
     c.out = [];
     c._write = (b) => { c.out.push(b); return true; };
-    c._send = (type) => { c.out.push(u32([type, 0])); return true; };
     return c;
 };
 const types = (c) => c.out.map((b) => b.readUInt32LE(0));
@@ -108,7 +107,7 @@ ok('mode(\'embed\') without a layout: the one the client was made for', () => {
     assert.strictEqual(c.layout(), 'wide');
 });
 
-ok('a layout offered, asked for in the ready handler: everything sent after it', () => {
+ok('an offered layout is selected before replaying app state set before connection', () => {
     const c = client({ mode: 'embed', layout: 'wide' });
     app(c);
     connect(c, ready(8, 7));
@@ -217,13 +216,7 @@ ok('X_STATE: the mode and the layout; an older renderer\'s 3 words: embed is the
 
 {
     const Published = require('./published/mgu_render_client-0.7.0.js');
-    const old = (opts) => {
-        const c = new Published.RenderClient('test_app', { warn() {}, info() {}, error() {} }, opts);
-        c.out = [];
-        c._write = (b) => { c.out.push(b); return true; };
-        c._send = (type) => { c.out.push(u32([type, 0])); return true; };
-        return c;
-    };
+    const old = () => client(undefined, Published.RenderClient);
     ok('mgu-render 0.7.0\'s client against this renderer\'s X_READY: its layouts, boxes and info as against 0.7.0', () => {
         for (const layouts of [7, 15, 1 | 8, 1 | 4 | 8]) {
             const a = old(), b = old();
@@ -252,11 +245,8 @@ ok('X_STATE: the mode and the layout; an older renderer\'s 3 words: embed is the
 if (process.env.MGU_PUBLISHED_CLIENT) {
     const Old = require(process.env.MGU_PUBLISHED_CLIENT).RenderClient;
     ok('the published client against this renderer: modes, boxes and caps as before (packed is 512)', () => {
-        const c = new Old('store', { warn() {}, info() {}, error() {} }, { mode: 'embed' });
-        c.out = [];
-        c._write = (b) => { c.out.push(b); return true; };
-        c._event(X_READY, ready(8 | 32 | 512, 15));
-        c._event(E_READY, E_READY_MSG);
+        const c = client({ mode: 'embed' }, Old, 'store');
+        connect(c, ready(8 | 32 | 512, 15));
         assert.deepStrictEqual(c.info.modes, ['layer', 'embed']);
         assert.deepStrictEqual(c.info.embedBox, { x: 104, y: 88, w: 1796, h: 632 });
         assert.deepStrictEqual(c.info.appArea, { x: 108, y: 82, w: 1790, h: 638 });

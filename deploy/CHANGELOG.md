@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep app data and registry entries together when recovering a failed update or undoing an install. Package cleanup distinguishes apps whose names end in a version number.
+- Recover interrupted USB repository writes and close the diagnostic session on connection errors.
+- Report a failure to restore read-only mode. Stop the crash wipe guard from waiting indefinitely for an app list or using an incomplete list.
+
 ## 0.8.53
 
 - Several components install in one run (`install-batch`): tools share one write to the system partition and one 10 s check of their services. One that fails is put back alone and the others stay installed. A run cut short by a power cut leaves every component installed or put back.

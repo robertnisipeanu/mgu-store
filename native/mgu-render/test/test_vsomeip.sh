@@ -1,10 +1,12 @@
 #!/bin/sh
-# test_vsomeip.sh GATE: the foreground gate program GATE against COVESA vsomeip built from source
+# test_vsomeip.sh GATE VARIANT: the foreground gate program GATE against COVESA vsomeip built from source
 # (docker/vsomeip): test/hmi_service.cpp, on the same vsomeip, offers test/RemoteHmiApplication.json's
 # instances, and the gate gives the same reports on vsomeip 2.10.17 and 2.14.16 (its vsomeip 2 calls),
 # 3.1.37.1 (its vsomeip 3.1 calls), and 3.1.37.1's vsomeip 2 layer, libvsomeip.so.2.99.99, under a
 # libvsomeip3 it does not take for 3.1 (its vsomeip 2 calls). Without a vsomeip it reports "unavailable".
 set -eu
+# vsomeip uses fixed socket paths in /tmp. Each variant gets its own container and temporary filesystem.
+[ "${VSOMEIP_TEST_CONTAINER:-}" = 1 ] || { echo "Run make check-vsomeip" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 GATE=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 T=$(mktemp -d)
@@ -35,9 +37,8 @@ export VSOMEIP_CONFIGURATION="$T/vsomeip.json" MGU_RENDER_REPORT_FD=3
 # gate's log (none: its vsomeip 3.1 calls)
 case_() {
     name=$1 libs=$2 v=$3 log=$4 n=0
-    rm -rf /tmp/vsomeip-* "$T/reports" "$T/svc.out" "$T/cmd" "$T/in"
     if [ "${v#3}" != "$v" ]; then def=-DVSOMEIP_V3 lib=vsomeip3; else def= lib=vsomeip; fi
-    [ -x "$T/hmi-$v" ] || g++ -std=c++14 $def -I"/opt/vsomeip/$v/include" -o "$T/hmi-$v" "$HERE/hmi_service.cpp" \
+    g++ -std=c++14 $def -I"/opt/vsomeip/$v/include" -o "$T/hmi-$v" "$HERE/hmi_service.cpp" \
         -L"/opt/vsomeip/$v/lib" -l$lib -pthread
     mkfifo "$T/cmd" "$T/in"
     : > "$T/reports"; : > "$T/svc.out"
@@ -67,10 +68,12 @@ case_() {
     cmd stop 137
     report 7 "foreground"
     [ "$(wc -l < "$T/reports")" -eq 7 ] || fail "$name: more reports than expected"
-    if [ "$log" = none ]; then used=$(grep "vsomeip: /" "$T/gate.err" || true)
-    else used=$(grep -xF "foreground gate: vsomeip: $log" "$T/gate.err" || true); fi
-    if [ "$log" = none ] && [ -n "$used" ]; then fail "$name: vsomeip 2 calls ($used)"; fi
-    if [ "$log" != none ] && [ -z "$used" ]; then fail "$name: not on $log"; fi
+    if [ "$log" = none ]; then
+        if grep "vsomeip: /" "$T/gate.err"; then fail "$name: vsomeip 2 calls"
+        elif [ "$?" != 1 ]; then fail "$name: cannot check gate log"; fi
+    else
+        grep -xF "foreground gate: vsomeip: $log" "$T/gate.err" >/dev/null || fail "$name: not on $log"
+    fi
     exec 8>&-
     wait $gate || fail "$name: the gate exits with $? when its input closes"
     exec 7>&-
@@ -79,17 +82,20 @@ case_() {
     echo "ok    $name"
 }
 
-case_ "vsomeip 2.10.17" /opt/vsomeip/2.10.17/lib 2.10.17 /opt/vsomeip/2.10.17/lib/libvsomeip.so.2.10.17
-case_ "vsomeip 2.14.16" /opt/vsomeip/2.14.16/lib 2.14.16 /opt/vsomeip/2.14.16/lib/libvsomeip.so.2.14.16
-case_ "vsomeip 3.1.37.1" /opt/vsomeip/3.1.37.1/lib 3.1.37.1 none
-mkdir "$T/v3"
-cp /opt/vsomeip/3.1.37.1/lib/libvsomeip3.so.3.1.37 "$T/v3/libvsomeip3.so.3"
-case_ "vsomeip 3.1.37.1's libvsomeip.so.2.99.99" "$T/v3:/opt/vsomeip/3.1.37.1/lib" 3.1.37.1 \
-    /opt/vsomeip/3.1.37.1/lib/libvsomeip.so.2.99.99
-
-mkdir "$T/none"
-LD_LIBRARY_PATH="$T/none" "$GATE" --interface "$HERE/RemoteHmiApplication.json" --apps "$T/oap" 3> "$T/reports" 2> "$T/gate.err" < /dev/null \
-    || fail "no vsomeip: the gate exits with $?"
-[ "$(cat "$T/reports")" = unavailable ] || fail "no vsomeip: '$(cat "$T/reports")', not 'unavailable'"
-pass=$((pass + 1))
-echo "test_vsomeip: $pass checks passed"
+case $2 in
+    2.10.17|2.14.16) case_ "vsomeip $2" "/opt/vsomeip/$2/lib" "$2" "/opt/vsomeip/$2/lib/libvsomeip.so.$2" ;;
+    3.1.37.1) case_ "vsomeip $2" "/opt/vsomeip/$2/lib" "$2" none ;;
+    compat)
+        mkdir "$T/v3"
+        cp /opt/vsomeip/3.1.37.1/lib/libvsomeip3.so.3.1.37 "$T/v3/libvsomeip3.so.3"
+        case_ "vsomeip 3.1.37.1's libvsomeip.so.2.99.99" "$T/v3:/opt/vsomeip/3.1.37.1/lib" 3.1.37.1 \
+            /opt/vsomeip/3.1.37.1/lib/libvsomeip.so.2.99.99 ;;
+    none)
+        mkdir "$T/none"
+        LD_LIBRARY_PATH="$T/none" "$GATE" --interface "$HERE/RemoteHmiApplication.json" --apps "$T/oap" \
+            3> "$T/reports" 2> "$T/gate.err" < /dev/null || fail "no vsomeip: the gate exits with $?"
+        [ "$(cat "$T/reports")" = unavailable ] || fail "no vsomeip: '$(cat "$T/reports")', not 'unavailable'"
+        pass=$((pass + 1)) ;;
+    *) fail "unknown variant $2" ;;
+esac
+echo "test_vsomeip ($2): $pass checks passed"

@@ -63,16 +63,10 @@
 const fs = require('fs');
 const path = require('path');
 const cp = require('child_process');
+const mkdirp = require('./mkdirp');
 
 const [cmd, , file] = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_DEPLOY_LOG, `${process.argv.slice(2).join(' ')}\n`);
-
-function mkdirp(d) {
-    if (!fs.existsSync(d)) {
-        mkdirp(path.dirname(d));
-        fs.mkdirSync(d);
-    }
-}
 
 function pendingIds() {
     try {
@@ -105,14 +99,6 @@ function switchTo(root, version) {
     fs.renameSync(path.join(root, 'current.new'), path.join(root, 'current'));
 }
 
-function readPrevious() {
-    try {
-        return JSON.parse(fs.readFileSync(`${process.env.FAKE_DEPLOY_LOG}.previous`, 'utf8'));
-    } catch (e) {
-        return {};
-    }
-}
-
 if (cmd === 'rollback') {
     if (fs.existsSync(`${process.env.FAKE_DEPLOY_LOG}.rollbackfail`)) {
         process.exit(1);
@@ -120,7 +106,7 @@ if (cmd === 'rollback') {
     if (fs.existsSync(`${process.env.FAKE_DEPLOY_LOG}.rollbackexit`)) {
         process.exit(Number(fs.readFileSync(`${process.env.FAKE_DEPLOY_LOG}.rollbackexit`, 'utf8')));
     }
-    const prev = readPrevious();
+    const prev = readOr('previous', {});
     const reg = path.join(process.env.OAP_ROOT, 'oap_12201', 'data', 'apps', `${process.argv[3]}.json`);
     if (fs.existsSync(reg)) {
         if (!prev[process.argv[3]]) {
@@ -206,7 +192,7 @@ function apps() {
         try {
             const uid = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')).userId;
             const p = JSON.parse(fs.readFileSync(path.join(process.env.OAP_ROOT, `oap_${uid}`, 'source', 'package.json'), 'utf8'));
-            return { id: p.name, kind: 'app', version: p.version, uid, previous: readPrevious()[p.name] || null,
+            return { id: p.name, kind: 'app', version: p.version, uid, previous: readOr('previous', {})[p.name] || null,
                 tile_visible: [false, 'withheld'].indexOf(readOr('tiles', {})[p.name]) < 0, tile_withheld: readOr('tiles', {})[p.name] === 'withheld' };
         } catch (e) {
             return null;

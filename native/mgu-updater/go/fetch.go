@@ -157,8 +157,7 @@ func (j *fetchJob) idle() time.Duration {
 
 // a job's or a set's stop: once on, nothing of it goes further
 type haltCtx struct {
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx context.Context
 }
 
 func (h *haltCtx) on() bool { return h != nil && h.ctx.Err() != nil }
@@ -1118,12 +1117,10 @@ func download(j *fetchJob) map[string]any {
 			from = 0
 		}
 		if from > best {
+			best = from
 			misses = 0
 		} else {
 			misses++
-		}
-		if from > best {
-			best = from
 		}
 		if misses > maxRetries {
 			return finish(r)
@@ -1161,7 +1158,7 @@ func downloadAll(j *fetchJob) map[string]any {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	halt := &haltCtx{ctx: ctx, cancel: cancel}
+	halt := &haltCtx{ctx: ctx}
 	par := defParallel
 	if j.Parallel > 0 {
 		par = int(j.Parallel)
@@ -1253,10 +1250,8 @@ func removeTree(dir string) {
 		}
 		if st.IsDir() {
 			removeTree(p)
-			os.Remove(p)
-		} else {
-			os.Remove(p)
 		}
+		os.Remove(p)
 	}
 }
 
@@ -1352,7 +1347,7 @@ func fetchServe(pool *transportPool) int {
 		j.pool = pool
 		j.emit = say
 		ctx, cancel := context.WithCancel(context.Background())
-		j.halt = &haltCtx{ctx: ctx, cancel: cancel}
+		j.halt = &haltCtx{ctx: ctx}
 		key := string(msg.ID)
 		mu.Lock()
 		running[key] = cancel

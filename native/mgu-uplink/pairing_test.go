@@ -645,19 +645,15 @@ func TestMuxConnReadTimerLoop(t *testing.T) {
 		wake:   make(chan struct{}, 1),
 	}
 	c.SetReadDeadline(time.Now().Add(2 * time.Second))
-	readDone := make(chan struct {
-		n   int
+	type result struct {
 		err error
 		buf []byte
-	}, 1)
+	}
+	readDone := make(chan result, 1)
 	go func() {
 		buf := make([]byte, 16)
 		n, err := c.Read(buf)
-		readDone <- struct {
-			n   int
-			err error
-			buf []byte
-		}{n, err, buf[:n]}
+		readDone <- result{err, buf[:n]}
 	}()
 	// Spurious wakeups iterate the Read loop with a live deadline.
 	for i := 0; i < 20; i++ {

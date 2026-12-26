@@ -7,6 +7,7 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -238,7 +239,7 @@ func (u *updater) sourceAdd(req O, want string) any {
 	if c := str(def, "channel"); c != "" {
 		ch = ", " + c
 	}
-	u.log(fmt.Sprintf("source %s: added (%s%s)", str(def, "id"), sourceLabel(def), ch))
+	logLine(fmt.Sprintf("source %s: added (%s%s)", str(def, "id"), sourceLabel(def), ch))
 	u.checkSource(str(def, "id"), nil)
 	return nil
 }
@@ -283,7 +284,7 @@ func (u *updater) sourceProbe(req O, reply replyFn) any {
 			answer(merged(O{"status": "ok"}, p))
 			return
 		}
-		u.log(fmt.Sprintf("probe %s: %s", repo, err.Error()))
+		logLine(fmt.Sprintf("probe %s: %s", repo, err.Error()))
 		fe := asFetchErr(err)
 		switch {
 		case fe.auth:
@@ -320,7 +321,7 @@ func (u *updater) sourceRemove(id string) any {
 		return err.Error()
 	}
 	u.forgetSource(def)
-	u.log(fmt.Sprintf("source %s: removed", id))
+	logLine(fmt.Sprintf("source %s: removed", id))
 	u.changed()
 	return nil
 }
@@ -334,7 +335,7 @@ func (u *updater) forgetSource(def O) {
 	u.tokenIDs.Delete(id)
 	u.withCodes(func() {
 		if err := u.codes.removeSource(id); err != nil {
-			u.log(fmt.Sprintf("source %s: codes not removed: %s", id, err.Error()))
+			logLine(fmt.Sprintf("source %s: codes not removed: %s", id, err.Error()))
 		}
 	})
 	os.Remove(u.cacheFile(id))
@@ -367,12 +368,12 @@ func (u *updater) dropBlockedSources() {
 		return
 	}
 	if err := u.saveSources(keep); err != nil {
-		u.log("sources: " + err.Error())
+		logLine("sources: " + err.Error())
 		u.stored = keep
 	}
 	for _, def := range gone {
 		u.forgetSource(def)
-		u.log(fmt.Sprintf("source %s: removed (%s is blocked)", str(def, "id"), blockedHost(def)))
+		logLine(fmt.Sprintf("source %s: removed (%s is blocked)", str(def, "id"), blockedHost(def)))
 	}
 }
 
@@ -408,7 +409,7 @@ func (u *updater) validateTokens(only []string) {
 			}
 		}
 		if err := u.tokens.update(id, merged(fields, O{"checkedAt": nowMs()})); err != nil {
-			u.log(fmt.Sprintf("token %s: not updated: %s", id, err.Error()))
+			logLine(fmt.Sprintf("token %s: not updated: %s", id, err.Error()))
 		}
 		what := "GitHub does not accept it"
 		if fields["rejected"] != true {
@@ -417,7 +418,7 @@ func (u *updater) validateTokens(only []string) {
 				what += fmt.Sprintf(" (%s)", jsStr(a.scopes))
 			}
 		}
-		u.log(fmt.Sprintf("token %s: %s", id, what))
+		logLine(fmt.Sprintf("token %s: %s", id, what))
 		u.changed()
 	}
 }
@@ -428,14 +429,11 @@ func (u *updater) scanTokens() bool {
 		return false
 	}
 	u.tokensChanged()
-	var fresh []string
+	fresh := []string{}
 	for _, t := range u.tokens.all() {
 		if !truthy(t["checkedAt"]) {
 			fresh = append(fresh, str(t, "id"))
 		}
-	}
-	if fresh == nil {
-		fresh = []string{}
 	}
 	go u.locked(func() { u.validateTokens(fresh) })
 	return true
@@ -464,10 +462,7 @@ func (u *updater) tokensChanged() {
 }
 
 func (u *updater) tokenAdd(req O, reply replyFn) any {
-	text := ""
-	if s, ok := req["token"].(string); ok {
-		text = strings.TrimSpace(s)
-	}
+	text := strings.TrimSpace(str(req, "token"))
 	if !tokenRe.MatchString(text) {
 		return "a token is 1 to 1024 printable characters without spaces"
 	}
@@ -476,10 +471,7 @@ func (u *updater) tokenAdd(req O, reply replyFn) any {
 			return "a label is at most 64 characters"
 		}
 	}
-	label := ""
-	if s, ok := req["label"].(string); ok {
-		label = strings.TrimSpace(s)
-	}
+	label := strings.TrimSpace(str(req, "label"))
 	go u.locked(func() {
 		defer u.recovered("token-add", func(why string) { reply(O{"type": "error", "op": "token-add", "error": why}) })
 		var a account
@@ -510,7 +502,7 @@ func (u *updater) tokenAdd(req O, reply replyFn) any {
 		if a.login != nil {
 			who = fmt.Sprintf(" (%s)", jsStr(a.login))
 		}
-		u.log(fmt.Sprintf("token %s: %s%s", id, what, who))
+		logLine(fmt.Sprintf("token %s: %s%s", id, what, who))
 		u.tokensChanged()
 		reply(u.state())
 	})
@@ -526,7 +518,7 @@ func (u *updater) tokenRemove(idv any) any {
 	if err := u.tokens.remove(id); err != nil {
 		return "the token cannot be removed: " + err.Error()
 	}
-	u.log(fmt.Sprintf("token %s: removed", id))
+	logLine(fmt.Sprintf("token %s: removed", id))
 	u.tokensChanged()
 	return nil
 }
@@ -548,10 +540,7 @@ func (u *updater) codeAdd(req O, reply replyFn) any {
 	if def == nil {
 		return why
 	}
-	code := ""
-	if s, ok := req["code"].(string); ok {
-		code = strings.TrimSpace(s)
-	}
+	code := strings.TrimSpace(str(req, "code"))
 	if !codeRe.MatchString(code) {
 		return "a code is 4 to 64 letters, digits or -"
 	}
@@ -570,7 +559,7 @@ func (u *updater) codeAdd(req O, reply replyFn) any {
 	}
 	rt := u.src[sid]
 	fail := func(e string) { reply(O{"type": "error", "op": "code-add", "source": sid, "error": e}) }
-	u.log(fmt.Sprintf("source %s: adding a code", sid))
+	logLine(fmt.Sprintf("source %s: adding a code", sid))
 	with := append(append([]string(nil), have...), code)
 	go u.locked(func() {
 		defer u.recovered("code-add "+sid, func(why string) { fail(why) })
@@ -579,13 +568,13 @@ func (u *updater) codeAdd(req O, reply replyFn) any {
 		r := rt.reader
 		u.unlocked(func() { cat, err = r.catalog(with) })
 		if err != nil {
-			u.log(fmt.Sprintf("source %s: adding a code: %s", sid, err.Error()))
+			logLine(fmt.Sprintf("source %s: adding a code: %s", sid, err.Error()))
 			fail(err.Error())
 			return
 		}
 		ans := codeAnswer(cat.Codes, code)
 		if ans["ok"] != true {
-			u.log(fmt.Sprintf("source %s: the code was not accepted", sid))
+			logLine(fmt.Sprintf("source %s: the code was not accepted", sid))
 			if truthy(ans["status"]) {
 				fail(jsStr(ans["status"]))
 			} else {
@@ -606,7 +595,7 @@ func (u *updater) codeAdd(req O, reply replyFn) any {
 			fail(err.Error())
 			return
 		}
-		u.log(fmt.Sprintf("source %s: code added", sid))
+		logLine(fmt.Sprintf("source %s: code added", sid))
 		u.await(u.checkSource(sid, &readWith{cat: cat, codes: strings.Join(with, "\n")}))
 		reply(u.state())
 	})
@@ -631,7 +620,7 @@ func (u *updater) codeRemove(req O) any {
 	if !removed {
 		return "no code " + jsStr(req["id"])
 	}
-	u.log(fmt.Sprintf("source %s: code removed", sid))
+	logLine(fmt.Sprintf("source %s: code removed", sid))
 	if rt := u.src[sid]; rt != nil && rt.codeAnswers != nil {
 		delete(rt.codeAnswers, id)
 	}
@@ -653,14 +642,14 @@ func (u *updater) signedIn(token string, meta O) {
 	}
 	if earlier != nil && u.tokens.text(str(earlier, "id")) != token {
 		if err := u.tokens.setText(str(earlier, "id"), token, fields); err != nil {
-			u.log(fmt.Sprintf("token %s: not renewed: %s", str(earlier, "id"), err.Error()))
+			logLine(fmt.Sprintf("token %s: not renewed: %s", str(earlier, "id"), err.Error()))
 		} else {
-			u.log(fmt.Sprintf("token %s: renewed by sign-in", str(earlier, "id")))
+			logLine(fmt.Sprintf("token %s: renewed by sign-in", str(earlier, "id")))
 		}
 	} else if id, _, err := u.tokens.add(token, fields); err != nil {
-		u.log("token not added: " + err.Error())
+		logLine("token not added: " + err.Error())
 	} else {
-		u.log(fmt.Sprintf("token %s: added by sign-in", id))
+		logLine(fmt.Sprintf("token %s: added by sign-in", id))
 	}
 	u.tokensChanged()
 }
@@ -680,7 +669,7 @@ func (u *updater) setStats(req O) any {
 	if on {
 		w = "on"
 	}
-	u.log("stats: " + w)
+	logLine("stats: " + w)
 	u.changed()
 	return nil
 }
@@ -830,9 +819,9 @@ func (u *updater) ping() {
 				u.stats.sent(body, now)
 			}
 			if ok {
-				u.log("stats: sent")
+				logLine("stats: sent")
 			} else {
-				u.log("stats: not sent")
+				logLine("stats: not sent")
 			}
 		})
 	}()
@@ -840,11 +829,14 @@ func (u *updater) ping() {
 
 func (u *updater) setWeb(enabled bool) any {
 	u.webEnabled = enabled
-	u.save(filepath.Join(u.conf["state_dir"], "web.json"), fmt.Sprintf(`{"enabled":%v}`, enabled), true)
+	u.web.saveError = ""
+	if !u.save(filepath.Join(u.conf["state_dir"], "web.json"), fmt.Sprintf(`{"enabled":%v}`, enabled), true) {
+		u.web.saveError = "Phone access setting could not be saved for the next restart"
+	}
 	u.web.apply(enabled)
 	u.syncWebURL()
 	u.changed()
-	return nil
+	return nilIfEmpty(u.web.saveError)
 }
 
 // setProxy: the proxy downloads go through, kept in updater.local.conf. Locked.
@@ -871,9 +863,9 @@ func (u *updater) setProxy(v any) any {
 	u.fetcher.proxyError = nil
 	u.fetcher.mu.Unlock()
 	if p != nil {
-		u.log(fmt.Sprintf("proxy: %s %s", p.Kind, p.Label))
+		logLine(fmt.Sprintf("proxy: %s %s", p.Kind, p.Label))
 	} else {
-		u.log("proxy: none")
+		logLine("proxy: none")
 	}
 	u.changed()
 	u.check(false, false, false)
@@ -985,7 +977,7 @@ func (u *updater) uplinkRequest(req O, reply replyFn) any {
 	if k, ok := msg["kind"]; ok {
 		extra += " " + jsQuote(jsStr(k))
 	}
-	u.log(fmt.Sprintf("uplink: %s%s", jsStr(req["op"]), extra))
+	logLine(fmt.Sprintf("uplink: %s%s", jsStr(req["op"]), extra))
 	path := confOr(u.conf, "uplink_ctl", "/run/mgu-uplink/ctl.sock")
 	op := req["op"]
 	dns := op == "dns-set" || op == "dns-test"
@@ -1012,7 +1004,7 @@ func (u *updater) uplinkRequest(req O, reply replyFn) any {
 			if dns && msg["server"] != "network" {
 				stamp, err := u.fetcher.testDNS(lease, str(msg, "server"))
 				if err != nil {
-					u.log(fmt.Sprintf("DNS check: %v", err))
+					logLine(fmt.Sprintf("DNS check: %v", err))
 					return "Cannot connect to GitHub"
 				}
 				if op == "dns-test" {
@@ -1022,7 +1014,7 @@ func (u *updater) uplinkRequest(req O, reply replyFn) any {
 			}
 			c, err := net.DialTimeout("unix", path, time.Duration(uplinkWaitMs)*time.Millisecond)
 			if err != nil {
-				if os.IsNotExist(err) || errorsIs(err, syscall.ENOENT) || errorsIs(err, syscall.ECONNREFUSED) {
+				if os.IsNotExist(err) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
 					return "needs mgu-uplink 0.7.0 or newer, running"
 				}
 				return err.Error()
@@ -1069,7 +1061,7 @@ func (u *updater) uplinkRequest(req O, reply replyFn) any {
 				u.changed()
 			}
 			if e != "" {
-				u.log(fmt.Sprintf("uplink: %s refused: %s", jsStr(op), e))
+				logLine(fmt.Sprintf("uplink: %s refused: %s", jsStr(op), e))
 				reply(O{"type": "error", "op": op, "error": e})
 				return
 			}
@@ -1191,7 +1183,7 @@ func (u *updater) reboot(tapped bool) any {
 		}
 		u.rebooting = false
 		u.rebootError = why
-		u.log("restart failed: " + why)
+		logLine("restart failed: " + why)
 		if !counts && !tapped {
 			var keep []float64
 			for _, t := range u.rebootTimes(nowMs()) {
@@ -1200,7 +1192,7 @@ func (u *updater) reboot(tapped bool) any {
 				}
 			}
 			if err := record(keep); err != nil {
-				u.log("restart record: " + err.Error())
+				logLine("restart record: " + err.Error())
 			}
 		}
 		u.changed()
@@ -1211,7 +1203,7 @@ func (u *updater) reboot(tapped bool) any {
 	u.rebooting = true
 	u.rebootError = nil
 	u.changed()
-	u.log("restarting the head unit: " + strings.Join(argv, " "))
+	logLine("restarting the head unit: " + strings.Join(argv, " "))
 	markRestart(u.conf)
 	timer = u.after(time.Duration(rebootWaitMs)*time.Millisecond, func() { failed("the head unit did not restart", true) })
 	go func() {
@@ -1257,7 +1249,7 @@ func (u *updater) leaveSafeMode() any {
 		return nil
 	}
 	u.leavingSafe = true
-	u.log("leaving safe mode")
+	logLine("leaving safe mode")
 	conf := u.conf
 	go func() {
 		defer logPanic("safe mode off")
@@ -1274,7 +1266,7 @@ func (u *updater) leaveSafeMode() any {
 				if why == "" {
 					why = err.Error()
 				}
-				u.log("safe mode not left: " + why)
+				logLine("safe mode not left: " + why)
 			}
 			u.refresh(false)
 			u.changed()
@@ -1285,7 +1277,7 @@ func (u *updater) leaveSafeMode() any {
 
 // rebootRefused: rebootError says why for ms, and the request is answered with it.
 func (u *updater) rebootRefused(why string, ms float64) any {
-	u.log("restart refused: " + why)
+	logLine("restart refused: " + why)
 	if u.rebootErrT != nil {
 		u.rebootErrT.Stop()
 	}
@@ -1300,18 +1292,4 @@ func (u *updater) rebootRefused(why string, ms float64) any {
 	}
 	u.changed()
 	return why
-}
-
-func errorsIs(err error, target error) bool {
-	for e := err; e != nil; {
-		if e == target {
-			return true
-		}
-		if w, ok := e.(interface{ Unwrap() error }); ok {
-			e = w.Unwrap()
-		} else {
-			return false
-		}
-	}
-	return false
 }

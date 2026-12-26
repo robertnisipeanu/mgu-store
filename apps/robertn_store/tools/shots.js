@@ -78,8 +78,7 @@ async function main() {
                 continue;
             }
             const base = `${unit.name}-${name}`;
-            const st = stOver ? Object.assign(fixture.state(), stOver) : undefined;
-            const m = fixture.model(over, st);
+            const m = fixture.model(over, stOver);
             if (unit.name === 'id8' && m.st) {
                 m.st.unit = { hmi: 'ID8', firmware: 'BMW MGU-21 example' };
             }

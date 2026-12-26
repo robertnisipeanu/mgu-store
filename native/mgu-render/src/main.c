@@ -6,13 +6,10 @@
  * The daemon draws each app's frames with OpenGL ES at display rate in one of two placements:
  *   layer  the app's own wayland surface on its own ivi layer above the HMI (Winston, wayland-0);
  *   embed  inside the app's HMI page: the HMI's embedded compositor (wayland-1) shows our surface in
- *          the page template's box (js/hmi_template.js); frames are drawn offscreen and read back.
- * When the compositor has taken a frame, the app gets a TICK and sends the next one - so the app
- * renders exactly as fast as the screen shows. Apps (any uid but root) show only while the HMI has
- * their screen in front (the foreground gate, gate.c). Touch on apps' claimed areas is routed to
- * them (touch.c); the iDrive controller can be held back from the HMI for an app (GRAB, when the
- * HMI's controller gate is loaded). A video's frames come from a file another program writes (VIDEO): each new
- * frame draws the app's last frame again.
+ *          the page template's box (js/hmi_template.js). See embed.c and render_embed for frame pacing.
+ * See in_front for foreground rules. touch.c routes touches in claimed areas to the app. GRAB lets
+ * the app hold back controller input from the HMI when its controller gate is loaded. Each new video
+ * frame in the player's file (VIDEO) redraws the app's last frame.
  *
  * Apps connect to its own socket (socket_path). The community renderers' socket (shared_path) is a link to it
  * while no other renderer is installed (share.c): their apps then draw here, unchanged. display-bridge's socket
@@ -96,9 +93,6 @@
 #define DEAF_US 10000000ull
 #define CCU_INPUT_US 300000ull
 #define OAP_DIR "/var/opt/public/oap"
-#ifndef GL_BGRA_EXT
-#define GL_BGRA_EXT 0x80E1
-#endif
 
 static struct cfg cfg;
 static uint64_t now_us(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000; }
@@ -636,7 +630,7 @@ static void embed_update(void) {
     for (int i = 0; i < MAX_CLIENTS; i++) {
         client *c = clients[i];
         if (!c || c->mode != MODE_EMBED || !c->visible || !c->frame_words || !in_front(c) || c->stale) continue;
-        if (c != embed_owner && !pools_may_take_screen(&c->g)) continue;
+        if (c != embed_owner && c->g.dropped) continue;
         if (!pages[c->layout].on) continue;                 /* its page's template is not loaded in this HMI run */
         if (!best || c->show_seq > best->show_seq) best = c;
     }
@@ -1820,11 +1814,8 @@ static int dbr_frame(client *c, uint32_t seq, int n, int rects[][4], const uint8
     answered(c);
     c->dirty = 1;
     if (!c->frame_words) {                               /* a layer's picture: black, the pixmap over img */
-        const float *g = c->dbr.img;
-        uint32_t w[9] = { OP_CLEAR, 0x000000ffu, OP_IMAGE };
-        float r0 = 0;
-        memcpy(&w[3], &g[0], 4); memcpy(&w[4], &g[1], 4); memcpy(&w[5], &g[2], 4); memcpy(&w[6], &g[3], 4);
-        memcpy(&w[7], &r0, 4); w[8] = DBR_PIXMAP;
+        uint32_t w[9] = { OP_CLEAR, 0x000000ffu, OP_IMAGE, [8] = DBR_PIXMAP };
+        memcpy(&w[3], c->dbr.img, sizeof c->dbr.img);
         c->frame = malloc(sizeof w);
         if (!c->frame) return dbr_fail(c, DBR_ERR_DISPLAY, "out of memory");
         memcpy(c->frame, w, sizeof w);
@@ -2023,6 +2014,7 @@ static int replay(const char *in, const char *out, const char *raw, uint32_t uid
         if (!pl) { free(buf); return 1; }
         memcpy(pl, buf + off + 8, len);
         if (type == M_FRAME) {
+            if (!c.placed) { log_error("frame before PLACE"); free(pl); free(buf); return 1; }
             if (!fbo) {
                 glGenTextures(1, &tex); glBindTexture(GL_TEXTURE_2D, tex);
                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, c.w, c.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -2039,7 +2031,16 @@ static int replay(const char *in, const char *out, const char *raw, uint32_t uid
                 glReadPixels(0, 0, c.w, c.h, GL_RGBA, GL_UNSIGNED_BYTE, rpx);
                 for (int y = c.h - 1; y >= 0; y--) fwrite(rpx + (size_t)y * c.w * 4, 1, (size_t)c.w * 4, rf);
             }
-        } else if (handle(&c, type, pl, len) < 0) { log_error("bad message %u", type); free(pl); free(buf); return 1; }
+        } else {
+            int w = c.w, h = c.h;
+            if (handle(&c, type, pl, len) < 0) { log_error("bad message %u", type); free(pl); free(buf); return 1; }
+            /* The framebuffer, raw rows and final PAM share the first frame's dimensions. */
+            if (frames && (c.w != w || c.h != h)) {
+                log_error("replay size changed after first frame");
+                if (rf) fclose(rf);
+                free(rpx); free(pl); free(buf); return 1;
+            }
+        }
         free(pl);
         off += 8 + len;
     }
@@ -2300,13 +2301,13 @@ int main(int argc, char **argv) {
         wl_display_flush(dpy);
         struct pollfd pf[6 + MAX_CLIENTS];
         int np = 0, map[6 + MAX_CLIENTS];
-        pf[np].fd = wl_display_get_fd(dpy); pf[np].events = POLLIN; map[np++] = -1;
+        pf[np].fd = wl_display_get_fd(dpy); pf[np].events = POLLIN; np++;
         /* until embed has settled (at most its setup time), apps wait: READY must say whether it is offered */
-        pf[np].fd = embed_settling(tnow) ? -1 : listen_fd; pf[np].events = POLLIN; map[np++] = -2;
-        pf[np].fd = touch_on ? touch_fd() : -1; pf[np].events = POLLIN; map[np++] = -3;   /* fd -1: poll skips it */
-        pf[np].fd = gate_fd(); pf[np].events = POLLIN; map[np++] = -4;
-        pf[np].fd = ccu_fd; pf[np].events = POLLIN; map[np++] = -5;
-        embed_prepare(&pf[np]); map[np++] = -6;
+        pf[np].fd = embed_settling(tnow) ? -1 : listen_fd; pf[np].events = POLLIN; np++;
+        pf[np].fd = touch_on ? touch_fd() : -1; pf[np].events = POLLIN; np++;   /* fd -1: poll skips it */
+        pf[np].fd = gate_fd(); pf[np].events = POLLIN; np++;
+        pf[np].fd = ccu_fd; pf[np].events = POLLIN; np++;
+        embed_prepare(&pf[np]); np++;
         int has_clients = 0;
         for (int i = 0; i < MAX_CLIENTS; i++) if (clients[i]) {
             has_clients = 1;

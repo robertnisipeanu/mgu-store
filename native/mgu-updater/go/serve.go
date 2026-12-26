@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"os"
@@ -67,42 +68,40 @@ func (a *arrival) done() {
 // (web_secret, web_uid's, 0400). Locked.
 func (u *updater) writeSecrets() {
 	conf := u.conf
-	if ws := webSetting(conf, "web_secret"); conf["web_secret"] != "" || ws != "" {
-		if f := conf["web_secret"]; f != "" {
-			if err := func() error {
-				dir := filepath.Dir(f)
-				_ = mkdirp(dir, 0o755) // checked below
-				st, err := os.Lstat(dir)
-				if err != nil {
-					return err
-				}
-				s := st.Sys().(*syscall.Stat_t)
-				if !st.IsDir() || int(s.Uid) != os.Getuid() || st.Mode().Perm()&0o022 != 0 {
-					return fmt.Errorf("%s is not root's own folder", dir)
-				}
-				tmp := f + ".tmp"
-				os.Remove(tmp)
-				fd, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o400)
-				if err != nil {
-					return err
-				}
-				_, err = fd.WriteString(u.secret)
-				if err == nil && os.Getuid() == 0 {
-					wu, _ := strconv.Atoi(conf["web_uid"])
-					wg, _ := strconv.Atoi(conf["web_gid"])
-					err = fd.Chown(wu, wg)
-				}
-				if err == nil {
-					err = fd.Chmod(0o400)
-				}
-				if err := closeWritten(fd, err); err != nil {
-					os.Remove(tmp)
-					return err
-				}
-				return os.Rename(tmp, f)
-			}(); err != nil {
-				u.log("web secret: " + err.Error())
+	if f := conf["web_secret"]; f != "" {
+		if err := func() error {
+			dir := filepath.Dir(f)
+			_ = mkdirp(dir, 0o755) // checked below
+			st, err := os.Lstat(dir)
+			if err != nil {
+				return err
 			}
+			s := st.Sys().(*syscall.Stat_t)
+			if !st.IsDir() || int(s.Uid) != os.Getuid() || st.Mode().Perm()&0o022 != 0 {
+				return fmt.Errorf("%s is not root's own folder", dir)
+			}
+			tmp := f + ".tmp"
+			os.Remove(tmp)
+			fd, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o400)
+			if err != nil {
+				return err
+			}
+			_, err = fd.WriteString(u.secret)
+			if err == nil && os.Getuid() == 0 {
+				wu, _ := strconv.Atoi(conf["web_uid"])
+				wg, _ := strconv.Atoi(conf["web_gid"])
+				err = fd.Chown(wu, wg)
+			}
+			if err == nil {
+				err = fd.Chmod(0o400)
+			}
+			if err := closeWritten(fd, err); err != nil {
+				os.Remove(tmp)
+				return err
+			}
+			return os.Rename(tmp, f)
+		}(); err != nil {
+			logLine("web secret: " + err.Error())
 		}
 	}
 	u.storeSecretUs = nil
@@ -119,7 +118,7 @@ func (u *updater) writeSecrets() {
 			u.locked(func() {
 				if err != nil {
 					u.storeSecretUs = slices.DeleteFunc(u.storeSecretUs, func(x int) bool { return x == store.uid })
-					u.log(fmt.Sprintf("store secret (uid %d): %s", store.uid, err.Error()))
+					logLine(fmt.Sprintf("store secret (uid %d): %s", store.uid, err.Error()))
 				}
 				// a data folder emptied lost its web-url too
 				u.writeWebURL(store)
@@ -274,7 +273,7 @@ func writeAsMain(args []string) int {
 		return 2
 	}
 	f := args[0]
-	b, _ := readAllStdin()
+	b, _ := io.ReadAll(os.Stdin)
 	if len(b) == 0 {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
 			fmt.Fprintln(os.Stderr, "Error: "+err.Error())
@@ -334,18 +333,6 @@ func overwriteFile(f string, b []byte) error {
 	return closeWritten(fd, err)
 }
 
-func readAllStdin() ([]byte, error) {
-	var out []byte
-	buf := make([]byte, 4096)
-	for {
-		n, err := os.Stdin.Read(buf)
-		out = append(out, buf[:n]...)
-		if err != nil {
-			return out, nil
-		}
-	}
-}
-
 // syncWebURL: while the phone page is on, each Store's data folder holds its
 // address with the access token (web-url), for the QR code. Locked; writes in the background, one at a time.
 func (u *updater) syncWebURL() {
@@ -387,7 +374,7 @@ func (u *updater) writeWebURL(store *storeDataT) {
 		}()
 		u.locked(func() {
 			if err != nil {
-				u.log(fmt.Sprintf("web-url (uid %d): %s", store.uid, err.Error()))
+				logLine(fmt.Sprintf("web-url (uid %d): %s", store.uid, err.Error()))
 				return
 			}
 			u.changed()
@@ -523,7 +510,7 @@ func (u *updater) hello(req O, c *client) {
 		return
 	}
 	was := c.language
-	c.language, c.progress, c.said = saidLanguage(req), req["progress"] == true, true
+	c.language, c.progress = saidLanguage(req), req["progress"] == true
 	if c.language != was {
 		u.send([]*client{c})
 	}
@@ -536,28 +523,10 @@ func (u *updater) changed() {
 	}
 	u.fullSend = true
 	u.lastSent = nil
-	if u.sendTimer != nil {
-		return
-	}
-	if u.progressT != nil {
-		u.progressT.Stop()
-		u.progressT = nil
-	}
-	u.sendTimer = u.after(250*time.Millisecond, func() {
-		full := u.fullSend
-		u.fullSend = false
-		u.sendTimer = nil
-		if !full && u.lastSent != nil {
-			st := merged(u.lastSent, O{"uplink": u.uplink, "online": readLeaseOnline(u.conf)})
-			u.lastSent = st
-			u.sendState(u.clientList(), st)
-			return
-		}
-		u.send(u.clientList())
-	})
+	u.scheduleSend()
 }
 
-func (u *updater) uplinkChanged() {
+func (u *updater) scheduleSend() {
 	if u.sendTimer != nil {
 		return
 	}
@@ -716,7 +685,7 @@ func (u *updater) accept(conn net.Conn, turn uint64) {
 	// the first state after helloWaitMs, in the order clients connected (each timer runs, in turn)
 	u.locked(func() {
 		u.readUplink()
-		c.first = time.AfterFunc(helloWaitMs*time.Millisecond, func() {
+		time.AfterFunc(helloWaitMs*time.Millisecond, func() {
 			u.greetOrder.wait(turn)
 			u.locked(func() {
 				defer u.greetOrder.done()
@@ -863,7 +832,7 @@ func (u *updater) handover() {
 			os.Exit(handoverExit)
 		}
 	}()
-	u.log("handing over to the new version")
+	logLine("handing over to the new version")
 	u.stopAhead()
 	// the Store's secret written before the new version writes its own
 	u.unlocked(func() { waitTimeout(&u.secretWrites, 10*time.Second) })
@@ -959,8 +928,8 @@ func (u *updater) commitTrial(trial string) {
 		if fetched() && deploy != nil {
 			os.Remove(trial)
 			os.Remove(local)
-			u.log(fmt.Sprintf("running %s: update committed", u.version))
-			u.tokens.removeLegacy(u.log)
+			logLine(fmt.Sprintf("running %s: update committed", u.version))
+			u.tokens.removeLegacy(logLine)
 			// The inherited queue can run before the first status refresh.
 			u.unit, u.recorder, u.canBatch = unitOf(deploy), str(deploy, "recorder"), canBatch(deploy)
 			u.busy = nil
@@ -976,7 +945,7 @@ func (u *updater) commitTrial(trial string) {
 		default:
 			reason = fmt.Sprintf("it cannot fetch the catalog (%s)", jsStr(u.catalogError()))
 		}
-		u.log(fmt.Sprintf("%s not kept: %s", u.version, reason))
+		logLine(fmt.Sprintf("%s not kept: %s", u.version, reason))
 		os.Remove(filepath.Join(u.conf["state_dir"], "queue.json"))
 		u.save(filepath.Join(u.conf["tool_root"], self, "trial-reason"), reason+"\n", false)
 		os.Exit(1)
@@ -1007,7 +976,7 @@ func (u *updater) run() error {
 		})
 	})
 	if err := exec.Command("rm", "-rf", filepath.Join(u.conf["state_dir"], "verified"), filepath.Join(u.scratch.dir(), "verified")).Run(); err != nil {
-		u.log(fmt.Sprintf("state/verified not removed: %s; the next start retries", err.Error()))
+		logLine(fmt.Sprintf("state/verified not removed: %s; the next start retries", err.Error()))
 	}
 	u.running = true
 	u.writeSecrets()
@@ -1030,8 +999,8 @@ func (u *updater) run() error {
 	} else {
 		os.Remove(filepath.Join(u.conf["tool_root"], self, "trial-local"))
 		os.Remove(filepath.Join(u.conf["state_dir"], "queue.json"))
-		u.log("running " + u.version)
-		u.tokens.removeLegacy(u.log)
+		logLine("running " + u.version)
+		u.tokens.removeLegacy(logLine)
 	}
 	rolledBack := filepath.Join(u.conf["tool_root"], self, "rolled-back")
 	why := filepath.Join(u.conf["tool_root"], self, "trial-reason")
@@ -1103,7 +1072,7 @@ func (u *updater) run() error {
 	}
 	every(time.Duration(up*1000)*time.Millisecond, func() {
 		if len(u.clients) > 0 && u.readUplink() {
-			u.uplinkChanged()
+			u.scheduleSend()
 		}
 	})
 	every(storageSampleS*time.Second, u.sampleWear)

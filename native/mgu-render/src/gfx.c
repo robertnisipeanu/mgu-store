@@ -194,7 +194,6 @@ static const char *FS =
     "  else if (k < 8.5) {\n"                                   /* ramp rect: a = centre/half, b = r, spanX, spanW, row */
     "    cov = clamp(0.5 - rrdist(p, v_a, v_b.x), 0.0, 1.0);\n"
     "    vec4 rc = rampcol(v_b.w, (p.x - v_b.y) / max(v_b.z, 1.0)); col = vec4(rc.rgb, rc.a * v_col.a);\n"
-    "    if (v_c.z > 0.0) cov *= boxcov(p, v_d);\n"
     "  }\n"
     "  else if (k < 9.5) {\n"                                   /* convex quad: 4 edges (nx, ny, d), inside where n.p + d >= 0 */
     "    vec4 e = vec4(dot(v_a.xy, p) + v_a.z, dot(vec2(v_a.w, v_b.x), p) + v_b.y, dot(v_b.zw, p) + v_c.x, dot(v_c.yz, p) + v_c.w);\n"
@@ -227,6 +226,13 @@ static GLuint shader(GLenum t, const char *src) {
     GLint ok; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
     if (!ok) { glGetShaderInfoLog(s, sizeof err, NULL, err); return 0; }
     return s;
+}
+
+static void texture_params(GLint filter) {
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
 int gfx_init(void) {
@@ -264,10 +270,7 @@ int gfx_init(void) {
     glGenTextures(1, &ramp_tex);
     glBindTexture(GL_TEXTURE_2D, ramp_tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, RAMP_W, RAMP_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    texture_params(GL_LINEAR);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     return glGetError() == GL_NO_ERROR ? 0 : -1;
@@ -317,10 +320,7 @@ static int atlas_place(int slot, uint32_t id, uint32_t sum, int w, int h, const 
         glBindTexture(GL_TEXTURE_2D, glyph_pages[page].tex);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, ATLAS_W, ph, 0, GL_ALPHA, GL_UNSIGNED_BYTE, zpage);
         free(zpage);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        texture_params(GL_LINEAR);
         glyph_pages[page].h = ph;
         glyph_bytes += pbytes;
     } else {
@@ -376,10 +376,14 @@ int gfx_atlas(gfx_client *c, uint32_t id, int w, int h, const uint8_t *alpha) {
     }
 }
 
+static int ramp_row(gfx_client *c, uint32_t id) {
+    for (int i = 0; i < c->nramp; i++) if (c->ramp[i].id == id) return c->ramp[i].row;
+    return -1;
+}
+
 int gfx_ramp(gfx_client *c, uint32_t id, int n, const uint32_t *cols) {
     if (c->dropped) return 0;
-    int row = -1;
-    for (int i = 0; i < c->nramp; i++) if (c->ramp[i].id == id) row = c->ramp[i].row;
+    int row = ramp_row(c, id);
     if (row < 0) {
         if (c->nramp >= 64) { snprintf(err, sizeof err, "too many ramps"); return -1; }
         for (;;) {
@@ -406,11 +410,6 @@ int gfx_ramp(gfx_client *c, uint32_t id, int n, const uint32_t *cols) {
     glBindTexture(GL_TEXTURE_2D, ramp_tex);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, RAMP_W, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
     return 0;
-}
-
-static int ramp_row(gfx_client *c, uint32_t id) {
-    for (int i = 0; i < c->nramp; i++) if (c->ramp[i].id == id) return c->ramp[i].row;
-    return -1;
 }
 
 static size_t layers_all;                                /* cached layers' bytes of all apps (GFX_LAYER_ALL) */
@@ -717,8 +716,7 @@ int gfx_video_pending(gfx_client *c) {
     return 0;
 }
 
-/* the newest frame to the GPU (pread, not mmap: a file the player shrinks can't crash the renderer).
-   ponytail: a copy per frame (~1.4 MB at 720p); mmap or dmabuf if that ever shows */
+/* pread keeps the renderer safe if the player truncates the file mid-frame. */
 static void video_update(gfx_client *c, gfx_video *v) {
     struct mgu_video_head h;
     if (!video_head(v, &h) || h.seq == v->seq) return;
@@ -755,10 +753,7 @@ static void video_update(gfx_client *c, gfx_video *v) {
         if (!v->tex[k]) {
             glGenTextures(1, &v->tex[k]);
             glBindTexture(GL_TEXTURE_2D, v->tex[k]);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            texture_params(GL_LINEAR);
             resize = 1;
         }
         glBindTexture(GL_TEXTURE_2D, v->tex[k]);
@@ -967,26 +962,19 @@ static void prim_quad(const float *P, uint32_t c) {
 #define F(i) (*(const float *)&cmd[(i)])
 #define U(i) (cmd[(i)])
 
-static void lerpcol(uint32_t a, uint32_t b, float t, float *out) {
-    for (int k = 0; k < 4; k++) out[k] = unpackc(a, k) + (unpackc(b, k) - unpackc(a, k)) * t;
-}
-
 /* vertical gradient: stops (t, colour) at y + t * h; constant before the first and after the last
    stop, linear in between. One band quad per interval, colour per vertex (extrapolated linearly
    to the padded quad corners, so it is exact inside the band). rounded: clip each band to the
    whole rounded rect (card). */
 static void band(float x, float y, float w, float h, float ya, float yb, const float *A, const float *B, int rounded, float r) {
     if (yb <= ya) return;
-    vert *v;
+    vert *v = quad(floorf(x) - 1, floorf(ya) - 1, ceilf(x + w) + 1, ceilf(yb) + 1, rounded ? K_RRECT : K_BOX);
+    if (!v) return;
     if (rounded) {
-        v = quad(floorf(x) - 1, floorf(ya) - 1, ceilf(x + w) + 1, ceilf(yb) + 1, K_RRECT);
-        if (!v) return;
         set4(v, 4, x + w / 2, y + h / 2, w / 2, h / 2);
         set4(v, 8, r, 0, 1, 0);
         set4(v, 12, x - 2, ya, x + w + 2, yb);
     } else {
-        v = quad(floorf(x) - 1, floorf(ya) - 1, ceilf(x + w) + 1, ceilf(yb) + 1, K_BOX);
-        if (!v) return;
         set4(v, 4, x, ya, x + w, yb);
     }
     for (int k = 0; k < 4; k++) {
@@ -1000,11 +988,10 @@ static void bands(const uint32_t *cmd, int n, float x, float y, float w, float h
     if (rounded) { if (r > w / 2) r = w / 2; if (r > h / 2) r = h / 2; }
     float A[4], B[4];
     float prev_y = y;
-    lerpcol(U(1), U(1), 0, A);
     for (int i = 0; i < n; i++) {
         float t = F(i * 2); if (t < 0) t = 0; if (t > 1) t = 1;
         float yt = y + t * h;
-        lerpcol(U(i * 2 + 1), U(i * 2 + 1), 0, B);
+        for (int k = 0; k < 4; k++) B[k] = unpackc(U(i * 2 + 1), k);
         if (i == 0) band(x, y, w, h, y, yt, B, B, rounded, r);          /* before the first stop */
         else band(x, y, w, h, prev_y, yt, A, B, rounded, r);
         memcpy(A, B, sizeof A);
@@ -1017,8 +1004,6 @@ static int glyph_atlas(gfx_client *c, uint32_t id) {
     for (int i = 0; i < c->natlas; i++) if (c->atlas[i].id == id) return c->atlas[i].slot;
     return -1;
 }
-
-static void run(gfx_client *c, const gfx_xf *xf, const uint32_t *cmd, size_t n, int depth);
 
 static void draw_layer(gfx_client *c, uint32_t id, float lx, float ly, const gfx_xf *xf) {
     gfx_layer *l = find_layer(c, id);
@@ -1304,10 +1289,7 @@ int gfx_layer_def(gfx_client *c, uint32_t id, float w, float h, float scale, con
         }
         if (!free_below(c, pool)) { free(l); return no_room(c, pool, "layer", id); }
     }
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    texture_params(GL_NEAREST);
     glGenFramebuffers(1, &l->fbo);
     GLint prev; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
     glBindFramebuffer(GL_FRAMEBUFFER, l->fbo);

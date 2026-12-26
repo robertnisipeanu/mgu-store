@@ -95,7 +95,7 @@ def deps(op=None, detect=None, answering=(), cert=None):
     return d, probes
 
 
-def cache(name="", legacy=None, state=None):
+def cache(legacy=None, state=None):
     root = tempfile.mkdtemp(dir=TMP)
     assets = os.path.join(root, "keys", "assets")
     os.makedirs(assets)
@@ -363,6 +363,30 @@ def test_armed():
         mc.HU_SSH_PORT = saved
 
 
+def test_armed_exit():
+    from unittest.mock import patch
+
+    for name, banner, keep, disarms in [
+        ("interrupted banner wait", KeyboardInterrupt, False, 1),
+        ("interrupted banner wait with --keep-armed", KeyboardInterrupt, True, 0),
+        ("no banner before reboot", False, False, 0),
+        ("broken READY pipe", True, False, 1),
+    ]:
+        op = FakeOp(answers=dict(ARMING, **{"22172a": did("127.0.0.1")}))
+        d = mc.Deps(detect_iface=lambda: LOOP, op=op, cert=FakeCert())
+        args = ["open", "--arm-debug", "--assets", TMP, "--state-dir", TMP]
+        if keep:
+            args.append("--keep-armed")
+        with patch.object(mc, "DEPS", d), patch.object(mc, "missing_assets", return_value=[]), \
+                patch.object(mc, "Relay") as relay, patch.object(mc, "wait_ssh", side_effect=[banner]), \
+                patch.object(mc.signal, "signal"), patch.object(sys, "stdout") as out:
+            out.write.side_effect = BrokenPipeError
+            code = mc.main(args)
+        check(f"arm: {name} closes the relay and sends {disarms} disarm request(s)",
+              code == 1 and out.write.called == (banner is True) and relay.return_value.close.call_count == 1 and
+              op.requests().count("3102a0fd") == disarms, op.requests())
+
+
 def test_netif_ip_fallback():
     import netif
     orig = netif.subprocess.check_output
@@ -389,7 +413,7 @@ def test_netif_ip_fallback():
         netif.subprocess.check_output = orig
 
 
-for t in (test_selection, test_cli_usage, test_banner_relay, test_direct_enet, test_armed, test_netif_ip_fallback):
+for t in (test_selection, test_cli_usage, test_banner_relay, test_direct_enet, test_armed, test_armed_exit, test_netif_ip_fallback):
     try:
         t()
     except Exception:

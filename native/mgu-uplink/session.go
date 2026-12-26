@@ -26,12 +26,10 @@ import (
 	"github.com/vishvananda/netlink"
 )
 
-const reconcileEvery = 5 * time.Second
-
-// Replaced by tests.
-var (
-	fwCheckEvery = 30 * time.Second
-	appSyncEvery = 30 * time.Second
+const (
+	reconcileEvery = 5 * time.Second
+	fwCheckEvery   = 30 * time.Second
+	appSyncEvery   = 30 * time.Second
 )
 
 type service struct {
@@ -369,7 +367,7 @@ func (s *service) reconcile(force bool) {
 	uids, byApp, missing := s.uids, s.byApp, s.missing
 	uidsChanged, byAppChanged := false, false
 	stamp := dirStamp(c.uidsDir()) + "|" + dirStamp(c.appsDir()) + "|" + pathStamp(c.uidsFile())
-	if force || s.uidStamp == "" || stamp != s.uidStamp {
+	if force || stamp != s.uidStamp {
 		dUIDs, dApps, bad := dropIns(c)
 		uids, byApp, missing = resolveUIDsWith(c, dUIDs, dApps)
 		uidsChanged = !slices.Equal(uids, s.uids) || !slices.Equal(missing, s.missing)
@@ -433,13 +431,13 @@ func (s *service) reconcileFirewall(force, uidsChanged bool, uids []int) error {
 	var err error
 	switch {
 	case force || uidsChanged || guards != s.guards || s.fwCheckedAt.IsZero():
-		err = applyFirewall(s.cfg, guarded, uids, page)
+		err = applyFirewall(guarded, uids, page)
 	case now.Sub(s.fwCheckedAt) < fwCheckEvery:
 		return nil
-	case !firewallPresent(s.cfg):
-		err = applyFirewall(s.cfg, guarded, uids, page)
+	case !firewallPresent():
+		err = applyFirewall(guarded, uids, page)
 	default:
-		err = ensureUnitAccept(s.cfg, guarded)
+		err = ensureUnitAccept(guarded)
 	}
 	if err != nil {
 		s.fwCheckedAt = time.Time{}
@@ -517,7 +515,7 @@ func hasAddress(link netlink.Link, ip string) bool {
 func cleanup(c config) {
 	deleteRules(c)
 	flushTable(c)
-	deleteFirewall(c)
+	deleteFirewall()
 	if l := readLease(c.leaseFile()); l != nil {
 		clearAddress(l.Interface, l.IP, l.Prefix)
 	}

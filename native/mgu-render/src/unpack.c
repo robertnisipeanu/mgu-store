@@ -118,9 +118,9 @@ int unpack_png(const uint8_t *p, size_t len, int max, uint8_t **out, int *ow, in
     if (!ch || !(depth == 8 || (type == 3 && (depth == 1 || depth == 2 || depth == 4))))
         return fail(err, errlen, "colour type %d at %d bit", type, depth);
     if (type == 3 && plte_n < 3) return fail(err, errlen, "palette missing");
+    uint32_t nw, nh;
+    png_fit(w, h, max, &nw, &nh);
     if (!out) {                                          /* its size only */
-        uint32_t nw, nh;
-        png_fit(w, h, max, &nw, &nh);
         *ow = (int)nw; *oh = (int)nh;
         return 0;
     }
@@ -183,8 +183,6 @@ int unpack_png(const uint8_t *p, size_t len, int max, uint8_t **out, int *ow, in
         }
     }
     unpack_free(raw, rawn);
-    uint32_t nw, nh;
-    png_fit(w, h, max, &nw, &nh);
     uint8_t *dst = rgba;
     size_t dstn = rgban;
     if (nw != w || nh != h) {
@@ -193,10 +191,8 @@ int unpack_png(const uint8_t *p, size_t len, int max, uint8_t **out, int *ow, in
         if (!(dst = map(dstn))) { unpack_free(rgba, rgban); return fail(err, errlen, "out of memory"); }
         for (uint32_t y = 0; y < nh; y++) {
             uint32_t y0 = (uint32_t)((uint64_t)y * h / nh), y1 = (uint32_t)((uint64_t)(y + 1) * h / nh);
-            if (y1 < y0 + 1) y1 = y0 + 1;
             for (uint32_t x = 0; x < nw; x++) {
                 uint32_t x0 = (uint32_t)((uint64_t)x * w / nw), x1 = (uint32_t)((uint64_t)(x + 1) * w / nw);
-                if (x1 < x0 + 1) x1 = x0 + 1;
                 uint64_t R = 0, G = 0, B = 0, A = 0, n = 0;
                 for (uint32_t sy = y0; sy < y1; sy++) {
                     const uint8_t *s = rgba + ((size_t)sy * w + x0) * 4;
@@ -215,7 +211,7 @@ int unpack_png(const uint8_t *p, size_t len, int max, uint8_t **out, int *ow, in
     for (size_t i = 0; i < dstn; i += 4) {             /* premultiplied, as MI_IMAGE takes it */
         unsigned a = dst[i + 3];
         if (a == 255) continue;
-        for (int c = 0; c < 3; c++) dst[i + c] = a ? (uint8_t)((dst[i + c] * a + 127) / 255) : 0;
+        for (int c = 0; c < 3; c++) dst[i + c] = (uint8_t)((dst[i + c] * a + 127) / 255);
     }
     *out = dst; *ow = (int)nw; *oh = (int)nh;
     return 0;
