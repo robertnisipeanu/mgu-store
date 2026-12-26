@@ -255,6 +255,13 @@ require(path.join(SRC, 'store.js'));
 Module._load = load;
 
 const tick = (ms) => new Promise((r) => setTimeout(r, ms || 15));
+async function waitFor(ready, what) {
+    const deadline = Date.now() + 5000;
+    while (!ready()) {
+        if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${what}`);
+        await tick();
+    }
+}
 const HIDE_MS = 800;                    // src/store.js HIDE_SETTLE_MS
 const comp = (o) => Object.assign({ id: 'doom', kind: 'app', title: 'DOOM', version: '1.0.1', installed: '1.0.1',
     status: 'installed', queued: false, error: null, uninstallable: true }, o);
@@ -1752,9 +1759,7 @@ function runDrawn() {
         eq(frames.length, n6, 'held while its picture is decoded');
         // Exercise decode before the fallback frame even on a busy runner.
         clearTimeout(drawn.held);
-        const deadline = Date.now() + 5000;
-        const picture = () => frames.length > n6 || Date.now() >= deadline ? null : tick().then(picture);
-        return tick().then(picture).then(() => {
+        return waitFor(() => frames.length > n6, 'the decoded picture').then(() => {
             const f = frames[frames.length - 1];
             eq([frames.length - n6, f.images && f.images.size > 0, Array.from(f.words())], [1, true, whole()],
                 'then shown whole, with its picture');
@@ -2542,35 +2547,38 @@ function runTiming() {
     const file = path.join(ROOT, 'stats-log');
     const out = path.join(ROOT, 'store-stats.log');
     const traceOut = path.join(ROOT, 'store-trace.log');
-    const lines = [];
     const t = new Timing(file, out, traceOut);
-    const traced = () => { try { return fs.readFileSync(traceOut, 'utf8').split('\n').filter(Boolean); } catch (e) { return []; } };
-    const read = () => { lines.length = 0; try { lines.push(...fs.readFileSync(out, 'utf8').split('\n').filter(Boolean)); } catch (e) { /* none yet */ } };
-    const second = () => new Promise((r) => { t._second(); setTimeout(() => { read(); r(); }, 50); });
+    const read = (name) => fs.existsSync(name) ? fs.readFileSync(name, 'utf8').split('\n').filter(Boolean) : [];
+    const second = async (logged) => {
+        t._second();
+        await waitFor(() => t.builds === 0, 'the timing counters to reset');
+        if (logged) await waitFor(() => read(out).length && read(traceOut).length >= 2, 'the stats and trace lines');
+        return read(out);
+    };
     const busy = () => { Object.assign(t, { builds: 2, build: 3, buildMax: 2, model: 1, layout: 1.6, drags: 4, dragMs: 0.8, frames: 6, send: 1.2, touches: 5, touchMs: 4 }); };
     busy();
     t.trace('send', 1);
-    return second().then(() => {
-        eq([t.on, lines.length, traced().length], [false, 0, 0], 'no stats-log: off, nothing logged or traced');
+    return second().then((lines) => {
+        eq([t.on, lines.length, read(traceOut).length], [false, 0, 0], 'no stats-log: off, nothing logged or traced');
         fs.writeFileSync(file, '');
         busy();
         return second();
-    }).then(() => {
+    }).then((lines) => {
         eq([t.on, lines.length], [true, 0], 'stats-log appeared: on from the next second');
         busy();
         t.trace('build-start', 7, 'drag');
         t.trace('send', 7);
-        return second();
-    }).then(() => {
+        return second(true);
+    }).then((lines) => {
         eq(lines.length, 1);
-        const tr = traced();
+        const tr = read(traceOut);
         eq([tr.length, /^\d+ S build-start 7 drag$/.test(tr[0]), /^\d+ S send 7 $/.test(tr[1]), Number(tr[1].split(' ')[0]) >= Number(tr[0].split(' ')[0])],
             [2, true, true, true], 'trace lines: monotonic microseconds, the step, its count');
         eq(/^\d{4}-\d\d-\d\dT[\d:.]+Z stats store: 2 builds avg 1\.5 ms max 2\.0 ms \(model 0\.5, layout 0\.8\), 4 drag frames avg 0\.2 ms, 6 frames sent avg 0\.2 ms, 5 touch events 4 ms, cpu \d+ %$/.test(lines[0]), true, lines[0]);
         fs.unlinkSync(file);
         busy();
         return second();
-    }).then(() => {
+    }).then((lines) => {
         eq([t.on, lines.length], [false, 1], 'stats-log gone: off');
         t.close();
     });
