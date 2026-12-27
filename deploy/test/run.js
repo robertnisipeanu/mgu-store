@@ -9672,7 +9672,7 @@ function testListSafety() {
 
     // a fresh install whose activate fails is rolled back: a power cut, or a failing sync, at each sync of it
     const hookEnv = (root, extra) => Object.assign({ FAKE_HOOK_LOG: `${root.R}.hooks.log`, FAKE_HOOK_FAIL: 'activate@0.2.0' }, extra);
-    const failing = hookArtifact('0.2.0', (c) => { delete c.requires; });
+    const failing = hookArtifact('0.2.0');
     const rb = setup(REC_STOCK, CRASH_LIST);
     let rr = rb.run(['install', '--artifact', failing, '--yes'], hookEnv(rb));
     const rbSyncs = syncCount(rb);
@@ -9729,7 +9729,6 @@ function testListSafety() {
 
     // an update whose activate fails goes back to the version before: v1 has units A and B, v2 A and C
     const twoUnits = (version, other) => hookArtifact(version, (c) => {
-        delete c.requires;
         c.units = [{ name: 'fixture-tool.service', from: 'systemd/fixture-tool.service' },
             { name: `${other}.service`, from: 'systemd/fixture-tool.service' }];
         c.enable = [{ unit: `${other}.service`, target: 'multi-user.target' }];
@@ -10042,7 +10041,7 @@ function testRecmgrOwned() {
 
     // an update rolled back puts the record back with the list
     root = setup(HALF);
-    const hooked = (version, names) => hookArtifact(version, (c) => { delete c.requires; c.recmgr = names; });
+    const hooked = (version, names) => hookArtifact(version, (c) => { c.recmgr = names; });
     const hookEnv = { FAKE_HOOK_LOG: `${root.R}.hooks.log` };
     root.run(['install', '--artifact', hooked('0.2.0', ['carplay', 'fixture-tool']), '--yes'], hookEnv);
     const before = { rec: root.rec(), owned: JSON.stringify(root.owned()) };
@@ -14889,7 +14888,7 @@ function testDeactivatedReset() {
     const root = fakeRoot();
     const hookLog = `${root.R}.hooks.log`;
     const env = { FAKE_HOOK_LOG: hookLog };
-    const first = hookArtifact('0.2.0', (c) => { delete c.requires; });
+    const first = hookArtifact('0.2.0');
     const second = namedTool('zzz-tool', '0.1.0', (c) => {
         c.units = [{ name: 'zzz-tool.service', from: 'systemd/fixture-tool.service' }];
         c.recmgr = ['zzz-tool'];

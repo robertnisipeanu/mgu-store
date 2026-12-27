@@ -832,12 +832,17 @@ eq([text(f, 'title'), text(f, 'field')], ['Proxy', 'socks5://192.168.8.1:7891'])
 f = screen('login');
 eq([text(f, 'code'), text(f, 'status'), f.values.qr.text], ['WDJB-MJHT', 'Waiting for sign-in', 'https://github.com/login/device']);
 eq(own(f), ['Cancel', 'Back']);
-const oversized = { login: { url: 'https://example.test/' + 'x'.repeat(4096), code: 'WDJB-MJHT', status: 'pending' } };
-for (let i = 0; i < 2; i++) {
-    const errors = screen('login', {}, oversized).rec.errors;
-    ok(errors && errors.some((e) => /^qr:/.test(e)), 'an oversized URL never draws the cached sign-in code');
+const drawQr = require('../src/store_elements.js').DRAW.qr;
+function drawsCode(url) {
+    let ink = false;
+    drawQr({ roundRect() {}, fillRect() { ink = true; } }, {}, { x: 0, y: 0, w: 360, h: 360 }, { text: url });
+    return ink;
 }
-eq(screen('login').rec.errors, null, 'the valid sign-in code still draws');
+const oversized = 'https://example.test/' + 'x'.repeat(4096);
+ok(drawsCode(f.values.qr.text), 'a valid sign-in code draws');
+ok(!drawsCode(oversized), 'an oversized URL leaves the QR blank');
+ok(!drawsCode(oversized), 'the next frame cannot reuse the cached sign-in code');
+ok(drawsCode(f.values.qr.text), 'the valid sign-in code still draws');
 f = screen('phone');
 eq(own(f), ['Phone access', 'Back']);
 ok(/#t=6f1c/.test(f.values.qr.text), 'the access URL as QR code');
