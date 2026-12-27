@@ -62,6 +62,7 @@ type procSample struct {
 	comm, cmd string
 	state     string
 	ticks     uint64
+	start     uint64 // /proc stat field 22 distinguishes reused PIDs
 	rss, swap uint64 // bytes
 	threads   int
 	uid       string
@@ -314,7 +315,7 @@ func readProc(pid int) *procSample {
 		return nil
 	}
 	num := func(i int) uint64 { n, _ := strconv.ParseUint(f[i], 10, 64); return n }
-	p := &procSample{pid: pid, comm: comm, state: f[0], ticks: num(11) + num(12),
+	p := &procSample{pid: pid, comm: comm, state: f[0], ticks: num(11) + num(12), start: num(19),
 		rss: num(21) * uint64(os.Getpagesize()), threads: int(num(17))}
 	cmd := strings.TrimSpace(strings.ReplaceAll(sysFile(filepath.Join(dir, "cmdline")), "\x00", " "))
 	p.kernel = cmd == ""
@@ -362,7 +363,7 @@ func procCPU(a, b map[int]*procSample, secs float64) []*procSample {
 	var out []*procSample
 	for pid, p := range b {
 		var before uint64
-		if q, ok := a[pid]; ok && q.ticks <= p.ticks {
+		if q, ok := a[pid]; ok && q.start == p.start && q.ticks <= p.ticks {
 			before = q.ticks
 		}
 		if secs > 0 {

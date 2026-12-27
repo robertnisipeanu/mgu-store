@@ -87,7 +87,9 @@ compare() {  # dialect stream
 
 for d in upstream iterio; do
     mkdir -p "$W/recorded/$d"
-    for z in "$S/sessions/$d"/*.bin.gz; do gunzip -c "$z" > "$W/recorded/$d/$(basename "$z" .gz)"; done
+    for z in "$S/sessions/$d"/*.bin.gz; do
+        gunzip -c "$z" > "$W/recorded/$d/$(basename "$z" .gz)" || exit 1
+    done
     for f in "$W/recorded/$d"/*.bin "$W/synthetic/$d"-*.bin; do
         [ -f "$f" ] && compare "$d" "$f"
     done
@@ -151,10 +153,11 @@ done
 # the two originals cannot read each other's sessions: what the dialect detection is for
 run "$B/ref-iterio" "$W/recorded/upstream/doom.bin" "$W/control-iterio"; a=$rc
 run "$B/ref-upstream" "$W/recorded/iterio/screen-car-data-sketches-A_dash.bin" "$W/control-upstream"; b=$rc
-if [ $a = 1 ] && [ $b = 1 ]; then
+if [ $a = 1 ] && [ $b = 1 ] && grep -q 'bad message 10$' "$W/control-iterio.log" && grep -q 'bad message 9$' "$W/control-upstream.log"; then
     echo "ok   control: IterioDev's daemon refuses upstream's doom, upstream's refuses IterioDev's screen"
 else
-    echo "FAIL control: exits $a $b (expected each original to refuse the other dialect)"; fail=1
+    echo "FAIL control: exits $a $b (expected bad message 10 and 9)"; fail=1
+    sed 's/^/     /' "$W/control-iterio.log" "$W/control-upstream.log"
 fi
 
 echo "$n replays, $([ $fail = 0 ] && echo 'all identical' || echo 'FAILURES')"

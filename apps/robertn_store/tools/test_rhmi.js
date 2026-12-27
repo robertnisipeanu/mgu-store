@@ -66,6 +66,7 @@ function checkHmi(hmi, dir) {
     ok(ui.schemaVersion === '1.3.0', 'schemaVersion 1.3.0');
     ok(Object.keys(ui.containers).join() === Object.keys(xmlContainers).join(), `${hmi} the same containers`);
     const names = new Set();
+    const signInPages = [];
     const byName = {};
     Object.keys(ui.containers).forEach((id) => { byName[ui.containers[id].name] = id; });
     const roots = ['ST_OnlineApps_Store'].concat(MODES[hmi].map((m) => hostName(m, 1))).map((n) => byName[n]);
@@ -100,6 +101,10 @@ function checkHmi(hmi, dir) {
                 ok(comp.properties.Focusable.value === xc.focusable, `${comp.name} Focusable matches the XML`);
                 ok(comp.rows.length === 1, `${comp.name} has one row`);
             }
+            if (comp.type === 'button' && (comp.name.endsWith('SignIn') ||
+                Object.values(comp.rows[0]).some((cell) => /^SID_STORE_SIGN_IN(_WITH_GITHUB)?$/.test(cell.value)))) {
+                signInPages.push(c.name);
+            }
             // the status line, a source's error and the tools a removal may take wrap over several rows on iDrive 7 (iDrive 8's labels scroll)
             if (hmi === 'ID7' && ['storeStatus', 'storeSrcError', 'storeRemoveTools'].indexOf(comp.name) >= 0) {
                 ok(xc.widget === 'LT_Label_4Row_1TextDyn', `${comp.name} wraps (${xc.widget})`);
@@ -109,6 +114,8 @@ function checkHmi(hmi, dir) {
             }
         });
     });
+    assert.deepStrictEqual(signInPages.sort(), ['ST_OnlineApps_StoreAccounts', 'ST_OnlineApps_StoreSourcePick'],
+        `${hmi} sign-in buttons only on Accounts and the repository picker`);
     // the drawn screens' host states and their proxies
     MODES[hmi].forEach((mode) => PROXIES.forEach((n, d) => {
         ok(names.has(hostName(mode, d + 1)), `${hmi} has ${hostName(mode, d + 1)}`);

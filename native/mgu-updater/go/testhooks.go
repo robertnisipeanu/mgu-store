@@ -134,7 +134,7 @@ func rtJSON(u *updater, rt *runtime) O {
 	return O{"def": rt.def, "status": rt.status, "error": rt.err, "checkedAt": rt.checkedAt, "channel": rt.channel, "mode": rt.mode,
 		"commit": rt.commit, "components": rt.components, "offers": rt.offers, "codeAnswers": nilO(rt.codeAnswers), "answered": rt.answered,
 		"failed": rt.failed, "tokenId": rt.tokenID, "public": rt.public, "memo": m, "copyOf": rt.copyOf, "checking": rt.checking != nil,
-		"reader": O{"network": rt.reader.isNetwork()}}
+		"icons": rt.icons != nil, "reader": O{"network": rt.reader.isNetwork()}}
 }
 
 func mapOfO[T any](m map[string]T) O {
@@ -865,6 +865,10 @@ func testLibMain(args []string) int {
 	var out any
 	var err error
 	switch args[0] {
+	case "loadConf":
+		out = loadConf()
+	case "repoId":
+		out = repoID(jsStr(at(0)))
 	case "contentOf":
 		c := contentOf(treeOf(at(0)), obj(at(1)))
 		if c != "" {

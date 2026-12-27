@@ -11,7 +11,12 @@ set -eu
 B=$1
 T=$(mktemp -d)
 pids=
-trap 'for p in $pids; do kill $p 2>/dev/null || true; done; rm -rf "$T"' EXIT
+cleanup() {
+	for p in $pids; do kill "$p" 2>/dev/null || true; done
+	for p in $pids; do wait "$p" 2>/dev/null || true; done
+	rm -rf "$T"
+}
+trap cleanup EXIT
 export XDG_RUNTIME_DIR=$T WAYLAND_DISPLAY=w0
 pass=0
 ok() { if eval "$2"; then pass=$((pass + 1)); else echo "FAIL: $1"; echo "order: $(order)"; exit 1; fi; }
@@ -32,8 +37,8 @@ say() {
 order() { grep '^order' "$T/winston.log" | tail -n 1 | sed 's/^order *//'; }
 client() {
 	mkfifo "$T/$1.pipe"
-	# a reader that outlives each writer: the fifo is reopened for every batch of commands
-	( while :; do cat "$T/$1.pipe"; done ) | "$B/ivi_client" > "$T/$1.out" 2>&1 &
+	# Keep the FIFO open for writing between batches so the client never reads EOF.
+	"$B/ivi_client" 0<> "$T/$1.pipe" > "$T/$1.out" 2>&1 &
 	pids="$pids $!"
 	i=0; while ! grep -q ready "$T/$1.out" 2>/dev/null; do   # its copy of the list is taken by now
 		i=$((i + 1)); [ $i -lt 100 ] || { echo "FAIL: $1 did not connect"; cat "$T/$1.out"; exit 1; }; sleep 0.05

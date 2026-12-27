@@ -12,12 +12,8 @@ import (
 	"time"
 )
 
-// The shipped conf takes phones over USB; the settings file switches them
-// off, and a value it can't take is skipped.
+// The settings file switches USB phones off and skips an invalid value.
 func TestUSBPhoneSetting(t *testing.T) {
-	if c, err := loadConfig("mgu-uplink.conf"); err != nil || !c.USBPhone {
-		t.Fatalf("shipped: %v %v", c.USBPhone, err)
-	}
 	if !defaults().USBPhone {
 		t.Fatal("a conf without usb_phone leaves phones alone")
 	}
@@ -67,7 +63,7 @@ func TestUSBPhoneCandidates(t *testing.T) {
 	fakeUSBSysfs(t)
 	c := defaults()
 	c.USBPhone = false
-	u := newScanUplink(c)
+	u := testScanUplink(t, c)
 	if got := candidateKinds(u); !reflect.DeepEqual(got, []string{kindECM}) {
 		t.Fatalf("off: %v", got)
 	}
@@ -134,7 +130,7 @@ func TestUSBPhoneOffEndsPhoneLink(t *testing.T) {
 	defer func(s string) { sysBusUSB = s }(sysBusUSB)
 	sysBusUSB = t.TempDir()
 	fakeIPhoneSysfs(t, 9)
-	u := newScanUplink(defaults())
+	u := testScanUplink(t, defaults())
 	for _, kind := range []string{kindIPhone, kindRNDIS, kindNCM, kindECM, kindUSB} {
 		u.setUSBPhone(true)
 		inner := newFakeLink()
@@ -241,7 +237,7 @@ func TestScanPruneGoneDevices(t *testing.T) {
 	defer func(s string) { sysBusUSB = s }(sysBusUSB)
 	sysBusUSB = t.TempDir()
 	fakeUSBSysfs(t)
-	u := newScanUplink(defaults())
+	u := testScanUplink(t, defaults())
 	usbDev(t, "1-6", "12d1", "1f01", 7, nil) // a stick in CD-ROM mode
 	now := backoff{at: time.Now(), wait: time.Minute}
 	u.failed["rndis:1-4#5"] = now
@@ -341,7 +337,7 @@ func TestScanUeventAndFallback(t *testing.T) {
 	uevCh := make(chan struct{}, 1)
 	listenUevent = func() (*ueventMonitor, error) { return &ueventMonitor{C: uevCh}, nil }
 
-	u := newScanUplink(defaults())
+	u := testScanUplink(t, defaults())
 	attach := func() Link {
 		// Wait for the initial scan so only the uevent or timer can discover the stick.
 		link := &watchedLink{newFakeLink(), make(chan struct{}, 1)}

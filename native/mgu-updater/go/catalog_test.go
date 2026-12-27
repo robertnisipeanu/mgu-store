@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -211,21 +212,34 @@ func TestTar(t *testing.T) {
 	if err != nil || len(m) != 2 || m[0].name != "a.txt" || m[1].name != long || m[1].mode != 0o755 || string(m[1].data) != "L" {
 		t.Errorf("reads back what it packs, long names and modes too: %v %v", m, err)
 	}
-	if _, err := exec.LookPath("tar"); err == nil {
+	t.Run("system tar", func(t *testing.T) {
+		tar, err := exec.LookPath("tar")
+		if errors.Is(err, exec.ErrNotFound) {
+			t.Skip("tar not installed")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 		dir := t.TempDir()
-		os.MkdirAll(filepath.Join(dir, "x"), 0o755)
-		os.WriteFile(filepath.Join(dir, "x", "f"), []byte("F"), 0o644)
-		os.Symlink("/etc/passwd", filepath.Join(dir, "x", "l"))
-		c := exec.Command("tar", "-czf", dir+".tgz", "-C", dir, "x")
+		writeFiles(t, dir, map[string]string{"x/f": "F"})
+		if err := os.Symlink("/etc/passwd", filepath.Join(dir, "x", "l")); err != nil {
+			t.Fatal(err)
+		}
+		archive := filepath.Join(dir, "x.tgz")
+		c := exec.Command(tar, "-czf", archive, "-C", dir, "x")
 		// macOS's tar leaves out its ._ files only so
 		c.Env = append(os.Environ(), "COPYFILE_DISABLE=1")
-		if err := c.Run(); err == nil {
-			b, _ := os.ReadFile(dir + ".tgz")
-			if m, err := untgz(bytes.NewReader(b), 1<<20); err != nil || len(m) != 1 || m[0].name != "x/f" {
-				t.Errorf("a system tar's archive reads; links are left out: %v %v", m, err)
-			}
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("tar: %v: %s", err, out)
 		}
-	}
+		b, err := os.ReadFile(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m, err := untgz(bytes.NewReader(b), 1<<20); err != nil || len(m) != 1 || m[0].name != "x/f" {
+			t.Errorf("a system tar's archive reads; links are left out: %v %v", m, err)
+		}
+	})
 	dotdot, _ := tgz([]tarFile{{"x/../../evil", []byte("E"), 0o644}}, 1)
 	if _, err := untgz(bytes.NewReader(dotdot), 1<<20); err == nil || !strings.Contains(err.Error(), "names") {
 		t.Error("a member naming .. is refused")

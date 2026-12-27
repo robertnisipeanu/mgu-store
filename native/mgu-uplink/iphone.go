@@ -322,19 +322,25 @@ func (f *iphethFramer) recv(buf []byte, emit func([]byte)) error {
 	if err != nil {
 		return err
 	}
+	f.unpack(buf[:n], emit)
+	return nil
+}
+
+func (f *iphethFramer) unpack(buf []byte, emit func([]byte)) {
 	atomic.StoreInt32(&f.gotRx, 1)
-	if n > 0 {
-		atomic.StoreInt32(&f.rxData, 1)
+	if len(buf) == 0 {
+		return
 	}
-	if n == 0 || n == 4 && buf[0] == 0 && buf[1] == 1 {
-		return nil
+	// A control message breaks the silence even without an Ethernet frame.
+	atomic.StoreInt32(&f.rxData, 1)
+	if len(buf) == 4 && buf[0] == 0 && buf[1] == 1 {
+		return
 	}
 	if f.ncm {
-		iphethUnpackNCM(buf[:n], emit)
+		iphethUnpackNCM(buf, emit)
 	} else {
-		iphethUnpackLegacy(buf[:n], emit)
+		iphethUnpackLegacy(buf, emit)
 	}
-	return nil
 }
 
 func iphethUnpackLegacy(b []byte, emit func([]byte)) {
@@ -367,6 +373,19 @@ func iphethUnpackNCM(b []byte, emit func([]byte)) {
 		}
 		emit(b[idx : idx+n])
 	}
+}
+
+// checkStall runs until the first nonempty transfer.
+func (f *iphethFramer) checkStall(trustedAt time.Time, wait time.Duration, carrierOff bool) (bool, error) {
+	if atomic.LoadInt32(&f.rxData) == 1 {
+		iphoneDataFlows(f.sysName, f.devnum)
+		return true, nil
+	}
+	if !trustedAt.IsZero() && !carrierOff && time.Since(trustedAt) > wait {
+		iphoneFailed(f.sysName, f.devnum, false)
+		return false, fmt.Errorf("the iPhone trusts the unit but sent nothing in %s; taking it again", wait)
+	}
+	return false, nil
 }
 
 // background gets the phone to trust the unit and polls the carrier once
@@ -408,15 +427,13 @@ func (f *iphethFramer) background(stop <-chan struct{}, fail func(error)) {
 		if atomic.LoadInt32(&f.gotRx) == 0 {
 			continue
 		}
-		if !dataSeen && atomic.LoadInt32(&f.rxData) == 1 {
-			dataSeen = true
-			iphoneDataFlows(f.sysName, f.devnum)
-		}
-		if !trustedAt.IsZero() && !dataSeen && lastCarrier != 2 &&
-			time.Since(trustedAt) > stallWait {
-			iphoneFailed(f.sysName, f.devnum, false)
-			fail(fmt.Errorf("the iPhone trusts the unit but sent nothing in %s; taking it again", stallWait))
-			return
+		if !dataSeen {
+			var err error
+			dataSeen, err = f.checkStall(trustedAt, stallWait, lastCarrier == 2)
+			if err != nil {
+				fail(err)
+				return
+			}
 		}
 		n, err := f.dev.control(0xc0, iphethCarrier, 0, f.iface, buf, 5000)
 		if err != nil || n <= 0 {

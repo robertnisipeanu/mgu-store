@@ -344,11 +344,74 @@ func TestConnectHello(t *testing.T) {
 	}
 }
 
+func TestPendingWebURL(t *testing.T) {
+	u := testUpdater(t, map[string]string{})
+	store := &storeDataT{data: t.TempDir(), uid: os.Getuid(), gid: os.Getgid()}
+	file := filepath.Join(store.data, "web-url")
+	changed := make(chan struct{}, 1)
+	u.stub.onChanged = func() { changed <- struct{}{} }
+	wait := func() {
+		t.Helper()
+		select {
+		case <-changed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("web-url update did not finish")
+		}
+	}
+
+	// The desired address changes while a writer is waiting for its turn.
+	u.mu.Lock()
+	u.webURL = "http://192.0.2.1/#t=old"
+	u.writeWebURL(store)
+	u.webURL = "http://192.0.2.2/#t=new"
+	u.mu.Unlock()
+	wait()
+	if b, err := os.ReadFile(file); err != nil || string(b) != "http://192.0.2.2/#t=new\n" {
+		t.Fatalf("web-url after address change: %q, %v", b, err)
+	}
+
+	// A write already in progress creates the file after access is disabled.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	u.webURLQueue.Lock()
+	u.mu.Lock()
+	u.webURL = ""
+	u.writeWebURL(store)
+	u.mu.Unlock()
+	err := os.WriteFile(file, []byte("http://192.0.2.2/#t=new\n"), 0o400)
+	u.webURLQueue.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait()
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("web-url after disabling access: %v", err)
+	}
+}
+
 func TestStoreSessions(t *testing.T) {
 	tx := O{"de": O{"title": "D"}, "fr": O{"title": "F"}}
 	u, sock := serving(t, func(*updater) []any { return []any{O{"id": "a", "texts": tx}} })
-	var checks [][3]bool
-	u.stub.check = func(auto, force, light bool) { checks = append(checks, [3]bool{auto, force, light}) }
+	checks := make(chan [3]bool, 2)
+	u.stub.check = func(auto, force, light bool) {
+		select {
+		case checks <- [3]bool{auto, force, light}:
+		default:
+			t.Error("unexpected extra check")
+		}
+	}
+	waitCheck := func(light bool) {
+		t.Helper()
+		select {
+		case got := <-checks:
+			if got != [3]bool{false, false, light} {
+				t.Errorf("check: got %v, want auto=false force=false light=%v", got, light)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no check with light=%v", light)
+		}
+	}
 	trial := func(v string) {
 		u.mu.Lock()
 		u.storeTrial = &storeTrial{version: v}
@@ -372,6 +435,7 @@ func TestStoreSessions(t *testing.T) {
 		t.Errorf("this Store: its hello on connect ends its trial and gets one state at once, in its language: %s %q", asJSON(g), trialOf())
 	}
 	say(store, O{"op": "check", "open": true})
+	waitCheck(true)
 	// a published Store: nothing until its first state
 	trial("0.9.49")
 	pub, pl := dial(t, sock)
@@ -381,12 +445,13 @@ func TestStoreSessions(t *testing.T) {
 	}
 	say(pub, O{"op": "hello", "id": "robertn_store", "version": "0.9.49", "language": "fr", "progress": true})
 	say(pub, O{"op": "check"})
+	waitCheck(false)
 	time.Sleep(300 * time.Millisecond)
 	if g := pl.all(); trialOf() != "" || len(g) < 2 || texts(g[1], 0) != `{"fr":{"title":"F"}}` {
 		t.Errorf("a published Store: its hello after the state ends its trial and gets the state again, in its language: %s", asJSON(g))
 	}
-	if asJSON(checks) != `[[false,false,true],[false,false,false]]` {
-		t.Errorf("a check sent with open: true is light; a published Store's plain check is not: %s", asJSON(checks))
+	if len(checks) != 0 {
+		t.Error("unexpected extra check")
 	}
 }
 

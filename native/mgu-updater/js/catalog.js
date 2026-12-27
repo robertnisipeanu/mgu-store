@@ -190,7 +190,8 @@ function codeAnswer(codes, code) {
     if (!codes) {
         return { ok: true, status: null };
     }
-    return codes[code.toLowerCase()] || { ok: false, status: null };
+    const key = code.toLowerCase();
+    return Object.prototype.hasOwnProperty.call(codes, key) ? codes[key] : { ok: false, status: null };
 }
 
 /* Parses catalog text; throws with a reason when it is unusable. Its offers

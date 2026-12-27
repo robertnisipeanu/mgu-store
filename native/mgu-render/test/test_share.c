@@ -97,7 +97,7 @@ int main(void)
     CHECK(share_update(&s) == SHARE_TAKEN && share_is_ours(&s, shared), "removed other: not taken back");
     CHECK(reaches(ours, -1) == 1, "taken back: a community app does not reach us");
 
-    /* something else at the path, no renderer installed (a stale or hand-made socket): never removed */
+    /* A live socket belongs to its owner even between bind and listen. */
     unlink(shared);
     int stray = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
     struct sockaddr_un sa = { .sun_family = AF_UNIX };

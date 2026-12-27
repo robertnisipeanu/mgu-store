@@ -341,7 +341,7 @@ const cases = [
     [probeStatus({ status: 'error', error: 'HTTP 500 from api.github.com' }), 'HTTP 500 from api.github.com'],
     // a proxy address: what the updater takes
     [['http://192.168.8.1:7890', 'socks5://192.168.8.1:7891', 'socks5h://u:p@proxy.lan', 'http://[fd00::1]:3128/', ' http://h:1 ', 'SOCKS5://u:p%40ss@h:1']
-        .map(proxyUrlError).join(','), ',,,,,'],
+        .map(proxyUrlError), [null, null, null, null, null, null]],
     [['', 'https://h:1', 'socks4://h:1', 'h:1', 'http://h:1/x', 'http://h:99999', 'http://h :1', 'http://h:1?x', 'socks5://u:p%zz@h:1']
         .map(proxyUrlError).filter((e) => e === 'Use http://host:port or socks5://host:port').length, 9]
 ];

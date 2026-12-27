@@ -133,7 +133,10 @@ func TestWifiPower(t *testing.T) {
 	writeLines(t, filepath.Join(dir, "data", "uplink"), up)
 
 	s := wifiSections(t)
-	if len(s[0]) != 300 || !strings.HasSuffix(s[0][0], " enable 17") {
+	if len(s[0]) != 300 {
+		t.Fatalf("connman: got %d lines, want 300", len(s[0]))
+	}
+	if !strings.HasSuffix(s[0][0], " enable 17") {
 		t.Errorf("connman: the last 300: %d lines from %q", len(s[0]), s[0][0])
 	}
 	if got := strip(s[0][293:], `^[^\]]*\]: (src/technology|gsupplicant/supplicant)\.c:`); strings.Join(got, "|") != strings.Join([]string{
@@ -160,7 +163,11 @@ func TestWifiPower(t *testing.T) {
 		up = append(up, fmt.Sprintf("Dec 16 07:11:00.%06d mgu mgu-uplink[900]: wifi: taking wlan0: %d", i, i))
 	}
 	writeLines(t, filepath.Join(dir, "data", "uplink"), up)
-	if u := wifiSections(t)[2]; len(u) != 200 || !strings.HasSuffix(u[0], " 5") || !strings.HasSuffix(u[199], " 204") {
+	u := wifiSections(t)[2]
+	if len(u) != 200 {
+		t.Fatalf("uplink: got %d lines, want 200", len(u))
+	}
+	if !strings.HasSuffix(u[0], " 5") || !strings.HasSuffix(u[199], " 204") {
 		t.Errorf("the uplink's last 200: %d lines, %q … %q", len(u), u[0], u[len(u)-1])
 	}
 
@@ -174,9 +181,12 @@ func TestWifiPower(t *testing.T) {
 	}
 	writeLines(t, filepath.Join(dir, "data", "dmesg"), dl)
 	dk := wifiSections(t)[1]
-	if len(dk) != 101 || !strings.HasSuffix(dk[0], " up 0") || !strings.HasSuffix(dk[49], " up 49") || dk[50] != "(5 lines left out)" ||
+	if len(dk) != 101 {
+		t.Fatalf("dmesg: got %d lines, want 101", len(dk))
+	}
+	if !strings.HasSuffix(dk[0], " up 0") || !strings.HasSuffix(dk[49], " up 49") || dk[50] != "(5 lines left out)" ||
 		!strings.HasSuffix(dk[51], " up 55") || !strings.HasSuffix(dk[100], " up 104") {
-		t.Errorf("the first 50, a count, the last 50: %d lines, %q", len(dk), dk[48:min(52, len(dk))])
+		t.Errorf("the first 50, a count, the last 50: %d lines, %q", len(dk), dk[48:52])
 	}
 	writeLines(t, filepath.Join(dir, "data", "dmesg"), dl[:80])
 	if dk = wifiSections(t)[1]; len(dk) != 80 || !strings.HasSuffix(dk[0], " up 0") || !strings.HasSuffix(dk[79], " up 79") {

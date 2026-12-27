@@ -64,7 +64,8 @@ STORE_CLIENT = ../../apps/robertn_store/lib/mgu_render_client.js
 test:
 	$(DOCKER) build -q -t $(TEST_IMAGE) docker/test >/dev/null
 	@mkdir -p build/host
-	if [ -f $(STORE_CLIENT) ]; then cp $(STORE_CLIENT) build/host/store_client.js; fi
+	if [ -f "$(STORE_CLIENT)" ]; then cp "$(STORE_CLIENT)" build/host/store_client.js; \
+	else rm -f build/host/store_client.js; fi
 	$(RUN) $(TEST_IMAGE) make -s in-test OUT=host
 
 $(GEN_DIR)/%-client-protocol.h: protocol/%.xml
@@ -105,6 +106,7 @@ in-test: build/$(OUT)/mgu-render build/$(OUT)/foreground_gate
 	build/$(OUT)/test_foreground_gate
 	bash test/test_restore.sh build/$(OUT)
 	node test/test_template.js
+	node test/test_tools.js
 	if [ -f build/$(OUT)/store_client.js ]; then MGU_PUBLISHED_CLIENT=$(CURDIR)/build/$(OUT)/store_client.js node test/test_client.js; \
 	else node test/test_client.js; fi
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_ctlgate test/test_ctlgate.c src/ctlgate.c

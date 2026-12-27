@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the sign-in QR code tied to the current address, limit memory use when icons are missing, and fit the usage statistics text in Japanese, Russian and Ukrainian.
+
 ## 0.9.66
 
 - Keep a Wi-Fi tap on the network you chose when the list refreshes. Recover from interrupted scrolling and show the result of the latest licence check.

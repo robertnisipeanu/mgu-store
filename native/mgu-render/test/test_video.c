@@ -5,6 +5,7 @@
  *   EGL_PLATFORM=surfaceless build/host/test_video
  */
 #include <GLES2/gl2.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,6 +66,11 @@ static void draw_read(gfx_client *c, uint8_t *px) {
     glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px);
 }
 
+static int rgb_at(const uint8_t *px, int x, int y, int r, int g, int b) {
+    const uint8_t *p = px + ((15 - y) * 16 + x) * 4;   /* glReadPixels starts at the bottom */
+    return abs(p[0] - r) <= 2 && abs(p[1] - g) <= 2 && abs(p[2] - b) <= 2;
+}
+
 static void draw(gfx_client *c) {
     gfx_xf xf = { 1, 0, 0 };
     gfx_draw(c, &xf, 16, 16, NULL, 0, 1);
@@ -82,13 +88,13 @@ static int shown(gfx_client *c) {
 }
 
 int main(void) {
-    setup_egl(16, 0);
+    setup_egl(16, 8);
     if (atexit(cleanup)) return 1;
     first = mkstemp(PATH);
     if (first < 0) { perror("mkstemp"); return 1; }
     second = mkstemp(P2);
     if (second < 0) { perror("mkstemp"); return 1; }
-    uint32_t me = (uint32_t)getuid();
+    uint32_t me = (uint32_t)geteuid();
 
     /* short read: the header promises a 64x32 frame the file does not hold */
     gfx_client c; memset(&c, 0, sizeof c); c.name = "test";
@@ -115,11 +121,13 @@ int main(void) {
     CHECK(c.video_bytes == 0, "dropping the video frees its bytes");
 
     /* owner */
-    if (me != 0) {
+    struct passwd *nobody = getpwnam("nobody");
+    if (me == 0 || (nobody && me == nobody->pw_uid))
+        CHECK(gfx_video_def(&c, 1, PATH, me + 1) == 0, "another uid can open frames owned by root or nobody");
+    else
         CHECK(gfx_video_def(&c, 1, PATH, me + 1) < 0 && strstr(gfx_error(), "is not the app's"), "another uid's frame file is refused");
-        CHECK(gfx_video_def(&c, 1, PATH, 0) == 0, "root (bring-up tools) opens any");
-        gfx_client_free(&c);
-    }
+    CHECK(gfx_video_def(&c, 1, PATH, 0) == 0, "root (bring-up tools) opens any");
+    gfx_client_free(&c);
 
     /* limits: a video counts w*h*3 (its frame in memory and on the GPU): 1080p 5.9 MiB, 2048x2048 12 MiB */
     write_frames(second, 1920, 1080, 1, 1);
@@ -164,16 +172,19 @@ int main(void) {
 
     /* NV12: the same frame as I420 gives the same pixels (each on a video of its own: no I420 plane left on the GPU) */
     gfx_client nc; memset(&nc, 0, sizeof nc); nc.name = "test";
-    uint8_t i420[16 * 16 * 4], nv12[16 * 16 * 4], blank[16 * 16 * 4] = { 0 };
+    uint8_t i420[16 * 16 * 4], nv12[16 * 16 * 4];
     write_quads(1, MGU_VIDEO_I420);
     gfx_video_def(&nc, 1, PATH, me);
     draw_read(&nc, i420);
+    CHECK(rgb_at(i420, 4, 4, 255, 255, 255) && rgb_at(i420, 12, 4, 255, 24, 0) &&
+          rgb_at(i420, 4, 12, 0, 216, 0) && rgb_at(i420, 12, 12, 0, 130, 255),
+          "I420 draws all four quadrants in limited-range BT.709");
     gfx_video_drop(&nc, 1);
     write_quads(2, MGU_VIDEO_NV12);
     gfx_video_def(&nc, 1, PATH, me);
     draw_read(&nc, nv12);
     CHECK(video(&nc, 1)->nv12 && video(&nc, 1)->seq == 2, "the NV12 frame is read");
-    CHECK(memcmp(i420, blank, sizeof blank) != 0 && memcmp(i420, nv12, sizeof nv12) == 0, "an NV12 frame draws as the same frame in I420");
+    CHECK(memcmp(i420, nv12, sizeof nv12) == 0, "an NV12 frame draws as the same frame in I420");
     write_quads(3, MGU_VIDEO_I420);
     draw_read(&nc, i420);
     GLuint plane = video(&nc, 1)->tex[2];

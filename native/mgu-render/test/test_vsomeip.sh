@@ -43,6 +43,7 @@ case_() {
     mkfifo "$T/cmd" "$T/in"
     : > "$T/reports"; : > "$T/svc.out"
     LD_LIBRARY_PATH=$libs "$T/hmi-$v" < "$T/cmd" > "$T/svc.out" 2> "$T/svc.err" &
+    service=$!
     exec 7> "$T/cmd"
     LD_LIBRARY_PATH=$libs "$GATE" --interface "$HERE/RemoteHmiApplication.json" --apps "$T/oap" \
         < "$T/in" 3> "$T/reports" > "$T/gate.out" 2> "$T/gate.err" &
@@ -67,6 +68,10 @@ case_() {
     report 6 "foreground 12246"
     cmd stop 137
     report 7 "foreground"
+    exec 8>&-
+    wait "$gate" || fail "$name: the gate exits with $? when its input closes"
+    exec 7>&-
+    wait "$service" || fail "$name: the HMI service exits with $? when its input closes"
     [ "$(wc -l < "$T/reports")" -eq 7 ] || fail "$name: more reports than expected"
     if [ "$log" = none ]; then
         if grep "vsomeip: /" "$T/gate.err"; then fail "$name: vsomeip 2 calls"
@@ -74,10 +79,6 @@ case_() {
     else
         grep -xF "foreground gate: vsomeip: $log" "$T/gate.err" >/dev/null || fail "$name: not on $log"
     fi
-    exec 8>&-
-    wait $gate || fail "$name: the gate exits with $? when its input closes"
-    exec 7>&-
-    wait
     pass=$((pass + 1))
     echo "ok    $name"
 }

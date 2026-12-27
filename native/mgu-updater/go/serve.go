@@ -358,20 +358,23 @@ func (u *updater) syncWebURL() {
 // file removed while the page is off. Locked; writes in the background, one
 // at a time.
 func (u *updater) writeWebURL(store *storeDataT) {
-	if u.webURL == "" && !exists(filepath.Join(store.data, "web-url")) {
-		return
-	}
-	text := ""
-	if u.webURL != "" {
-		text = u.webURL + "\n"
-	}
 	go func() {
 		defer logPanic("phone page address")
-		err := func() error {
-			u.webURLQueue.Lock()
-			defer u.webURLQueue.Unlock()
-			return writeAs(filepath.Join(store.data, "web-url"), text, store.uid, store.gid, store.groups)
-		}()
+		u.webURLQueue.Lock()
+		defer u.webURLQueue.Unlock()
+
+		// Workers can take the lock out of order. Read the desired address
+		// and check for a file only after the preceding write finishes.
+		u.mu.Lock()
+		text := u.webURL
+		u.mu.Unlock()
+		file := filepath.Join(store.data, "web-url")
+		if text != "" {
+			text += "\n"
+		} else if !exists(file) {
+			return
+		}
+		err := writeAs(file, text, store.uid, store.gid, store.groups)
 		u.locked(func() {
 			if err != nil {
 				logLine(fmt.Sprintf("web-url (uid %d): %s", store.uid, err.Error()))

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove temporary repair files even if the Store repair package cannot be unpacked.
+
 ## 1.0.1
 
 - Read the configured Store name correctly when a settings file contains trailing spaces or Windows line endings.

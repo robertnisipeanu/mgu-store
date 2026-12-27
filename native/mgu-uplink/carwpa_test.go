@@ -1175,8 +1175,21 @@ func TestWPAConfCache(t *testing.T) {
 	// Mutating the returned slice must not corrupt the cache.
 	got[0].band24 = false
 	got2, err := s.readSaved()
-	if err != nil || !got2[0].band24 {
+	if err != nil || len(got2) != 1 || !got2[0].band24 {
 		t.Fatalf("cache mutated through caller slice: %+v %v", got2, err)
+	}
+	// Only the modification time distinguishes this external edit.
+	b, err := os.ReadFile(s.conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, s.conf, strings.Replace(string(b), "Home", "Work", 1))
+	when := time.Unix(1600000000, 0)
+	if err := os.Chtimes(s.conf, when, when); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.readSaved(); err != nil || len(got) != 1 || got[0].ssid != "Work" {
+		t.Fatalf("after equal-size external edit: %+v %v", got, err)
 	}
 	in2 := []savedNet{{ssid: "Office", psk: "officepass1", priority: 9}}
 	if err := s.writeSaved(in2); err != nil {
@@ -1271,17 +1284,17 @@ func TestCarSupplicantSeenReadsFreshBSSAge(t *testing.T) {
 	}
 	defer p.car.stop()
 
-	// Read BSSs on one tick while Age is 45 s, then update the existing BSS
-	// path in place to Age = 0 and verify seen() observes it immediately.
-	end := p.car.beginTick()
-	p.car.networks()
-	end()
-
-	f.do(func() {
-		f.bssAge[0] = 0
-	})
-	ssid, _ := p.car.seen(2 * time.Second)
-	if ssid != "Robert’s iPhone" {
-		t.Fatalf("seen() = %q, want %q", ssid, "Robert’s iPhone")
+	seen := func() string {
+		defer p.car.beginTick()()
+		p.car.networks()
+		ssid, _ := p.car.seen(2 * time.Second)
+		return ssid
+	}
+	if ssid := seen(); ssid != "" {
+		t.Fatalf("seen at age 45 s: %q", ssid)
+	}
+	f.do(func() { f.bssAge[0] = 0 })
+	if ssid := seen(); ssid != "Robert’s iPhone" {
+		t.Fatalf("seen at age 0: %q", ssid)
 	}
 }

@@ -3,7 +3,14 @@
  * stand-in that logs every script, to check the divert beside IterioDev's renderer: our own table and ports only,
  * in while claimed, out when not, out when the renderer dies. A slow nft (<dir>/slow holds its seconds) and a
  * failing one (<dir>/fail) never hold up touch_tick. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <stdlib.h>
+
+static int script_file(char *path);
+#define mkstemp script_file
 #include "../src/touch.c"
+#undef mkstemp
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -54,7 +61,7 @@ static size_t pdun(unsigned char *b, int n, const int (*f)[4])
 }
 static int has_finger(int k, int slot, int phase, int id, int x, int y)
 {
-    return k < nfing && fing[k][0] == slot && fing[k][1] == phase && fing[k][2] == id && fing[k][3] == x && fing[k][4] == y;
+    return k >= 0 && k < nfing && fing[k][0] == slot && fing[k][1] == phase && fing[k][2] == id && fing[k][3] == x && fing[k][4] == y;
 }
 
 /* PDUs from an F93 (MGU18, P18_23w44.2-1-3): finger 1 down; 1 moves, 2 down; 1 moves, 2 up; 1 up; then
@@ -76,17 +83,43 @@ static size_t hex(unsigned char *b, const char *h)
 
 static int tx, hmi;
 static struct sockaddr_in to_in;
-/* sends a datagram to the diverted port, routes it, returns the bytes forwarded to the HMI */
+static unsigned char forwarded[2048];
 static ssize_t route(const unsigned char *b, size_t n)
 {
-    sendto(tx, b, n, 0, (struct sockaddr *)&to_in, sizeof to_in);
-    usleep(2000);
+    ssize_t written = sendto(tx, b, n, 0, (struct sockaddr *)&to_in, sizeof to_in);
+    CHECK(written == (ssize_t)n, "sendto: %zd of %zu", written, n);
+    if (written != (ssize_t)n) return -1;
+
+    struct pollfd input = { .fd = touch_fd(), .events = POLLIN };
+    int ready = poll(&input, 1, 100);
+    CHECK(ready == 1 && input.revents == POLLIN, "diverted port poll: %d, events %#x", ready, input.revents);
+    if (ready != 1 || input.revents != POLLIN) return -1;
     touch_read();
-    unsigned char r[2048];
+
     struct pollfd pf = { .fd = hmi, .events = POLLIN };
-    ssize_t len = poll(&pf, 1, 20) > 0 ? recv(hmi, r, sizeof r, 0) : 0;
-    if (len == (ssize_t)n) CHECK(!memcmp(r, b, n), "forwarded datagram differs from the original");
-    return len;
+    ready = poll(&pf, 1, 20);
+    if (ready == 0) return 0;
+    CHECK(ready == 1 && pf.revents == POLLIN, "HMI poll: %d, events %#x", ready, pf.revents);
+    if (ready != 1 || pf.revents != POLLIN) return -1;
+    ssize_t received = recv(hmi, forwarded, sizeof forwarded, MSG_DONTWAIT);
+    CHECK(received > 0, "HMI recv: %zd", received);
+    if (received == (ssize_t)n) CHECK(!memcmp(forwarded, b, n), "forwarded datagram differs from the original");
+    return received;
+}
+
+/* Only one nft job runs at a time. Capture its path even if nft fails before it logs anything. */
+static char script[sizeof job_file];
+static void check_removed(void)
+{
+    if (script[0]) CHECK(access(script, F_OK) < 0 && errno == ENOENT, "script left behind: %s", script);
+}
+
+static int script_file(char *path)
+{
+    check_removed();
+    int fd = mkstemp(path);
+    if (fd >= 0) snprintf(script, sizeof script, "%s", path);
+    return fd;
 }
 
 static char nft_log[256];
@@ -198,7 +231,7 @@ int main(void)
     /* outside the claim: forwarded unchanged, the apps hear the HMI was touched */
     nsent = 0;
     n = pdu(b, 4, 1, 500, 200, DOWN, 1);
-    CHECK(route(b, n) == (ssize_t)n && nsent == 0 && outside == 1, "DOWN outside the claim: forwarded %d, outside %d", (int)n, outside);
+    CHECK(route(b, n) == (ssize_t)n && nsent == 0 && outside == 1, "DOWN outside the claim: expected unchanged PDU, outside %d", outside);
     n = pdu(b, 4, 1, 500, 200, UP, 1);
     CHECK(route(b, n) == (ssize_t)n, "UP outside the claim forwarded");
 
@@ -210,7 +243,7 @@ int main(void)
     /* two PDUs in one datagram: the app's finger is kept, the other forwarded */
     unsigned char two[512];
     size_t n1 = pdu(two, 0, 1, 1500, 300, DOWN, 0), n2 = pdu(two + n1, 0, 0, 0, 0, 0, 0);
-    CHECK(route(two, n1 + n2) == (ssize_t)n2 && nsent == 1, "mixed datagram: forwarded part");
+    CHECK(route(two, n1 + n2) == (ssize_t)n2 && !memcmp(forwarded, two + n1, n2) && nsent == 1, "mixed datagram: forwarded part");
     n = pdu(b, 0, 1, 1500, 300, UP, 0); route(b, n);
 
     /* two fingers in the claim: every finger to the app (X_FINGER), the first one also as TOUCH, nothing to the HMI */
@@ -254,7 +287,7 @@ int main(void)
     { const int f[][4] = { { 1, DOWN, 500, 300 } }; n = pdun(b, 1, f);
       CHECK(route(b, n) == (ssize_t)n && has_finger(5, 0, CANCEL, 1, 1205, 300) && outside == 1,
             "a DOWN again: the old finger cancelled, the new gesture the HMI's"); }
-    CHECK(nsent == 3 && sent[2][1] == MOVE, "a lost UP: %d TOUCH events, the last phase %d", nsent, sent[nsent - 1][1]);
+    CHECK(nsent == 3 && sent[2][1] == MOVE, "a lost UP: %d TOUCH events, the last phase %d", nsent, nsent ? sent[nsent - 1][1] : -1);
     { const int f[][4] = { { 1, UP, 500, 300 } }; n = pdun(b, 1, f); CHECK(route(b, n) == (ssize_t)n, "HMI gesture UP"); }
 
     /* a listed finger with event 0 is still down: the gesture stays the app's, nothing sent for it */
@@ -278,7 +311,7 @@ int main(void)
     { const int f[][4] = { { 1, DOWN, 500, 300 } }; n = pdun(b, 1, f); CHECK(route(b, n) == (ssize_t)n, "HMI 2f: DOWN"); }
     { const int f[][4] = { { 1, MOVE, 500, 300 }, { 2, DOWN, 1500, 300 } }; n = pdun(b, 2, f);
       CHECK(route(b, n) == (ssize_t)n && nfing == 0 && nsent == 0 && outside == 1, "HMI 2f: second finger in the claim taken"); }
-    { const int f[][4] = { { 1, UP, 500, 300 }, { 2, UP, 1500, 300 } }; n = pdun(b, 2, f); route(b, n); }
+    { const int f[][4] = { { 1, UP, 500, 300 }, { 2, UP, 1500, 300 } }; n = pdun(b, 2, f); CHECK(route(b, n) == (ssize_t)n, "HMI 2f: UP"); }
 
     /* the app leaves mid-gesture: the rest of it is dropped, to its last finger's UP */
     nsent = 0; nfing = 0;
@@ -288,7 +321,7 @@ int main(void)
       CHECK(route(b, n) == 0 && nfing == 1 && nsent == 1, "gone app: rest of gesture dropped"); }
     { const int f[][4] = { { 1, UP, 1200, 300 }, { 2, UP, 1300, 300 } }; n = pdun(b, 2, f); CHECK(route(b, n) == 0, "gone app: UP dropped"); }
     { const int f[][4] = { { 1, DOWN, 500, 300 } }; n = pdun(b, 1, f); CHECK(route(b, n) == (ssize_t)n, "after a gone app: next gesture"); }
-    { const int f[][4] = { { 1, UP, 500, 300 } }; n = pdun(b, 1, f); route(b, n); }
+    { const int f[][4] = { { 1, UP, 500, 300 } }; n = pdun(b, 1, f); CHECK(route(b, n) == (ssize_t)n, "after a gone app: UP"); }
 
     /* the car's own PDUs, everything in the claim */
     claim_x = 0; nsent = 0; nfing = 0; outside = 0;
@@ -311,7 +344,7 @@ int main(void)
     n = pdu(b, 0, 1, 1500, 50, DOWN, 0);
     CHECK(route(b, n) == (ssize_t)n && nsent == 2 && outside == 1 && outside_x == 1500 && outside_y == 50,
           "DOWN in the title strip: not the HMI's");
-    n = pdu(b, 0, 1, 1500, 50, UP, 0); route(b, n);
+    n = pdu(b, 0, 1, 1500, 50, UP, 0); CHECK(route(b, n) == (ssize_t)n, "UP in the title strip");
 
     nsent = nfing = outside = 0;
     { const int f[][4] = { { 1, DOWN, 1440, 840 } }; n = pdun(b, 1, f);
@@ -365,7 +398,7 @@ int main(void)
     char kept[32]; snprintf(kept, sizeof kept, "%s", job_file);
     job_t -= JOB_MS + 1;                                      /* as if JOB_MS had passed */
     settle(1);
-    CHECK(!touch_busy() && !loaded && access(kept, F_OK) != 0, "hung nft: busy %d loaded %d, %s left", touch_busy(), loaded, kept);
+    CHECK(!touch_busy() && !loaded && access(kept, F_OK) < 0 && errno == ENOENT, "hung nft: busy %d loaded %d, %s left", touch_busy(), loaded, kept);
     unlink(slow);
     failed -= RETRY_MS;
     settle(1);
@@ -415,7 +448,7 @@ int main(void)
     CHECK(nbeats > 0 && beats[nbeats - 1] == '0' && outs() == before + 2, "absent table still guarded after retry");
     close(pipefd[0]); close(beat);
     CHECK(count(slurp(), "nft -f /tmp/mgu-render-nft-") == count(slurp(), "nft -f "), "a script not given in a file");
-    CHECK(system("ls /tmp/mgu-render-nft-* >/dev/null 2>&1") != 0, "a script file left in /tmp");
+    check_removed();
 
     char cmd[64]; snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
     if (system(cmd) != 0) { /* the scratch folder stays */ }

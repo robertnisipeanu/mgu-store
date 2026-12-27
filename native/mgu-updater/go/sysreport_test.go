@@ -39,10 +39,10 @@ func TestCgroupService(t *testing.T) {
 	}
 }
 
-// procStatLine: a /proc/<pid>/stat with the given CPU ticks (utime), 4
+// procStatLine: a /proc/<pid>/stat with the given CPU ticks and start time, 4
 // threads and 10 MiB of RSS.
-func procStatLine(pid int, comm string, ticks int) string {
-	return fmt.Sprintf("%d (%s) S 1 1 1 0 -1 0 0 0 0 0 %d 0 0 0 20 0 4 0 100 1000 %d 0\n", pid, comm, ticks, 10*mib/os.Getpagesize())
+func procStatLine(pid int, comm string, ticks, start int) string {
+	return fmt.Sprintf("%d (%s) S 1 1 1 0 -1 0 0 0 0 0 %d 0 0 0 20 0 4 0 %d 1000 %d 0\n", pid, comm, ticks, start, 10*mib/os.Getpagesize())
 }
 
 func cpuStat(user, system, idle int) string {
@@ -58,6 +58,26 @@ func rowOf(out, suffix string) []string {
 	return nil
 }
 
+func TestProcCPUReusedPID(t *testing.T) {
+	old := procRoot
+	procRoot = t.TempDir()
+	defer func() { procRoot = old }()
+	writeFiles(t, procRoot, map[string]string{
+		"10/stat":    procStatLine(10, "worker", 10, 100),
+		"10/cmdline": "worker",
+		"10/cgroup":  "0::/system.slice/worker.service\n",
+	})
+	before := readProcs()
+	writeFiles(t, procRoot, map[string]string{"10/stat": procStatLine(10, "worker", 15, 200)})
+	ps := procCPU(before, readProcs(), 1)
+	if row := rowOf(procTable(ps, nil), " worker"); len(row) < 2 || row[1] != "15.0" {
+		t.Errorf("replacement process CPU: %q", row)
+	}
+	if row := rowOf(serviceTable(ps), " worker.service"); len(row) == 0 || row[0] != "15.0" {
+		t.Errorf("replacement service CPU: %q", row)
+	}
+}
+
 func TestSystemReport(t *testing.T) {
 	root := t.TempDir()
 	proc, sys := filepath.Join(root, "proc"), filepath.Join(root, "sys")
@@ -67,21 +87,21 @@ func TestSystemReport(t *testing.T) {
 		"loadavg":              "3.10 2.00 1.00 2/300 999\n",
 		"version":              "Linux version 4.14.0-test\n",
 		"meminfo":              "MemTotal: 4000000 kB\nMemAvailable: 1000000 kB\n",
-		"10/stat":              procStatLine(10, "Main App (x)", 100),
-		"10/task/12/stat":      procStatLine(12, "render ) loop", 1),
+		"10/stat":              procStatLine(10, "Main App (x)", 100, 100),
+		"10/task/12/stat":      procStatLine(12, "render ) loop", 1, 100),
 		"10/task/12/schedstat": "1000000 45000000 2",
 		"10/cmdline":           "/opt/mainapp\x00--flag\x00",
 		"10/status":            "Name:\tMainApp\nUid:\t1000\t1000\t1000\t1000\nVmSwap:\t2048 kB\n",
 		"10/cgroup":            "1:name=systemd:/system.slice/mainapp.service\n",
-		"11/stat":              procStatLine(11, "helper", 5),
+		"11/stat":              procStatLine(11, "helper", 5, 100),
 		"11/cmdline":           "helper\x00",
 		"11/status":            "Uid:\t0\t0\t0\t0\n",
 		"11/cgroup":            "1:name=systemd:/system.slice/mainapp.service\n",
-		"2/stat":               procStatLine(2, "kthreadd", 0),
+		"2/stat":               procStatLine(2, "kthreadd", 0, 100),
 		"2/cmdline":            "",
 		"2/status":             "Uid:\t0\n",
 		"2/cgroup":             "1:name=systemd:/\n",
-		"3/stat":               procStatLine(3, "ksoftirqd/0", 0),
+		"3/stat":               procStatLine(3, "ksoftirqd/0", 0, 100),
 		"3/cmdline":            "",
 		"3/cgroup":             "1:name=systemd:/\n",
 		"net/wireless":         "Inter-| sta-|   Quality\n wlan1: 0000   60.  -50.  -256\n",
@@ -97,7 +117,7 @@ func TestSystemReport(t *testing.T) {
 	// user, 10 system, 60 idle
 	sysWait = func() {
 		writeFiles(t, proc, map[string]string{"stat": cpuStat(130, 60, 1060),
-			"10/task/12/schedstat": "6500000 180000000 3", "10/stat": procStatLine(10, "Main App (x)", 120), "3/stat": procStatLine(3, "ksoftirqd/0", 3)})
+			"10/task/12/schedstat": "6500000 180000000 3", "10/stat": procStatLine(10, "Main App (x)", 120, 100), "3/stat": procStatLine(3, "ksoftirqd/0", 3, 100)})
 		time.Sleep(200 * time.Millisecond)
 	}
 	out := systemReport(uplink, root, parsed(t, `{"min":12203,"max":12450,"free":247,"held":[]}`))

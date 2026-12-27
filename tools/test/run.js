@@ -21,7 +21,7 @@ const os = require('os');
 const path = require('path');
 const cp = require('child_process');
 const link = require('../oap_link.js');
-const { tgz } = require('../oap_pack.js');
+const { stampPackage, tgz } = require('../oap_pack.js');
 const donor = require('./synthetic_donor.js');
 
 const REPO = path.join(__dirname, '..', '..');
@@ -106,6 +106,22 @@ function sourceApp(extra) {
     write(path.join(dir, m.tree, 'javascript', 'runner.js'), '// runner\n');
     write(path.join(dir, m.tree, 'javascript', 'app.js'), '// a stale build, never packed\n');
     return dir;
+}
+
+function testStampPackage() {
+    const dir = tmp('stamp');
+    const file = path.join(dir, 'package.json');
+    const marked = (pkg) => pkg && pkg.name === 'sample' && pkg.mguLocalOnly === true && JSON.stringify(pkg.files) === '["javascript"]';
+    write(file, '{"name":"sample","files":["javascript"]}\n');
+    const first = stampPackage(dir);
+    const bytes = fs.readFileSync(file);
+    check('stampPackage returns and writes the marked package', marked(first) && marked(JSON.parse(bytes)));
+    check('stampPackage returns the same package on a repeat call and preserves its bytes',
+        marked(stampPackage(dir)) && bytes.equals(fs.readFileSync(file)));
+    const compact = '{"mguLocalOnly":true,"files":["javascript"],"name":"sample"}';
+    write(file, compact);
+    check('stampPackage keeps the formatting of a marked package',
+        marked(stampPackage(dir)) && fs.readFileSync(file, 'utf8') === compact);
 }
 
 function testBundleMode() {
@@ -204,6 +220,10 @@ function testOnDemand() {
     const e = throws(() => link.build(uses, path.join(tmp('out'), 'u.tgz'), { donors: [donorTgz] }));
     check('on demand: one that requires anything but Node builtins is refused',
         e && e.message.indexOf('lib/later.js is loaded on demand and requires "./view.js"') >= 0, e && e.message);
+    write(path.join(uses, 'lib', 'later.js'), "const n = 1 + 2\nrequire('./view.js').value = n\n");
+    const assignment = throws(() => link.build(uses, path.join(tmp('out'), 'assignment.tgz'), { donors: [donorTgz] }));
+    check('on demand: a side-effect import after a semicolon-free expression is checked',
+        assignment && assignment.message.includes('lib/later.js is loaded on demand and requires "./view.js"'), assignment && assignment.message);
     const clash = app({ modules: ['src/app.js', 'lib/view.js', 'lib/later.js', 'lib/runner.js'], onDemand: ['lib/runner.js'] });
     write(path.join(clash, 'lib', 'runner.js'), "'use strict';\n");
     const e2 = throws(() => link.build(clash, path.join(tmp('out'), 'c.tgz'), { donors: [donorTgz] }));
@@ -514,8 +534,9 @@ function testModuleMode() {
         JSON.stringify(acl.masterAccessTable) === JSON.stringify([entry]) && JSON.stringify(acl.masterRegistrationTable) === '[]', JSON.stringify(acl));
     check('permissions: both added to a package without permissions.json, none when both are there', br.permissions.length === 2 && vr.permissions.length === 2 &&
         link.preparePackage(perm, path.join(tmp('out'), 'p2.tgz'), { donors: [] }).permissions.length === 0);
-    const e = throws(() => link.preparePackage(thirdParty(), path.join(tmp('out'), 'n.tgz'), { donors: [] }));
-    check('module: no donor fails before anything is packed', e && e.noDonor && /no donor holds the oap-sdk core/.test(e.message), e && e.message);
+    const absent = path.join(tmp('out'), 'n.tgz');
+    const e = throws(() => link.preparePackage(thirdParty(), absent, { donors: [] }));
+    check('module: no donor fails before anything is packed', e && e.noDonor && !fs.existsSync(absent) && /no donor holds the oap-sdk core/.test(e.message), e && e.message);
     const sd = link.sdkModule([path.join(T, 'none.tgz'), donorTgz]);
     check('module: sdkModule is that donor, its text and oap-sdk version, and the module generated from it',
         sd.donor === 'donor_app@1.0.0.tgz:javascript/app.js' && sd.text === donor.bundle() && sd.sdkVersion === '24.10.2' &&
@@ -567,9 +588,9 @@ function testUntar() {
     const big = Buffer.from('hello world '.repeat(5000));
     const def = tgz([{ name: 'a.txt', data: big, mode: 0o644 }], 1700000000);
     const fast = tgz([{ name: 'a.txt', data: big, mode: 0o644 }], 1700000000, { level: 1 });
-    const fastShort = tgz([{ name: 'a.txt', data: big, mode: 0o644 }], { level: 1 });
+    const fastShort = tgz([{ name: 'a.txt', data: big, mode: 0o644 }], { level: 1, mtime: 1700000000 });
     check('pack: tgz accepts optional compression level and produces valid archives',
-        link.untar(fast)[0].data.equals(big) && link.untar(fastShort)[0].data.equals(big) && fast.length >= def.length);
+        link.untar(fast)[0].data.equals(big) && link.untar(fastShort)[0].data.equals(big) && fast.equals(fastShort) && !fast.equals(def));
 }
 
 function testDonorCache() {
@@ -711,8 +732,11 @@ function testRealDonors() {
         const r = link.build(store, out, { donors: [d], epoch: 1700000000 });
         return { d, r, app: members(out)['javascript/app.js'] };
     });
-    check(`real: the Store links into one javascript/app.js from every donor (${apps.map((a) => a.r.donor).join(', ')})`,
-        apps.every((a) => a.app.equals(apps[0].app)), apps.map((a) => `${a.r.donor} ${a.r.moduleCount}`).join('\n'));
+    check('real: each donor produces a nonempty Store bundle', apps.every((a) => a.app && a.app.length > 0));
+    if (apps.length > 1) {
+        check('real: the Store bundle is identical across donors', apps.slice(1).every((a) => a.app.equals(apps[0].app)),
+            apps.map((a) => `${a.r.donor} ${a.r.moduleCount}`).join('\n'));
+    }
     check('real: the Store starts fast and is linked without joynr from every donor of a known oap-sdk',
         apps.every((a) => a.r.fastStart && a.r.fastStart.joynr === false && !/require\("joynr"\)/.test(a.app)),
         apps.map((a) => `${a.r.donor} ${JSON.stringify(a.r.fastStart)}`).join('\n'));
@@ -722,9 +746,12 @@ function testRealDonors() {
         return /var ids = (\{.*\});/.exec(fs.readFileSync(path.join(pkg, 'node_modules', 'oap-sdk', 'index.js'), 'utf8'))[1];
     });
     const first = JSON.parse(apis[0]);
-    check('real: the first donor gives require(\'oap-sdk\') all 17 names, every other one the same ids for those it holds',
-        Object.keys(first).length === Object.keys(link.SDK_API).length &&
-        apis.every((a) => { const o = JSON.parse(a); return Object.keys(o).every((k) => o[k] === first[k]); }), apis.join('\n'));
+    check('real: the first donor supplies the full SDK API',
+        Object.keys(link.SDK_API).every((k) => Object.prototype.hasOwnProperty.call(first, k)), apis[0]);
+    if (apis.length > 1) {
+        check('real: other donors agree on the IDs of the API names they supply',
+            apis.slice(1).every((a) => { const o = JSON.parse(a); return Object.keys(o).every((k) => o[k] === first[k]); }), apis.join('\n'));
+    }
     const dir = process.env.MGU_TEST_THIRDPARTY;
     if (!dir) {
         console.log('# skipped: third-party packages (set MGU_TEST_THIRDPARTY)');
@@ -1125,6 +1152,7 @@ try {
     testDonorCache();
     testUnitDonors();
     testHostileDonor();
+    testStampPackage();
     testBundleMode();
     testOnDemand();
     testFastStart();

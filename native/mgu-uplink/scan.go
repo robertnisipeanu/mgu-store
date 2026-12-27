@@ -98,6 +98,7 @@ func kindRank(kind string) int {
 }
 
 type scanUplink struct {
+	netRoot string
 	record  string        // link.json, for a kernel adapter it renames
 	pairDir string        // the iPhone pairing's host identity
 	wifi    *wifiProvider // nil: no Wi-Fi
@@ -132,7 +133,7 @@ func doubled(first, max time.Duration, fails int) time.Duration {
 }
 
 func newScanUplink(c config) *scanUplink {
-	u := &scanUplink{record: c.linkFile(), pairDir: c.pairDir(), prefer: c.Preferred,
+	u := &scanUplink{netRoot: sysClassNet, record: c.linkFile(), pairDir: c.pairDir(), prefer: c.Preferred,
 		phones: true, phoneOff: make(chan struct{}), changed: make(chan struct{}),
 		failed: map[string]backoff{}, switched: map[string]backoff{},
 		logged: map[string]string{}}
@@ -240,12 +241,12 @@ func (u *scanUplink) candidatesBy(order kindOrder) []candidate {
 				dev: statusDevice{Kind: kindWiFi, Name: ssid}})
 		}
 	}
-	for _, n := range usbNetdevs(sysClassNet) {
+	for _, n := range usbNetdevs(u.netRoot) {
 		// The interface index is new for each attachment, the name may not be.
-		idx, _ := readSysctl(sysClassNet + "/" + n + "/ifindex")
+		idx, _ := readSysctl(u.netRoot + "/" + n + "/ifindex")
 		key := "netdev:" + n + "#" + idx
 		presentKeys[key] = true
-		out = append(out, candidate{kind: kindUSB, key: key, netdev: n, dev: netdevDevice(sysClassNet, n)})
+		out = append(out, candidate{kind: kindUSB, key: key, netdev: n, dev: netdevDevice(u.netRoot, n)})
 	}
 	devs := scanUSBDevices()
 	iphoneForgetGone(devs)

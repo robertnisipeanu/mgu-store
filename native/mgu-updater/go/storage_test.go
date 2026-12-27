@@ -611,6 +611,18 @@ func TestWearKinds(t *testing.T) {
 	if tool.Bytes != 2*M || tool.Emmc+tool.Hdd+tool.Usb != 0 {
 		t.Errorf("wear: no disk known: %+v", tool)
 	}
+	// Two processes of the game write to different disks in one sample.
+	w.proc(100, "node", 700, 12239, app, 56*M)
+	w.fd(100, 4, "/mnt/share/game", M, "0101001", 41)
+	w.proc(101, "node", 800, 12239, app, 4*M)
+	w.fd(101, 5, "/var/opt/public/game", M, "0101001", 31)
+	if got := sample(480); got.Hdd != M || got.Emmc != 6*M || got.Usb != 43*M {
+		t.Fatalf("wear: separate writes to HDD and eMMC: %+v", got)
+	}
+	w.proc(103, "node", 950, 12239, app, 2*M)
+	if got := sample(540); got.Hdd != M || got.Emmc != 6*M || got.Usb != 45*M {
+		t.Errorf("wear: mixed writes should preserve the USB fallback: %+v", got)
+	}
 }
 
 // TestWearDisks: what is written to the HDD and USB drives.

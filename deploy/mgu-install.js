@@ -687,6 +687,10 @@ function sshArgs(o, remote) {
 /* The ssh processes running, stopped with this one (stopOn). */
 const sshRunning = new Set();
 
+function sshError(e) {
+    return e.code === 'ENOENT' ? 'no ssh command found; install the OpenSSH client' : `ssh: ${e.message}`;
+}
+
 /* Runs remote on the unit; input on its stdin; capture: its stdout
  * returned; wait: the progress line's text while it takes long; lost:
  * a connection that fails or ends without the command's exit status
@@ -700,7 +704,8 @@ function ssh(o, remote, { input, capture, wait, lost } = {}) {
         sshRunning.add(child);
         const out = [];
         const end = (err, value) => {
-            sshRunning.delete(child);
+            // A failed spawn emits both error and close.
+            if (!sshRunning.delete(child)) return;
             logLine(`[ssh: ${remote.length > 60 ? `${remote.slice(0, 60)}...` : remote}: ${err ? err.message : `exit ${value.status}`}]\n`);
             if (err) {
                 reject(err);
@@ -714,7 +719,7 @@ function ssh(o, remote, { input, capture, wait, lost } = {}) {
             child.stdin.on('error', () => {});
             child.stdin.end(input);
         }
-        child.on('error', (e) => end(new Error(e.code === 'ENOENT' ? 'no ssh command found; install the OpenSSH client' : `ssh: ${e.message}`)));
+        child.on('error', (e) => end(new Error(sshError(e))));
         child.on('close', (code) => (code === 255 && !lost ? end(new Error(`ssh to ${o.user}@${o.host}:${o.port} failed`)) :
             end(null, { status: code === null ? 1 : code, stdout: capture ? Buffer.concat(out).toString() : '' })));
     }));
@@ -979,15 +984,15 @@ function signsIn(o, key) {
             { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
         sshRunning.add(child);
         const err = [];
-        const end = (code) => {
-            sshRunning.delete(child);
+        const end = (code, error) => {
+            if (!sshRunning.delete(child)) return;
             const said = Buffer.concat(err).toString().trim();
-            logLine(`[ssh sign-in${key ? ` with ${key}` : ''}: exit ${code}]\n${said ? `${said}\n` : ''}`);
-            resolve({ ok: code === 0 ? true : /Permission denied/.test(said) ? false : null, said });
+            logLine(`[ssh sign-in${key ? ` with ${key}` : ''}: ${error || `exit ${code}`}]\n${said ? `${said}\n` : ''}`);
+            resolve({ ok: code === 0 ? true : /Permission denied/.test(said) ? false : null, said: error || said });
         };
         child.stderr.on('data', (d) => err.push(d));
-        child.on('error', () => end(null));
-        child.on('close', end);
+        child.on('error', (e) => end(null, sshError(e)));
+        child.on('close', (code) => end(code));
     });
 }
 

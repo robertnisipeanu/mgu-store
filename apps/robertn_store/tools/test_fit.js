@@ -67,6 +67,7 @@ const authors = fixture.state().sources.map(sourceAuthor);
 selected.forEach((l) => {
     i18n.setHmiLanguage(l.hmiLanguages[0]);
     i18n.useDrawn(true);
+    assert.strictEqual(i18n.language(), l.code, `drawn screens must use ${l.code}`);
     const shown = drawn();
     Object.keys(shown).forEach((screen) => {
         const enCut = new Set(cutWords(english[screen], enWords));

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the current gradient when an app sends an empty update and release pipe handles if input setup fails.
+
 ## 0.8.8
 
 - On iDrive 8, adjusting the temperature keeps the Store and other foreground-tracked native layer apps visible. Opening Climate Control still hides them.

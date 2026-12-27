@@ -1060,8 +1060,8 @@ class Drawn extends EventEmitter {
     _pictureDone(f, pic, decoded) {
         this.decoding.delete(f);
         this.pics.set(f, { img: pic, used: Date.now() });
+        this._evict();
         if (decoded) {
-            this._evict();
             this.picDecoded = true;
         }
         // A held page waits for its last visible picture or PICTURES_MS.

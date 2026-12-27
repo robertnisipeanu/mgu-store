@@ -177,28 +177,37 @@ struct scenario { const char *name, *mock_flags; int zero_copy, pbo; const char 
 
 static int run(const struct scenario *sc, const char *mock)
 {
+    /* Both helpers exit on failure. Start the compositor only once GL is usable. */
+    struct test_egl egl = setup_egl(16, 0);
+    define_layer();
+    char flags[64]; snprintf(flags, sizeof flags, "%s", sc->mock_flags);
+    char *argv[8] = { (char *)mock, "hmi" }; int a = 2;
+    for (char *t = strtok(flags, " "); t && a < 7; t = strtok(NULL, " ")) argv[a++] = t;
+    argv[a] = NULL;
+
     char dir[] = "/tmp/test-embed-XXXXXX";
     if (!mkdtemp(dir)) { perror("mkdtemp"); return 1; }
-    setenv("XDG_RUNTIME_DIR", dir, 1);
     int out[2];
-    if (pipe(out) < 0) return 1;
+    if (setenv("XDG_RUNTIME_DIR", dir, 1) || pipe(out) < 0) { perror("mock setup"); rmdir(dir); return 1; }
     pid_t pid = fork();
     if (pid == 0) {
         dup2(out[1], 1); close(out[0]);
-        char flags[64]; snprintf(flags, sizeof flags, "%s", sc->mock_flags);
-        char *argv[8] = { (char *)mock, "hmi" }; int a = 2;
-        for (char *t = strtok(flags, " "); t && a < 7; t = strtok(NULL, " ")) argv[a++] = t;
-        argv[a] = NULL;
         execv(mock, argv);
         _exit(127);
     }
     close(out[1]);
+    if (pid < 0) { perror("fork"); close(out[0]); rmdir(dir); return 1; }
     FILE *mo = fdopen(out[0], "r");
     char line[256];
-    if (!fgets(line, sizeof line, mo)) { printf("FAIL %s: mock did not start\n", sc->name); return 1; }
+    if (!mo || !fgets(line, sizeof line, mo)) {
+        printf("FAIL %s: mock did not start\n", sc->name);
+        kill(pid, SIGTERM);
+        waitpid(pid, NULL, 0);
+        if (mo) fclose(mo); else close(out[0]);
+        rmdir(dir);
+        return 1;
+    }
 
-    struct test_egl egl = setup_egl(16, 0);
-    define_layer();
     uint32_t ref[FRAMES], wref[FRAMES], tref[FRAMES];
     if (sc->relayout != RELAYOUT_IN_CALLBACK) reference(ref, W, H, sc->check);
     if (sc->relayout != RELAYOUT_NONE) reference(wref, FW, H, 0);

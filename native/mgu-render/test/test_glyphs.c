@@ -86,10 +86,19 @@ int main(void) {
         good &= !gfx_ramp(&tmp, 1, 1, &bcol);
         gfx_client_free(&tmp);
     }
-    uint32_t rcmd[] = { OP_RAMPRECT, fp(0), fp(0), fp(16), fp(16), fp(0), 1, fp(0), fp(16) };
+    uint32_t rcmd[] = { OP_CLEAR, GREEN, OP_RAMPRECT, fp(0), fp(0), fp(16), fp(16), fp(0), 1, fp(0), fp(16) };
     draw(&rlive, rcmd, sizeof rcmd / sizeof *rcmd);
     CHECK(good && red(8), "ramp rows are reclaimed without overwriting live clients");
+    good = !gfx_ramp(&rlive, 1, 0, NULL);
+    draw(&rlive, rcmd, sizeof rcmd / sizeof *rcmd);
+    CHECK(good && red(8), "an empty update preserves the existing ramp");
     gfx_client_free(&rlive);
+
+    gfx_client empty = {0};
+    good = !gfx_ramp(&empty, 1, 0, NULL);
+    draw(&empty, rcmd, sizeof rcmd / sizeof *rcmd);
+    CHECK(good && green(8) && !empty.nramp, "an empty ramp takes no row and draws no former client's colour");
+    gfx_client_free(&empty);
 
     /* a freed slot's replacement keeps its 1-texel separator row clear of an atlas below it */
     gfx_client ga = {0}, gb = {0}, gc = {0};

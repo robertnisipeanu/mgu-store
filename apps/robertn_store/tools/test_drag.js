@@ -6,9 +6,11 @@
  * same scroll, both drawn by mgu-render --replay (Docker, Mesa; the
  * mgu-render-test image and build/host/mgu-render that `make test` in
  * native/mgu-render leaves), at scrolls of whole design pixels, as a drag
- * makes them. At scale 1 (iDrive 7) every pixel is the same; at another
- * scale (iDrive 8, 1.0106) edges land on another fraction of a pixel, so at
- * most SOFT of the pixels lack their colour within a pixel.
+ * makes them. A match allows a difference of 8 per RGB channel and
+ * ignores alpha. At scale 1 (iDrive 7) every pixel must match at the
+ * same position. At scale 1.0106 (iDrive 8) edges land on another
+ * fraction of a pixel, so at most SOFT of the pixels may lack a match
+ * within one pixel.
  *
  *   node tools/test_drag.js
  */
@@ -31,6 +33,14 @@ function pixels(file) {
 
 async function main() {
     const out = fs.mkdtempSync(path.join(os.tmpdir(), 'store-drag-'));
+    try {
+        await compare(out);
+    } finally {
+        if (process.env.KEEP) console.log(out); else fs.rmSync(out, { recursive: true, force: true });
+    }
+}
+
+async function compare(out) {
     const many = fixture.state();
     for (let i = 0; i < 30; i++) {
         many.components.push(Object.assign({}, many.components[3], { id: `x${i}`, title: `Extra ${i}`, installed: '1.0.0', status: 'installed' }));
@@ -92,7 +102,6 @@ async function main() {
         console.log(`${ok ? 'ok  ' : 'FAIL'} ${b}: ${diff} pixels ${exact ? 'differ' : `(${(diff / (w * h) * 100).toFixed(2)} %) with no colour within a pixel`}`);
         bad += ok ? 0 : 1;
     });
-    if (process.env.KEEP) console.log(out); else fs.rmSync(out, { recursive: true, force: true });
     if (bad) {
         throw new Error(`${bad} drag frames differ from the frame built whole`);
     }

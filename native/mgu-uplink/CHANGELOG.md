@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show a new Wi-Fi network as saved only after saving succeeds. Apply timeout changes to pending iPhone reads.
+
 ## 0.7.37
 
 - Account for scheduling delays in the Wi-Fi status and USB retry tests.

@@ -162,13 +162,16 @@ const targets = {
         /* The newest status named context on a commit of the repository
          * (GitHub's status object: state, description, ...), or null. */
         commitStatus(sha, context) {
-            let statuses;
             try {
-                statuses = JSON.parse(gh(['api', `repos/${WHERE}/commits/${sha}/statuses?per_page=100`]));
+                for (let page = 1; ; page++) {
+                    const statuses = JSON.parse(gh(['api', `repos/${WHERE}/commits/${sha}/statuses?per_page=100&page=${page}`]));
+                    const status = statuses.find((st) => st.context === context);
+                    if (status) return status;
+                    if (statuses.length < 100) return null;
+                }
             } catch (e) {
                 throw new Error(`cannot read the statuses of ${sha.slice(0, 12)} in ${WHERE}: ${String(e.stderr || e.message).trim()}`);
             }
-            return statuses.find((st) => st.context === context) || null;
         },
         fetchCatalogText() {
             const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-catalog-'));

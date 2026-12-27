@@ -40,6 +40,7 @@ hostdrivers() {
 }
 
 setup() {
+    mkdir -p "$LOG"
     modprobe libcomposite
     lsmod | grep -q '^dummy_hcd' || insmod "${DUMMY_HCD:-/root/raw-gadget/dummy_hcd/dummy_hcd.ko}" num=4 is_high_speed=1
     modprobe usbip-vudc num=4
@@ -119,7 +120,7 @@ plug() {
     kind=$1 udc=${2:-0}
     g=$CFG/g$udc
     [ -d "$g" ] && { echo "UDC $udc already has a gadget"; exit 1; }
-    mkdir -p "$g" /run/mgu-gadget/$udc
+    mkdir -p "$LOG" "$g" /run/mgu-gadget/$udc
     st=/run/mgu-gadget/$udc
     echo "$kind" > $st/kind
     cd "$g"

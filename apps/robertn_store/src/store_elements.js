@@ -16,8 +16,13 @@ function qr(cv, t, b, o) {
     }
     const text = String(o.text);
     if (text !== lastText) {
+        try {
+            lastQr = qrModules(text);
+        } catch (e) {
+            if (e === 'Data too long') return;
+            throw e;
+        }
         lastText = text;
-        lastQr = qrModules(text);
     }
     const q = lastQr;
     const n = q.size + 8;
