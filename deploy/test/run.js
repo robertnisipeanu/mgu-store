@@ -4340,6 +4340,45 @@ function testMainApp655() {
     stopHooked(root);
 }
 
+/* MainApp 8.3.2: the restarted manager installs a listed app by itself, and
+ * only logs why it rejected one. The deploy tool asks it in place then, and
+ * its failure gives the reason. */
+function testInstallAfterBounce() {
+    const install = (env) => {
+        const root = fakeRoot();
+        const t0 = Date.now();
+        const r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes'],
+            Object.assign({ FAKE_MGR_HOOK: '1' }, env));
+        stopHooked(root);
+        return { root, r, ms: Date.now() - t0 };
+    };
+    const ok = install({});
+    check('install after a bounce: an app the restarted manager installed by itself is not asked for', ok.r.status === 0 &&
+        ok.root.kills().length === 1 && ok.r.out.includes('installed by the app manager as uid 13001') &&
+        !ok.r.out.includes('asking the running app manager'), ok.r.out);
+
+    const BUDGET = 'AppManagerStub::_callMethod appManager.install(fixture_app, ) failed due to Error: AppManager::install Failed due to ' +
+        "{ Error: AppDiskSpaceManager::allocate Not enough memory available. Can't allocate 0 Bytes, there are only -1048576 Bytes available.";
+    const rejected = install({ FAKE_MGR_REJECT: '1', FAKE_INPLACE: 'fail', FAKE_INPLACE_ERROR: BUDGET, MGU_DEPLOY_WATCH_TIMEOUT_MS: '60000' });
+    check('install after a bounce: a rejection is reported with the installer\'s reason, without waiting the watch out, rolled back',
+        rejected.r.status === 1 && rejected.ms < 45000 && rejected.root.kills().length === 1 &&
+        rejected.root.managerLog().includes('rejected install fixture_app 1.0.0') &&
+        rejected.r.out.includes('the app manager could not install fixture_app 1.0.0: AppDiskSpaceManager::allocate Not enough memory available') &&
+        rejected.r.out.includes('the disk space the head unit gives apps is 1 MB short') && rejected.r.out.includes('rolling back fixture_app') &&
+        !fs.existsSync(rejected.root.entry('fixture_app')), rejected.r.out);
+
+    const stuck = install({ FAKE_MGR_NO_START_INSTALL: '1', FAKE_INPLACE: 'hang', FAKE_INPLACE_OWN: '1',
+        MGU_DEPLOY_BOUNCE_MIN_UP_S: '3' });
+    check('install after a bounce: an install not done in time fails with what the installer is doing, its own earlier try included',
+        stuck.r.status === 1 && /did not install fixture_app 1\.0\.0 in place within 3s \(no registry entry; in the installer's queue since \+\d+s; install fixture_app running for \d+s\); not bounced/
+            .test(stuck.r.out) && stuck.root.kills().length === 1, stuck.r.out);
+
+    const deaf = install({ FAKE_MGR_NO_START_INSTALL: '1', FAKE_INPLACE: 'deaf', MGU_DEPLOY_INPLACE_ACK_MS: '500' });
+    check('install after a bounce: a manager that does not take the request is watched, and the timeout says so',
+        deaf.r.status === 1 && deaf.r.out.includes('did not install fixture_app 1.0.0 within 3s (no registry entry; ' +
+        'the app manager did not take the request within 1s)'), deaf.r.out);
+}
+
 const withManifest = (name, manifest, pkgExtra) => {
     const pkg = Object.assign({ name, version: '1.0.0', description: 'deploy test app', mguLocalOnly: true }, pkgExtra);
     const file = path.join(fs.mkdtempSync(path.join(T, 'app-')), `${name}@1.0.0.tgz`);
@@ -14984,6 +15023,7 @@ const SUITES = [
     testCertCopy,
     testMainApp811,
     testMainApp655,
+    testInstallAfterBounce,
     testCertificationProxy,
     testUnknownInterfaces,
     testInterrupted,

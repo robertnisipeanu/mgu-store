@@ -28,6 +28,9 @@
  * a request, "late" announces it 1.5 s after the start.
  * $FAKE_MGR_PASS_MS: the start-up provisioning pass that many ms after the
  * start (fake_manager.js startupPass).
+ * $FAKE_INPLACE_OWN: at its start the manager installs each app
+ * custom_apps.json lists and nothing registered, through the installer the
+ * hook traces, as MainApp's provisioning does.
  * $FAKE_INPLACE_FOR: the methods (install, update, uninstall) the mode
  * applies to, comma-separated; all without it. $FAKE_INPLACE_DEAF_FOR: the
  * hook does not see a request for those methods (comma-separated), which it
@@ -207,5 +210,11 @@ if (env.FAKE_INPLACE_DEAF_FOR) {
         return out;
     };
 }
-setTimeout(() => require(path.resolve(process.argv[2])).start(appManager, appRegistry, logger),
-    mode === 'late' ? 1500 : 0);
+setTimeout(() => {
+    require(path.resolve(process.argv[2])).start(appManager, appRegistry, logger);
+    // a moment later: the copy brings its hook up once the manager's init has resolved
+    if (env.FAKE_INPLACE_OWN) {
+        setTimeout(() => Object.keys(listedAtStart).filter((id) => !fs.existsSync(entry(id)))
+            .forEach((id) => appManager.install(id).catch(() => {})), 50);
+    }
+}, mode === 'late' ? 1500 : 0);
