@@ -18,14 +18,15 @@ static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 static int sent[16][4], nsent, outside, fing[32][5], nfing, claim_x = 1000;
-/* slot 0 claims x >= claim_x (1000) inside the area; slot 1, an overlay, claims y >= 840 wherever it is (main.c's rule) */
-int touch_owner_at(int x, int y, int in_area) { return y >= 840 ? 1 : in_area && x >= claim_x ? 0 : -1; }
+static int outside_x, outside_y;
+/* Slot 1 is an overlay with a partial claim on the climate bar. */
+int touch_owner_at(int x, int y, int in_area) { return y >= 840 && x >= 1000 && x < 1200 ? 1 : in_area && x >= claim_x ? 0 : -1; }
 void touch_send(int slot, int phase, int x, int y) { if (nsent < 16) { int *s = sent[nsent++]; s[0] = slot; s[1] = phase; s[2] = x; s[3] = y; } }
 void touch_finger(int slot, int phase, int id, int x, int y)
 {
     if (nfing < 32) { int *s = fing[nfing++]; s[0] = slot; s[1] = phase; s[2] = id; s[3] = x; s[4] = y; }
 }
-void touch_outside(void) { outside++; }
+void touch_outside(int x, int y) { outside++; outside_x = x; outside_y = y; }
 
 /* one touchscreen PDU: word type, finger count, first finger x/y, event (bits 4-5) with touch type (bits 6-7) */
 static size_t pdu(unsigned char *b, int word, int fingers, int x, int y, int ev, int ttype)
@@ -82,7 +83,6 @@ static size_t hex(unsigned char *b, const char *h)
 
 static int tx, hmi;
 static struct sockaddr_in to_in;
-static unsigned char forwarded[2048];
 static ssize_t route(const unsigned char *b, size_t n)
 {
     ssize_t written = sendto(tx, b, n, 0, (struct sockaddr *)&to_in, sizeof to_in);
@@ -100,14 +100,11 @@ static ssize_t route(const unsigned char *b, size_t n)
     if (ready == 0) return 0;
     CHECK(ready == 1 && pf.revents == POLLIN, "HMI poll: %d, events %#x", ready, pf.revents);
     if (ready != 1 || pf.revents != POLLIN) return -1;
+    unsigned char forwarded[2048];
     ssize_t received = recv(hmi, forwarded, sizeof forwarded, MSG_DONTWAIT);
     CHECK(received > 0, "HMI recv: %zd", received);
+    if (received == (ssize_t)n) CHECK(!memcmp(forwarded, b, n), "forwarded datagram differs from the original");
     return received;
-}
-
-static int unchanged(const unsigned char *b, size_t n)
-{
-    return route(b, n) == (ssize_t)n && !memcmp(forwarded, b, n);
 }
 
 /* Only one nft job runs at a time. Capture its path even if nft fails before it logs anything. */
@@ -234,14 +231,14 @@ int main(void)
     /* outside the claim: forwarded unchanged, the apps hear the HMI was touched */
     nsent = 0;
     n = pdu(b, 4, 1, 500, 200, DOWN, 1);
-    CHECK(unchanged(b, n) && nsent == 0 && outside == 1, "DOWN outside the claim: expected unchanged PDU, outside %d", outside);
+    CHECK(route(b, n) == (ssize_t)n && nsent == 0 && outside == 1, "DOWN outside the claim: expected unchanged PDU, outside %d", outside);
     n = pdu(b, 4, 1, 500, 200, UP, 1);
-    CHECK(unchanged(b, n), "UP outside the claim forwarded");
+    CHECK(route(b, n) == (ssize_t)n, "UP outside the claim forwarded");
 
     /* no finger (count 0, e.g. the display's status words): the HMI's, even inside the claim */
     nsent = 0;
     n = pdu(b, 0, 0, 1500, 300, DOWN, 0);
-    CHECK(unchanged(b, n) && nsent == 0, "a PDU without fingers is the HMI's");
+    CHECK(route(b, n) == (ssize_t)n && nsent == 0, "a PDU without fingers is the HMI's");
 
     /* two PDUs in one datagram: the app's finger is kept, the other forwarded */
     unsigned char two[512];
@@ -288,10 +285,10 @@ int main(void)
     { const int f[][4] = { { 1, MOVE, 1205, 300 } }; n = pdun(b, 1, f); route(b, n); }
     CHECK(has_finger(3, 0, CANCEL, 2, 1300, 300) && has_finger(4, 0, MOVE, 1, 1205, 300), "lost UP of the second finger");
     { const int f[][4] = { { 1, DOWN, 500, 300 } }; n = pdun(b, 1, f);
-      CHECK(unchanged(b, n) && has_finger(5, 0, CANCEL, 1, 1205, 300) && outside == 1,
+      CHECK(route(b, n) == (ssize_t)n && has_finger(5, 0, CANCEL, 1, 1205, 300) && outside == 1,
             "a DOWN again: the old finger cancelled, the new gesture the HMI's"); }
     CHECK(nsent == 3 && sent[2][1] == MOVE, "a lost UP: %d TOUCH events, the last phase %d", nsent, nsent ? sent[nsent - 1][1] : -1);
-    { const int f[][4] = { { 1, UP, 500, 300 } }; n = pdun(b, 1, f); CHECK(unchanged(b, n), "HMI gesture UP"); }
+    { const int f[][4] = { { 1, UP, 500, 300 } }; n = pdun(b, 1, f); CHECK(route(b, n) == (ssize_t)n, "HMI gesture UP"); }
 
     /* a listed finger with event 0 is still down: the gesture stays the app's, nothing sent for it */
     nsent = 0; nfing = 0;
@@ -311,10 +308,10 @@ int main(void)
 
     /* a gesture that begins outside: every finger the HMI's, PDUs unchanged */
     nsent = 0; nfing = 0; outside = 0;
-    { const int f[][4] = { { 1, DOWN, 500, 300 } }; n = pdun(b, 1, f); CHECK(unchanged(b, n), "HMI 2f: DOWN"); }
+    { const int f[][4] = { { 1, DOWN, 500, 300 } }; n = pdun(b, 1, f); CHECK(route(b, n) == (ssize_t)n, "HMI 2f: DOWN"); }
     { const int f[][4] = { { 1, MOVE, 500, 300 }, { 2, DOWN, 1500, 300 } }; n = pdun(b, 2, f);
-      CHECK(unchanged(b, n) && nfing == 0 && nsent == 0 && outside == 1, "HMI 2f: second finger in the claim taken"); }
-    { const int f[][4] = { { 1, UP, 500, 300 }, { 2, UP, 1500, 300 } }; n = pdun(b, 2, f); CHECK(unchanged(b, n), "HMI 2f: UP"); }
+      CHECK(route(b, n) == (ssize_t)n && nfing == 0 && nsent == 0 && outside == 1, "HMI 2f: second finger in the claim taken"); }
+    { const int f[][4] = { { 1, UP, 500, 300 }, { 2, UP, 1500, 300 } }; n = pdun(b, 2, f); CHECK(route(b, n) == (ssize_t)n, "HMI 2f: UP"); }
 
     /* the app leaves mid-gesture: the rest of it is dropped, to its last finger's UP */
     nsent = 0; nfing = 0;
@@ -323,8 +320,8 @@ int main(void)
     { const int f[][4] = { { 1, MOVE, 1200, 300 }, { 2, DOWN, 1300, 300 } }; n = pdun(b, 2, f);
       CHECK(route(b, n) == 0 && nfing == 1 && nsent == 1, "gone app: rest of gesture dropped"); }
     { const int f[][4] = { { 1, UP, 1200, 300 }, { 2, UP, 1300, 300 } }; n = pdun(b, 2, f); CHECK(route(b, n) == 0, "gone app: UP dropped"); }
-    { const int f[][4] = { { 1, DOWN, 500, 300 } }; n = pdun(b, 1, f); CHECK(unchanged(b, n), "after a gone app: next gesture"); }
-    { const int f[][4] = { { 1, UP, 500, 300 } }; n = pdun(b, 1, f); CHECK(unchanged(b, n), "after a gone app: UP"); }
+    { const int f[][4] = { { 1, DOWN, 500, 300 } }; n = pdun(b, 1, f); CHECK(route(b, n) == (ssize_t)n, "after a gone app: next gesture"); }
+    { const int f[][4] = { { 1, UP, 500, 300 } }; n = pdun(b, 1, f); CHECK(route(b, n) == (ssize_t)n, "after a gone app: UP"); }
 
     /* the car's own PDUs, everything in the claim */
     claim_x = 0; nsent = 0; nfing = 0; outside = 0;
@@ -345,8 +342,23 @@ int main(void)
     CHECK(route(b, n) == 0 && nsent == 1 && sent[0][0] == 1 && outside == 0, "DOWN on the overlay below the area");
     n = pdu(b, 0, 1, 1100, 900, UP, 0); route(b, n);
     n = pdu(b, 0, 1, 1500, 50, DOWN, 0);
-    CHECK(unchanged(b, n) && nsent == 2 && outside == 1, "DOWN in the title strip: not the HMI's");
-    n = pdu(b, 0, 1, 1500, 50, UP, 0); CHECK(unchanged(b, n), "UP in the title strip");
+    CHECK(route(b, n) == (ssize_t)n && nsent == 2 && outside == 1 && outside_x == 1500 && outside_y == 50,
+          "DOWN in the title strip: not the HMI's");
+    n = pdu(b, 0, 1, 1500, 50, UP, 0); CHECK(route(b, n) == (ssize_t)n, "UP in the title strip");
+
+    nsent = nfing = outside = 0;
+    { const int f[][4] = { { 1, DOWN, 1440, 840 } }; n = pdun(b, 1, f);
+      CHECK(route(b, n) == (ssize_t)n, "climate bar DOWN"); }
+    { const int f[][4] = { { 1, MOVE, 1440, 839 }, { 2, DOWN, 1500, 300 } }; n = pdun(b, 2, f);
+      CHECK(route(b, n) == (ssize_t)n, "climate gesture crosses into a claim with a second finger"); }
+    { const int f[][4] = { { 1, UP, 1440, 839 }, { 2, UP, 1500, 300 } }; n = pdun(b, 2, f);
+      CHECK(route(b, n) == (ssize_t)n, "climate gesture ends in a claim"); }
+    CHECK(outside == 1 && outside_x == 1440 && outside_y == 840 && !nsent && !nfing,
+          "only the first DOWN decides dismissal for the whole climate gesture");
+    n = pdu(b, 0, 1, 1440, 839, DOWN, 0); route(b, n);
+    n = pdu(b, 0, 1, 1440, 840, UP, 0);
+    CHECK(route(b, n) == 0 && outside == 1 && nsent == 2 && sent[1][1] == UP,
+          "a drag from the last app row onto the climate bar stays with the app");
     aw = 0;
 
     /* At least 20 ticks per second while nft sleeps (two runs to load and verify, one to remove). */
