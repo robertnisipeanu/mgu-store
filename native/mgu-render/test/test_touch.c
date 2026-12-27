@@ -83,6 +83,7 @@ static size_t hex(unsigned char *b, const char *h)
 
 static int tx, hmi;
 static struct sockaddr_in to_in;
+static unsigned char forwarded[2048];
 static ssize_t route(const unsigned char *b, size_t n)
 {
     ssize_t written = sendto(tx, b, n, 0, (struct sockaddr *)&to_in, sizeof to_in);
@@ -100,7 +101,6 @@ static ssize_t route(const unsigned char *b, size_t n)
     if (ready == 0) return 0;
     CHECK(ready == 1 && pf.revents == POLLIN, "HMI poll: %d, events %#x", ready, pf.revents);
     if (ready != 1 || pf.revents != POLLIN) return -1;
-    unsigned char forwarded[2048];
     ssize_t received = recv(hmi, forwarded, sizeof forwarded, MSG_DONTWAIT);
     CHECK(received > 0, "HMI recv: %zd", received);
     if (received == (ssize_t)n) CHECK(!memcmp(forwarded, b, n), "forwarded datagram differs from the original");
