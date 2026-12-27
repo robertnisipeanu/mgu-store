@@ -197,7 +197,6 @@ function bundlePath(file) {
     return b !== file && fs.existsSync(b) ? b : file;
 }
 function mainJs() { return bundlePath(path.join(mainappRoot(), 'src', 'main.js')); }
-function bytecodeStubs() { return mainJs() !== path.join(mainappRoot(), 'src', 'main.js'); }
 function appManagementJs() { return bundlePath(path.join(mainappRoot(), 'src', 'AppManagement', 'AppManagement.js')); }
 function certManagerJs() { return bundlePath(path.join(CFG.mainapp, 'src', 'scripts', 'CertificateManager.js')); }
 function baseJson() { return path.join(CFG.mainapp, 'config', 'base.json'); }
@@ -5840,7 +5839,8 @@ function installState(a) {
             ', source ' + (pkg ? pkg.version : 'absent') + ', keychain ' + (keychain ? 'present' : 'absent') };
 }
 function unfinishedApp(msg) { return Object.assign(fail(msg), { appWait: true }); }
-function watchInstall(a) {
+/* why: why the in-place install tried first, if any, did not do it. */
+function watchInstall(a, why) {
     var t0 = monoMs(), s;
     for (;;) {
         s = installState(a);
@@ -5852,7 +5852,7 @@ function watchInstall(a) {
         sleepMs(CFG.watchPollMs);
     }
     throw unfinishedApp('app manager did not install ' + a.id + ' ' + a.version + ' within ' +
-        Math.round(CFG.watchTimeoutMs / 1000) + 's (' + s.seen + ')');
+        Math.round(CFG.watchTimeoutMs / 1000) + 's (' + s.seen + (why ? '; ' + why : '') + ')');
 }
 
 /* ---- in-place install ----------------------------------------------------- */
@@ -5960,8 +5960,9 @@ function inplaceManager() {
 /* What the manager's installer is doing, from the hook's trace, in
  * seconds since the request was taken: this app's queueing in the
  * installer ("q") and its run in the AppManagement child ("run"), what
- * else runs or ran meanwhile, the child's start, and a pending network
- * retry delay or NSM resume. */
+ * else runs or ran meanwhile (an install of this app the manager began by
+ * itself before the request included), the child's start, and a pending
+ * network retry delay or NSM resume. */
 /* An error's first line: the manager's errors carry their stack. */
 function oneLine(e) { return String(e).split('\n')[0]; }
 function inplaceTrace(st, app) {
@@ -5979,7 +5980,7 @@ function inplaceTrace(st, app) {
     if (!q) out.push('not yet handed to the installer');
     else if (!run) out.push('in the installer\'s queue since ' + s(q.t));
     else out.push((run.m === 'uninstall' ? 'uninstalling' : 'installing') + ' since ' + s(run.t) + (run.end ? ', ended ' + s(run.end) + (run.err ? ' (' + oneLine(run.err) + ')' : '') : ''));
-    tr.ops.filter(function (o) { return o.app !== app && o.k === 'run' && (!o.end || o.end >= t0); }).forEach(function (o) {
+    tr.ops.filter(function (o) { return (o.app !== app || o.t < t0 - 1000) && o.k === 'run' && (!o.end || o.end >= t0); }).forEach(function (o) {
         out.push(o.m + ' ' + o.app + ' ' + (o.end ? 'ran until ' + s(o.end) : 'running for ' +
             Math.round((now - o.t) / 1000) + 's') + (o.err ? ' (' + oneLine(o.err) + ')' : ''));
     });
@@ -6135,7 +6136,8 @@ function installInPlace(a, existing) {
         }
         if (monoMs() - t0 >= CFG.watchTimeoutMs) {
             throw unfinishedApp('app manager did not ' + action + ' ' + a.id + ' ' + a.version + ' in place within ' +
-                Math.round(CFG.watchTimeoutMs / 1000) + 's (' + s.seen + '); not bounced, it may still be installing');
+                Math.round(CFG.watchTimeoutMs / 1000) + 's (' + s.seen + '; ' + inplaceTrace(st, a.id) +
+                '); not bounced, it may still be installing');
         }
         if (st.state === 'done' && doneAt === null) doneAt = monoMs();
         sleepMs(poll);
@@ -6151,20 +6153,23 @@ function updateAfterBounce(a, existing) {
     throw fail('the app manager could not update ' + a.id + ' ' + a.version + ' after its restart: ' +
         (r.ranFailed ? managerReason(r) : r.why));
 }
-/* The install of a fresh app by the restarted manager, for MainApp 6.5.5:
- * in place when it has not installed the app by itself once started up,
- * else watched. */
+/* The install of a fresh app by the restarted manager. MainApp 8.x installs
+ * a listed app by itself at its start, but only logs why it rejected one;
+ * MainApp 6.5.5 installs none. So an app not installed once the manager has
+ * started up is asked for in place, which gives the reason, or what the
+ * install waits for. Without the hook, or when the manager is at the
+ * install itself or restarted, it is watched. */
 function installAfterBounce(a) {
-    var s = installState(a);
-    if (!s.done && fs.existsSync(FALLBACK_COPY) && inplaceHookOf(fs.readFileSync(FALLBACK_COPY, 'utf8')) !== null) {
+    var r = null;
+    if (!installState(a).done && fs.existsSync(FALLBACK_COPY) && inplaceHookOf(fs.readFileSync(FALLBACK_COPY, 'utf8')) !== null) {
         waitStartedUp('installing ' + a.id + ' ' + a.version);
-        if (!installState(a).done) {
-            var r = installInPlace(a, null);
-            if (r.uid) return r.uid;
-            if (r.ranFailed) throw fail('the app manager could not install ' + a.id + ' ' + a.version + ': ' + managerReason(r));
+        if (!installState(a).done) r = installInPlace(a, null);
+        if (r && r.uid) return r.uid;
+        if (r && r.state === 'failed' && !/^APP_ALREADY_/.test(String(r.error)) && !installState(a).done) {
+            throw fail('the app manager could not install ' + a.id + ' ' + a.version + ': ' + (r.ranFailed ? managerReason(r) : r.why));
         }
     }
-    return watchInstall(a);
+    return watchInstall(a, r && r.why);
 }
 /* The uid when the manager has installed or updated the app by itself: a
  * manager restarted during this run (app-privacy's bounce, say) installs
@@ -6789,7 +6794,7 @@ function installApp(a, state, decision) {
                 ' cannot be ' + (existing ? 'updated' : 'installed') + ' now: run the install again later');
         }
         uid = existing && !managerRecordsSource() ? updateAfterBounce(a, existing) :
-            !existing && bytecodeStubs() ? installAfterBounce(a) : watchInstall(a);
+            existing ? watchInstall(a) : installAfterBounce(a);
         if (existing && uid !== existing.uid) {
             say(a.id + ' runs as uid ' + uid + ' now; its data follows once the install stands');
         }
