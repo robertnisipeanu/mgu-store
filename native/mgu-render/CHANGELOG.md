@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.8
+
 - On iDrive 8, adjusting the temperature keeps the Store and other foreground-tracked native layer apps visible. Opening Climate Control still hides them.
 
 ## 0.8.7
