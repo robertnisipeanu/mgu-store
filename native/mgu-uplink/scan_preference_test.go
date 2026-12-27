@@ -10,7 +10,7 @@ import (
 func TestScanPreferenceSnapshot(t *testing.T) {
 	scanTimes(t)
 	fakeUSBSysfs(t)
-	u := newScanUplink(defaults())
+	u := testScanUplink(t, defaults())
 	u.setPreferred("phone")
 	order := u.order()
 	u.setPreferred("usb")
@@ -25,7 +25,7 @@ func TestScanPreferenceSnapshot(t *testing.T) {
 func TestPreferenceChangesDuringOpen(t *testing.T) {
 	scanTimes(t)
 	fakeUSBSysfs(t)
-	u := newScanUplink(defaults())
+	u := testScanUplink(t, defaults())
 	u.setPreferred("usb")
 	openCDC = func(usbDeviceInfo, netFunction) (Link, error) {
 		u.setPreferred("phone")

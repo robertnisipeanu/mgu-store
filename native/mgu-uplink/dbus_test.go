@@ -159,9 +159,11 @@ func fakeMessage(order, typ byte, serial, replyTo uint32, errName, sig, val stri
 // error, or no answer within the timeout; in either byte order.
 func TestDBusSupplicantHas(t *testing.T) {
 	for _, order := range []byte{'l', 'B'} {
-		var got fakeCall
 		fakeBus(t, order, func(member string, args []string) (string, bool) {
-			got = fakeCall{member: member, args: args}
+			if member != "GetInterface" || len(args) != 1 {
+				t.Errorf("%c call: %s %q", order, member, args)
+				return "org.freedesktop.DBus.Error.InvalidArgs", true
+			}
 			switch args[0] {
 			case "wlan1":
 				return "", true
@@ -174,9 +176,6 @@ func TestDBusSupplicantHas(t *testing.T) {
 		})
 		if has, err := dbusSupplicantHas("wlan1"); !has || err != nil {
 			t.Errorf("%c wlan1: %v %v, want true", order, has, err)
-		}
-		if got.member != "GetInterface" || len(got.args) != 1 || got.args[0] != "wlan1" {
-			t.Errorf("%c call: %+v", order, got)
 		}
 		if has, err := dbusSupplicantHas("wlan0"); has || err != nil {
 			t.Errorf("%c wlan0: %v %v, want false", order, has, err)

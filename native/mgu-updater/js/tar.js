@@ -67,16 +67,15 @@ function octal(h, off, len) {
 
 /* The path records of a pax extended header ("<len> path=<value>\n"). */
 function paxPath(data) {
-    const text = data.toString('utf8');
     let i = 0;
     let found = null;
-    while (i < text.length) {
-        const sp = text.indexOf(' ', i);
-        const len = parseInt(text.slice(i, sp), 10);
+    while (i < data.length) {
+        const sp = data.indexOf(' ', i);
+        const len = parseInt(data.toString('utf8', i, sp), 10);
         if (!(len > 0) || sp < 0) {
             break;
         }
-        const rec = text.slice(sp + 1, i + len - 1);
+        const rec = data.toString('utf8', sp + 1, i + len - 1);
         const eq = rec.indexOf('=');
         if (rec.slice(0, eq) === 'path') {
             found = rec.slice(eq + 1);

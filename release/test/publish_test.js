@@ -47,3 +47,16 @@ assert.deepStrictEqual(changes, []);
 downloaded = 'bad!';
 assert.strictEqual(resume(), 'url');
 assert.deepStrictEqual(changes, ['DELETE', 'upload']);
+
+const other = Array(100).fill({ context: 'other' });
+const newest = { context: 'build', state: 'failure' };
+let pages = [other, [newest, { context: 'build', state: 'success' }]];
+cp.execFileSync = (cmd, args) => {
+    const page = new URL(args[1], 'https://api.github.com/').searchParams.get('page');
+    if (!pages[page - 1]) throw new Error('page unavailable');
+    return JSON.stringify(pages[page - 1]);
+};
+assert.deepStrictEqual(target.commitStatus('abc', 'build'), newest);
+assert.strictEqual(target.commitStatus('abc', 'missing'), null);
+pages = [other];
+assert.throws(() => target.commitStatus('abc', 'build'), /page unavailable/);

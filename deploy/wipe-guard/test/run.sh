@@ -17,7 +17,7 @@ gcc -fPIE -pie -rdynamic -DDEFINES_HOOK -o "$work/exe-hook" test/fixture_exe.c
 gcc -shared -fPIC -fvisibility=hidden -O2 -Wall -Werror -o "$work/guard.so" src/wipe_guard.c -ldl
 gcc -shared -fPIC -o "$work/libfwd.so" test/fixture_fwd.c
 gcc -o "$work/hooks" test/hooks.c -L"$work" -lfwd -ldl -Wl,-rpath,"$work"
-calls=$(LD_PRELOAD="$work/guard.so" "$work/hooks") || { echo "FAIL hooks: $calls"; exit 1; }
+calls=$(LD_PRELOAD="$work/guard.so" "$work/hooks" "$work/guard.so") || { echo "FAIL hooks: $calls"; exit 1; }
 echo "ok   hooks: outside oapcontroller each hook calls the function it interposes ($calls of 4), a missing one is never called"
 gcc -O2 -Wall -Werror -o "$work/load_apps" test/load_apps.c -ldl
 "$work/load_apps"

@@ -9,7 +9,25 @@
  * order the apps ran in and the log. */
 const built = require(process.argv[2]);
 const bmw = ['bmw_1', 'bmw_2', 'bmw_3', 'bmw_4', 'bmw_5', 'bmw_6'];
-const ran = [], done = {}, t0 = Date.now();
+// Advance through exponential backoff one timer at a time, letting the
+// controller's promise chain settle between callbacks.
+let now = 0;
+const timers = [];
+global.setTimeout = (fn, delay) => {
+    const timer = { at: now + delay, fn };
+    timers.push(timer);
+    return timer;
+};
+global.clearTimeout = (timer) => { timer.cancelled = true; };
+function advance() {
+    const timer = timers.sort((a, b) => a.at - b.at).shift();
+    if (!timer.cancelled) {
+        now = timer.at;
+        timer.fn();
+    }
+    setImmediate(advance);
+}
+const ran = [], done = {};
 const later = process.argv[3] ? process.argv[3].split(',') : ['our_app', 'their_app', 'other_app'];
 const failing = process.argv[4] || '';
 const empty = process.argv[5] === 'empty';
@@ -18,7 +36,7 @@ const ctl = new built.AppManagementController((app) => new Promise((res, rej) =>
     const fails = bmw.indexOf(app) >= 0 || app === failing;
     setTimeout(() => (fails ? rej(new Error('NETWORK_ERROR')) : res()), bmw.indexOf(app) >= 0 ? 60 : 3);
 }), 40);
-const ours = () => later.forEach((a) => ctl.install(a).then(() => { done[a] = Date.now() - t0; }));
+const ours = () => later.forEach((a) => ctl.install(a).then(() => { done[a] = now; }));
 if (empty) {
     ctl.retries = 4;
     ours();
@@ -30,4 +48,5 @@ if (empty) {
 setTimeout(() => {
     console.log(JSON.stringify({ ran: ran.slice(0, 40), done, log: (global.__fixtureLog || []).filter((l) => /^mgu-deploy/.test(l)) }));
     process.exit(0);
-}, 1500);
+}, 10000);
+setImmediate(advance);

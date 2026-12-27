@@ -158,8 +158,10 @@ int main(void) {
     pools_hello(&p, &probe, 0, "mgu-render-check", now + SEC);
     pools_hello(&p, &probe, 1000, "game", now + SEC);
     CHECK(!probe.until, "another app of the uid, or the app id from another uid, takes nothing of it");
-    comes_back(0, 0, "game", 2 * SEC);
-    a[0].visible = 0; refresh();
+    now += 2 * SEC;
+    connect_(0);
+    pools_hello(&p, &a[0], 0, "game", now);
+    refresh();
     CHECK(g[0].rank == r, "its own next connection: its place kept from HELLO");
     a[0].visible = 1; pass();
     CHECK(g[0].rank == r, "it shows: the same stretch on screen, the same rank");

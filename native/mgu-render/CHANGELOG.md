@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the current gradient when an app sends an empty update and release pipe handles if input setup fails.
+
 ## 0.8.7
 
 - Recover from interrupted display connections and failed frame reads. Release unused video buffers when the stream changes format.

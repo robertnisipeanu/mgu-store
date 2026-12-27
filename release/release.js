@@ -581,6 +581,7 @@ function buildRevision(c, repo = REPO) {
  * entries. With `failed` (an array), a component that does not build is
  * recorded there and the others are built. */
 function build(ids, outDir, failed, carried) {
+    const failuresBefore = failed && failed.length;
     const exportDir = exportHead();
     let ok = false;
     try {
@@ -619,7 +620,7 @@ function build(ids, outDir, failed, carried) {
             console.log(`${entry.artifact.sha256.slice(0, 12)} ${entry.artifact.size} bytes`);
             entries.push(entry);
         });
-        ok = !failed || !failed.length;
+        ok = !failed || failed.length === failuresBefore;
         return entries;
     } finally {
         if (ok) {

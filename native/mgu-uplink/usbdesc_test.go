@@ -68,7 +68,11 @@ func hilinkDesc() []byte {
 
 // activeFunction parses desc as a device in configuration conf.
 func activeFunction(desc []byte, conf int, kind string) (netFunction, bool) {
-	return usbDeviceInfo{vidpid: "1234:5678", config: conf, configs: parseDescriptors(desc)}.function(kind)
+	id := "1234:5678"
+	if kind == kindIPhone {
+		id = "05ac:12a8"
+	}
+	return usbDeviceInfo{vidpid: id, config: conf, configs: parseDescriptors(desc)}.function(kind)
 }
 
 func TestParseECMHiLink(t *testing.T) {

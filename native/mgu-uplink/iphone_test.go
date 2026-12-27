@@ -8,7 +8,31 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestIPhethControlOnly(t *testing.T) {
+	for _, ncm := range []bool{false, true} {
+		f := &iphethFramer{ncm: ncm, sysName: t.Name(), devnum: 1}
+		emit := func(frame []byte) { t.Fatalf("ncm=%v: emitted %x", ncm, frame) }
+		trusted := time.Now().Add(-time.Minute)
+		f.unpack(nil, emit)
+		if seen, err := f.checkStall(trusted, 20*time.Second, false); seen || err == nil {
+			t.Fatalf("ncm=%v: empty transfer prevented retake", ncm)
+		}
+		wait := iphoneStallWait(f.sysName, f.devnum)
+		if wait != 40*time.Second {
+			t.Fatalf("ncm=%v: backoff %v", ncm, wait)
+		}
+		f.unpack([]byte{0, 1, 2, 3}, emit)
+		if seen, err := f.checkStall(trusted, wait, false); !seen || err != nil {
+			t.Fatalf("ncm=%v: control message ignored: %v", ncm, err)
+		}
+		if wait := iphoneStallWait(f.sysName, f.devnum); wait != 20*time.Second {
+			t.Fatalf("ncm=%v: backoff after control message %v", ncm, wait)
+		}
+	}
+}
 
 func TestIPhethLegacy(t *testing.T) {
 	frame := bytes.Repeat([]byte{7}, 60)

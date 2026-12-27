@@ -65,6 +65,17 @@ func (b *batchUnit) checkScratch(t *testing.T) {
 	}
 }
 
+func (b *batchUnit) checkResult(t *testing.T, id, version string) {
+	t.Helper()
+	want(t, id+" version", b.installed[id], version)
+	want(t, id+" error", b.errors[id], "")
+	if version != "" {
+		want(t, id+" source", str(obj(b.origins[id]), "source"), "s")
+	} else if b.origins[id] != nil {
+		t.Errorf("cancelled %s has origin %v", id, b.origins[id])
+	}
+}
+
 func (b *batchUnit) row(id string) O {
 	for _, x := range arr(b.state()["components"]) {
 		if obj(x)["id"] == id {
@@ -363,8 +374,10 @@ func TestBatchCancel(t *testing.T) {
 	b.together(t, "a", "b", "c", "d", "e")
 	want(t, "runs", b.order(t), "a b+c+d+e")
 	b.locked(func() {
-		want(t, "d", b.installed["d"]+b.errors["d"], "")
-		want(t, "the others", b.installed["b"]+b.installed["c"]+b.installed["e"], "1.0.01.0.01.0.0")
+		b.checkResult(t, "d", "")
+		for _, id := range []string{"b", "c", "e"} {
+			b.checkResult(t, id, "1.0.0")
+		}
 	})
 	b.checkScratch(t)
 }
@@ -412,8 +425,10 @@ func TestBatchLater(t *testing.T) {
 	b.together(t, "a", "b", "c")
 	want(t, "runs", b.order(t), "a b+c c")
 	b.locked(func() {
-		if len(b.errors) != 0 || b.installed["b"] != "" {
-			t.Errorf("errors %v, b %q", b.errors, b.installed["b"])
+		b.checkResult(t, "b", "")
+		b.checkResult(t, "c", "1.0.0")
+		if len(b.errors) != 0 {
+			t.Errorf("errors %v", b.errors)
 		}
 	})
 }
@@ -492,9 +507,9 @@ func TestBatchCancelLead(t *testing.T) {
 			exp = ""
 		}
 		b.locked(func() {
-			want(t, "lead", b.installed["lead"]+b.errors["lead"], "")
-			want(t, "t", b.installed["t"], "1.0.0")
-			want(t, "d", b.installed["d"], exp)
+			b.checkResult(t, "lead", "")
+			b.checkResult(t, "t", "1.0.0")
+			b.checkResult(t, "d", exp)
 		})
 		b.checkScratch(t)
 	}
@@ -512,7 +527,10 @@ func TestBatchCancelLead(t *testing.T) {
 	}
 	b.together(t, "a", "lead", "d")
 	want(t, "runs", b.order(t), "a lead+d")
-	b.locked(func() { want(t, "installed", b.installed["lead"]+b.installed["d"], "1.0.0") })
+	b.locked(func() {
+		b.checkResult(t, "lead", "")
+		b.checkResult(t, "d", "1.0.0")
+	})
 }
 
 // All of a run cancelled before it began any: no row is busy, and one of them asked for again is queued and installed.
@@ -537,7 +555,8 @@ func TestBatchCancelAllEarly(t *testing.T) {
 	b.together(t, "a", "lead", "d")
 	want(t, "runs", b.order(t), "a lead+d lead")
 	b.locked(func() {
-		want(t, "installed", b.installed["lead"]+b.installed["d"], "1.0.0")
+		b.checkResult(t, "lead", "1.0.0")
+		b.checkResult(t, "d", "")
 		if len(b.errors) != 0 {
 			t.Errorf("errors: %v", b.errors)
 		}

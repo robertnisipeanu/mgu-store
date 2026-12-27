@@ -126,6 +126,9 @@ int main()
           j.get("a")->items[1].n == -25 && j.get("a")->items[4].s == "\xc3\xa9\xf0\x9f\x98\x80\n", "values");
     CHECK(!parse("\xef\xbb\xbf{}"), "a byte order mark is not JSON");
     CHECK(!parse("{} x") && !parse("[1,]") && !parse("01") && !parse("{\"a\" 1}") && !parse("\"\t\""), "not JSON");
+    std::string nested = std::string(512, '[') + std::string(512, ']');
+    CHECK(parse(nested.c_str()), "512 nested arrays");
+    CHECK(!parse(("[" + nested + "]").c_str()), "513 nested arrays");
     std::string deep(100000, '[');
     CHECK(!Json::parse(deep.data(), deep.size(), j), "too deep");
 
@@ -168,9 +171,11 @@ int main()
     CHECK(get_apps().at("warmup") == 12274, "completed registration in place selects the current install");
     reg("warmup", 12231);
     CHECK(get_apps().at("warmup") == 12231, "ownership follows a reassigned registry entry");
+    logged.clear();
     reg("another", 12242);
-    CHECK(!get_apps().count("warmup") && logged.find("multiple registrations, hidden") != std::string::npos,
-          "never pick between registered owners");
+    CHECK(!get_apps().count("warmup"), "never pick between registered owners");
+    CHECK(logged.find("uuid warmup in folders 12231 registered, 12242 registered") != std::string::npos &&
+          logged.find("multiple registrations, hidden") != std::string::npos, "ambiguous warmup ownership logged");
     put(registration, R"({"userId":"12231x"})");
     CHECK(get_apps().at("warmup") == 12242, "a partial number cannot claim a uid");
     claim(12250, "added-app");
@@ -179,6 +184,7 @@ int main()
     CHECK(get_apps().count("renamed-app-uuid-longer") && !get_apps().count("added-app"),
           "refreshed when application.json changes");
     CHECK(!system(("rm -rf " + apps + "/oap_12250").c_str()), "rm");
+    CHECK(!get_apps().count("renamed-app-uuid-longer"), "refreshed when an app folder is removed");
 
     /* ---- the HMI's payloads, as an iDrive 7 HMI sent them ---- */
     /* what the gate reads of the HMI's description, with the ids an iDrive 7 HMI uses */

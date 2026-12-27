@@ -68,6 +68,7 @@ function checkVideo(file) {
     const b = fs.readFileSync(file), end = b.indexOf('ENDHDR\n') + 7, hdr = b.slice(0, end).toString();
     const w = +/WIDTH (\d+)/.exec(hdr)[1], h = +/HEIGHT (\d+)/.exec(hdr)[1];
     if (w !== 840 || h !== 360) { console.log(`${w}x${h}: want 840x360`); return false; }
+    if (b.length - end !== w * h * 4) { console.log(`${b.length - end} pixel bytes: want ${w * h * 4}`); return false; }
     const at = (x, y) => Array.from(b.slice(end + (y * w + x) * 4, end + (y * w + x) * 4 + 3));
     const want = [[50, 180, [255, 0, 255]], [800, 100, [255, 0, 255]], [130, 20, [255, 255, 0]],
         [260, 340, videoRgb(VIDEO_A, 2).map((c) => Math.round(c * 127 / 255))]];

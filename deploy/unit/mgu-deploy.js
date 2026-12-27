@@ -7162,7 +7162,12 @@ function cleanNpmCache(id) {
     })(home, 0);
     caches.forEach(function (cache) {
         walk(cache, '', []).forEach(function (e) {
-            if (path.basename(e.path).indexOf(id) === 0) { rmrf(e.path); say('removed npm cache entry ' + e.path); }
+            var name = path.basename(e.path);
+            var archive = e.stat.isFile() && name.indexOf(id) === 0 && /^[@-]\d+\.\d+\.\d+\.tgz$/.test(name.slice(id.length));
+            if (name === id || archive) {
+                rmrf(e.path);
+                say('removed npm cache entry ' + e.path);
+            }
         });
     });
 }

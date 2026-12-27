@@ -12,6 +12,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const readline = require('readline');
 const cp = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
@@ -431,21 +432,8 @@ class Updater {
 }
 
 /* updater.conf, then the unit's overrides (MGU_UPDATER_CONF). */
-function loadConf() {
-    const read = (file, into) => {
-        if (!fs.existsSync(file)) {
-            return into;
-        }
-        fs.readFileSync(file, 'utf8').split('\n').forEach((line) => {
-            const m = /^\s*([a-z_]+)\s*=\s*(.*?)\s*$/.exec(line);
-            if (m) {
-                into[m[1]] = m[2];
-            }
-        });
-        return into;
-    };
-    const conf = read(path.join(ROOT, 'updater.conf'), {});
-    return read(process.env.MGU_UPDATER_CONF || conf.local_conf || '/var/opt/mgu-updater/updater.local.conf', conf);
+function loadConf(local) {
+    return call('loadConf', [], Object.assign({}, process.env, { MGU_UPDATER_BASE_CONF: '', MGU_UPDATER_CONF: local }));
 }
 
 /* The phone page every updater uses from now: a stand-in, or the daemon's own (null). */
@@ -464,22 +452,27 @@ function setWeb(w) {
 
 /* A GitHub repo's source id: <owner>_<repo>, lowercased, any other character an id has not as -. */
 function repoId(repo) {
-    return String(repo).toLowerCase().replace('/', '_').replace(/[^a-z0-9_-]/g, '-');
+    return call('repoId', [repo]);
 }
 
-/* A child of the test build whose stdout is JSON lines: each to onLine. */
-function lines(args, onLine) {
-    const c = cp.spawn(BIN, args, { stdio: ['pipe', 'pipe', 'inherit'] });
-    let buf = '';
-    c.stdout.setEncoding('utf8');
-    c.stdout.on('data', (d) => {
-        buf += d;
-        let nl;
-        while ((nl = buf.indexOf('\n')) >= 0) {
-            onLine(JSON.parse(buf.slice(0, nl)));
-            buf = buf.slice(nl + 1);
+function readJSONLines(c, reject, onLine) {
+    c.on('error', reject);
+    c.stdin.on('error', reject);
+    readline.createInterface({ input: c.stdout }).on('error', reject).on('line', (line) => {
+        try {
+            onLine(JSON.parse(line));
+        } catch (e) {
+            c.kill();
+            reject(e);
         }
     });
+}
+
+function lines(args, reject, onLine) {
+    const c = cp.spawn(BIN, args, { stdio: ['pipe', 'pipe', 'inherit'] });
+    readJSONLines(c, reject, onLine);
+    // After the build result or proxy URL settles the promise, normal shutdown has no effect.
+    c.on('close', (code, signal) => reject(new Error(`${args[0]} closed before its result (${signal || code})`)));
     return c;
 }
 
@@ -487,7 +480,7 @@ function lines(args, onLine) {
 function runBuild(o) {
     return new Promise((resolve, reject) => {
         const files = (o.files || []).map((f) => ({ name: f.name, data: Buffer.from(f.data).toString('base64'), mode: f.mode }));
-        const c = lines(['test-build'], (m) => {
+        const c = lines(['test-build'], reject, (m) => {
             if (m.log !== undefined) {
                 (o.log || (() => {}))(m.log);
             } else if (m.error !== undefined) {
@@ -509,7 +502,7 @@ function cleanBuilds(conf) {
 /* startProxy(conf, lease, log, id): a build's proxy: { url, stop() } */
 function startProxy(conf, lease, log, id) {
     return new Promise((resolve, reject) => {
-        const c = lines(['test-proxy', JSON.stringify({ conf, lease, id })], (m) => {
+        const c = lines(['test-proxy', JSON.stringify({ conf, lease, id })], reject, (m) => {
             if (m.log !== undefined) {
                 log(m.log);
             } else if (m.error !== undefined) {
@@ -522,8 +515,8 @@ function startProxy(conf, lease, log, id) {
 }
 
 /* The source library's functions of the native updater (test-lib). */
-function call(name, args) {
-    const r = JSON.parse(cp.execFileSync(BIN, ['test-lib', name, JSON.stringify(args)], { encoding: 'utf8', maxBuffer: 64 << 20 }));
+function call(name, args, env = process.env) {
+    const r = JSON.parse(cp.execFileSync(BIN, ['test-lib', name, JSON.stringify(args)], { env, encoding: 'utf8', maxBuffer: 64 << 20 }));
     if (r.error !== undefined) {
         throw new Error(r.error);
     }
@@ -539,4 +532,4 @@ const lib = {
     preloadFiles: (entry) => call('preloadFiles', [entry])
 };
 
-module.exports = { Updater, loadConf, repoId, BIN, runBuild, cleanBuilds, startProxy, lib, _setWeb: setWeb };
+module.exports = { Updater, loadConf, repoId, BIN, runBuild, cleanBuilds, startProxy, readJSONLines, lib, _setWeb: setWeb };

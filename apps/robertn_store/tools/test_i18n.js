@@ -454,6 +454,7 @@ const inParts = (h, s, none) => {
             Array.from(s.slice(from, end)).forEach((ch) => { if (!f.glyphs[ch.codePointAt(0)]) lost.push(ch); });
             from = end;
         });
+        eq(from, s.length, `${h}: all of "${s}" covered at ${fam} ${size}`);
         eq(lost, none, `${h}: "${s}" drawn in ${rs.length} part(s) at ${fam} ${size}`);
     }));
 };

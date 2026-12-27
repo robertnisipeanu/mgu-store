@@ -177,7 +177,10 @@ try {
     ok('write: a widget file that cannot be read: no wide layout (its name could be there), the page layout\'s', () => {
         assert.deepStrictEqual(r.lines, [LINES[0]]);
         assert.deepStrictEqual(files(out), ['LT_State_A4A_WelcomeApp.pbw', 'layouts']);
-        assert.ok(r.notes.every((n) => n.indexOf('cut.pbw') > 0));
+        assert.strictEqual(r.notes.length, 3);
+        for (const layout of ['wide', 'wide-noback', 'wide-noback-tall']) {
+            assert.ok(r.notes.some((n) => n.startsWith(`no ${layout} layout:`) && n.includes('cut.pbw')), layout);
+        }
     });
     const odd = fresh('odd');
     fs.mkdirSync(path.join(odd, 'folder.pbw'));

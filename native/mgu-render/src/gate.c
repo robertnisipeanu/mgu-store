@@ -25,8 +25,13 @@ static size_t len;
 int gate_start(const char *command)
 {
     int o[2], i[2];
-    if (pipe2(o, O_CLOEXEC) || pipe2(i, O_CLOEXEC)) {
+    if (pipe2(o, O_CLOEXEC)) {
         log_error("foreground gate: pipe: %s", strerror(errno));
+        return -1;
+    }
+    if (pipe2(i, O_CLOEXEC)) {
+        log_error("foreground gate: pipe: %s", strerror(errno));
+        close(o[0]); close(o[1]);
         return -1;
     }
     pid = fork();

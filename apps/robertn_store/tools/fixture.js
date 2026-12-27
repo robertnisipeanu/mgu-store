@@ -139,6 +139,7 @@ function screens() {
             logsSave: { status: 'saved', name: 'mgu-logs-0007-20261217T081500Z.txt.gz' } })],
         ['settings-logs-failed', { tab: 'settings', stack: main }, { logsSave: { status: 'error', error: 'no space left on device' } }],
         ['storage', { tab: 'settings', stack: main.concat([{ name: 'storage' }]) }, storage],
+        ['stats', { tab: 'settings', stack: main.concat([{ name: 'stats' }]) }, { stats: { on: true } }],
         ['confirm-restart', { tab: 'settings', stack: main.concat([{ name: 'confirm', kind: 'restart' }]), focus: 0 }, idleSt(st)],
         ['source', { tab: 'sources', stack: main.concat([{ name: 'source', id: 'idrive7-apps' }]) }],
         ['source-install-app', { tab: 'sources', stack: main.concat([{ name: 'source', id: 'car-apps' }]) }],

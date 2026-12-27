@@ -21,6 +21,14 @@ func usbDev(t *testing.T, sys, vid, pid string, devnum int, desc []byte) {
 	writeFile(t, filepath.Join(dir, "descriptors"), string(desc))
 }
 
+// Keep the host's USB Ethernet adapters out of scans of the fake USB bus.
+func testScanUplink(t *testing.T, c config) *scanUplink {
+	t.Helper()
+	u := newScanUplink(c)
+	u.netRoot = t.TempDir()
+	return u
+}
+
 // scanTimes swaps in short waits and uevents that never come, so the
 // scan's own timers are what bring each retry.
 func scanTimes(t *testing.T) {
@@ -102,7 +110,7 @@ func TestModeSwitchRetry(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := newScanUplink(defaults()).Open(ctx); err == nil {
+	if _, err := testScanUplink(t, defaults()).Open(ctx); err == nil {
 		t.Fatal("opened a link with no network device")
 	}
 	calls.checkGaps(t, 40, 80, 160, 320, 400)
@@ -116,7 +124,7 @@ func TestModeSwitchAfterReturn(t *testing.T) {
 	switchRepeat = time.Hour
 	var calls stamps
 	switchStick = func(usbDeviceInfo) error { calls.add(); return nil }
-	u := newScanUplink(defaults())
+	u := testScanUplink(t, defaults())
 	usbDev(t, "1-6", "12d1", "1f01", 3, nil)
 	u.candidates()
 	u.modeSwitch(scanUSBDevices()[0])
@@ -155,7 +163,7 @@ func TestOpenRetry(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	l, err := newScanUplink(defaults()).Open(ctx)
+	l, err := testScanUplink(t, defaults()).Open(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +173,7 @@ func TestOpenRetry(t *testing.T) {
 	wantMS := []int{40, 80, 160, 200}
 	calls.checkGaps(t, wantMS...)
 
-	u := newScanUplink(defaults())
+	u := testScanUplink(t, defaults())
 	for _, ms := range wantMS {
 		if w := u.openFailed(candidate{kind: kindECM, key: "usbecm:1-5"}); w != time.Duration(ms)*time.Millisecond {
 			t.Fatalf("USB adapter held back %v, want %d ms", w, ms)

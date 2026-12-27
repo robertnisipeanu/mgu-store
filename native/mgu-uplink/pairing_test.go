@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sync"
 	"syscall"
 	"testing"
@@ -640,54 +641,70 @@ func TestIPhoneBackoff(t *testing.T) {
 }
 
 func TestMuxConnReadTimerLoop(t *testing.T) {
-	c := &muxConn{
-		closed: make(chan struct{}),
-		wake:   make(chan struct{}, 1),
+	c := &muxConn{}
+	defer c.fail(io.EOF)
+	waitForRead := func() {
+		t.Helper()
+		for end := time.Now().Add(time.Second); time.Now().Before(end); runtime.Gosched() {
+			c.mu.Lock()
+			waiting := c.wake != nil
+			c.mu.Unlock()
+			if waiting {
+				return
+			}
+		}
+		t.Fatal("Read did not wait")
 	}
-	c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	type result struct {
 		err error
 		buf []byte
 	}
 	readDone := make(chan result, 1)
-	go func() {
+	read := func() {
 		buf := make([]byte, 16)
 		n, err := c.Read(buf)
 		readDone <- result{err, buf[:n]}
-	}()
-	// Spurious wakeups iterate the Read loop with a live deadline.
-	for i := 0; i < 20; i++ {
+	}
+	finish := func() result {
+		t.Helper()
 		select {
-		case c.wake <- struct{}{}:
-		default:
+		case res := <-readDone:
+			return res
+		case <-time.After(time.Second):
+			t.Fatal("Read blocked")
+			return result{}
 		}
-		time.Sleep(time.Millisecond)
 	}
+
+	go read()
+	waitForRead()
+	c.SetReadDeadline(time.Now().Add(-time.Second))
+	if res := finish(); !errors.Is(res.err, errMuxTimeout) {
+		t.Fatalf("Read without an initial deadline: %v", res.err)
+	}
+
+	c.SetReadDeadline(time.Now().Add(time.Minute))
+	go read()
+	for i := 0; i < 20; i++ {
+		waitForRead()
+		c.SetReadDeadline(time.Now().Add(time.Minute))
+	}
+	waitForRead()
+	c.SetReadDeadline(time.Time{})
+	waitForRead()
 	c.mu.Lock()
-	c.rbuf = append(c.rbuf, []byte("hello")...)
+	c.rbuf = []byte("hello")
+	c.wakeReaders()
 	c.mu.Unlock()
-	select {
-	case c.wake <- struct{}{}:
-	default:
-	}
-	res := <-readDone
-	if res.err != nil || string(res.buf) != "hello" {
+	if res := finish(); res.err != nil || string(res.buf) != "hello" {
 		t.Fatalf("Read after wakeups: %q %v", res.buf, res.err)
 	}
 
-	// Deadline expiration after wakeups returns errMuxTimeout.
-	c.SetReadDeadline(time.Now().Add(40 * time.Millisecond))
-	go func() {
-		for i := 0; i < 5; i++ {
-			select {
-			case c.wake <- struct{}{}:
-			default:
-			}
-			time.Sleep(2 * time.Millisecond)
-		}
-	}()
-	buf := make([]byte, 16)
-	if _, err := c.Read(buf); !errors.Is(err, errMuxTimeout) {
-		t.Fatalf("Read past deadline: %v, want errMuxTimeout", err)
+	c.SetReadDeadline(time.Now().Add(time.Minute))
+	go read()
+	waitForRead()
+	c.SetDeadline(time.Now().Add(40 * time.Millisecond))
+	if res := finish(); !errors.Is(res.err, errMuxTimeout) {
+		t.Fatalf("Read past shortened deadline: %v, want errMuxTimeout", res.err)
 	}
 }

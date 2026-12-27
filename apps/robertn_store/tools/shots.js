@@ -51,6 +51,11 @@ async function main() {
     i18n.useDrawn(true);
     const out = path.resolve(process.argv[2] || 'shots');
     const only = process.argv.slice(3);
+    const names = new Set(fixture.screens().map(([name]) => name));
+    const unknown = only.filter((name) => !names.has(name));
+    if (unknown.length) {
+        throw new Error(`unknown screen(s): ${unknown.join(', ')}`);
+    }
     fs.mkdirSync(path.join(out, 'sessions'), { recursive: true });
     const jobs = [];
     for (const unit of UNITS) {

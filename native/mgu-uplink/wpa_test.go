@@ -302,11 +302,11 @@ func TestSupplicantTickReuseAndBuf(t *testing.T) {
 	end := p.mgu.beginTick()
 	ws := p.mgu.status()
 	p.mgu.mu.Lock()
-	bufPtr := &p.mgu.buf[0]
+	buf := p.mgu.buf
 	p.mgu.mu.Unlock()
-	if ws["wpa_state"] != "COMPLETED" {
+	if ws["wpa_state"] != "COMPLETED" || len(buf) == 0 {
 		end()
-		t.Fatalf("state %v", ws)
+		t.Fatalf("state %v, request buffer length %d", ws, len(buf))
 	}
 	// Clear the scan file: a fresh STATUS would drop Home and report freq 0,
 	// whereas reusing the tick's cached STATUS keeps 2437.
@@ -324,7 +324,7 @@ func TestSupplicantTickReuseAndBuf(t *testing.T) {
 		t.Fatalf("post-tick freq %d, want 0 after fresh STATUS", f)
 	}
 	p.mgu.mu.Lock()
-	sameBuf := len(p.mgu.buf) == 16384 && &p.mgu.buf[0] == bufPtr
+	sameBuf := len(p.mgu.buf) == 16384 && &p.mgu.buf[0] == &buf[0]
 	p.mgu.mu.Unlock()
 	if !sameBuf {
 		t.Fatal("request buffer was reallocated")
@@ -482,7 +482,7 @@ func fakeWPA(scanFile string, args []string) int {
 	scanRows := func() [][]string {
 		b, _ := os.ReadFile(scanFile)
 		var rows [][]string
-		for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		for _, l := range strings.Split(string(b), "\n") {
 			if f := strings.Split(l, "\t"); len(f) == 6 {
 				rows = append(rows, f)
 			}
@@ -626,7 +626,11 @@ func fakeWPA(scanFile string, args []string) int {
 				b, _ := hex.DecodeString(f[3])
 				nn.ssid = string(b)
 			case "psk":
-				nn.psk = strings.Trim(f[3], `"`)
+				if len(f[3]) < 2 || f[3][0] != '"' || f[3][len(f[3])-1] != '"' {
+					reply = "FAIL\n"
+					break
+				}
+				nn.psk = f[3][1 : len(f[3])-1]
 			case "key_mgmt":
 				nn.keyMgmt = f[3]
 			case "priority":

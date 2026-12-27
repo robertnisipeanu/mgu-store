@@ -202,8 +202,10 @@ ok 'boot: no layouts list: the page layout'"'"'s template alone, an empty marker
 rm "$T/HmiMain3D"
 build
 ok 'build: no HmiMain3D, no template and no status' '[ "$(runs)" = 10 ] && [ ! -e "$ROOT/status.json" ]'
+rm -f "$T/run/hmi-template" "$T/mount.log"
 boot
-ok 'boot: no HmiMain3D, nothing mounted' '[ "$(runs)" = 10 ]'
+ok 'boot: no HmiMain3D, nothing generated, nothing mounted, no marker' \
+	'[ "$(runs)" = 10 ] && [ ! -e "$T/mount.log" ] && [ ! -e "$T/run/hmi-template" ]'
 
 # the generator's error is one line: exit status 1 for HmiMain3D lacking identifiers, 3 for anything else
 if PATH=${PATH#$T/bin:} command -v node >/dev/null 2>&1; then

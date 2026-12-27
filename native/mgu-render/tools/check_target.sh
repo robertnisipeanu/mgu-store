@@ -5,9 +5,12 @@
 # CXXABI_1.3.9): the oldest libstdc++ the units' vsomeip libraries are built for (theirs need GLIBCXX_3.4.21 too).
 set -eu
 fail=0
+newest() {
+    printf '%s\n' "$symbols" | grep -o "$1_[0-9.]*" | sort -uV | tail -1
+}
 # newest $2 version B needs is at most $3
 newest_ok() {
-    v=$(objdump -T "$1" | grep -o "$2_[0-9.]*" | sort -uV | tail -1)
+    v=$(newest "$2")
     [ -z "$v" ] || [ "$(printf '%s\n%s\n' "$v" "$3" | sort -V | tail -1)" = "$3" ] || { echo "FAIL  $1 needs $v"; fail=1; }
 }
 for B in "$@"; do
@@ -22,9 +25,10 @@ for B in "$@"; do
         *) echo "FAIL  $B needs $n"; fail=1 ;;
         esac
     done
+    symbols=$(objdump -T "$B") || { echo "FAIL  $B: cannot dump dynamic symbols"; fail=1; continue; }
     newest_ok "$B" GLIBC GLIBC_2.22
     newest_ok "$B" GLIBCXX GLIBCXX_3.4.21
     newest_ok "$B" CXXABI CXXABI_1.3.9
-    [ $fail = 0 ] && echo "OK    $B: x86-64, $interp, needs $needed, glibc up to $(objdump -T "$B" | grep -o 'GLIBC_2\.[0-9.]*' | sort -uV | tail -1) ($(wc -c < "$B") bytes)"
+    [ $fail = 0 ] && echo "OK    $B: x86-64, $interp, needs $needed, glibc up to $(newest GLIBC) ($(wc -c < "$B") bytes)"
 done
 exit $fail

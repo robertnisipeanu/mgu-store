@@ -795,10 +795,42 @@ function publish(dir, entries, extra) {
 
 /* ---- catalog ------------------------------------------------------------------ */
 
+function testNodeReaders() {
+    const catalog = require('../js/catalog');
+    const answer = (codes) => catalog.codeAnswer(catalog.parse(JSON.stringify({ schema: 2, components: [], codes })).codes, 'Constructor');
+    ok('Node catalog: constructor must be listed when the source answers codes',
+        canon(answer([])) === canon({ ok: false, status: null }) &&
+        canon(answer([{ code: 'constructor', ok: true, status: 'Allowed' }])) === canon({ ok: true, status: 'Allowed' }) &&
+        canon(answer()) === canon({ ok: true, status: null }));
+
+    const tar = require('../js/tar');
+    const member = (name, data) => ({ name, data: Buffer.from(data), mode: 0o644 });
+    const raw = zlib.gunzipSync(tar.tgz([
+        member('PaxHeader', '11 path=é\n'), member('first', 'a'),
+        member('PaxHeader', '16 comment=éé\n12 path=two\n'), member('second', 'b')
+    ], 0));
+    // Mark the two metadata members as extended headers and recompute their checksums.
+    [0, 2048].forEach((offset) => {
+        const header = raw.slice(offset, offset + 512);
+        header.write('x', 156);
+        header.fill(32, 148, 156);
+        const sum = header.reduce((a, b) => a + b, 0);
+        header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+    });
+    return tar.untgz(zlib.gzipSync(raw), raw.length).then((files) => {
+        const content = files.map((f) => [f.name, f.data.toString()]);
+        ok('Node tar: pax lengths count bytes in the path and preceding records',
+            canon(content) === canon([['é', 'a'], ['two', 'b']]), JSON.stringify(content));
+    });
+}
+
 function testShipped() {
-    process.env.MGU_UPDATER_CONF = path.join(T, 'no-local.conf'); // the shipped defaults alone
-    const conf = loadConf();
-    delete process.env.MGU_UPDATER_CONF;
+    const conf = loadConf(path.join(T, 'no-local.conf'));
+    const local = path.join(T, 'updater.local.conf');
+    fs.writeFileSync(local, 'store_app = other_store\nweb_port = 9000\nca_file = local.pem\n');
+    const overridden = loadConf(local);
+    ok('shipped: local settings keep the Store and resolve a relative CA file beside updater.conf',
+        overridden.store_app === 'robertn_store' && overridden.web_port === '9000' && overridden.ca_file === path.join(ROOT, 'local.pem'));
     const component = JSON.parse(fs.readFileSync(path.join(ROOT, 'component.json'), 'utf8'));
     const shipped = component.files.map((f) => f.path);
     const file = (p) => component.files.find((f) => f.path === p) || {};
@@ -944,8 +976,10 @@ function testCodes(certs, pubDir) {
     const src = () => u.state().sources.find((x) => x.id === 'shop');
     const catalogAsks = () => seen.filter((x) => x.url === '/codes/catalog.json');
     const from = seen.length;
+    let acceptedFrom;
+    let beforeCheck;
     return u.check()
-        .then(() => until(() => u.src.get('shop').icons, (x) => !x, 10000, 'icons'))
+        .then(() => waitIcons(u, 'shop', 10000))
         .then(() => {
             const st = u.state();
             const offers = st.offers.filter((o) => o.source === 'shop');
@@ -979,6 +1013,7 @@ function testCodes(certs, pubDir) {
         })
         .then((r) => {
             ok('codes: only an https source takes codes', r.type === 'error' && /https/.test(r.error), JSON.stringify(r));
+            acceptedFrom = catalogAsks().length;
             return ask2({ op: 'code-add', source: 'shop', code: 'good-1234' });
         })
         .then((r) => {
@@ -994,13 +1029,15 @@ function testCodes(certs, pubDir) {
         })
         .then((r) => {
             ok('codes: the same code in another case is refused', r.type === 'error' && /already/.test(r.error), JSON.stringify(r));
+            beforeCheck = catalogAsks().length;
             return u.check();
         })
         .then(() => u.src.get('shop').reader.artifact(u.src.get('shop').components[0]))
         .then((b) => {
-            const own = seen.slice(from).filter((x) => /^updates\.test/.test(x.host));
+            const own = catalogAsks().slice(acceptedFrom);
             const other = seen.slice(from).filter((x) => /^other\.test/.test(x.host));
-            ok('codes: sent to the catalog\'s host with every read, as typed', own.slice(-1)[0].codes === 'good-1234', JSON.stringify(own.slice(-1)));
+            ok('codes: sent to the catalog\'s host with every read, as typed', beforeCheck > acceptedFrom &&
+                catalogAsks().length > beforeCheck && own.every((x) => x.codes === 'good-1234'), JSON.stringify(own));
             ok('codes: never sent to another host (an icon, a download)', b.length === data.length && other.length >= 2 &&
                 other.every((x) => x.codes === null), JSON.stringify(other));
             codesSrc.accept = {};
@@ -1205,20 +1242,21 @@ function testFetch(certs, pubDir) {
 
 /* The fetch child's serve: jobs (and stops) written at once, then remove once they have ended, then stdin closed. */
 function serveFetch(jobs, remove, uid) {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
         const child = cp.spawn(NATIVE, ['fetch', 'serve'],
             { uid, gid: uid, stdio: ['pipe', 'pipe', 'inherit'], env: {}, cwd: '/' });
-        let out = '';
-        const events = () => out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
-        child.stdout.on('data', (d) => {
-            out += d;
-            const ended = events().filter((e) => e.done || e.error).length;
-            if (ended === jobs.filter((j) => j.job).length && remove) {
-                child.stdin.end(`${JSON.stringify(remove)}\n`);
-                remove = null;
+        const events = [];
+        let remaining = jobs.filter((j) => j.job).length;
+        updaterJs.readJSONLines(child, reject, (event) => {
+            events.push(event);
+            if (event.done || event.error) {
+                remaining -= 1;
+                if (!remaining) {
+                    child.stdin.end(`${JSON.stringify(remove)}\n`);
+                }
             }
         });
-        child.on('close', (code) => resolve({ code, events: events() }));
+        child.on('close', (code) => resolve({ code, events }));
         jobs.forEach((j) => child.stdin.write(`${JSON.stringify(j)}\n`));
     });
 }
@@ -1543,6 +1581,29 @@ function waitFor(client, pred, ms, what) {
     });
 }
 
+function refusal(client, op, send) {
+    return new Promise((resolve, reject) => {
+        function fail(reason) {
+            clearTimeout(timer);
+            client.removeListener('reply-error', onError);
+            reject(new Error(`${op}: ${reason}`));
+        }
+        function onError(msg, received, rid) {
+            clearTimeout(timer);
+            if (received !== op) {
+                fail(`got a refusal for ${received}`);
+                return;
+            }
+            resolve({ msg, rid });
+        }
+        const timer = setTimeout(() => fail('timed out waiting for refusal'), 5000);
+        client.once('reply-error', onError);
+        if (!send()) {
+            fail('not connected');
+        }
+    });
+}
+
 function row(st, id) {
     return st.components.find((c) => c.id === id) || {};
 }
@@ -1852,19 +1913,13 @@ function testDaemon(certs, pubDir) {
                 return waitFor(client, (s) => row(s, 'mgu-updater').version === v && !s.catalog.checking, 15000, `catalog with ${v}`)
                     .then(() => {
                         restarting();
-                        client.install('mgu-updater');
+                        assert(client.install('mgu-updater'));
                         // the download is done once trial is written; then the uplink goes
-                        return new Promise((resolve) => {
-                            const t = setInterval(() => {
-                                if (fs.existsSync(trialFile)) {
-                                    clearInterval(t);
-                                    fs.unlinkSync(lease);
-                                    if (restoreAfterMs !== null) {
-                                        setTimeout(() => fs.copyFileSync(`${lease}.good`, lease), restoreAfterMs);
-                                    }
-                                    resolve();
-                                }
-                            }, 50);
+                        return until(() => fs.existsSync(trialFile), Boolean, 30000, `trial of ${v}`, 50).then(() => {
+                            fs.unlinkSync(lease);
+                            if (restoreAfterMs !== null) {
+                                setTimeout(() => fs.copyFileSync(`${lease}.good`, lease), restoreAfterMs);
+                            }
                         });
                     });
             };
@@ -2100,34 +2155,21 @@ function testDaemon(certs, pubDir) {
         })
         .then((st) => {
             ok('robust: a missing folder is a failed check, not a crash', /ENOENT/.test(st.catalog.error), st.catalog.error);
-            return new Promise((resolve) => {
-                client.once('reply-error', (msg, op, rid) => {
-                    ok('requests: an id no source lists is refused', /not in any source/.test(msg));
-                    ok('requests: the refusal identifies the original request', op === 'install' && rid === 17);
-                    resolve();
-                });
-                client.send({ op: 'install', id: 'nope', rid: 17 });
-            });
+            return refusal(client, 'install', () => client.send({ op: 'install', id: 'nope', rid: 17 }));
         })
-        .then(() => new Promise((resolve) => {
-            client.once('reply-error', (msg) => {
-                ok('reboot: the socket refuses a restart without the secret', msg === 'forbidden', msg);
-                resolve();
-            });
-            client.reboot();
-        }))
-        .then(() => {
+        .then(({ msg, rid }) => {
+            ok('requests: an id no source lists is refused', /not in any source/.test(msg));
+            ok('requests: the refusal identifies the original request', rid === 17);
+            return refusal(client, 'reboot', () => client.reboot());
+        })
+        .then(({ msg }) => {
+            ok('reboot: the socket refuses a restart without the secret', msg === 'forbidden', msg);
             client.setSecret(fs.readFileSync(path.join(T, 'run', 'web-secret'), 'utf8'));
             client.reboot();
             return waitFor(client, (s) => s.rebooting === true, 5000, 'restarting');
         })
-        .then(() => new Promise((resolve) => {
-            client.once('reply-error', (msg) => {
-                ok('reboot: the socket refuses an install while restarting', /restarting/.test(msg), msg);
-                resolve();
-            });
-            client.install('nope');
-        }))
+        .then(() => refusal(client, 'install', () => client.install('nope')))
+        .then(({ msg }) => ok('reboot: the socket refuses an install while restarting', /restarting/.test(msg), msg))
         .then(() => waitFor(client, (s) => s.rebooting === false, 10000, 'the restart given up'))
         .then((st) => {
             ok('reboot: the state reports a unit that did not restart', st.rebootError === 'the head unit did not restart',
@@ -2150,7 +2192,7 @@ function testDaemon(certs, pubDir) {
 /* ---- sources ------------------------------------------------------------------------- */
 
 /* Polls fn (a state) until pred holds. */
-function until(fn, pred, ms, what) {
+function until(fn, pred, ms, what, interval = 200) {
     const end = Date.now() + ms;
     return new Promise((resolve, reject) => {
         const t = setInterval(() => {
@@ -2162,8 +2204,15 @@ function until(fn, pred, ms, what) {
                 clearInterval(t);
                 reject(new Error(`timed out waiting for ${what}; last ${JSON.stringify(st).slice(0, 3000)}`));
             }
-        }, 200);
+        }, interval);
     });
+}
+
+function waitIcons(u, id, ms = 30000) {
+    return until(() => {
+        const sources = u.src;
+        return id ? [sources.get(id).icons] : Array.from(sources.values(), (rt) => rt.icons);
+    }, (active) => active.every((x) => x === false), ms, 'icons fetched');
 }
 
 /* Wait for the greeting, then ignore broadcasts while the answer is pending. */
@@ -2913,15 +2962,18 @@ function testSources(certs) {
             ok('build.shared: a build that fails with only its shared files runs again with the whole repo',
                 comp('b_all').status === 'installed' && seen.slice(allMark).some((x) => /^codeload/.test(x.host)), JSON.stringify([comp('b_all').error]));
             // tags, and a repo without releases, added through the socket
-            return Promise.all([priv({ op: 'source-add', type: 'github', repo: 'third/tagged', channel: 'tags' }),
-                priv({ op: 'source-add', type: 'github', repo: 'third/plain' }),
+            return priv({ op: 'source-add', type: 'github', repo: 'third/tagged', channel: 'tags' });
+        })
+        .then((err) => {
+            ok('source-add: github with a channel', err === null, err);
+            return Promise.all([priv({ op: 'source-add', type: 'github', repo: 'third/plain' }),
                 priv({ op: 'source-add', type: 'github', repo: 'Third/Tagged' }),
                 priv({ op: 'source-add', type: 'github', repo: 'x/y', channel: 'nightly' }),
                 priv({ op: 'source-add', type: 'https', url: 'http://plain.test/catalog.json' })]);
         })
         .then((errs) => {
-            ok('source-add: github with a channel, without; refused twice, with a bad channel, or not https',
-                errs[0] === null && errs[1] === null && /already a source/.test(errs[2]) && /channel/.test(errs[3]) && /https/.test(errs[4]), JSON.stringify(errs));
+            ok('source-add: github without a channel; refused twice, with a bad channel, or not https',
+                errs[0] === null && /already a source/.test(errs[1]) && /channel/.test(errs[2]) && /https/.test(errs[3]), JSON.stringify(errs));
             return until(st, () => src('third_tagged').status === 'ok' && src('third_plain').status === 'ok', 20000, 'the added sources read');
         })
         .then(() => {
@@ -3154,13 +3206,16 @@ function testSources(certs) {
             const upd = rows.find((r) => r.status === 'update');
             const avail = rows.find((r) => r.status === 'available' && !r.error);
             const inst = rows.find((r) => r.status === 'installed' && !r.error);
+            const failed = rows.find((r) => r.error);
             ok('old client: the Store 0.3 shows rows and offers installs from this state',
                 /^Update /.test(view.rowState(upd, null)) && view.rowAction(upd, null) === 'install' &&
                 /^Install /.test(view.rowState(avail, null)) && view.rowAction(avail, null) === 'install' &&
                 /^Installed /.test(view.rowState(inst, null)) && view.rowAction(inst, null) === null &&
-                view.rowState(upd, { id: upd.id, phase: 'build' }) === 'Installing' && typeof view.statusLine(s, true) === 'string' &&
-                typeof view.groupState(rows.filter((r) => r.kind === 'app'), null) === 'string',
+                view.rowState(upd, { id: upd.id, phase: 'build' }) === 'Installing' && view.groupState([upd], null) === '1 update',
                 JSON.stringify([upd, avail, inst].map((r) => r && r.id)));
+            ok('old client: the Store 0.3 shows the failure and marks the apps group',
+                failed && view.statusLine(s, true) === `${failed.title}: ${failed.error}` &&
+                view.groupState(rows.filter((r) => r.kind === 'app'), null) === 'Failed', view.statusLine(s, true));
         })
         .then(() => {
             // the phone page's address with its token, in the Store's data folder while it is on
@@ -3200,10 +3255,7 @@ function testSources(certs) {
                 });
         })
         .then(() => settled())
-        .then(() => {
-            u.server.close();
-            return testFirstStart(state);
-        });
+        .then(() => u.server.close());
 }
 
 /* The head unit, compatibility, root-service packages from an App Manager
@@ -3297,7 +3349,7 @@ function testUnitServices(certs, pubDir) {
         })
         .then((err) => {
             ok('apply: removing an app whose first install failed at the start puts the failure aside, the deploy tool not asked',
-                err === null && !comp('both_app').busy && comp('both_app').error === null && comp('both_app').applyFailed === null &&
+                err === null && st().busy === null && comp('both_app').error === null && comp('both_app').applyFailed === null &&
                 !comp('both_app').queued && !deployed().length, JSON.stringify([err, comp('both_app'), deployed()]));
             const again = new Updater(conf);
             return again.refresh().then(() => again);
@@ -3809,7 +3861,7 @@ function testIndexV2(certs, pubDir) {
     const iconDir = path.join(state, 'icons');
     let iconAsks = 0;
     // icons are fetched in the background after each source is read
-    const checked = () => u.check().then(() => until(() => Array.from(u.src.values()).map((rt) => !!rt.icons), (l) => l.every((x) => !x), 30000, 'icons fetched'));
+    const checked = () => u.check().then(() => waitIcons(u));
     return u.serve()
         .then(() => checked())
         .then(() => {
@@ -4113,7 +4165,7 @@ function testIdrive7(certs) {
         .then((err) => {
             ok('idrive7: its Remove runs the deploy tool\'s uninstall; it shows not installed', err === null &&
                 /^uninstall redline --yes$/m.test(fs.readFileSync(deployLog, 'utf8')) && !comp('redline').installed, `${err} ${JSON.stringify(comp('redline'))}`);
-            return until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched');
+            return waitIcons(u, 'cauliflowermossgrape_idrive7-apps');
         })
         .then(() => {
             const iconOf = (id) => comp(id).icon && fs.readFileSync(comp(id).icon);
@@ -4133,7 +4185,7 @@ function testIdrive7(certs) {
                 'then each place it names until one is there), an installed app\'s too',
             first.length === 6 && first.filter((u) => /car_vitals/.test(u)).length === 1 && first.every((u) => /^raw:/.test(u)), first.join(' '));
             mark = seen.length;
-            return u.check().then(() => until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
+            return u.check().then(() => waitIcons(u, 'cauliflowermossgrape_idrive7-apps'));
         })
         .then(() => {
             ok('requests: a check of an unchanged source reads no icon, kept or missing', iconReads(mark).length === 0, iconReads(mark).join(' '));
@@ -4141,7 +4193,7 @@ function testIdrive7(certs) {
             u = new Updater(conf);
             mark = seen.length;
             return u.serve().then(() => u.refresh()).then(() => u.check())
-                .then(() => until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
+                .then(() => waitIcons(u, 'cauliflowermossgrape_idrive7-apps'));
         })
         .then(() => {
             ok('requests: nor does a restarted updater: a missing icon is remembered', iconReads(mark).length === 0 && comp('gforce').icon,
@@ -4153,7 +4205,7 @@ function testIdrive7(certs) {
             files['more/gforce/icon.png'] = [png(99, 5), 0o644];
             repo.branches.main = ghCommit('cauliflowermossgrape/idrive7-apps', files);
             mark = seen.length;
-            return u.check().then(() => until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
+            return u.check().then(() => waitIcons(u, 'cauliflowermossgrape_idrive7-apps'));
         })
         .then(() => {
             const reads = iconReads(mark);
@@ -4173,7 +4225,7 @@ function testIdrive7(certs) {
             files['apps/car_vitals/icon.png'] = [newCarIcon, 0o644];
             repo.branches.main = ghCommit('cauliflowermossgrape/idrive7-apps', files);
             mark = seen.length;
-            return u.check().then(() => until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
+            return u.check().then(() => waitIcons(u, 'cauliflowermossgrape_idrive7-apps'));
         })
         .then(() => {
             const cv = comp('car_vitals');
@@ -4257,7 +4309,7 @@ function testIcons() {
     const rows = () => u.state().components.filter((c) => c.id === 'twin' || c.installAs === 'twin' || c.listedId === 'twin');
     return u.serve()
         .then(() => u.check())
-        .then(() => u.iconPass)
+        .then(() => waitIcons(u))
         .then(() => {
             const r = rows();
             const bytes = (c) => (c && c.icon ? fs.readFileSync(c.icon) : null);
@@ -4273,7 +4325,7 @@ function testIcons() {
             fs.unlinkSync(fbRow.icon);
             u.iconFailed = {};
             fs.renameSync(path.join(M, 'fb', 'mgu-repo.json'), path.join(M, 'fb-mgu-repo.json'));
-            return u.check().then(() => u.iconPass).then(() => ({ mine, fbFile: fbRow.icon }));
+            return u.check().then(() => waitIcons(u)).then(() => ({ mine, fbFile: fbRow.icon }));
         })
         .then(({ mine, fbFile }) => {
             ok('icons: the pass after a check skips a source that could not be read', u.src.get('fb').status === 'error' &&
@@ -5705,9 +5757,6 @@ function testFirstStart() {
     u = new Updater(Object.assign(conf(), { default_sources: 'cauliflowermossgrape/idrive7-apps:branch' }));
     ok('default sources: none added while sources.json cannot be read', u.stored.length === 1 &&
         fs.readFileSync(path.join(D, 'sources.json'), 'utf8') === newer && !fs.existsSync(path.join(D, 'state', 'default-sources.json')));
-    testDefaultSources();
-    testConversion();
-    return Promise.resolve();
 }
 
 /* Default sources: added once to a unit's sources, never again once removed,
@@ -6335,7 +6384,7 @@ function testAnonymous(certs) {
     const anonRepos = ['anon/cat', 'anon/tree', 'anon/tagged'];
     return u.serve()
         .then(() => quietly(u.check()))
-        .then(() => until(() => rt('cat').icons, (x) => !x, 30000, 'icons fetched'))
+        .then(() => waitIcons(u, 'cat'))
         .then(() => {
             ok('anonymous: a public catalog, a branch and tags are read without one API request', ['cat', 'tree', 'tagged'].every((id) => src(id).status === 'ok') &&
                 anonRepos.every((r) => apiOf(r, mark).length === 0), JSON.stringify(anonRepos.map((r) => apiOf(r, mark).map((x) => x.url))));
@@ -6428,9 +6477,7 @@ function testAnonymous(certs) {
  * request, for a new tag only), and its apps and tools for iDrive 8 only are
  * not for this unit: none is installed. */
 function testCarApps(certs) {
-    process.env.MGU_UPDATER_CONF = path.join(T, 'no-local.conf');
-    const shipped = loadConf().default_sources;
-    delete process.env.MGU_UPDATER_CONF;
+    const shipped = loadConf(path.join(T, 'no-local.conf')).default_sources;
     const M = path.join(T, 'car-apps');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
@@ -6606,7 +6653,8 @@ function testStats(certs) {
                     url: `${API}/repos/${repo}/releases/assets/${path.basename(file)}` } });
         }) }));
     };
-    release('owner/pub-stats', [{ id: 'pub-tool' }, { id: 'bad-tool', bad: true }]);
+    release('owner/pub-stats', [{ id: 'pub-tool' }, { id: 'bad-tool', bad: true },
+        { id: 'full-disk-tool' }, { id: 'full-disk-bad', bad: true }]);
     release('owner/secret-stats', [{ id: 'hidden-tool' }, { id: 'hidden-bad', bad: true }], { private: true, tokens: ['tok-all'] });
     const sources = path.join(M, 'sources.json');
     fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [{ id: 'mgu-store', type: 'file', path: store, builtin: true },
@@ -6627,8 +6675,10 @@ function testStats(certs) {
     const comp = (id) => st().components.find((c) => c.id === id) || {};
     const pinged = () => (u.pinging || Promise.resolve()).then(() => stats.pings.map((p) => JSON.parse(p.body)));
     const checked = () => u.check().then(pinged);
-    const install = (id) => ask(conf.socket, { op: 'install', id })
-        .then(() => until(st, () => !st().busy && !st().components.some((c) => c.queued), 60000, `${id} done`));
+    const install = (id) => ask(conf.socket, { op: 'install', id }).then((err) => {
+        assert.strictEqual(err, null);
+        return until(st, (s) => !s.busy && !s.components.some((c) => c.queued), 60000, `${id} done`);
+    });
     const file = () => JSON.parse(fs.readFileSync(path.join(conf.state_dir, 'stats.json'), 'utf8'));
     // the failures the next ping carries
     const failedNow = () => u.stats.body(u.statsInfo(), Date.now()).events.failed;
@@ -6732,11 +6782,13 @@ function testStats(certs) {
             // a stats.json that cannot be written (a full disk) fails no install and stops no queue
             u.handle({ op: 'stats', on: true, secret: u.secret });
             u.failStatsWrites();
-            return install('bad-tool').then(() => install('pub-tool'));
+            return install('full-disk-bad').then(() => install('full-disk-tool'));
         })
         .then(() => {
-            ok('stats: an unwritable stats file leaves installs and the queue as they are', !st().busy && /does not match/.test(comp('bad-tool').error || '') &&
-                comp('pub-tool').status === 'installed' && !comp('pub-tool').error, JSON.stringify([st().busy, comp('bad-tool'), comp('pub-tool')]));
+            const bad = comp('full-disk-bad');
+            const good = comp('full-disk-tool');
+            ok('stats: an unwritable stats file leaves installs and the queue as they are', !st().busy && /does not match/.test(bad.error || '') &&
+                good.status === 'installed' && !good.error, JSON.stringify([st().busy, bad, good]));
             // refused: the request's error (thrown in it, or its answer)
             let refused = null;
             try {
@@ -6873,7 +6925,8 @@ function main() {
     const step = (name, fn) => (p) => p.then(() => fn()).catch((e) => ok(`${name} scenario`, false, e && e.stack));
     // catalogs, the codes store, tar, the file log, the queue's order, the source library's parts and
     // what rests on stand-ins for the unit's tools are go/'s unit tests (make test)
-    const steps = [['shipped', testShipped], ['offer choice', testOfferChoice],
+    const sourceSteps = [['first start', testFirstStart], ['default sources', testDefaultSources], ['conversion', testConversion]];
+    const steps = [['shipped', testShipped], ['Node readers', testNodeReaders], ['offer choice', testOfferChoice], ...sourceSteps,
         ['installed stamp', testInstalledStamp], ['kept answers', testKeptAnswers], ['store client', testStoreClient], ['content', testContent],
         ['fake deploy', testFakeDeploy], ['deploy timeout', testDeployTimeout], ['build folders', testBuildDisk], ['reboot', testReboot],
         ['safe mode', testSafeMode], ['uids in the daemon', testUidsDaemon], ['uplink', testUplink]];
@@ -6887,6 +6940,9 @@ function main() {
         ['default private source', () => testDefaultPrivate(certs)], ['anonymous GitHub', () => testAnonymous(certs)],
         ['car-apps default source', () => testCarApps(certs)], ['usage statistics', () => testStats(certs)], ['daemon', () => testDaemon(certs, pubDir)]];
     const only = process.env.MGU_TEST_ONLY ? process.env.MGU_TEST_ONLY.split(',') : null;
+    if (only && only.indexOf('sources') >= 0) {
+        only.push(...sourceSteps.map(([name]) => name));
+    }
     for (const name of only || []) {
         assert(steps.concat(net).some(([scenario]) => scenario === name), 'unknown updater scenario: ' + name);
     }

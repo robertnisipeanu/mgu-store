@@ -58,9 +58,9 @@ Object.keys(UNITS).forEach((unit) => fixture.screens().forEach(([name, over, stO
     const out = f.items.filter((it) => {
         const ring = p.layout && !f.values.sourceList && it.act !== (f.values.sourceFilter || {}).act ? RING : 0;
         return !it.reveal && !(it.x - ring >= vp.x - 1 && it.x + it.w + ring <= vp.x + vp.w + 1 &&
-            (!p.layout || (it.y - ring >= vp.y && it.y + it.h + ring <= vp.y + vp.h)));
+            it.y - ring >= vp.y && it.y + it.h + ring <= vp.y + vp.h);
     });
-    eq(out.map((it) => it.label), [], `${unit} ${name}: items and their focus ring in view`);
+    eq(out.map((it) => it.label), [], `${unit} ${name}: items in view including compact layout ring margins where reserved`);
 }));
 
 // the Store tab: side menu, filters, a tile per component with its state
@@ -76,7 +76,10 @@ const subs = f.values.grid.items.map((t) => t.sub);
 eq(f.values.nav.items.map((i) => i.badge), ['', '3', '1', ''], 'badges: updates, new on the stick (not one for another head unit)');
 eq(f.values.online.items[0].text, 'Online');
 eq(text(f, 'subtitle'), 'Downloading 42 % · DOOM');
-ok(screen('store-apps').values.grid.items.every((t) => t.kind === 'app'), 'Apps leaves the tools out');
+const apps = screen('store-apps').values.grid.items;
+eq(apps.map((t) => t.id).sort(), ['car_vitals', 'doom', 'drive_recorder', 'extended_dashboard', 'gauges', 'robertn_store', 'vehicle_control'],
+    'Apps lists every compatible app');
+ok(apps.every((t) => t.kind === 'app'), 'Apps leaves the tools out');
 
 const choices = screen('repositories', { sourceFilter: [] }, { sources: [{ id: null }, { id: 2 }, { id: '' }, { id: 'one', label: 'Same' },
     { id: 'one', label: 'Duplicate' }, { id: 'two', label: 'Same' }, { id: 'stick', usb: true }, { id: 'stick2', type: 'usb' }] });
@@ -282,13 +285,13 @@ setup.components = [Object.assign({}, setup.components[1], { kind: 'tool', statu
 f = frame(fixture.model({}, setup), { textScale: 1, focus: 0, scroll: {} });
 eq(f.values.grid.items.map((t) => [t.id, t.sub, t.badge]), [['doom', 'Needs setup', 'installed']], 'a tool that needs setup');
 f = frame(fixture.model({ stack: [{ name: 'main' }, { name: 'app', id: 'doom' }] }, setup), { textScale: 1, focus: 0, scroll: {} });
-eq([f.items[0].label, JSON.stringify(f.items[0].act)], ['Set up', JSON.stringify({ do: 'setup', id: 'doom' })], 'Set up on its page');
+eq([f.items[0].label, f.items[0].act], ['Set up', { do: 'setup', id: 'doom' }], 'Set up on its page');
 setup.components[0].pendingReboot = true;
 f = frame(fixture.model({ stack: [{ name: 'main' }, { name: 'app', id: 'doom' }] }, setup), { textScale: 1, focus: 0, scroll: {} });
 eq([text(f, 'note1'), f.items[0].label], ['Needs setup', 'Set up'], 'its page says Needs setup, also with a restart pending');
 setup.components[0].error = 'setup failed: activate exited 3';
 f = frame(fixture.model({ stack: [{ name: 'main' }, { name: 'app', id: 'doom' }] }, setup), { textScale: 1, focus: 0, scroll: {} });
-eq([f.items[0].label, JSON.stringify(f.items[0].act)], ['Try again', JSON.stringify({ do: 'setup', id: 'doom' })], 'a failed Set up: Try again sets it up again');
+eq([f.items[0].label, f.items[0].act], ['Try again', { do: 'setup', id: 'doom' }], 'a failed Set up: Try again sets it up again');
 // a queued removal cannot be requested again
 later.components[1] = Object.assign({}, later.components[1], { status: 'installed', installed: '1.0.1', nextStart: 'remove' });
 eq(laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'doom' }] }).items.map((i) => i.label).slice(0, -4),
@@ -471,6 +474,9 @@ const withoutNetwork = screen('settings', {}, { uplink: null, proxy: null });
 eq(withoutNetwork.labels.includes('Network options'), false);
 eq(withoutNetwork.items.find((b) => b.label === 'Accounts').y, f.items.find((b) => b.label === 'Wi-Fi').y,
     'without network controls the shortcuts start at the top');
+f = screen('stats');
+eq([f.items[0].label, f.items[0].act, f.values.rows.items[0].right], ['Share anonymous usage statistics', { do: 'stats-toggle' }, 'toggle:on']);
+ok(text(f, 'about').includes('once a day') && text(f, 'about').includes('You can turn this off here.'), 'frequency and opt-out on the statistics page');
 f = screen('system');
 eq(text(f, 'unit'), 'iDrive 7 · BMW MGU P18_23w44.2-1-3 mgu-high');
 eq(text(f, 'versions'), 'Updater 0.4.0 · Store 0.7.0 · Renderer mgu-renderd 1.1.0');
@@ -826,6 +832,12 @@ eq([text(f, 'title'), text(f, 'field')], ['Proxy', 'socks5://192.168.8.1:7891'])
 f = screen('login');
 eq([text(f, 'code'), text(f, 'status'), f.values.qr.text], ['WDJB-MJHT', 'Waiting for sign-in', 'https://github.com/login/device']);
 eq(own(f), ['Cancel', 'Back']);
+const oversized = { login: { url: 'https://example.test/' + 'x'.repeat(4096), code: 'WDJB-MJHT', status: 'pending' } };
+for (let i = 0; i < 2; i++) {
+    const errors = screen('login', {}, oversized).rec.errors;
+    ok(errors && errors.some((e) => /^qr:/.test(e)), 'an oversized URL never draws the cached sign-in code');
+}
+eq(screen('login').rec.errors, null, 'the valid sign-in code still draws');
 f = screen('phone');
 eq(own(f), ['Phone access', 'Back']);
 ok(/#t=6f1c/.test(f.values.qr.text), 'the access URL as QR code');
@@ -875,6 +887,13 @@ Object.keys(UNITS).forEach((u) => {
     const g = screen('offer', {}, listedElsewhere);
     eq([g.screen, text(g, 'name'), g.labels.indexOf('Install') >= 0], ['app', 'Radar', true],
         'an offer page whose app another source lists turns into that app\'s page');
+}
+
+// An unusable output path makes sure name validation runs before any recording.
+for (const [names, unknown] of [[['missing'], 'missing'], [['login', 'missing', 'bogus'], 'missing, bogus']]) {
+    const result = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'shots.js'), __filename, ...names], { encoding: 'utf8' });
+    eq(result.status, 1, 'reject unknown screenshot names');
+    ok(result.stderr.includes('unknown screen(s): ' + unknown), result.stderr);
 }
 
 console.log(`screens: ${fixture.screens().length} screens in ${Object.keys(UNITS).length} boxes, ${checks} checks pass`);

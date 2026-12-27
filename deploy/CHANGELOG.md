@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep other apps’ download caches intact during removal and close log files when starting the pairing service fails.
+
 ## 0.8.56
 
 - iDrive 7: when the restarted app manager rejects a first install, the install fails right away with the installer's reason instead of "no registry entry" after 10 minutes. An install that does not finish in time says what the installer is doing.

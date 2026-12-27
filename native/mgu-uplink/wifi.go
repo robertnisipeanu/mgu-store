@@ -587,13 +587,17 @@ func (p *wifiProvider) updateNetworks(st *wifiStatus, ws map[string]string, idle
 	p.mu.Unlock()
 	if joining != "" {
 		p.stuckSince = nil
+		connected := st.Link == "connected" && st.SSID == joining
+		saved := connected && p.finishJoin(now, st)
+		// LIST_NETWORKS includes the pending network even before SAVE_CONFIG.
+		if joinNew && !saved {
+			st.Saved = without(st.Saved, joining)
+		}
 		switch {
-		case st.Link == "connected" && st.SSID == joining:
-			if p.finishJoin(now, st) {
+		case connected:
+			if saved {
 				logf("wifi: joined %q", joining)
 				joining = ""
-			} else if joinNew {
-				st.Saved = without(st.Saved, joining)
 			}
 		case !p.saveRetry.IsZero():
 			if ws["wpa_state"] == "" {
@@ -634,9 +638,6 @@ func (p *wifiProvider) updateNetworks(st *wifiStatus, ws map[string]string, idle
 		default:
 			if st.Link != "connected" {
 				st.Link, st.SSID = "connecting", joining
-			}
-			if joinNew {
-				st.Saved = without(st.Saved, joining)
 			}
 		}
 		p.mu.Lock()

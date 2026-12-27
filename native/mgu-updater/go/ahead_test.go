@@ -19,10 +19,13 @@ import (
 	"time"
 )
 
-// TestMain: the test program is also the download child the updater starts.
+// TestMain: the test program is also the updater's download and file-writing child.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "fetch" {
 		os.Exit(fetchMain(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "write-as" {
+		os.Exit(writeAsMain(os.Args[2:]))
 	}
 	os.Exit(m.Run())
 }
@@ -497,6 +500,20 @@ func buildNode(t *testing.T) string {
 	return node
 }
 
+func TestAheadBuildTurn(t *testing.T) {
+	turn := &prep{id: "one", entry: builtApp("one"), turn: true, done: newFuture()}
+	next := &prep{id: "two", entry: builtApp("two"), ahead: true}
+	u := &updater{atTurn: turn}
+	if u.mayBuild(next) {
+		t.Error("a build ahead before the running install takes its build slot")
+	}
+	turn.slot = "build"
+	u.building = map[string]bool{turn.slot: true}
+	if !u.mayBuild(next) {
+		t.Error("a build ahead cannot start beside the running build")
+	}
+}
+
 // TestAheadBuilds: builds run side by side, each as a uid of its own; beside
 // an install a new one starts only when no other is under way. A cancelled one
 // ends alone, and the deploy tool's own install waits for those that use it.
@@ -519,11 +536,6 @@ func TestAheadBuilds(t *testing.T) {
 	a := newAheadUnit(t, &buildReader{script: script}, uids, builtApp("one"), builtApp("two"), builtApp("three"), listedApp("mgu-deploy", "1.0.0"))
 	a.gate["one"] = make(chan struct{})
 	a.start("one", "two", "three")
-	a.locked(func() {
-		if a.atTurn != nil && a.atTurn.slot == "" && a.atTurn.scripted() && !a.atTurn.ended() && a.mayBuild(&prep{id: "two", entry: builtApp("two")}) {
-			t.Error("a build ahead before that of the item at its turn")
-		}
-	})
 	a.until(t, "all three build while nothing installs", func() bool { return on("one") && on("two") && on("three") })
 	a.locked(func() {
 		roles := map[string]bool{a.atTurn.slot: true, a.ahead["two"].slot: true, a.ahead["three"].slot: true}

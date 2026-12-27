@@ -382,7 +382,7 @@ static int ramp_row(gfx_client *c, uint32_t id) {
 }
 
 int gfx_ramp(gfx_client *c, uint32_t id, int n, const uint32_t *cols) {
-    if (c->dropped) return 0;
+    if (c->dropped || n < 1) return 0;
     int row = ramp_row(c, id);
     if (row < 0) {
         if (c->nramp >= 64) { snprintf(err, sizeof err, "too many ramps"); return -1; }
@@ -395,7 +395,6 @@ int gfx_ramp(gfx_client *c, uint32_t id, int n, const uint32_t *cols) {
         c->ramp[c->nramp].id = id; c->ramp[c->nramp].row = row; c->nramp++;
         list_client(c);
     }
-    if (n < 1) return 0;
     uint8_t px[RAMP_W * 4];
     for (int i = 0; i < RAMP_W; i++) {
         float f = n == 1 ? 0 : (i / (float)(RAMP_W - 1)) * (n - 1);

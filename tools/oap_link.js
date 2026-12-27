@@ -601,9 +601,9 @@ function requiresOf(source) {
         const before = source.slice(0, m.index);
         const after = source.slice(m.index + 'require'.length);
         try {
-            nodeCheck('module.js', before + '(require)' + after);
+            nodeCheck('module.js', before + 'new require' + after);
         } catch (e) {
-            continue; // A member name cannot be parenthesized.
+            continue; // A member name cannot start a constructor expression.
         }
         try {
             nodeCheck('module.js', before + '@' + after);

@@ -2,6 +2,7 @@
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -22,6 +23,19 @@ static void drain(void)
 
 int main(void)
 {
+    /* Leave room for just the first pipe. Both descriptors must be free for a retry. */
+    struct rlimit limit;
+    int fd[2];
+    if (getrlimit(RLIMIT_NOFILE, &limit) || pipe(fd)) return 1;
+    close(fd[0]); close(fd[1]);
+    struct rlimit tight = { fd[1] + 1, limit.rlim_max };
+    if (setrlimit(RLIMIT_NOFILE, &tight)) return 1;
+    CHECK(gate_start("true") < 0 && gate_fd() < 0, "cannot start with only one pipe");
+    int retry = pipe(fd);
+    CHECK(retry == 0, "failed gate start released both descriptors");
+    if (!retry) { close(fd[0]); close(fd[1]); }
+    if (setrlimit(RLIMIT_NOFILE, &limit)) return 1;
+
     gate_start("printf 'foreground 12204 12205\\ncovered 12204\\n' >&3; sleep 0.5");
     for (int i = 0; i < 20 && !gate_covered(12204); i++) {
         struct pollfd p = { gate_fd(), POLLIN, 0 };

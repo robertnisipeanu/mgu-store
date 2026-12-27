@@ -29,8 +29,7 @@ set -- "$LIB"/oap-mainapp*/preinstalled_apps/robertn_store@*.tgz
 
 echo "another Store's updater or deploy tool is in place ($(value store_app)): this Store's go back in"
 work=$RUN/mgu-store-guard
-rm -rf "$work" && mkdir -p "$work" && tar xzf "$HERE/mgu-deploy.tgz" -C "$work" || exit 1
+rm -rf "$work" && mkdir -p "$work" || exit 1
+trap 'rm -rf "$work"' EXIT
+tar xzf "$HERE/mgu-deploy.tgz" -C "$work" || exit 1
 sh "$work/files/mgu-deploy.sh" install --artifact "$HERE/mgu-deploy.tgz" --artifact "$HERE/mgu-updater.tgz" --repair --keep-safe-mode --yes
-code=$?
-rm -rf "$work"
-exit $code

@@ -79,7 +79,7 @@ int main(void)
 
     /* RECTS: regions and their pixels, as the client sends them */
     static uint8_t buf[1 << 16];
-    int rects[DBR_MAX_RECTS][4];
+    int rects[65][4];
     const uint8_t *px;
     const int two[2][4] = { { 0, 0, 10, 2 }, { 300, 190, 20, 10 } };
     size_t n = rects_payload(buf, two, 2);
@@ -95,8 +95,15 @@ int main(void)
     CHECK(dbr_rects(buf, n, 320, 200, 1, rects, &px) < 0, "empty region");
     put16(buf, 0);
     CHECK(dbr_rects(buf, 4, 320, 200, 1, rects, &px) < 0, "no region");
-    put16(buf, DBR_MAX_RECTS + 1);
-    CHECK(dbr_rects(buf, sizeof buf, 320, 200, 1, rects, &px) < 0, "too many regions");
+    int singles[65][4] = {0};
+    for (int i = 0; i < 65; i++) {
+        singles[i][0] = i;
+        singles[i][2] = singles[i][3] = 1;
+    }
+    n = rects_payload(buf, singles, 64);
+    CHECK(dbr_rects(buf, n, 320, 200, 1, rects, &px) == 64, "64 regions");
+    n = rects_payload(buf, singles, 65);
+    CHECK(dbr_rects(buf, n, 320, 200, 1, rects, &px) < 0, "65 regions");
     /* overlapping regions adding up to more than a frame */
     const int over[2][4] = { { 0, 0, 4, 4 }, { 0, 0, 4, 4 } };
     n = rects_payload(buf, over, 2);
@@ -135,12 +142,14 @@ int main(void)
     uint32_t o2[2];
     dbr_blit((uint8_t *)o2, 2, 1, one, xrgb, 1, 1, DBR_FMT_XRGB8888, lut);
     CHECK(o2[0] == 0xff010203u && o2[1] == 0xff010203u, "xrgb blit %08x", o2[0]);
+    memset(o2, 0, sizeof o2);
     dbr_blit((uint8_t *)o2, 2, 1, one, rgba, 1, 1, DBR_FMT_RGBA8888, lut);
-    CHECK(o2[0] == 0xff010203u, "rgba blit %08x", o2[0]);
+    CHECK(o2[0] == 0xff010203u && o2[1] == 0xff010203u, "rgba blit %08x %08x", o2[0], o2[1]);
     /* the picture at its own size as opaque RGBA bytes: each format, INDEX8 through the palette */
     uint8_t q[4];
     dbr_rgba(q, xrgb, 1, 1, DBR_FMT_XRGB8888, lut);
     CHECK(q[0] == 1 && q[1] == 2 && q[2] == 3 && q[3] == 255, "xrgb picture");
+    memset(q, 0, sizeof q);
     dbr_rgba(q, rgba, 1, 1, DBR_FMT_RGBA8888, lut);
     CHECK(q[0] == 1 && q[1] == 2 && q[2] == 3 && q[3] == 255, "rgba picture");
     dbr_rgba(q, idx + 3, 1, 1, DBR_FMT_INDEX8, lut);
