@@ -285,8 +285,27 @@ static void test_displays(void)
     ready = got(E_READY, 0, NULL); x = got(X_READY, 0, NULL);
     CHECK(ready && ready[1] == 2880 && ready[2] == 960 && x && x[7] == 0 && x[8] == 76 && x[9] == 2880 && x[10] == 764,
           "iDrive 8 keeps the title and climate strips");
-    drop_app(c);
+
+    c->nclaim = 1;
+    c->uid = 12205;
+    CHECK(close_on_hmi_touch(c, 812, 894), "a layer without a foreground gate closes on the climate bar");
+    strcpy(cfg.foreground_gate, "gate");
+    CHECK(!close_on_hmi_touch(c, 0, 840) && !close_on_hmi_touch(c, 2879, 959),
+          "the climate bar leaves a native layer to the foreground gate");
+    CHECK(close_on_hmi_touch(c, 140, 38) && close_on_hmi_touch(c, 812, 839),
+          "Home and unclaimed content dismiss the layer");
+    CHECK(close_on_hmi_touch(c, 2880, 894) && close_on_hmi_touch(c, 812, 960),
+          "off-screen coordinates do not count as climate controls");
+    c->dialect = DIALECT_ITERIO;
+    CHECK(close_on_hmi_touch(c, 1440, 895), "a legacy layer closes even with a foreground gate");
+    c->dialect = DIALECT_NATIVE;
+    c->uid = 0;
+    CHECK(close_on_hmi_touch(c, 1440, 895), "root layers bypass the foreground gate");
+    c->uid = 12205;
     o_mode((void *)1, NULL, WL_OUTPUT_MODE_CURRENT, 1920, 720, 60000);
+    CHECK(close_on_hmi_touch(c, 812, 719) && close_on_hmi_touch(c, 812, 894), "iDrive 7 has no climate bar");
+    cfg.foreground_gate[0] = 0;
+    drop_app(c);
 }
 
 static void test_yield(void)

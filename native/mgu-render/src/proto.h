@@ -130,7 +130,7 @@ enum {
 /* daemon -> client, iterio and native */
 enum {
     EI_TOUCH = 105,   /* u32 phase (1 down, 2 move, 3 up), f32 x, f32 y logical px: a gesture that began in a claim */
-    EI_CLOSED = 106,  /* (none) the HMI was touched outside the claims: the user left the app, it is hidden (SHOW 0) */
+    EI_CLOSED = 106,  /* (none) an unclaimed HMI gesture hid the app (SHOW 0) */
 };
 
 /* daemon -> client, native only */

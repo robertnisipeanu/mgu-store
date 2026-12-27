@@ -1192,11 +1192,19 @@ void touch_finger(int slot, int phase, int id, int x, int y) {
     c->tr_touches++;
 }
 
-/* the HMI was touched: layer apps that claim close (an embed app's page is the HMI's to leave) */
-void touch_outside(void) {
+static int close_on_hmi_touch(const client *c, int x, int y) {
+    if (!c->nclaim || c->mode != MODE_LAYER || c->dialect == DIALECT_DBR || c->overlay) return 0;
+    /* The gate distinguishes a temperature adjustment from opening Climate Control for native apps.
+     * A legacy layer can stay up when the gate reports no app. */
+    if (idrive8() && x >= 0 && x < screen_w && y >= ID8_CLIMATE_Y && y < screen_h)
+        return c->dialect != DIALECT_NATIVE || !gate_applies(c);
+    return 1;
+}
+
+void touch_outside(int x, int y) {
     for (int i = 0; i < MAX_CLIENTS; i++) {
         client *c = clients[i];
-        if (!c || !c->nclaim || c->mode != MODE_LAYER || c->dialect == DIALECT_DBR || c->overlay || !shown(c)) continue;
+        if (!c || !close_on_hmi_touch(c, x, y) || !shown(c)) continue;
         c->visible = 0;
         apply_visibility(c);
         send_msg(c, EI_CLOSED, NULL, 0);
@@ -1351,7 +1359,7 @@ static void make_current_any(client *c) {
 
 static void app_area(int r[4]) {
     if (cfg.app_area[2]) { memcpy(r, cfg.app_area, 4 * sizeof *r); return; }
-    if (screen_w == 2880 && screen_h == 960) { r[0] = 0; r[1] = 76; r[2] = 2880; r[3] = 764; }
+    if (idrive8()) touch_auto_area(screen_w, screen_h, r);
     else { r[0] = 108; r[1] = 82; r[2] = 1790; r[3] = 638; }
 }
 
