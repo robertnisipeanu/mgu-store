@@ -16,8 +16,7 @@
  * the other's port. Each diverts only while one of its own apps is shown with claims, so they take turns. Were
  * both in at once, the first chain to see a PDU takes it; on lo our rule lets IterioDev's re-injections (from
  * 30569) through as well as ours, and his catches ours, so a PDU passes each renderer at most once.
- * A gesture that goes to the HMI while apps claim closes them (E_CLOSED): the user tapped the HMI, e.g. its home
- * button - with no claim left the rule goes, and the rest of that gesture reaches the HMI directly.
+ * If an HMI gesture closes the last claiming app, the rule goes and the rest of the gesture reaches the HMI directly.
  *
  * Fail open: no claim -> no rule. A guard process (forked at start) gets a heartbeat; when the renderer dies it
  * removes the rule, when it hangs with the rule in place (no beat for GUARD_MS) it removes the rule and kills it.
@@ -187,7 +186,7 @@ static int touch_rules(const char *iface, const char *saddr)
 void touch_auto_area(int w, int h, int area[4])
 {
     area[0] = area[1] = area[2] = area[3] = 0;
-    if (w == 2880 && h == 960) { area[1] = 76; area[2] = 2880; area[3] = 764; }   /* iDrive 8: title strip, climate bar */
+    if (w == 2880 && h == 960) { area[1] = 76; area[2] = w; area[3] = ID8_CLIMATE_Y - area[1]; }
     /* iDrive 7: the whole screen. A tap nobody claims goes to the HMI, so the back arrow works wherever an app does
      * not claim the back column; an app drawn over the column (a fill layout) may claim it. Status icons are never
      * claimed. */
@@ -365,7 +364,7 @@ parsed:
             int slot = touch_owner_at(x[k], y[k], !aw || (x[k] >= ax && y[k] >= ay && x[k] < ax + aw && y[k] < ay + ah));
             owner = slot >= 0 ? slot : HMI;
             first = id[k];
-            if (owner == HMI) touch_outside();   /* e.g. the HMI's home button: the shown app is left */
+            if (owner == HMI) touch_outside(x[k], y[k]);
         }
     }
     int app = owner >= 0 || owner == GONE;

@@ -6,6 +6,8 @@
  * goes to that app (E_TOUCH) and the HMI never sees it; everything else is forwarded to the HMI unchanged.
  */
 
+enum { ID8_CLIMATE_Y = 840 };
+
 /* iface: where the display's PDUs arrive (the car: "vlan73", from saddr 160.48.199.115; "lo": a local sender);
  * saddr may be empty. area x,y,w,h (screen px) apps may claim, w 0 = all. Forks the guard: call
  * before the compositor connection. -1 = off. */
@@ -29,6 +31,6 @@ void touch_send(int slot, int phase, int x, int y); /* E_TOUCH to it (phase 1 do
 void touch_finger(int slot, int phase, int id, int x, int y); /* X_FINGER to it, if it asked (X_FINGERS): every
                                                        finger, id = the display's finger id (0..15); phase 4 (CANCEL)
                                                        a finger whose UP was lost, only while the app is shown */
-void touch_outside(void);                           /* a gesture went to the HMI: the claiming apps close */
+void touch_outside(int x, int y);                   /* first finger down in a gesture owned by the HMI (screen px) */
 
 #endif

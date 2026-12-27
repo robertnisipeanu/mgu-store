@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iDrive 8, adjusting the temperature keeps the Store and other foreground-tracked native layer apps visible. Opening Climate Control still hides them.
+
 ## 0.8.7
 
 - Recover from interrupted display connections and failed frame reads. Release unused video buffers when the stream changes format.

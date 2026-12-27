@@ -310,10 +310,15 @@ disconnected once so they connect again to that.
   every finger as X_FINGER (phase, finger id, x, y) instead. A finger that was down and is missing from a report, or
   goes down again, lost its UP (a lost datagram, the divert taken out while the HMI covered the app, the app hidden):
   it is let go first, with no TOUCH, and as X_FINGER cancel only to an app still on screen. An app that goes off
-  screen (X_STATE) drops the fingers it holds. A layer app that claims is hidden
-  and gets CLOSED when the HMI is touched outside its claims; an embed app's
-  page is the HMI's to leave, so it is not closed. A guard process removes the
-  rule if the daemon dies or hangs.
+  screen (X_STATE) drops the fingers it holds. A guard process removes the rule
+  if the daemon dies or hangs.
+- **Dismissal** depends on where the gesture starts. An HMI gesture normally
+  hides claiming layer apps and sends CLOSED.
+  On iDrive 8 (2880×960), a gesture starting in the climate bar (rows 840–959)
+  leaves a foreground-gated `mgu-render/1` layer open. Adjusting the temperature
+  keeps the app visible. Opening Climate Control hides it through the foreground
+  gate and the app gets X_STATE. Legacy and ungated layers get CLOSED.
+  HMI gestures do not close embeds, display-bridge clients or configured overlays.
 - **Controller**: GRAB / X_GRAB keeps `/run/mgu-renderd/inputgate` fresh
   while the grabbing app is shown, and forwards what arrives on the abstract
   socket `@mgu-renderd-ccu` as CCU / X_CCU: the interface of upstream's
