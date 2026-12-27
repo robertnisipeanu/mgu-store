@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.67
+
 - Keep the sign-in QR code tied to the current address, limit memory use when icons are missing, and fit the usage statistics text in Japanese, Russian and Ukrainian.
 
 ## 0.9.66

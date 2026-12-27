@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.57
+
 - Keep other apps’ download caches intact during removal. Report a failed SSH launch once and detect imports after a line without a semicolon when checking on-demand modules.
 
 ## 0.8.56

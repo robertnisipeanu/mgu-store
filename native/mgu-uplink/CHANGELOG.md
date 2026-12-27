@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.38
+
 - Show a new Wi-Fi network as saved only after saving succeeds. Apply timeout changes to pending iPhone reads.
 
 ## 0.7.37

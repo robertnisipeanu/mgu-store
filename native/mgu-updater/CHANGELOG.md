@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.100
+
 - Retry missing icons on the phone page and keep Wi-Fi errors and the page address current. Avoid attributing disk or processor use to the wrong device or process.
 
 ## 0.8.99

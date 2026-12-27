@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.0.2
+
 - Remove temporary repair files even if the Store repair package cannot be unpacked.
 
 ## 1.0.1
