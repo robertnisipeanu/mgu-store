@@ -175,6 +175,10 @@ jobs:
         with:
           persist-credentials: false
       - run: sh tools/test/run.sh
+      # the 2019 MGU's Node
+      - run: sh tools/test/run.sh
+        env:
+          MGU_TEST_NODE_VERSION: 8.9.4
 
   ci:
     needs: [changes, store, updater, uplink, render, privacy, deploy, tools]
