@@ -589,11 +589,12 @@ function supplyEntry(work, main, files) {
 /* Each module already passed nodeCheck. Replacing the identifier with an
  * invalid token breaks real calls, but leaves examples in comments, text
  * and regex literals parseable. Let the unit's parser handle interpolation
- * and the distinction between division and a regex. */
+ * and the distinction between division and a regex. Node before 8.10 parses
+ * no octal-like escape in a tagged template, so \1 is put in as a string. */
 function requiresOf(source) {
     const names = new Set();
     const gap = String.raw`(?:\s|\/\*(?:(?!\*\/)[\s\S])*\*\/|\/\/[^\r\n]*[\r\n])*`;
-    const call = new RegExp(String.raw`\brequire${gap}\(${gap}(['"])([^'"\r\n]+)\1${gap}\)`, 'g');
+    const call = new RegExp(String.raw`\brequire${gap}\(${gap}(['"])([^'"\r\n]+)${'\\1'}${gap}\)`, 'g');
     let m;
     while ((m = call.exec(source)) !== null) {
         const name = m[2];

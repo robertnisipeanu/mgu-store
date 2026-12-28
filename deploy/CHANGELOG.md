@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Install and build apps on Node 8.9.4 (2019 MGU) again: they were refused with "Octal escape sequences are not allowed in strict mode".
+
 ## 0.8.57
 
 - Keep other apps’ download caches intact during removal. Report a failed SSH launch once and detect imports after a line without a semicolon when checking on-demand modules.
