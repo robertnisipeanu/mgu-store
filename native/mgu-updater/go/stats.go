@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -44,7 +45,7 @@ var (
 	repoRe         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$`)
 	trainRe        = regexp.MustCompile(`^([A-Z][0-9]{2}[A-Z]?_)?[0-9]{2}w[0-9]{2}(\.[0-9]{1,2})?$`)
 	variantRe      = regexp.MustCompile(`^mgu-[a-z0-9]{1,16}$`)
-	trainTailRe    = regexp.MustCompile(`-[0-9]+-[0-9]+$`)
+	trainTrimRe    = regexp.MustCompile(`^[A-Z]_|-[0-9]+-[0-9]+$`) // D_19w31.3-1-3: 19w31.3
 	// what a failure's reason leaves out (statsReason)
 	reasonProxy = regexp.MustCompile(`proxy \S+:[0-9]+`)
 	reasonEmail = regexp.MustCompile(`\S+@\S+`)
@@ -56,6 +57,8 @@ var (
 	reasonVIN   = regexp.MustCompile(`\b[A-HJ-NPR-Z0-9]{17}\b`)
 	reasonStick = regexp.MustCompile(`(/media/|\busb:)[^/\s]+`)
 	reasonQuery = regexp.MustCompile(`\?[^\s)"']*`)
+	// a failure of the car's connection, the first to go from a full list (add)
+	reasonNetwork = regexp.MustCompile(`(no internet \(the uplink is down\)|\([0-9]+ tries\)|: ENOTFOUND|GitHub limit reached\. Try later or sign in\.)$`)
 )
 
 // The ping's MainApp and app uid parts (mainappOf, uidsOf).
@@ -110,7 +113,7 @@ func utcMonth(now float64) string { return time.UnixMilli(int64(now)).UTC().Form
 // unitParts: the I-Step train and hardware variant of the firmware string.
 func unitParts(firmware string) (istep, hw string) {
 	for _, w := range strings.Fields(firmware) {
-		t := trainTailRe.ReplaceAllString(w, "")
+		t := trainTrimRe.ReplaceAllString(w, "")
 		if istep == "" && trainRe.MatchString(t) {
 			istep = t
 		}
@@ -261,7 +264,8 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
-// add: whether entry joined list (statistics on, no same entry there).
+// add: whether entry was taken (statistics on, no same entry there). Past
+// limit the oldest network failure goes, or else the oldest entry.
 func (s *stats) add(list *[]O, limit int, entry O, same func(O) bool) bool {
 	if !s.d.On {
 		return false
@@ -273,7 +277,8 @@ func (s *stats) add(list *[]O, limit int, entry O, same func(O) bool) bool {
 	}
 	*list = append(*list, entry)
 	if len(*list) > limit {
-		*list = (*list)[1:]
+		i := slices.IndexFunc(*list, func(e O) bool { return reasonNetwork.MatchString(str(e, "reason")) })
+		*list = slices.Delete(*list, max(i, 0), max(i, 0)+1)
 	}
 	return true
 }

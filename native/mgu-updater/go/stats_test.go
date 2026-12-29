@@ -243,6 +243,44 @@ func TestStatsFailedWrites(t *testing.T) {
 	}
 }
 
+// A full list keeps the failures that are not the car's connection.
+func TestStatsFailedKeepsRealFailures(t *testing.T) {
+	s := testStats(t)
+	s.failed("real", "owner/repo", "0.8.72 not kept: it cannot fetch the catalog (github.com: no connection in 15 s (5 tries)); 0.8.71 kept", false)
+	for i := range statsMaxFailed {
+		s.failed(fmt.Sprintf("app-%d", i), "owner/repo", "no internet (the uplink is down)", false)
+	}
+	ids := func() string {
+		var out []string
+		for _, e := range s.d.Events.Failed {
+			out = append(out, str(e, "id"))
+		}
+		return strings.Join(out, " ")
+	}
+	if got, want := ids(), "real app-1 app-2 app-3 app-4 app-5 app-6 app-7 app-8 app-9"; got != want {
+		t.Errorf("after network failures: %s, want %s", got, want)
+	}
+	for i := range statsMaxFailed {
+		s.failed(fmt.Sprintf("new-%d", i), "owner/repo", "the build failed (exit 1)", false)
+	}
+	s.failed("late", "owner/repo", "github.com: no data for 30 s (5 tries)", false)
+	if got, want := ids(), "new-0 new-1 new-2 new-3 new-4 new-5 new-6 new-7 new-8 new-9"; got != want {
+		t.Errorf("after real failures: %s, want %s", got, want)
+	}
+}
+
+func TestStatsUnitParts(t *testing.T) {
+	for _, c := range []struct{ firmware, istep, hw string }{
+		{"BMW MGU P18_23w44.2-1-3 mgu-high", "P18_23w44.2", "mgu-high"},
+		{"BMW MGU D_19w31.3-1-3 mgu-high", "19w31.3", "mgu-high"},
+		{"23w50.3", "23w50.3", ""},
+	} {
+		if istep, hw := unitParts(c.firmware); istep != c.istep || hw != c.hw {
+			t.Errorf("unitParts(%q) = %q, %q, want %q, %q", c.firmware, istep, hw, c.istep, c.hw)
+		}
+	}
+}
+
 // A failure names only public sources: another source's repo, catalog URL,
 // host or stick (one removed too) becomes <source>.
 func TestStatsFailedNamesNoOtherSource(t *testing.T) {
