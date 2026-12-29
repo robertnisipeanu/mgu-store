@@ -58,7 +58,7 @@ var (
 	reasonStick = regexp.MustCompile(`(/media/|\busb:)[^/\s]+`)
 	reasonQuery = regexp.MustCompile(`\?[^\s)"']*`)
 	// a failure of the car's connection, the first to go from a full list (add)
-	reasonNetwork = regexp.MustCompile(`(no internet \(the uplink is down\)|\([0-9]+ tries\)|: ENOTFOUND|GitHub limit reached\. Try later or sign in\.)$`)
+	reasonNetwork = regexp.MustCompile(`(internet( to build)? \(the uplink is down\)|no (connection in|data for) [0-9]+ s|: E[A-Z_]+|GitHub limit reached\. Try later or sign in\.)( \([0-9]+ tries\))?$`)
 )
 
 // The ping's MainApp and app uid parts (mainappOf, uidsOf).

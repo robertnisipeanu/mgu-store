@@ -247,8 +247,14 @@ func TestStatsFailedWrites(t *testing.T) {
 func TestStatsFailedKeepsRealFailures(t *testing.T) {
 	s := testStats(t)
 	s.failed("real", "owner/repo", "0.8.72 not kept: it cannot fetch the catalog (github.com: no connection in 15 s (5 tries)); 0.8.71 kept", false)
-	for i := range statsMaxFailed {
-		s.failed(fmt.Sprintf("app-%d", i), "owner/repo", "no internet (the uplink is down)", false)
+	s.failed("server", "owner/repo", "HTTP 503 from github.com (5 tries)", false)
+	for i, reason := range []string{"no internet (the uplink is down)", "no internet (the uplink is down) (6 tries)", "needs internet to build (the uplink is down)",
+		"github.com: ENOTFOUND", "github.com: EREFUSED (5 tries)", "GitHub limit reached. Try later or sign in.",
+		"needs lib 1.0.0 or newer, which did not install from owner/repo: github.com: no data for 30 s (5 tries)"} {
+		s.failed(fmt.Sprintf("net-%d", i), "owner/repo", reason, false)
+	}
+	for i := range 8 {
+		s.failed(fmt.Sprintf("app-%d", i), "owner/repo", "the build failed (exit 1)", false)
 	}
 	ids := func() string {
 		var out []string
@@ -257,8 +263,8 @@ func TestStatsFailedKeepsRealFailures(t *testing.T) {
 		}
 		return strings.Join(out, " ")
 	}
-	if got, want := ids(), "real app-1 app-2 app-3 app-4 app-5 app-6 app-7 app-8 app-9"; got != want {
-		t.Errorf("after network failures: %s, want %s", got, want)
+	if got, want := ids(), "real server app-0 app-1 app-2 app-3 app-4 app-5 app-6 app-7"; got != want {
+		t.Errorf("network failures go first: %s, want %s", got, want)
 	}
 	for i := range statsMaxFailed {
 		s.failed(fmt.Sprintf("new-%d", i), "owner/repo", "the build failed (exit 1)", false)
