@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.101
+
 - Usage statistics keep other failures when connection errors fill the list, and name the firmware of 2019 head units.
 
 ## 0.8.100
