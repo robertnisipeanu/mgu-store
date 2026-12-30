@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An app or tool that Update all installed is not shown as failed when the head unit is busy as the install ends.
+
 ## 0.8.101
 
 - Usage statistics keep other failures when connection errors fill the list, and name the firmware of 2019 head units.

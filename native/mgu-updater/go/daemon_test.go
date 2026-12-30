@@ -621,6 +621,27 @@ func TestDeployToolLines(t *testing.T) {
 	}
 }
 
+// The whole report is taken before the run counts as over, however long each
+// line takes; a process left holding the output does not keep the run.
+func TestDeployToolReportSlow(t *testing.T) {
+	tool := filepath.Join(t.TempDir(), "report-deploy.sh")
+	os.WriteFile(tool, []byte("#!/bin/sh\nsleep 30 &\nfor i in 1 2 3 4 5 6 7 8; do echo \"@batch {\\\"done\\\":\\\"$i\\\"}\"; done\n"), 0o755)
+	u := testUpdater(t, map[string]string{"deploy": tool, "deploy_timeout_s": "20"})
+	var got []string
+	u.mu.Lock()
+	u.batchSaid = func(line string) {
+		time.Sleep(500 * time.Millisecond)
+		got = append(got, line)
+	}
+	start := time.Now()
+	code := u.deployTool(nil)
+	n, took := len(got), time.Since(start)
+	u.mu.Unlock()
+	if code != 0 || n != 8 || took > 15*time.Second {
+		t.Errorf("deployTool: %d of 8 report lines taken when it ended with %d after %s", n, code, took)
+	}
+}
+
 func TestSourceParts(t *testing.T) {
 	d := t.TempDir()
 	// a blob read back is checked without its time on disk rewritten

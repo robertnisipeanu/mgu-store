@@ -601,6 +601,28 @@ exit 1
 	})
 }
 
+// A run that went through without saying what became of one it began: it is
+// installed when its version is the current one and was not before.
+func TestBatchUnsaid(t *testing.T) {
+	b := newBatchUnit(t, &stepReader{}, listedApp("a", "1.0.0"), listedApp("b", "1.0.0"), listedApp("c", "1.0.0"))
+	b.play = func(files map[string]string) int {
+		b.begin(files["b"])
+		b.installed["b"] = "1.0.0"
+		b.begin(files["c"])
+		return 0
+	}
+	b.together(t, "a", "b", "c")
+	b.idle(t)
+	b.locked(func() {
+		b.checkResult(t, "b", "1.0.0")
+		want(t, "c", b.errors["c"], "install failed: the deploy tool did not say what became of it; nothing is installed")
+		if b.origins["c"] != nil {
+			t.Errorf("c has origin %v", b.origins["c"])
+		}
+	})
+	b.checkScratch(t)
+}
+
 func TestPrivacyWaitsForStart(t *testing.T) {
 	dir := t.TempDir()
 	deploy, tool := filepath.Join(dir, "deploy"), filepath.Join(dir, "patch.js")
