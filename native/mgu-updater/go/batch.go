@@ -223,6 +223,9 @@ func (u *updater) runBatch(b *batch) {
 		switch {
 		case it.begun && code == guardStopped:
 			u.batchEnded(it, nil, true)
+		case it.begun && code == 0 && u.tookOver(it.entry, it.before):
+			// a run in which one failed exits with another status
+			u.batchEnded(it, nil, false)
 		case it.begun || !got && code != guardStopped:
 			if code == 0 {
 				why = "the deploy tool did not say what became of it"

@@ -1208,17 +1208,23 @@ func (u *updater) installFailure(entry O, before, why string, refused bool) erro
 		}
 		return fmt.Errorf("%s; nothing changed", why)
 	}
-	now := u.installedVersion(str(entry, "id"), str(entry, "kind"))
 	left := "the previous version was kept"
-	if now == "" {
+	if u.installedVersion(str(entry, "id"), str(entry, "kind")) == "" {
 		left = "nothing is installed"
-	} else if now == str(entry, "version") && filepath.Base(before) != str(entry, "version") {
+	} else if u.tookOver(entry, before) {
 		left = str(entry, "version") + " stays current"
 	}
 	if why != "" {
 		return fmt.Errorf("install failed: %s; %s", why, left)
 	}
 	return fmt.Errorf("install failed; %s", left)
+}
+
+// tookOver: whether entry's version is current and was not before (what
+// current pointed at). Locked.
+func (u *updater) tookOver(entry O, before string) bool {
+	version := str(entry, "version")
+	return u.installedVersion(str(entry, "id"), str(entry, "kind")) == version && filepath.Base(before) != version
 }
 
 // recordInstalled: where the installed item came from; stopped: by the
@@ -1664,23 +1670,35 @@ func (u *updater) deployTool(args []string) int {
 				mu.Unlock()
 			}
 		}
-		var wg sync.WaitGroup
+		// read apart from handling: a report line can wait long for the state lock
+		var read, handled sync.WaitGroup
 		feed := func(r io.Reader) {
-			defer wg.Done()
-			br := bufio.NewReader(r)
-			for {
-				line, err := br.ReadString('\n')
-				if line != "" {
-					handle(strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"))
+			lines := make(chan string, 4096)
+			read.Add(1)
+			handled.Add(1)
+			go func() {
+				defer read.Done()
+				defer close(lines)
+				br := bufio.NewReader(r)
+				for {
+					line, err := br.ReadString('\n')
+					if line != "" {
+						lines <- strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+					}
+					if err != nil {
+						return
+					}
 				}
-				if err != nil {
-					return
+			}()
+			go func() {
+				defer handled.Done()
+				for l := range lines {
+					handle(l)
 				}
-			}
+			}()
 		}
-		wg.Add(2)
-		go feed(stdout)
-		go feed(stderr)
+		feed(stdout)
+		feed(stderr)
 		g := newProcGroup(c.Process.Pid)
 		timedOut := false // and kill: written under g's lock until g.exit()
 		var kill *time.Timer
@@ -1709,9 +1727,10 @@ func (u *updater) deployTool(args []string) int {
 		if unreaped {
 			err = c.Wait()
 		}
-		waitTimeout(&wg, 2*time.Second)
+		waitTimeout(&read, 2*time.Second)
 		closeRead(stdout)
 		closeRead(stderr)
+		handled.Wait()
 		if stopped {
 			mu.Lock()
 			deployErr = fmt.Sprintf("the deploy tool did not finish within %s and was stopped", limit)
