@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.102
+
 - An app or tool that Update all installed is not shown as failed when the head unit is busy as the install ends.
 
 ## 0.8.101
