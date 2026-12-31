@@ -4131,6 +4131,12 @@ function testInplace() {
             write(path.join(c.root.home(13005), 'source', 'package.json'),
                 JSON.stringify({ name: 'another_name', version: '1.0.0', oapAppSettings: { maxDiskUsage: 4294967296 } }));
         }],
+    ['an update its interface generator rejected', () => appArtifact('fixture_app', '1.1.0', true), {
+        FAKE_INPLACE_REASON: 'UPDATE_FAILED', FAKE_INPLACE_ERROR: 'AppManagerStub::_callMethod appManager.update(fixture_app, PLATFORM,) ' +
+        'failed due to Error: AppManager::update (fixture_app, PLATFORM, null)(fixture_app) Package update failed due to Error: ' +
+        "generateSomeipInterfaces::generateSomeipInterfaces({ userId: 13001,\n  lowestUserId: 12200,\n  outputPath: '/x',\n  " +
+        "info: { a: {} } }) failed due to Error: no interface de.bmw.Example\n    at generate (AppManagement.js:1:2)" },
+        'could not update fixture_app 1.1.0: UPDATE_FAILED: generateSomeipInterfaces: no interface de.bmw.Example\n', true],
     ['a fresh install with a reason code', () => appArtifact('second_app', '1.0.0', true), { FAKE_INPLACE_REASON: 'APP_INSTALLATION_FAILED' },
         'could not install second_app 1.0.0: APP_INSTALLATION_FAILED', false],
     ['a fresh install with AppManager\'s message', () => appArtifact('second_app', '1.0.0', true), { FAKE_INPLACE_ERROR:
