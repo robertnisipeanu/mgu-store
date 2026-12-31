@@ -9602,13 +9602,14 @@ function pairMake(f) {
  * one of the two, a first install, iDrive 8, no fallback; app-privacy while
  * the pair in place is not known to be the one the manager runs). had: an
  * answer given before in this run, good while the other script is the same.
+ * privacy: the app-privacy script this run applies before the deploy tool c.
  * A version that does not make a pair, or whose pair failed at a start, is refused. */
-function pairStage(c, dir, had) {
+function pairStage(c, dir, had, privacy) {
     if (PAIR_IDS.indexOf(c.id) < 0 || !pairApplies()) return null;
     var before = currentTarget(path.join(CFG.varOpt, c.id)), f = pairFiles(), key, bad;
     if (!before || before === c.version) return null;
     if (c.id === 'app-privacy') f.privacy = env('MGU_DEPLOY_PRIVACY', path.join(dir, 'patch_mainapp.js'));
-    else { f.build = path.join(dir, 'fallback_build.js'); f.pair = path.join(dir, 'fallback_pair.js'); }
+    else { f.build = path.join(dir, 'fallback_build.js'); f.pair = path.join(dir, 'fallback_pair.js'); if (privacy && fs.existsSync(f.pair)) f.privacy = privacy; }
     if (!fs.existsSync(f.build) || (c.id === 'app-privacy' && (!fs.existsSync(f.privacy) || !pairReady()))) return null;
     key = pairLib().keyOf(f.build, f.privacy);
     if (had && pairLib().sameKey(had.key, key)) return had;
@@ -11076,10 +11077,14 @@ function installRun(args, afresh) {
             validated.push(kept);
         });
         validated = orderArtifacts(validated);
-        /* both of a run are checked together as each is installed; here each on its own, before anything changes */
+        /* both of a run are checked together as each is installed; here each on its own, before anything changes.
+         * An app-privacy that does not wait is applied before the deploy tool's turn: the one it replaces may not
+         * know the edits in the files. */
+        var privacyFirst = null;
         validated = eachArtifact(validated, function (a) {
-            if (a.kind === 'tool') a.pair = pairStage(a.component, path.join(a.dir, 'files'));
+            if (a.kind === 'tool') a.pair = pairStage(a.component, path.join(a.dir, 'files'), null, privacyFirst);
             preflightPrivacy([a]);
+            if (a.kind === 'tool' && a.id === 'app-privacy' && !a.pair) privacyFirst = env('MGU_DEPLOY_PRIVACY', path.join(a.dir, 'files', 'patch_mainapp.js'));
             return a;
         });
         var decisions = {};

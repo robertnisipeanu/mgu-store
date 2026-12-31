@@ -3524,6 +3524,18 @@ function testPairDeployTool() {
         state() === 'applied', JSON.stringify(bad.record()));
     stopHooked(bad);
 
+    // AppManagement.js carries the edits of a later app-privacy than the one installed
+    const later = pairRoot();
+    fs.writeFileSync(later.app, fs.readFileSync(later.app, 'utf8').replace('/*privacy 1.0.0*/', '/*privacy 1.1.0*/'));
+    r = later.run(['install', '--artifact', nextTool((t) => t), '--yes']);
+    check('pair deploy tool: alone, it is refused where the installed app-privacy does not know the edits in the files', r.status === 2 &&
+        r.out.includes('a later edit, 1.1.0') && r.out.includes('nothing was installed'), r.out);
+    r = later.run(['install', '--artifact', pairPrivacy('1.2.0'), '--artifact', nextTool((t) => t), '--yes']);
+    check('pair deploy tool: with an app-privacy that knows them in the same run, both are installed', r.status === 0 && later.versions() === '1.2.0 1.2.0' &&
+        fs.readlinkSync(path.join(later.tool('app-privacy'), 'current')) === 'versions/1.2.0' &&
+        fs.readlinkSync(later.p('var/opt/mgu-deploy/current')) === `versions/${NEXT}`, `${r.out}\n${later.versions()}`);
+    stopHooked(later);
+
     // back to a deploy tool from before fallback_pair.js: its own boot unit, laid before the switch
     const target = root.p(`var/opt/mgu-deploy/versions/${VERSION}`);
     fs.unlinkSync(path.join(target, 'fallback_pair.js'));
