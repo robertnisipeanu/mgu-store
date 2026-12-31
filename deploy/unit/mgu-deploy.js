@@ -6068,7 +6068,8 @@ function managerReason(r) {
         return "MainApp's CertificateManager did not create the app's keychain (" +
             (m ? 'uidrun exited ' + m[1] : killed ? 'killed after ' + killed[1] + ' s' : 'failed') + ')';
     }
-    line = line.replace(/^AppManagerStub::_callMethod appManager\.\w+\([^)]*\) failed due to ((OAP)?Error: )?/, '')
+    /* MainApp-21's stub has no underscore, and gives the cause as util.inspect does ("{ Error: ...") */
+    line = line.replace(/^AppManagerStub::_?callMethod appManager\.\w+\([^)]*\) failed due to \{? ?((OAP)?Error: )?/, '')
         .replace(/^AppManager::update \([^)]*\)(\([^)]*\))? Package update failed due to ((OAP)?Error: )?/, '')
         .replace(/^AppManager::\w+ Failed due to \{? ?((OAP)?Error: )?/, '');
     if (r.cause && r.error && line.indexOf(r.error) < 0) line = r.error + ': ' + line;
@@ -6153,20 +6154,26 @@ function updateAfterBounce(a, existing) {
     throw fail('the app manager could not update ' + a.id + ' ' + a.version + ' after its restart: ' +
         (r.ranFailed ? managerReason(r) : r.why));
 }
-/* The install of a fresh app by the restarted manager. MainApp 8.x installs
- * a listed app by itself at its start, but only logs why it rejected one;
- * MainApp 6.5.5 installs none. So an app not installed once the manager has
- * started up is asked for in place, which gives the reason, or what the
- * install waits for. Without the hook, or when the manager is at the
- * install itself or restarted, it is watched. */
-function installAfterBounce(a) {
-    var r = null;
+/* The install of a fresh app, or the update of existing, by the restarted
+ * manager. MainApp 8.x installs a listed app and updates a re-seeded one by
+ * itself at its start, but only logs why it rejected one; MainApp 6.5.5
+ * installs none. So an app not done once the manager has started up is
+ * asked for in place, which gives the reason, or what the install waits
+ * for. Without the hook, or when the manager is at the install itself or
+ * restarted, it is watched. */
+function installAfterBounce(a, existing) {
+    var r = null, now;
     if (!installState(a).done && fs.existsSync(FALLBACK_COPY) && inplaceHookOf(fs.readFileSync(FALLBACK_COPY, 'utf8')) !== null) {
-        waitStartedUp('installing ' + a.id + ' ' + a.version);
-        if (!installState(a).done) r = installInPlace(a, null);
+        waitStartedUp((existing ? 'updating ' : 'installing ') + a.id + ' ' + a.version);
+        if (!installState(a).done) r = installInPlace(a, existing);
         if (r && r.uid) return r.uid;
-        if (r && r.state === 'failed' && !/^APP_ALREADY_/.test(String(r.error)) && !installState(a).done) {
-            throw fail('the app manager could not install ' + a.id + ' ' + a.version + ': ' + (r.ranFailed ? managerReason(r) : r.why));
+        if (r && r.state === 'failed' && !installState(a).done) {
+            /* "already updated" with the old version in place: the manager sees no newer package */
+            now = r.error === 'APP_ALREADY_UPDATED' ? installedApp(a.id) : null;
+            if (now && now.version !== a.version || !/^APP_ALREADY_/.test(String(r.error))) {
+                throw fail('the app manager could not ' + (existing ? 'update ' : 'install ') + a.id + ' ' + a.version + ': ' +
+                    (r.ranFailed || now ? managerReason(r) : r.why));
+            }
         }
     }
     return watchInstall(a, r && r.why);
@@ -6794,7 +6801,7 @@ function installApp(a, state, decision) {
                 ' cannot be ' + (existing ? 'updated' : 'installed') + ' now: run the install again later');
         }
         uid = existing && !managerRecordsSource() ? updateAfterBounce(a, existing) :
-            existing ? watchInstall(a) : installAfterBounce(a);
+            installAfterBounce(a, existing);
         if (existing && uid !== existing.uid) {
             say(a.id + ' runs as uid ' + uid + ' now; its data follows once the install stands');
         }

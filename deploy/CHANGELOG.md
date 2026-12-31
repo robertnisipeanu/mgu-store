@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- iDrive 7: when the restarted app manager rejects an app's update, the update fails right away with the installer's reason instead of after 10 minutes without one.
+- iDrive 8: a rejected install or update starts with the installer's reason.
+
 ## 0.8.58
 
 - Install and build apps on Node 8.9.4 (2019 MGU) again: they were refused with "Octal escape sequences are not allowed in strict mode".

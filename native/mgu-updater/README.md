@@ -598,7 +598,7 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   check that failed at the head unit's start, with its error as `reason`:
   the names of other sources and the proxy, e-mail addresses, GitHub
   tokens, MAC and IP addresses, anything shaped like a VIN, a stick's name
-  and a URL's query taken out; printable ASCII, at most 160 bytes. It is
+  and a URL's query taken out; printable ASCII, at most 400 bytes. It is
   saved with the file's next write, and at once for an updater version not
   kept. `sources_added` and `sources_removed` compare the sources with the
   last ping's.

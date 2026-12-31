@@ -28,7 +28,8 @@ import (
 const (
 	statsMaxEvents  = 50
 	statsMaxFailed  = 10
-	statsMaxReason  = 160
+	statsMaxReason  = 400 // a failure's
+	statsMaxWhy     = 160 // an edit's not applied
 	statsMaxApps    = 100
 	statsMaxSources = 50
 	statsMaxBytes   = 8192
@@ -53,7 +54,8 @@ var (
 	reasonMAC   = regexp.MustCompile(`\b[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}\b`)
 	reasonIP    = regexp.MustCompile(`\b[0-9]{1,3}(\.[0-9]{1,3}){3}(:[0-9]+)?\b`)
 	reasonIP6   = regexp.MustCompile(`(^|[^0-9A-Za-z_:])\[?(([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4})*)?::([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4})*)?)(%[0-9A-Za-z_.-]+)?\]?(:[0-9]+)?`)
-	reasonSaved = regexp.MustCompile(`^[\x20-\x7e]{1,160}$`)
+	reasonSaved = regexp.MustCompile(`^[\x20-\x7e]{1,400}$`)
+	whyRe       = regexp.MustCompile(`^[\x20-\x7e]{1,160}$`)
 	reasonVIN   = regexp.MustCompile(`\b[A-HJ-NPR-Z0-9]{17}\b`)
 	reasonStick = regexp.MustCompile(`(/media/|\busb:)[^/\s]+`)
 	reasonQuery = regexp.MustCompile(`\?[^\s)"']*`)
@@ -81,11 +83,11 @@ var (
 	patchResults = []string{"applied", "skipped", "refused", "other"}
 )
 
-// statsReason: a failure's message for the ping, without the proxy's
+// statsReason: a failure's message, or an edit's reason, for the ping, without the proxy's
 // name, e-mail addresses and URL credentials, GitHub tokens, MAC and IP
 // addresses, anything shaped like a VIN, a stick's name or a URL's query;
-// printable ASCII, at most statsMaxReason bytes.
-func statsReason(m string) string {
+// printable ASCII, at most limit bytes.
+func statsReason(m string, limit int) string {
 	m = reasonProxy.ReplaceAllString(m, "proxy <proxy>")
 	m = reasonEmail.ReplaceAllString(m, "<email>")
 	m = reasonToken.ReplaceAllString(m, "<token>")
@@ -101,8 +103,8 @@ func statsReason(m string) string {
 			b[i] = '_'
 		}
 	}
-	if len(b) > statsMaxReason {
-		b = b[:statsMaxReason]
+	if len(b) > limit {
+		b = b[:limit]
 	}
 	return strings.TrimSpace(string(b))
 }
@@ -293,7 +295,7 @@ func (s *stats) installed(id, src string) {
 // failed: why an update or install of a public source's component failed;
 // saved at once with save, else with the file's next write.
 func (s *stats) failed(id, src, message string, save bool) {
-	reason := statsReason(message)
+	reason := statsReason(message, statsMaxReason)
 	if statsIDRe.MatchString(id) && repoRe.MatchString(src) && reason != "" &&
 		s.add(&s.d.Events.Failed, statsMaxFailed, O{"id": id, "reason": reason}, func(e O) bool { return e["id"] == id && e["reason"] == reason }) && save {
 		s.save()
@@ -483,10 +485,10 @@ func patchTarget(t O) O {
 			continue
 		}
 		why, _ := reasons[id].(string)
-		if !reasonSaved.MatchString(why) {
+		if !whyRe.MatchString(why) {
 			return nil
 		}
-		if outReasons[id] = statsReason(why); outReasons[id] == "" {
+		if outReasons[id] = statsReason(why, statsMaxWhy); outReasons[id] == "" {
 			return nil
 		}
 	}
