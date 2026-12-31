@@ -9602,14 +9602,15 @@ function pairMake(f) {
  * one of the two, a first install, iDrive 8, no fallback; app-privacy while
  * the pair in place is not known to be the one the manager runs). had: an
  * answer given before in this run, good while the other script is the same.
- * privacy: the app-privacy script this run applies before the deploy tool c.
+ * privacy: the app-privacy script this run applies before the deploy tool c (a copy kept for a repair has none:
+ * the installed one).
  * A version that does not make a pair, or whose pair failed at a start, is refused. */
 function pairStage(c, dir, had, privacy) {
     if (PAIR_IDS.indexOf(c.id) < 0 || !pairApplies()) return null;
     var before = currentTarget(path.join(CFG.varOpt, c.id)), f = pairFiles(), key, bad;
     if (!before || before === c.version) return null;
     if (c.id === 'app-privacy') f.privacy = env('MGU_DEPLOY_PRIVACY', path.join(dir, 'patch_mainapp.js'));
-    else { f.build = path.join(dir, 'fallback_build.js'); f.pair = path.join(dir, 'fallback_pair.js'); if (privacy && fs.existsSync(f.pair)) f.privacy = privacy; }
+    else { f.build = path.join(dir, 'fallback_build.js'); f.pair = path.join(dir, 'fallback_pair.js'); if (privacy && fs.existsSync(privacy) && fs.existsSync(f.pair)) f.privacy = privacy; }
     if (!fs.existsSync(f.build) || (c.id === 'app-privacy' && (!fs.existsSync(f.privacy) || !pairReady()))) return null;
     key = pairLib().keyOf(f.build, f.privacy);
     if (had && pairLib().sameKey(had.key, key)) return had;
