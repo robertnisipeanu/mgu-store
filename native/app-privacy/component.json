@@ -1,12 +1,12 @@
 {
   "id": "app-privacy",
   "kind": "tool",
-  "version": "1.8.4",
+  "version": "1.8.5",
   "title": "App privacy",
   "description": "Keeps our apps out of the head unit's backend app reporting and restarts them after a crash",
   "versionFiles": ["patch_mainapp.js"],
   "mguHmi": ["ID7", "ID8"],
-  "requires": { "mgu-deploy": "0.6.3" },
+  "requires": { "mgu-deploy": "0.8.52" },
   "files": [
     { "path": "patch_mainapp.js", "from": "patch_mainapp.js", "mode": "0755" }
   ],

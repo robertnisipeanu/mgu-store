@@ -6264,7 +6264,9 @@ function testPrivacySkipped() {
         edits: [{ id: 'crash-gate', title: 'crash recovery', required: true, result: 'applied' },
             { id: 'backend-inventory', title: 'backend app inventory', required: false, result: 'applied' },
             { id: 'update-availability-sweep', title: 'update-availability sweep', required: false,
-                result: 'skipped-not-found' }] }], history: [] };
+                result: 'skipped-not-found' }] }],
+        history: [{ time: '2026-10-31T10:00:00.000Z', command: 'apply', appPrivacy: '1.8.1', state: 'patched' },
+            { time: '2026-11-01T09:00:00.000Z', command: 'boot', appPrivacy: '1.7.0', state: 'mismatch' }] };
     write(root.p('var/opt/app-privacy/edit-record.json'), JSON.stringify(record));
     check('privacy record: status --json carries app-privacy\'s record as it is',
         JSON.stringify(root.status().app_privacy_record) === JSON.stringify(record), JSON.stringify(root.status()));
@@ -6272,6 +6274,8 @@ function testPrivacySkipped() {
     check('privacy record: status names the last run and the skipped edits in one line', r.status === 0 &&
         r.out.includes('app-privacy: patched on MainApp 8.2.10 (apply 2026-11-01T10:00:00.000Z); ' +
             '1 of 2 privacy edits applied; skipped: update-availability sweep'), r.out);
+    check('privacy record: status lists the runs before it, oldest first', r.out.includes('\n  2026-10-31T10:00:00.000Z apply 1.8.1: patched\n' +
+        '  2026-11-01T09:00:00.000Z boot 1.7.0: mismatch\n'), r.out);
 }
 
 /* iDrive 8: MainApp-21 is never bounced for app-privacy; its patch takes

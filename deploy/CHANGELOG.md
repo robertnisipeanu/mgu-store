@@ -5,6 +5,10 @@
 - iDrive 7: when the restarted app manager rejects an app's update, the update fails right away with the installer's reason instead of after 10 minutes without one.
 - iDrive 8: a rejected install or update starts with the installer's reason.
 
+## 0.8.60
+
+- `status` lists the App privacy versions that ran on the head unit and what each found.
+
 ## 0.8.59
 
 - `first-install` works again on a head unit whose app manager carries changes from a newer App privacy than the one installed.
