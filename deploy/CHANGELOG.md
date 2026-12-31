@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.62
+
 - An app the installer rejects for the car interfaces it declares shows the reason.
 
 ## 0.8.61
