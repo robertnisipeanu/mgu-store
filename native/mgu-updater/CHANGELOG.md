@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.103
+
 - Usage statistics keep more of a failure's text, so its cause is not cut off.
 
 ## 0.8.102
