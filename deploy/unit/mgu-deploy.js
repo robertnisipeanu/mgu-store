@@ -5728,8 +5728,8 @@ function listLocalOnly(id) {
     writeAtomic(file, JSON.stringify(listed.concat([id])) + '\n', 0o644);
     chownMaybe(file, MGR_UID, MGR_UID);
 }
-function privacyApplyQuiet(extra) {
-    var tool = privacyTool(), args = [tool, 'apply', '--json'];
+function privacyApplyQuiet(extra, script) {
+    var tool = script || privacyTool(), args = [tool, 'apply', '--json'];
     if (!fs.existsSync(tool)) return null;
     if (extra) args = [tool, 'apply'].concat(extra).concat(['--json']);
     return run(CFG.node, args, { allowFail: true, timeout: 120000 });
@@ -9180,25 +9180,31 @@ function checkJsSyntax(file, label) {
 /* The fallback copy of the stock main.js (or of input) with the
  * app-privacy patch on it, in a temporary file; refused when either
  * refuses or the copy does not parse: MainApp would crash on it at every
- * start. */
-function buildPatchedCopy(input) {
-    var tmp = path.join(CFG.run, 'main.fallback-' + process.pid + '.js');
+ * start. privacy: a script not installed yet, which patches a copy of
+ * AppManagement.js too, so nothing in place changes. */
+function buildPatchedCopy(input, privacy) {
+    var tmp = path.join(CFG.run, 'main.fallback-' + process.pid + '.js'), app = tmp + '.app', args = ['--main', tmp];
     mkdirp(CFG.run);
     try {
         buildFallbackCopy(tmp, input);
-        if (fs.existsSync(privacyTool())) {
-            var pr = privacyApplyQuiet(['--main', tmp]);
+        if (privacy && fs.existsSync(appManagementJs())) {
+            fs.writeFileSync(app, fs.readFileSync(appManagementJs()));
+            args.push('--appmanagement', app);
+        }
+        if (privacy || fs.existsSync(privacyTool())) {
+            var pr = privacyApplyQuiet(args, privacy);
             if (!pr || pr.status !== 0) throw refuse('app-privacy refused the fallback copy; not binding it');
             checkJsSyntax(tmp, input || mainJs());
         }
-    } catch (e) { rmrf(tmp); throw e; }
+    } catch (e) { rmrf(tmp); throw e; } finally { rmrf(app); }
     return tmp;
 }
-/* Before a change: the copy can be built (main.js not bound yet). */
-function preflightFallback() {
+/* Before a change: the copy can be built (main.js not bound yet), with
+ * privacy, the app-privacy script applied before it, or the installed one. */
+function preflightFallback(privacy) {
     if (binds() && bindMounted(mainJs())) return;
     if (!fs.existsSync(fallbackUnitSource())) throw refuse(FALLBACK_UNIT + ' missing beside mgu-deploy.js');
-    rmrf(buildPatchedCopy());
+    rmrf(buildPatchedCopy(null, privacy));
 }
 /* The copy is built from the stock main.js, so a bound copy is unmounted
  * for the build and bound again (the old copy when the build refuses).
@@ -9602,13 +9608,14 @@ function pairMake(f) {
  * one of the two, a first install, iDrive 8, no fallback; app-privacy while
  * the pair in place is not known to be the one the manager runs). had: an
  * answer given before in this run, good while the other script is the same.
+ * privacy: the app-privacy script this run applies before the deploy tool c.
  * A version that does not make a pair, or whose pair failed at a start, is refused. */
-function pairStage(c, dir, had) {
+function pairStage(c, dir, had, privacy) {
     if (PAIR_IDS.indexOf(c.id) < 0 || !pairApplies()) return null;
     var before = currentTarget(path.join(CFG.varOpt, c.id)), f = pairFiles(), key, bad;
     if (!before || before === c.version) return null;
     if (c.id === 'app-privacy') f.privacy = env('MGU_DEPLOY_PRIVACY', path.join(dir, 'patch_mainapp.js'));
-    else { f.build = path.join(dir, 'fallback_build.js'); f.pair = path.join(dir, 'fallback_pair.js'); }
+    else { f.build = path.join(dir, 'fallback_build.js'); f.pair = path.join(dir, 'fallback_pair.js'); if (privacy && fs.existsSync(f.pair)) f.privacy = privacy; }
     if (!fs.existsSync(f.build) || (c.id === 'app-privacy' && (!fs.existsSync(f.privacy) || !pairReady()))) return null;
     key = pairLib().keyOf(f.build, f.privacy);
     if (had && pairLib().sameKey(had.key, key)) return had;
@@ -11076,10 +11083,17 @@ function installRun(args, afresh) {
             validated.push(kept);
         });
         validated = orderArtifacts(validated);
-        /* both of a run are checked together as each is installed; here each on its own, before anything changes */
+        /* both of a run are checked together as each is installed; here each on its own, before anything changes.
+         * An app-privacy that does not wait is applied before the deploy tool's and the apps' turn: the one it
+         * replaces may not know the edits in the files. A copy kept for a repair has no script: the installed one. */
+        var privacyFirst = null;
         validated = eachArtifact(validated, function (a) {
-            if (a.kind === 'tool') a.pair = pairStage(a.component, path.join(a.dir, 'files'));
+            if (a.kind === 'tool') a.pair = pairStage(a.component, path.join(a.dir, 'files'), null, privacyFirst);
             preflightPrivacy([a]);
+            if (a.kind === 'tool' && a.id === 'app-privacy' && !a.pair) {
+                var script = env('MGU_DEPLOY_PRIVACY', path.join(a.dir, 'files', 'patch_mainapp.js'));
+                if (fs.existsSync(script)) privacyFirst = script;
+            }
             return a;
         });
         var decisions = {};
@@ -11141,7 +11155,7 @@ function installRun(args, afresh) {
         /* a batch looks at the room for each at its turn */
         if (!batch) checkInstallSpace(work);
         if (apps && !id8) {
-            try { preflightFallback(); } catch (e) {
+            try { preflightFallback(privacyFirst); } catch (e) {
                 if (!batch) throw e;
                 work.filter(isApp).forEach(function (a) { batchFailed(a, e); });
                 work = work.filter(function (a) { return !isApp(a); });
