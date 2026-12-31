@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.8.5
+
 - Requires deploy tool 0.8.52 or newer, which keeps the apps on the head unit's Apps page when an App privacy update fails.
 
 ## 1.8.4

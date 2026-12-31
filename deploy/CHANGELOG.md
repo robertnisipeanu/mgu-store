@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.60
+
 - `status` lists the App privacy versions that ran on the head unit and what each found.
 
 ## 0.8.59
