@@ -4439,6 +4439,19 @@ function testUpdateAfterBounce() {
         current.r.out.includes('could not update fixture_app 1.1.0: APP_ALREADY_UPDATED: ') &&
         current.r.out.includes('Tried to update from 1.0.0 to 1.0.0'), current.r.out);
 
+    // rejected by the manager's own try, which unregistered the app
+    const half = update(Object.assign({ FAKE_MGR_NO_START_UPDATE: 'rejected', FAKE_INPLACE_ERROR: 'AppManagerStub::_callMethod ' +
+        'appManager.install(fixture_app, ) failed due to Error: AppManager::install Failed due to Error: no such interface' }, long));
+    check('update after a bounce: a rejection that unregistered the app is reported with the installer\'s reason, the app put back',
+        half.r.status === 1 && half.ms < 45000 && half.r.out.includes('restarting it so it loads fixture_app 1.0.0 again') && half.root.managerLog().includes('rejected update fixture_app uid 13001') &&
+        half.r.out.includes('could not install fixture_app 1.1.0: no such interface') && half.version === '1.0.0' &&
+        readJson(half.root.entry('fixture_app')).userId === 13001, half.r.out);
+    const again = update({ FAKE_MGR_NO_START_UPDATE: 'rejected', FAKE_MGR_HOMES_HELD: '1' });
+    const uid = (readJsonOrNull(again.root.entry('fixture_app')) || {}).userId;
+    check('update after a bounce: an app its own try unregistered is installed again, under a new uid', again.r.status === 0 &&
+        again.kills === 1 && uid === 13002 && again.r.out.includes('fixture_app runs as uid 13002 now') &&
+        readJson(path.join(again.root.home(uid), 'source', 'package.json')).version === '1.1.0', again.r.out);
+
     const deaf = update({ FAKE_MGR_NO_START_UPDATE: '1', FAKE_INPLACE: 'deaf', MGU_DEPLOY_INPLACE_ACK_MS: '500' });
     check('update after a bounce: a manager that does not take the request is watched, and the timeout says so',
         deaf.r.status === 1 && deaf.r.out.includes('did not install fixture_app 1.1.0 within 3s (uid 13001, ') &&

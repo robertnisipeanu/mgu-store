@@ -6166,6 +6166,12 @@ function installAfterBounce(a, existing) {
     if (!installState(a).done && fs.existsSync(FALLBACK_COPY) && inplaceHookOf(fs.readFileSync(FALLBACK_COPY, 'utf8')) !== null) {
         waitStartedUp((existing ? 'updating ' : 'installing ') + a.id + ' ' + a.version);
         if (!installState(a).done) r = installInPlace(a, existing);
+        /* MainApp unregisters an app early in its update: one it is at, or rejected later on, is asked for
+         * as an install, which runs after it and gives the reason or installs the app */
+        if (r && existing && (r.error === 'not registered' || r.error === 'APP_NOT_INSTALLED')) {
+            existing = null;
+            r = installInPlace(a, null);
+        }
         if (r && r.uid) return r.uid;
         if (r && r.state === 'failed' && !installState(a).done) {
             /* "already updated" with the old version in place: the manager sees no newer package */
