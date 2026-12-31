@@ -3535,6 +3535,26 @@ function testPairDeployTool() {
         fs.readlinkSync(path.join(later.tool('app-privacy'), 'current')) === 'versions/1.2.0' &&
         fs.readlinkSync(later.p('var/opt/mgu-deploy/current')) === `versions/${NEXT}`, `${r.out}\n${later.versions()}`);
     stopHooked(later);
+    // as after a start that could not bind the copy, with an app in the run
+    const unbound = pairRoot();
+    fs.writeFileSync(unbound.app, fs.readFileSync(unbound.app, 'utf8').replace('/*privacy 1.0.0*/', '/*privacy 1.1.0*/'));
+    stopHooked(unbound);
+    unbound.powerCut();
+    const inPlace = sha256(fs.readFileSync(unbound.app)), unknown = pairPrivacy('1.0.9');
+    r = unbound.run(['install', '--artifact', unknown, '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes']);
+    check('pair deploy tool: main.js unbound, an app-privacy that does not know the edits is refused with nothing changed', r.status === 2 &&
+        sha256(fs.readFileSync(unbound.app)) === inPlace, r.out);
+    r = unbound.run(['install', '--artifact', pairPrivacy('1.2.0'), '--artifact', nextTool((t) => t), '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes'],
+        { FAKE_MGR_HOOK: '1', FAKE_MGR_PASS_MS: '60000' });
+    check('pair deploy tool: main.js unbound, one that knows them is installed with the deploy tool and an app, the copy bound', r.status === 0 &&
+        unbound.versions() === '1.2.0 1.2.0' && unbound.binds().length === 1 && unbound.bindSound(), `${r.out}\n${unbound.versions()}`);
+    stopHooked(unbound);
+    const relaid = pairRoot(), service = relaid.p('etc/systemd/system/app-privacy.service');
+    fs.unlinkSync(service);
+    r = relaid.run(['install', '--artifact', nextTool((t) => t), '--yes']);
+    check('pair deploy tool: it installs in a run that lays the installed app-privacy again from its kept copy', r.status === 0 && fs.existsSync(service) &&
+        r.out.includes('laid again from the copy kept here') && fs.readlinkSync(relaid.p('var/opt/mgu-deploy/current')) === `versions/${NEXT}`, r.out);
+    stopHooked(relaid);
 
     // back to a deploy tool from before fallback_pair.js: its own boot unit, laid before the switch
     const target = root.p(`var/opt/mgu-deploy/versions/${VERSION}`);
