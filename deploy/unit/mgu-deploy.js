@@ -9187,7 +9187,7 @@ function buildPatchedCopy(input, privacy) {
     mkdirp(CFG.run);
     try {
         buildFallbackCopy(tmp, input);
-        if (privacy) {
+        if (privacy && fs.existsSync(appManagementJs())) {
             fs.writeFileSync(app, fs.readFileSync(appManagementJs()));
             args.push('--appmanagement', app);
         }
