@@ -6060,7 +6060,10 @@ function ranAndFailed(st, app) {
  * (the manager's message) when the manager gave one beside the reason
  * code, else its error. */
 function managerReason(r) {
-    var text = String(r.cause || r.error || 'no reason given'), line = text.split('\n')[0];
+    /* its interface generator puts its options, inspected over many lines, before the reason */
+    var text = String(r.cause || r.error || 'no reason given')
+        .replace(/(generateSomeipInterfaces)::\1\(\{[^]*?\}\) (failed due to ((OAP)?Error: )?)?/, '$1: ');
+    var line = text.split('\n')[0];
     var told = /keychain of \S+ [^\n]*/.exec(text), m = /uidrun exited with return code (\d+)/.exec(line);
     if (told) return "MainApp's CertificateManager: " + told[0];
     if (/CertificateManager\.js/.test(text)) {
