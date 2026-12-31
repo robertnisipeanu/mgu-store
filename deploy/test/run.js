@@ -4428,6 +4428,68 @@ function testInstallAfterBounce() {
         'the app manager did not take the request within 1s)'), deaf.r.out);
 }
 
+/* MainApp 8.3.2: the restarted manager updates a re-seeded app by itself,
+ * and only logs why it did not. It is asked in place then, as for an install. */
+function testUpdateAfterBounce() {
+    const update = (env) => {
+        const root = fakeRoot();
+        const first = root.run(['install', '--artifact', appArtifact('fixture_app', '1.0.0', true), '--yes']);
+        if (first.status !== 0) throw new Error(`first install failed: ${first.out}`);
+        const kills = root.kills().length;
+        const t0 = Date.now();
+        const r = root.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes'],
+            Object.assign({ FAKE_MGR_HOOK: '1' }, env));
+        stopHooked(root);
+        const pkg = readJsonOrNull(path.join(root.home(13001), 'source', 'package.json')) || {};
+        return { root, r, ms: Date.now() - t0, kills: root.kills().length - kills, version: pkg.version };
+    };
+    const ok = update({});
+    check('update after a bounce: an app the restarted manager updated by itself is not asked for', ok.r.status === 0 &&
+        ok.kills === 1 && ok.version === '1.1.0' && ok.r.out.includes('re-seeded for the update') &&
+        ok.r.out.includes('fixture_app 1.1.0 installed by the app manager as uid 13001') &&
+        !ok.r.out.includes('asking the running app manager'), ok.r.out);
+
+    const asked = update({ FAKE_MGR_NO_START_UPDATE: '1' });
+    check('update after a bounce: one it did not make is made in place, uid kept, no second bounce', asked.r.status === 0 &&
+        asked.kills === 1 && asked.version === '1.1.0' && asked.r.out.includes('updated in place') &&
+        readJson(asked.root.entry('fixture_app')).userId === 13001, asked.r.out);
+
+    const FAILED = 'AppManagerStub::_callMethod appManager.update(fixture_app, PLATFORM,) failed due to Error: ' +
+        'AppManager::update (fixture_app, PLATFORM, null)(fixture_app) ';
+    const long = { FAKE_INPLACE: 'fail', MGU_DEPLOY_WATCH_TIMEOUT_MS: '60000' };
+    const rejected = update(Object.assign({ FAKE_MGR_NO_START_UPDATE: '1', FAKE_INPLACE_REASON: 'UPDATE_FAILED', FAKE_INPLACE_ERROR: FAILED +
+        "Package update failed due to Error: AppManager::install failed due update exceeds 'maxDiskUsage'. Abort update.." }, long));
+    check('update after a bounce: a rejection is reported with the installer\'s reason, without waiting the watch out, rolled back',
+        rejected.r.status === 1 && rejected.ms < 45000 && rejected.kills === 1 && rejected.version === '1.0.0' &&
+        rejected.r.out.includes("could not update fixture_app 1.1.0: UPDATE_FAILED: AppManager::install failed due update exceeds 'maxDiskUsage'") &&
+        rejected.r.out.includes('rolling back fixture_app'), rejected.r.out);
+
+    const current = update(Object.assign({ FAKE_MGR_NO_START_UPDATE: 'current', FAKE_INPLACE_REASON: 'APP_ALREADY_UPDATED', FAKE_INPLACE_ERROR: FAILED +
+        'Cannot update since already updated. Tried to update from 1.0.0 to 1.0.0..' }, long));
+    check('update after a bounce: a manager that sees no newer package says which versions it compared, without waiting the watch out',
+        current.r.status === 1 && current.ms < 45000 && current.version === '1.0.0' && current.root.managerLog().includes('current fixture_app') &&
+        current.r.out.includes('could not update fixture_app 1.1.0: APP_ALREADY_UPDATED: ') &&
+        current.r.out.includes('Tried to update from 1.0.0 to 1.0.0'), current.r.out);
+
+    // rejected by the manager's own try, which unregistered the app
+    const half = update(Object.assign({ FAKE_MGR_NO_START_UPDATE: 'rejected', FAKE_INPLACE_ERROR: 'AppManagerStub::_callMethod ' +
+        'appManager.install(fixture_app, ) failed due to Error: AppManager::install Failed due to Error: no such interface' }, long));
+    check('update after a bounce: a rejection that unregistered the app is reported with the installer\'s reason, the app put back',
+        half.r.status === 1 && half.ms < 45000 && half.r.out.includes('restarting it so it loads fixture_app 1.0.0 again') && half.root.managerLog().includes('rejected update fixture_app uid 13001') &&
+        half.r.out.includes('could not install fixture_app 1.1.0: no such interface') && half.version === '1.0.0' &&
+        readJson(half.root.entry('fixture_app')).userId === 13001, half.r.out);
+    const again = update({ FAKE_MGR_NO_START_UPDATE: 'rejected', FAKE_MGR_HOMES_HELD: '1' });
+    const uid = (readJsonOrNull(again.root.entry('fixture_app')) || {}).userId;
+    check('update after a bounce: an app its own try unregistered is installed again, under a new uid', again.r.status === 0 &&
+        again.kills === 1 && uid === 13002 && again.r.out.includes('fixture_app runs as uid 13002 now') &&
+        readJson(path.join(again.root.home(uid), 'source', 'package.json')).version === '1.1.0', again.r.out);
+
+    const deaf = update({ FAKE_MGR_NO_START_UPDATE: '1', FAKE_INPLACE: 'deaf', MGU_DEPLOY_INPLACE_ACK_MS: '500' });
+    check('update after a bounce: a manager that does not take the request is watched, and the timeout says so',
+        deaf.r.status === 1 && deaf.r.out.includes('did not install fixture_app 1.1.0 within 3s (uid 13001, ') &&
+        deaf.r.out.includes('the app manager did not take the request within 1s)'), deaf.r.out);
+}
+
 const withManifest = (name, manifest, pkgExtra) => {
     const pkg = Object.assign({ name, version: '1.0.0', description: 'deploy test app', mguLocalOnly: true }, pkgExtra);
     const file = path.join(fs.mkdtempSync(path.join(T, 'app-')), `${name}@1.0.0.tgz`);
@@ -12579,6 +12641,13 @@ function testId8Inplace() {
         JSON.stringify(id8Das(f.root)) === JSON.stringify(fb) && !('live8' in id8Custom(f.root)) &&
         !fs.existsSync(f.root.p('var/opt/mgu-deploy/id8/queue/live8@1.0.0.tgz')), fr.out);
 
+    // MainApp-21's own error: its reason first, without the stub's wrapper
+    const w = id8LiveRoot('fail', { FAKE_INPLACE_ERROR: 'AppManagerStub::callMethod appManager.installPackage(live8, /x/live8@1.0.0.tgz,[object Object]) ' +
+        'failed due to { Error: No free user Ids left.\n    at AppManager.installPackage (AppManagement.js:1:2)\n  code: 1 }.' });
+    const wr = w.root.run(['install', '--artifact', rhmiApp('live8', '1.0.0', ['ID8'], { npm: true, acl: ACL, marked: true }), '--yes']);
+    check('id8 in place: MainApp-21\'s error is given without its wrapper', wr.status === 1 &&
+        wr.out.includes('MainApp-21 could not install live8 1.0.0: No free user Ids left.\n'), wr.out);
+
     // an uninstall the hook does not take is queued
     const d = id8LiveRoot('fail', { FAKE_INPLACE_REASON: 'APP_NOT_INSTALLED' });
     write(d.root.entry('first8'), JSON.stringify({ userId: 13005, installationSource: 'PREINSTALLED' }));
@@ -15137,6 +15206,7 @@ const SUITES = [
     testMainApp811,
     testMainApp655,
     testInstallAfterBounce,
+    testUpdateAfterBounce,
     testCertificationProxy,
     testUnknownInterfaces,
     testInterrupted,

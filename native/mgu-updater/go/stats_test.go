@@ -202,11 +202,11 @@ func TestStatsReason(t *testing.T) {
 		{"line one\n\tline two é", "line one line two __"},
 		{"copy of usb:MYSTICK/apps: no catalog", "copy of usb:<stick>/apps: no catalog"},
 	} {
-		if got := statsReason(c.in); got != c.want {
+		if got := statsReason(c.in, statsMaxReason); got != c.want {
 			t.Errorf("statsReason(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
-	if got := statsReason(strings.Repeat("x", 500)); len(got) != statsMaxReason {
+	if got := statsReason(strings.Repeat("x", 500), statsMaxReason); len(got) != statsMaxReason {
 		t.Errorf("a long reason is %d bytes, want %d", len(got), statsMaxReason)
 	}
 }
@@ -384,7 +384,7 @@ func TestStatsPatches(t *testing.T) {
 		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{"variant":"refused"},"reasons":{}`,
 		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{"variant":"applied"},"reasons":{"variant":"x"}`,
 		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{"variant":"refused"},"reasons":{"variant":"café"}`,
-		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{"variant":"refused"},"reasons":{"variant":"` + strings.Repeat("x", statsMaxReason+1) + `"}`,
+		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{"variant":"refused"},"reasons":{"variant":"` + strings.Repeat("x", statsMaxWhy+1) + `"}`,
 		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{"Variant":"applied"},"reasons":{}`,
 		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{},"reasons":{}`,
 		`"target":"carplay","build":"5de62156575d7373","patchable":true,"edits":{` + strings.Join(many, ",") + `},"reasons":{}`,
@@ -421,7 +421,7 @@ func TestStatsBodyPatches(t *testing.T) {
 		t.Fatalf("patches without a report: %s", toJSON(b))
 	}
 	// over statsMaxBytes: the patches' targets go before MainApp's edits, the last first
-	long := strings.Repeat("x", statsMaxReason)
+	long := strings.Repeat("x", statsMaxWhy)
 	var edits, reasons []string
 	for i := 0; i < statsMaxPatched; i++ {
 		edits = append(edits, fmt.Sprintf(`"e%d":"refused"`, i))

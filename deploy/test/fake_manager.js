@@ -34,6 +34,10 @@
  * With $FAKE_MGR_REJECT set ("1", or the ids it is for, comma-separated), a
  * fresh install is rejected (a manifest naming an interface the unit does
  * not have) and leaves nothing.
+ * With $FAKE_MGR_NO_START_UPDATE set, a start updates no re-seeded app; set
+ * to "current", it finds each up to date and marks it BACKEND (MainApp 8.3.2
+ * when it sees no newer package), and to "rejected", it rejects each
+ * update half-way (rejectedUpdate).
  * With $FAKE_MGR_DROP set to an app id, every update first deletes that
  * app's registry entry, as MainApp drops an app whose start fails.
  * With $FAKE_MGR_REUSE_UID set to an app id, an uninstall hands the freed
@@ -294,7 +298,12 @@ function bounce() {
     }
 
     entries().forEach(({ id, entry }) => {
-        if (entry && entry.installationSource === null) update(id);
+        if (!entry || entry.installationSource !== null) return;
+        if (!env.FAKE_MGR_NO_START_UPDATE) update(id);
+        else if (env.FAKE_MGR_NO_START_UPDATE === 'current') {
+            fs.writeFileSync(path.join(appsDir, `${id}.json`), JSON.stringify(Object.assign(entry, { installationSource: 'BACKEND' })));
+            log(`current ${id}`);
+        } else if (env.FAKE_MGR_NO_START_UPDATE === 'rejected') rejectedUpdate(id);
     });
 
     // $FAKE_MGR_HOOK: the respawned child runs the fallback copy's in-place hook, as on the unit

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Usage statistics keep more of a failure's text, so its cause is not cut off.
+
 ## 0.8.102
 
 - An app or tool that Update all installed is not shown as failed when the head unit is busy as the install ends.
