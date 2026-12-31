@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.59
+
 - `first-install` works again on a head unit whose app manager carries changes from a newer App privacy than the one installed.
 
 ## 0.8.58
