@@ -10272,6 +10272,8 @@ function cmdStatus(args, crashList, live, limits, listing) {
         say('app-privacy: ' + lastRun.state + ' on MainApp ' + (lastRun.mainappVersion || 'unknown') + ' (' + lastRun.command +
             ' ' + lastRun.time + ')' + (skippedNow ? '; ' + skippedNow : ''));
     }
+    var history = s.app_privacy_record && Array.isArray(s.app_privacy_record.history) ? s.app_privacy_record.history : [];
+    history.forEach(function (h) { say('  ' + h.time + ' ' + h.command + ' ' + h.appPrivacy + ': ' + h.state); });
     say('display-bridge socket: ' + (s.display_bridge_socket ? 'present' : 'absent'));
     s.display_bridge_todo_on_car.forEach(function (l) { say('  ' + l); });
     say('fallback: ' + (s.fallback.active ? 'active' : 'inactive') +
