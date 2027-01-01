@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.104
+
 - An app whose GitHub catalog has no valid download link fails with that reason instead of "refusing : URL".
 
 ## 0.8.103
