@@ -6,7 +6,6 @@
 #   make test     vet and unit tests (Linux; on a Mac: make test-docker)
 
 GO      ?= go
-# --init: make as a container's first process ignores the signal it ends itself with, and a stopped build runs on forever.
 DOCKER  ?= docker
 BUILD   ?= build
 VERSION ?= $(shell sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' component.json)
@@ -30,6 +29,8 @@ test:
 	$(GO) vet ./...
 	$(GO) test ./...
 
+# Without --init, make is the container's first process, ignores the signal it ends itself with, and a stopped build
+# runs on forever.
 test-docker:
 	docker run --rm --init -v "$(CURDIR)":/src -w /src golang:1.22 make test
 

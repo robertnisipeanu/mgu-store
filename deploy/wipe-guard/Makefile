@@ -5,7 +5,6 @@
 #                       of the library built before (the deploy tests' container)
 #   make test           the library's boot check and helper (test/run.sh: Node 8.16.2 and gcc, Docker)
 
-# --init: make as a container's first process ignores the signal it ends itself with, and a stopped build runs on forever.
 DOCKER ?= docker
 CFLAGS ?= -O2 -g0 -Wall -Wextra -Werror
 CFLAGS += -std=gnu11 -fPIC -fvisibility=hidden
@@ -14,6 +13,8 @@ SHA256 := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo
 TARGET_HASH := $(shell cd docker/target && find . -type f | LC_ALL=C sort | while read -r f; do echo "$$f"; cat "$$f"; done | $(SHA256) | cut -c1-16)
 TARGET_IMAGE = mgu-wipe-guard-target:$(TARGET_HASH)
 TEST_IMAGE ?= node:8.16.2
+# Without --init, make is the container's first process, ignores the signal it ends itself with, and a stopped build
+# runs on forever.
 RUN = $(DOCKER) run --rm --init -v "$(CURDIR):/w" -w /w -u $$(id -u):$$(id -g)
 
 .PHONY: target check-target test in-build
