@@ -1178,6 +1178,9 @@ func (r *githubReader) catalog([]string) (*listing, error) {
 func (r *githubReader) artifact(entry O, onProgress progressFn, opts artOpts) (*got, error) {
 	a := obj(entry["artifact"])
 	size, _ := num(a, "size")
+	if u, err := url.Parse(str(a, "url")); err != nil || u.Scheme != "https" || u.Host == "" {
+		return nil, errors.New("the catalog has no valid download link for this app")
+	}
 	return r.tokenOrNone(func(anon bool) (*got, error) {
 		return r.raw(str(a, "url"), str(a, "name"), int64(size), onProgress, anon, false, opts)
 	})
