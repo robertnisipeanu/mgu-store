@@ -22,15 +22,17 @@ target: build/target/mgu-wpa
 # wpa/build.sh writes build/ (component.json ships it from there).
 build/target/mgu-wpa: wpa/Dockerfile wpa/build.sh wpa/check.sh wpa/config wpa/wpa-mgu-sme-connect.patch wpa/wpa-mgu-save-freq-list.patch
 	$(DOCKER) build -q --platform linux/amd64 -t $(WPA_IMAGE) wpa >/dev/null
-	$(DOCKER) run --rm --platform linux/amd64 -v "$(CURDIR):/w" -w /w -u $$(id -u):$$(id -g) \
+	$(DOCKER) run --rm --init --platform linux/amd64 -v "$(CURDIR):/w" -w /w -u $$(id -u):$$(id -g) \
 		$(WPA_IMAGE) sh wpa/build.sh
 
 test:
 	$(GO) vet ./...
 	$(GO) test ./...
 
+# Without --init, make is the container's first process, ignores the signal it ends itself with, and a stopped build
+# runs on forever.
 test-docker:
-	docker run --rm -v "$(CURDIR)":/src -w /src golang:1.22 make test
+	docker run --rm --init -v "$(CURDIR)":/src -w /src golang:1.22 make test
 
 clean:
 	rm -rf $(BUILD)

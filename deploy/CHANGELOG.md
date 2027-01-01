@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- No changes on the head unit: a stopped build ends.
+
 ## 0.8.62
 
 - An app the installer rejects for the car interfaces it declares shows the reason.

@@ -34,7 +34,9 @@ TARGET_IMAGE = mgu-render-target:$(TARGET_HASH)
 VSOMEIP_HASH := $(shell cd docker/vsomeip && find . -type f | LC_ALL=C sort | while read -r f; do echo "$$f"; cat "$$f"; done | $(SHA256) | cut -c1-16)
 VSOMEIP_IMAGE = mgu-render-vsomeip:$(VSOMEIP_HASH)
 TEST_IMAGE   = mgu-render-test
-RUN = $(DOCKER) run --rm -v "$(CURDIR):/w" -w /w -u $$(id -u):$$(id -g)
+# Without --init, make is the container's first process, ignores the signal it ends itself with, and a stopped build
+# runs on forever.
+RUN = $(DOCKER) run --rm --init -v "$(CURDIR):/w" -w /w -u $$(id -u):$$(id -g)
 
 .PHONY: target check-target check-vsomeip check-protocol test in-build in-check in-test clean
 

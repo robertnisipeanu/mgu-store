@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- No changes on the head unit: a stopped build ends.
+
 ## 0.8.9
 
 - Keep the current gradient when an app sends an empty update and release pipe handles if input setup fails.
