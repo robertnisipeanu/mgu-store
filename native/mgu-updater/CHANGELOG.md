@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An app whose GitHub catalog has no valid download link fails with that reason instead of "refusing : URL".
+
 ## 0.8.103
 
 - Usage statistics keep more of a failure's text, so its cause is not cut off.
