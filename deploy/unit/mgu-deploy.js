@@ -5924,12 +5924,13 @@ function waitStartedUp(what) {
         m = now;
     }
 }
+var NO_MANAGER = 'no app manager is running';
 /* The running manager's in-place hook, as it is now: { pid } when it
  * takes requests; { why } when not; { why, started, pid, early } while the
  * manager has not announced a hook yet. */
 function hookNow() {
     var m = managerStart(), st = readJsonOrNull(inplaceStatusFile());
-    if (!m) return { why: 'no app manager is running' };
+    if (!m) return { why: NO_MANAGER };
     if (m.started === null) return { why: 'its start time is unreadable' };
     if (startedBefore(m)) return { why: 'its main.js or AppManagement.js was written after it started' };
     if (hookIsOf(st, m)) {
@@ -6149,10 +6150,16 @@ function installInPlace(a, existing) {
     }
 }
 /* The update of an app by the restarted manager in place, for a manager
- * that updates no app at its start (MainApp 8.1.1 and 6.5.5). */
+ * that updates no app at its start (MainApp 8.1.1 and 6.5.5). A manager
+ * that is gone when it is to be asked gets one wait to come back. */
 function updateAfterBounce(a, existing) {
-    waitStartedUp('updating ' + a.id + ' ' + a.version);
+    var what = 'updating ' + a.id + ' ' + a.version;
+    waitStartedUp(what);
     var r = installInPlace(a, existing);
+    if (r.why === NO_MANAGER && managerSoon()) {
+        waitStartedUp(what);
+        r = installInPlace(a, existing);
+    }
     if (r.uid) return r.uid;
     throw fail('the app manager could not update ' + a.id + ' ' + a.version + ' after its restart: ' +
         (r.ranFailed ? managerReason(r) : r.why));

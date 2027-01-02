@@ -4376,6 +4376,26 @@ function testMainApp811() {
         fr.status !== 0 && fr.out.includes('the app manager could not update fixture_app 1.1.0 after its restart') &&
         f.kills().length === fk + 1, fr.out);
     stopHooked(f);
+
+    // the restarted manager is gone when it is to be asked: waited for, then asked
+    const w = installed({ mainapp811: true });
+    const wk = w.kills().length;
+    const wr = w.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes'],
+        { FAKE_MGR_HOOK: '1', FAKE_MGR_GONE: '3', FAKE_MGR_GONE_AFTER: String(w.managerPid()) });
+    check('MainApp 8.1.1 and 8.2.10: an update waits for a restarted manager that is gone for a moment, one bounce',
+        wr.status === 0 && wr.out.includes('updated in place') && w.kills().length === wk + 1 &&
+        readJson(path.join(w.home(13001), 'source/package.json')).version === '1.1.0', `${wr.out}\n${w.managerLog().join('\n')}`);
+    stopHooked(w);
+
+    // it stays gone: the update fails once the wait is over
+    const g = installed({ mainapp811: true });
+    const gk = g.kills().length;
+    const gr = g.run(['install', '--artifact', appArtifact('fixture_app', '1.1.0', true), '--yes'],
+        { FAKE_MGR_HOOK: '1', FAKE_MGR_GONE: '1000', FAKE_MGR_GONE_AFTER: String(g.managerPid()) });
+    check('MainApp 8.1.1 and 8.2.10: an update fails when the restarted manager stays gone, one bounce',
+        gr.status !== 0 && gr.out.includes('could not update fixture_app 1.1.0 after its restart: no app manager is running') &&
+        g.kills().length === gk + 1, gr.out);
+    stopHooked(g);
 }
 
 /* MainApp 6.5.5: main.js is a bytecode-loader stub that runs main.bundle.js,
