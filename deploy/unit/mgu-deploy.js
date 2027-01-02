@@ -6150,8 +6150,7 @@ function installInPlace(a, existing) {
     }
 }
 /* The update of an app by the restarted manager in place, for a manager
- * that updates no app at its start (MainApp 8.1.1 and 6.5.5). A manager
- * that is gone when it is to be asked gets one wait to come back. */
+ * that updates no app at its start (MainApp 8.1.1 and 6.5.5). */
 function updateAfterBounce(a, existing) {
     var what = 'updating ' + a.id + ' ' + a.version;
     waitStartedUp(what);
