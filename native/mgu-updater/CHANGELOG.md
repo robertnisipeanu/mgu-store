@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.105
+
 - A saved source can be edited: its channel, its address while nothing is installed from it, and a name of your own shown beside the address. On the phone page, tap it in Settings → Sources.
 
 ## 0.8.104
