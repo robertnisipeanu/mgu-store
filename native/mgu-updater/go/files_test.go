@@ -44,6 +44,19 @@ func TestCollect(t *testing.T) {
 	}
 }
 
+func TestCollectShortRead(t *testing.T) {
+	// sysfs advertises a full page for a short value, like a file truncated after stat.
+	const path = "/sys/devices/system/cpu/online"
+	st, err := os.Stat(path)
+	b, readErr := os.ReadFile(path)
+	if err != nil || readErr != nil || st.Size() <= int64(len(b)) {
+		t.Skip("no short sysfs file")
+	}
+	if data, err := collect(path, st.Size()); err == nil || data != nil {
+		t.Errorf("accepted a partial download: %q, %v", data, err)
+	}
+}
+
 func TestFileLog(t *testing.T) {
 	d := t.TempDir()
 	file := filepath.Join(d, "u.log")

@@ -116,7 +116,10 @@ func runService(c config, up Uplink) error {
 		s.wifi = newWiFiProvider(c, filepath.Join(filepath.Dir(self), wpaBin))
 		s.wifi.notify = s.kickReconcile
 		s.wifi.onAssoc = su.poke
-		s.wifi.outranks = func(kind string) bool { return su.rank(kind) < su.rank(kindWiFi) }
+		s.wifi.outranks = func(kind string) bool {
+			order := su.order()
+			return order.rank(kind) < order.rank(kindWiFi)
+		}
 		su.wifi = s.wifi
 		s.wifi.start()
 	}
@@ -359,39 +362,49 @@ func dirStamp(dir string) string {
 	return b.String()
 }
 
+func (s *service) refreshUIDs(force bool) (uidsChanged, byAppChanged bool, err error) {
+	c := s.cfg
+	stamp := dirStamp(c.uidsDir()) + "|" + dirStamp(c.appsDir()) + "|" + pathStamp(c.uidsFile())
+	if !force && stamp == s.uidStamp {
+		return false, false, nil
+	}
+	dUIDs, dApps, bad := dropIns(c)
+	uids, byApp, missing, err := resolveUIDsWith(c, dUIDs, dApps)
+	uidsChanged = !slices.Equal(uids, s.uids) || !slices.Equal(missing, s.missing)
+	byAppChanged = !maps.Equal(byApp, s.byApp)
+	if uidsChanged {
+		logf("allowed uids %v (apps %v; not installed: %v)", uids, byApp, missing)
+	}
+	if badStr := strings.Join(bad, ", "); badStr != s.badDropIns {
+		s.badDropIns = badStr
+		if s.badDropIns != "" {
+			logf("ignored drop-in entries: %s", s.badDropIns)
+		}
+	}
+	s.uids, s.byApp, s.missing = uids, byApp, missing
+	if err != nil {
+		// The file may become readable without any change to its stamp.
+		s.uidStamp = ""
+	} else {
+		s.uidStamp = stamp
+	}
+	return uidsChanged, byAppChanged, err
+}
+
 // reconcile brings rules, table, firewall, address and files in line with the
 // current uids and lease. force reloads the firewall even when present. Each
 // distinct error is logged once.
 func (s *service) reconcile(force bool) {
 	c := s.cfg
-	uids, byApp, missing := s.uids, s.byApp, s.missing
-	uidsChanged, byAppChanged := false, false
-	stamp := dirStamp(c.uidsDir()) + "|" + dirStamp(c.appsDir()) + "|" + pathStamp(c.uidsFile())
-	if force || stamp != s.uidStamp {
-		dUIDs, dApps, bad := dropIns(c)
-		uids, byApp, missing = resolveUIDsWith(c, dUIDs, dApps)
-		uidsChanged = !slices.Equal(uids, s.uids) || !slices.Equal(missing, s.missing)
-		byAppChanged = !maps.Equal(byApp, s.byApp)
-		if uidsChanged {
-			logf("allowed uids %v (apps %v; not installed: %v)", uids, byApp, missing)
-		}
-		if badStr := strings.Join(bad, ", "); badStr != s.badDropIns {
-			s.badDropIns = badStr
-			if s.badDropIns != "" {
-				logf("ignored drop-in entries: %s", s.badDropIns)
-			}
-		}
-		s.uidStamp = stamp
-	}
-	s.publishStatus()
-	s.uids, s.byApp, s.missing = uids, byApp, missing
-
 	var errs []string
 	fail := func(err error) {
 		if err != nil {
 			errs = append(errs, err.Error())
 		}
 	}
+	uidsChanged, byAppChanged, uidErr := s.refreshUIDs(force)
+	fail(uidErr)
+	s.publishStatus()
 	var leaseIP net.IP
 	var dns []string
 	ifindex, linkMTU := 0, 0
@@ -402,17 +415,17 @@ func (s *service) reconcile(force bool) {
 			if s.dnsRules {
 				dns = s.lease.DNS
 			}
-			if !hasAddress(link, s.lease.IP) {
+			if !hasAddress(link, s.lease) {
 				fail(setAddress(link, s.lease))
 			}
 		}
 	}
 	_, err := syncRoutes(c, ifindex, linkMTU, s.lease)
 	fail(err)
-	_, err = syncRules(c, uids, leaseIP, dns)
+	_, err = syncRules(c, s.uids, leaseIP, dns)
 	fail(err)
-	fail(s.reconcileFirewall(force, uidsChanged, uids))
-	fail(s.reconcileAppState(force, byAppChanged, byApp))
+	fail(s.reconcileFirewall(force, uidsChanged, s.uids))
+	fail(s.reconcileAppState(force, byAppChanged, s.byApp))
 	msg := strings.Join(errs, "; ")
 	if msg != "" && msg != s.lastErr {
 		logf("%s", msg)
@@ -500,10 +513,11 @@ func (s *service) publishStatus() {
 	}
 }
 
-func hasAddress(link netlink.Link, ip string) bool {
+func hasAddress(link netlink.Link, lease *Lease) bool {
 	addrs, _ := netlink.AddrList(link, netlink.FAMILY_V4)
 	for _, a := range addrs {
-		if a.IPNet.IP.String() == ip {
+		prefix, _ := a.Mask.Size()
+		if a.IP.String() == lease.IP && prefix == lease.Prefix {
 			return true
 		}
 	}

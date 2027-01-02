@@ -34,7 +34,9 @@ TARGET_IMAGE = mgu-render-target:$(TARGET_HASH)
 VSOMEIP_HASH := $(shell cd docker/vsomeip && find . -type f | LC_ALL=C sort | while read -r f; do echo "$$f"; cat "$$f"; done | $(SHA256) | cut -c1-16)
 VSOMEIP_IMAGE = mgu-render-vsomeip:$(VSOMEIP_HASH)
 TEST_IMAGE   = mgu-render-test
-RUN = $(DOCKER) run --rm -v "$(CURDIR):/w" -w /w -u $$(id -u):$$(id -g)
+# Without --init, make is the container's first process, ignores the signal it ends itself with, and a stopped build
+# runs on forever.
+RUN = $(DOCKER) run --rm --init -v "$(CURDIR):/w" -w /w -u $$(id -u):$$(id -g)
 
 .PHONY: target check-target check-vsomeip check-protocol test in-build in-check in-test clean
 
@@ -64,7 +66,8 @@ STORE_CLIENT = ../../apps/robertn_store/lib/mgu_render_client.js
 test:
 	$(DOCKER) build -q -t $(TEST_IMAGE) docker/test >/dev/null
 	@mkdir -p build/host
-	if [ -f $(STORE_CLIENT) ]; then cp $(STORE_CLIENT) build/host/store_client.js; fi
+	if [ -f "$(STORE_CLIENT)" ]; then cp "$(STORE_CLIENT)" build/host/store_client.js; \
+	else rm -f build/host/store_client.js; fi
 	$(RUN) $(TEST_IMAGE) make -s in-test OUT=host
 
 $(GEN_DIR)/%-client-protocol.h: protocol/%.xml
@@ -105,6 +108,7 @@ in-test: build/$(OUT)/mgu-render build/$(OUT)/foreground_gate
 	build/$(OUT)/test_foreground_gate
 	bash test/test_restore.sh build/$(OUT)
 	node test/test_template.js
+	node test/test_tools.js
 	if [ -f build/$(OUT)/store_client.js ]; then MGU_PUBLISHED_CLIENT=$(CURDIR)/build/$(OUT)/store_client.js node test/test_client.js; \
 	else node test/test_client.js; fi
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_ctlgate test/test_ctlgate.c src/ctlgate.c
@@ -126,6 +130,8 @@ in-test: build/$(OUT)/mgu-render build/$(OUT)/foreground_gate
 	build/$(OUT)/test_unpack
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_video test/test_video.c src/gfx.c src/log.c -lEGL -lGLESv2 -lm -lz
 	LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless build/$(OUT)/test_video
+	$(CC) $(CFLAGS) -o build/$(OUT)/test_readback test/test_readback.c src/gfx.c src/log.c -lEGL -lGLESv2 -lm -ldl -lz
+	LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless build/$(OUT)/test_readback
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_glyphs test/test_glyphs.c src/gfx.c src/log.c -lEGL -lGLESv2 -lm -lz
 	LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless build/$(OUT)/test_glyphs
 	$(CC) $(CFLAGS) -o build/$(OUT)/test_pools test/test_pools.c src/gfx.c src/pools.c src/log.c -lEGL -lGLESv2 -lm -lz

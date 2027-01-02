@@ -215,6 +215,37 @@ newboot
 boot
 ok 'failed: status.json says so again after an install rewrote it' '! mounted && [ "$(field hmi)" = failed ]'
 
+# Even a successful copy after a short read or a failed hash must not reset a failed key.
+cat > "$T/bin/cat" <<EOF
+#!/bin/sh
+if [ "\$1" = LT_State_A4A_WelcomeApp.pbw ]; then printf partial; exit 1; fi
+exec "$(command -v cat)" "\$@"
+EOF
+chmod +x "$T/bin/cat"
+newboot
+boot
+ok 'a template read error preserves a failed key' '! mounted && [ "$(get state)" = failed ]'
+rm "$T/bin/cat"
+cat > "$T/bin/md5sum" <<EOF
+#!/bin/sh
+if [ "\$PWD" = "$ROOT/hmi" ]; then
+	cat >/dev/null
+	if [ -f "$T/short" ]; then echo 1234; exit 0; fi
+	echo 0123456789abcdef0123456789abcdef
+	exit 1
+fi
+exec "$(command -v md5sum)" "\$@"
+EOF
+chmod +x "$T/bin/md5sum"
+newboot
+boot
+ok 'a hash error preserves a failed key' '! mounted && [ "$(get state)" = failed ]'
+touch "$T/short"
+newboot
+boot
+ok 'a short digest preserves a failed key' '! mounted && [ "$(get state)" = failed ]'
+rm "$T/bin/md5sum"
+
 # a new template clears the mark: a regenerated .pbw, then another generator; another mgu-render version does not
 echo 'template 2' > "$ROOT/hmi/LT_State_A4A_WelcomeApp.pbw"
 newboot

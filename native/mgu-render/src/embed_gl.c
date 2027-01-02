@@ -341,17 +341,24 @@ int embed_gl_picture(gfx_client *g, int gpu, const uint8_t *rgba, int pw, int ph
     return e == GL_NO_ERROR ? 0 : -1;
 }
 
-void embed_gl_resolve(void)
+int embed_gl_resolve(void)
 {
-    if (!pend_px) return;
+    if (!pend_px) return 0;
     current();
     glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
     const uint8_t *s = map_range(GL_PIXEL_PACK_BUFFER, 0, (GLsizeiptr)pend_w * pend_h * 4, GL_MAP_READ_BIT);
     if (s) convert(pend_px, s, pend_w, pend_h, read_bgra);
-    else log_warn("embed: mapping the pixel buffer failed 0x%x", glGetError());
-    unmap(GL_PIXEL_PACK_BUFFER);
+    int ok = s && unmap(GL_PIXEL_PACK_BUFFER);
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     pend_px = NULL;
+    if (ok) return 0;
+
+    /* A failed unmap invalidates even the bytes already copied. Rebuild the target with sync readback storage. */
+    log_warn("embed: pixel buffer readback failed (GL error 0x%x), switching to glReadPixels", glGetError());
+    map_range = NULL;
+    unmap = NULL;
+    free_readback();
+    return -1;
 }
 
 void embed_gl_cancel(void) { pend_px = NULL; }

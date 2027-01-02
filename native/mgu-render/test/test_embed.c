@@ -27,6 +27,7 @@
 #include "embed.h"
 #include "embed_gl.h"
 #include "test_egl.h"
+#include "rgb_crc.h"
 #include "proto.h"
 
 #include <dirent.h>
@@ -47,15 +48,6 @@ void embed_changed(void)
     changed++;
     if (embed_connected()) ready_seen = 1;
     if (want_in_cb && embed_connected() && want_ret == -2) want_ret = embed_want(0x501, FW, H);
-}
-
-static uint32_t crc_table[256];
-static uint32_t crc32_rgb(const uint8_t *p, int w, int h)
-{
-    uint32_t c = 0xffffffffu;
-    for (size_t i = 0; i < (size_t)w * h; i++)
-        for (int k = 0; k < 3; k++) c = crc_table[(c ^ p[i * 4 + k]) & 0xff] ^ (c >> 8);
-    return c ^ 0xffffffffu;
 }
 
 static uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
@@ -111,7 +103,7 @@ static void reference(uint32_t crc[FRAMES], int w, int h, int check)
         gfx_draw(&g, &xf, w, h, ops, frame_ops(k, ops), GFX_CLEAR | GFX_TOP_DOWN);
         glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, td);
         for (size_t i = 0; i < np; i++) { x[i * 4] = td[i * 4 + 2]; x[i * 4 + 1] = td[i * 4 + 1]; x[i * 4 + 2] = td[i * 4]; }
-        crc[k] = crc32_rgb(x, w, h);
+        crc[k] = crc32_rgb(x, w, h, w * 4);
         if (!check) continue;
         gfx_draw(&g, &xf, w, h, ops, frame_ops(k, ops), GFX_CLEAR);
         glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, up);
@@ -161,7 +153,7 @@ static int draw(int k, int w, int h, uint32_t crc)
     embed_gl_end(gpu, embed_pixels(b), w, h);
     embed_filled();
     for (int t = 0; t < 100 && !embed_can_commit(); t++) pump(20);
-    embed_gl_resolve();
+    if (embed_gl_resolve() < 0) { embed_discard(); return -1; }
     embed_commit();
     expected(w, h, crc);
     return 0;
@@ -185,28 +177,37 @@ struct scenario { const char *name, *mock_flags; int zero_copy, pbo; const char 
 
 static int run(const struct scenario *sc, const char *mock)
 {
+    /* Both helpers exit on failure. Start the compositor only once GL is usable. */
+    struct test_egl egl = setup_egl(16, 0);
+    define_layer();
+    char flags[64]; snprintf(flags, sizeof flags, "%s", sc->mock_flags);
+    char *argv[8] = { (char *)mock, "hmi" }; int a = 2;
+    for (char *t = strtok(flags, " "); t && a < 7; t = strtok(NULL, " ")) argv[a++] = t;
+    argv[a] = NULL;
+
     char dir[] = "/tmp/test-embed-XXXXXX";
     if (!mkdtemp(dir)) { perror("mkdtemp"); return 1; }
-    setenv("XDG_RUNTIME_DIR", dir, 1);
     int out[2];
-    if (pipe(out) < 0) return 1;
+    if (setenv("XDG_RUNTIME_DIR", dir, 1) || pipe(out) < 0) { perror("mock setup"); rmdir(dir); return 1; }
     pid_t pid = fork();
     if (pid == 0) {
         dup2(out[1], 1); close(out[0]);
-        char flags[64]; snprintf(flags, sizeof flags, "%s", sc->mock_flags);
-        char *argv[8] = { (char *)mock, "hmi" }; int a = 2;
-        for (char *t = strtok(flags, " "); t && a < 7; t = strtok(NULL, " ")) argv[a++] = t;
-        argv[a] = NULL;
         execv(mock, argv);
         _exit(127);
     }
     close(out[1]);
+    if (pid < 0) { perror("fork"); close(out[0]); rmdir(dir); return 1; }
     FILE *mo = fdopen(out[0], "r");
     char line[256];
-    if (!fgets(line, sizeof line, mo)) { printf("FAIL %s: mock did not start\n", sc->name); return 1; }
+    if (!mo || !fgets(line, sizeof line, mo)) {
+        printf("FAIL %s: mock did not start\n", sc->name);
+        kill(pid, SIGTERM);
+        waitpid(pid, NULL, 0);
+        if (mo) fclose(mo); else close(out[0]);
+        rmdir(dir);
+        return 1;
+    }
 
-    struct test_egl egl = setup_egl(16, 0);
-    define_layer();
     uint32_t ref[FRAMES], wref[FRAMES], tref[FRAMES];
     if (sc->relayout != RELAYOUT_IN_CALLBACK) reference(ref, W, H, sc->check);
     if (sc->relayout != RELAYOUT_NONE) reference(wref, FW, H, 0);
@@ -259,7 +260,7 @@ static int run(const struct scenario *sc, const char *mock)
                 uint8_t *d = px + ((size_t)(img[1] + y) * W + img[0] + x) * 4;
                 d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = 255;
             }
-        pix_crc = crc32_rgb(px, W, H);
+        pix_crc = crc32_rgb(px, W, H, W * 4);
         int b = -1;
         gfx_client pg = {0};
         pg.rank = GFX_PROTECTED;
@@ -400,11 +401,11 @@ done:
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: %s MOCK_HMI\n", argv[0]); return 2; }
-    for (uint32_t i = 0; i < 256; i++) {
-        uint32_t c = i;
-        for (int k = 0; k < 8; k++) c = c & 1 ? 0xedb88320u ^ (c >> 1) : c >> 1;
-        crc_table[i] = c;
-    }
+    crc32_rgb_init();
+    /* CRC-32 of "123456789" with an unused channel and row padding. */
+    const uint8_t sample[] = "123xx456xx789xx";
+    CHECK(crc32_rgb(sample, 1, 3, 5) == 0xcbf43926u, "RGB checksum skips alpha and padding");
+    if (fails) return 1;
     static const struct scenario S[] = {
         { "zero-copy", "--drm", 1, 1, "zero-copy", 1, 0 },
         { "zero-copy, layout changes", "--drm", 1, 1, "zero-copy", 0, RELAYOUT_SWITCH },
@@ -423,9 +424,10 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < sizeof S / sizeof S[0]; i++) {
         fflush(stdout);
         pid_t p = fork();                     /* each scenario with its own GL context and embed state */
+        if (p < 0) { perror("fork"); return 1; }
         if (p == 0) { int r = run(&S[i], argv[1]); fflush(stdout); _exit(r); }
-        int st = 0;
-        waitpid(p, &st, 0);
+        int st;
+        if (waitpid(p, &st, 0) != p) { perror("waitpid"); return 1; }
         if (!WIFEXITED(st) || WEXITSTATUS(st)) rc = 1;
     }
     puts(rc ? "test_embed: FAILED" : "test_embed: all passed");

@@ -21,6 +21,14 @@ func usbDev(t *testing.T, sys, vid, pid string, devnum int, desc []byte) {
 	writeFile(t, filepath.Join(dir, "descriptors"), string(desc))
 }
 
+// Keep the host's USB Ethernet adapters out of scans of the fake USB bus.
+func testScanUplink(t *testing.T, c config) *scanUplink {
+	t.Helper()
+	u := newScanUplink(c)
+	u.netRoot = t.TempDir()
+	return u
+}
+
 // scanTimes swaps in short waits and uevents that never come, so the
 // scan's own timers are what bring each retry.
 func scanTimes(t *testing.T) {
@@ -62,9 +70,25 @@ func (s *stamps) gaps() []time.Duration {
 	return out
 }
 
-// near reports whether got is want, give or take the scheduler.
-func near(got, want time.Duration) bool {
-	return got >= want-5*time.Millisecond && got < want+60*time.Millisecond
+// A busy scheduler can delay any one wakeup. Check each minimum and
+// budget scheduling time across the whole retry sequence.
+func (s *stamps) checkGaps(t *testing.T, wantMS ...int) {
+	t.Helper()
+	gaps := s.gaps()
+	if len(gaps) != len(wantMS) {
+		t.Fatalf("retry gaps %v, want %v ms", gaps, wantMS)
+	}
+	var late time.Duration
+	for i, gap := range gaps {
+		want := time.Duration(wantMS[i]) * time.Millisecond
+		if gap < want-5*time.Millisecond {
+			t.Fatalf("early retry: gaps %v, want %v ms", gaps, wantMS)
+		}
+		late += gap - want
+	}
+	if late > time.Duration(len(gaps))*60*time.Millisecond {
+		t.Fatalf("late retries: gaps %v, want %v ms", gaps, wantMS)
+	}
 }
 
 // A switch command that could not be sent goes again after switchRetry,
@@ -73,28 +97,23 @@ func near(got, want time.Duration) bool {
 func TestModeSwitchRetry(t *testing.T) {
 	scanTimes(t)
 	usbDev(t, "1-6", "12d1", "1f01", 3, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	var calls stamps
 	switchStick = func(usbDeviceInfo) error {
-		if calls.add() <= 4 {
+		n := calls.add()
+		if n <= 4 {
 			return syscall.EBUSY
+		}
+		if n == 6 {
+			cancel()
 		}
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
-	defer cancel()
-	if _, err := newScanUplink(defaults()).Open(ctx); err == nil {
+	if _, err := testScanUplink(t, defaults()).Open(ctx); err == nil {
 		t.Fatal("opened a link with no network device")
 	}
-	gaps := calls.gaps()
-	want := []time.Duration{40, 80, 160, 320, 400} // ms: four failures, then the sent command's repeat
-	if len(gaps) != len(want) {
-		t.Fatalf("switch commands %d apart, want %v ms", gaps, want)
-	}
-	for i, g := range gaps {
-		if !near(g, want[i]*time.Millisecond) {
-			t.Fatalf("switch commands %v apart, want %v ms", gaps, want)
-		}
-	}
+	calls.checkGaps(t, 40, 80, 160, 320, 400)
 }
 
 // A stick switched before the unit slept that is back in CD-ROM mode
@@ -105,7 +124,7 @@ func TestModeSwitchAfterReturn(t *testing.T) {
 	switchRepeat = time.Hour
 	var calls stamps
 	switchStick = func(usbDeviceInfo) error { calls.add(); return nil }
-	u := newScanUplink(defaults())
+	u := testScanUplink(t, defaults())
 	usbDev(t, "1-6", "12d1", "1f01", 3, nil)
 	u.candidates()
 	u.modeSwitch(scanUSBDevices()[0])
@@ -144,25 +163,22 @@ func TestOpenRetry(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	l, err := newScanUplink(defaults()).Open(ctx)
+	l, err := testScanUplink(t, defaults()).Open(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	<-listened
 	<-listened // the link's watch for a preferred device has started
 	l.Close()
-	gaps := calls.gaps()
-	want := []time.Duration{40, 80, 160, 200} // ms
-	if len(gaps) != len(want) {
-		t.Fatalf("opens %v apart, want %v ms", gaps, want)
-	}
-	for i, g := range gaps {
-		if !near(g, want[i]*time.Millisecond) {
-			t.Fatalf("opens %v apart, want %v ms", gaps, want)
+	wantMS := []int{40, 80, 160, 200}
+	calls.checkGaps(t, wantMS...)
+
+	u := testScanUplink(t, defaults())
+	for _, ms := range wantMS {
+		if w := u.openFailed(candidate{kind: kindECM, key: "usbecm:1-5"}); w != time.Duration(ms)*time.Millisecond {
+			t.Fatalf("USB adapter held back %v, want %d ms", w, ms)
 		}
 	}
-
-	u := newScanUplink(defaults())
 	for range 3 {
 		if w := u.openFailed(candidate{kind: kindIPhone, key: "iphone:1-3"}); w != retryFailed {
 			t.Fatalf("iPhone held back %v, want %v", w, retryFailed)

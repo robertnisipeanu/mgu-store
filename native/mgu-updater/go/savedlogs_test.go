@@ -146,14 +146,16 @@ func TestLogsSaveRequest(t *testing.T) {
 	if got := u.handle(O{"op": "logs-save"}, nil, nil); got != "forbidden" {
 		t.Fatalf("without the secret: %v", got)
 	}
-	u.mu.Lock()
-	if got := u.handle(O{"op": "logs-save", "secret": u.secret}, nil, nil); got != nil {
-		t.Fatalf("%v", got)
-	}
-	if st := u.state(); obj(st["logsSave"])["status"] != "saving" || len(arr(st["savedLogs"])) != 0 {
-		t.Errorf("while saving: %v %v", st["logsSave"], st["savedLogs"])
-	}
-	u.mu.Unlock()
+	func() {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		if got := u.handle(O{"op": "logs-save", "secret": u.secret}, nil, nil); got != nil {
+			t.Fatalf("%v", got)
+		}
+		if st := u.state(); obj(st["logsSave"])["status"] != "saving" || len(arr(st["savedLogs"])) != 0 {
+			t.Errorf("while saving: %v %v", st["logsSave"], st["savedLogs"])
+		}
+	}()
 	var st O
 	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		u.mu.Lock()

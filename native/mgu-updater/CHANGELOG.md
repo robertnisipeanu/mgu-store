@@ -4,6 +4,30 @@
 
 - A saved source can be edited: its channel, its address while nothing is installed from it, and a name of your own shown beside the address. On the phone page, tap it in Settings → Sources.
 
+## 0.8.104
+
+- An app whose GitHub catalog has no valid download link fails with that reason instead of "refusing : URL".
+
+## 0.8.103
+
+- Usage statistics keep more of a failure's text, so its cause is not cut off.
+
+## 0.8.102
+
+- An app or tool that Update all installed is not shown as failed when the head unit is busy as the install ends.
+
+## 0.8.101
+
+- Usage statistics keep other failures when connection errors fill the list, and name the firmware of 2019 head units.
+
+## 0.8.100
+
+- Retry missing icons on the phone page and keep Wi-Fi errors and the page address current. Avoid attributing disk or processor use to the wrong device or process.
+
+## 0.8.99
+
+- Keep licence codes consistent after a failed save and restore the installed version’s details after a rollback. Prevent long build messages from stalling an update.
+
 ## 0.8.98
 
 - Keep account details available for retry when migration fails. Report a failure to save the phone access setting or to restore the deploy tool.

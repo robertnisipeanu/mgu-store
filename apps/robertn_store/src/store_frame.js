@@ -29,7 +29,7 @@ const { withAlpha } = require('./kit_canvas.js');
 const { theme: kitTheme } = require('./kit_themes.js');
 const { view, icons } = require('./store_ui.js');
 const { tabCells } = require('./am_widgets.js');
-const { gridView, listView, scrollBar, navItems, rightBoxes, keyBoxes, shown } = require('./am_store_widgets.js');
+const { gridView, listView, scrollBar, widgetItems, rightBoxes, keyBoxes, shown } = require('./am_store_widgets.js');
 const { compact, management } = require('./store_compact.js');
 const { t } = require('./i18n.js');
 
@@ -100,7 +100,7 @@ function itemsOf(st, page) {
             return;
         }
         if (c.gpu === 'sideNav') {
-            const list = navItems(o);
+            const list = widgetItems(o);
             const ih = b.h / Math.max(1, list.length);
             list.forEach((it, i) => items.push({ x: b.x + 8, y: b.y + i * ih + 8, w: b.w - 24, h: ih - 16, r: 16, label: it.label, act: it.act }));
         } else if (c.gpu === 'vbutton') {

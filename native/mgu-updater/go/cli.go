@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -76,6 +77,10 @@ func cliMain(args []string) int {
 		return 1
 	}
 	defer conn.Close()
+	return cliRequest(conn, cmd, arg)
+}
+
+func cliRequest(conn io.ReadWriter, cmd, arg string) int {
 	done := func(code int, st O) int {
 		if st != nil {
 			if arg == "--json" {
@@ -86,20 +91,35 @@ func cliMain(args []string) int {
 		}
 		return code
 	}
-	send := func(m O) { _, _ = conn.Write([]byte(toJSON(m) + "\n")) } // the updater gone ends the read below
-	send(O{"op": "hello"})
+	send := func(m O) bool {
+		_, err := conn.Write([]byte(toJSON(m) + "\n"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		return err == nil
+	}
+	if !send(O{"op": "hello"}) {
+		return 1
+	}
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(make([]byte, 64<<10), 64<<20)
+	selfInstall := cmd == "install" && arg == self
 	sent, started := false, false
+	notify, installingSelf := false, false
 	for sc.Scan() {
 		v, err := parseJSON(sc.Bytes())
 		msg := obj(v)
 		if err != nil || msg == nil {
+			installingSelf = false
 			continue
 		}
 		if msg["type"] == "error" {
 			fmt.Fprintln(os.Stderr, jsStr(msg["error"]))
 			return done(1, nil)
+		}
+		if notify && msg["type"] == "handover" {
+			fmt.Println("installed; the updater is restarting into the new version")
+			return 0
 		}
 		if msg["type"] != "state" {
 			continue
@@ -109,12 +129,17 @@ func cliMain(args []string) int {
 		case cmd == "status":
 			return done(0, st)
 		case !sent:
-			sent = true
-			if cmd == "check" {
-				send(O{"op": "check"})
-			} else {
-				send(O{"op": "install", "id": arg})
+			req := O{"op": cmd}
+			if cmd == "install" {
+				req["id"] = arg
+				if selfInstall {
+					req["notifyHandover"] = true
+				}
 			}
+			if !send(req) {
+				return 1
+			}
+			sent = true
 		case cmd == "check" && obj(st["catalog"])["checking"] != true:
 			code := 0
 			if truthy(obj(st["catalog"])["error"]) {
@@ -131,6 +156,8 @@ func cliMain(args []string) int {
 			busy := obj(st["busy"])
 			active := (busy != nil && busy["id"] == arg) || (row != nil && truthy(row["queued"]))
 			started = started || active
+			notify = notify || selfInstall && st["notifyHandover"] == true
+			installingSelf = selfInstall && busy["id"] == self && busy["op"] == "install"
 			if started && !active {
 				code := 0
 				if row != nil && truthy(row["error"]) {
@@ -140,7 +167,8 @@ func cliMain(args []string) int {
 			}
 		}
 	}
-	if cmd == "install" && arg == self {
+	// Older daemons signal handover only by closing an active self-install.
+	if !notify && installingSelf && sc.Err() == nil {
 		fmt.Println("installed; the updater restarted into the new version")
 		return 0
 	}

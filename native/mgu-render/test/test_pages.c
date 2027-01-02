@@ -34,16 +34,16 @@ int main(void)
     CHECK(is(&pg[LAYOUT_PAGE], 1, 0x510, 100, 90, 1700, 600) && !pg[LAYOUT_WIDE].on && !pg[LAYOUT_WIDE_NOBACK].on,
           "the page layout alone: its box from the marker, not the conf; no wide layout");
     pages_parse("wide-noback 0x501 0 88 1920 632 LT_State_A4A_NewsDetailsPlayer.pbw\n"
-                "page 0x500 104 88 1796 632 LT_State_A4A_WelcomeApp.pbw", 0x500, conf, pg);
-    CHECK(is(&pg[LAYOUT_PAGE], 1, 0x500, 104, 88, 1796, 632) && !pg[LAYOUT_WIDE].on &&
+                "page 0x511 110 92 1700 600 LT_State_A4A_WelcomeApp.pbw", 0x500, conf, pg);
+    CHECK(is(&pg[LAYOUT_PAGE], 1, 0x511, 110, 92, 1700, 600) && !pg[LAYOUT_WIDE].on &&
           is(&pg[LAYOUT_WIDE_NOBACK], 1, 0x501, 0, 88, 1920, 632), "one wide layout, any order, no newline at the end");
     pages_parse("", 0x500, conf, pg);
     CHECK(is(&pg[LAYOUT_PAGE], 1, 0x500, 104, 88, 1796, 632) && !pg[LAYOUT_WIDE].on && !pg[LAYOUT_WIDE_NOBACK].on,
           "an empty marker (an older mgu-render-hmi.sh): the page layout from the conf");
     pages_parse(NULL, 0x500, conf, pg);
     CHECK(is(&pg[LAYOUT_PAGE], 1, 0x500, 104, 88, 1796, 632) && !pg[LAYOUT_WIDE].on, "no marker text: the same");
-    pages_parse("page 0x500 104 88 1796 632\n", 0x500, conf, pg);
-    CHECK(is(&pg[LAYOUT_PAGE], 1, 0x500, 104, 88, 1796, 632), "a line without its file");
+    pages_parse("page 0x512 120 96 1680 590\n", 0x500, conf, pg);
+    CHECK(is(&pg[LAYOUT_PAGE], 1, 0x512, 120, 96, 1680, 590), "a line without its file");
     pages_parse("wide 0x501 0 88 0 632 a.pbw\nfull 0x502 0 0 10 10 b.pbw\npage 0x500 1 2 3\n"
                 "wide 0x501 0 88 1920 632 a.pbw x\nwide-noback 0x501 0 88 99999 632 c.pbw\n", 0x500, conf, pg);
     CHECK(is(&pg[LAYOUT_PAGE], 1, 0x500, 104, 88, 1796, 632) && !pg[LAYOUT_WIDE].on && !pg[LAYOUT_WIDE_NOBACK].on,

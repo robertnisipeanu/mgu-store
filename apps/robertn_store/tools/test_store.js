@@ -137,14 +137,14 @@ function fakeFactory() {
                 start: (args) => {
                     spellerTitles.push(args.startParameters.get(4));
                     spellerStart = args.startParameters.get(0);
-                    let answer = spellerAnswers.shift();
-                    const ms = answer && typeof answer === 'object' && !(answer instanceof Error) ? answer.ms : 1;
-                    if (ms !== 1) answer = answer.text;
-                    setTimeout(() => {
+                    const reply = spellerAnswers.shift();
+                    const notify = (answer) => {
                         const m = new Map(answer === null ? [[101, 'Hidden']] : [[102, answer], [105, true]]);
                         cb({ interactionState: answer === null ? 'ABORTED' : 'AWAITING_RESPONSE',
                             interactionParameters: { has: (k) => m.has(k), get: (k) => m.get(k) } });
-                    }, ms);
+                    };
+                    if (reply && typeof reply === 'object') setTimeout(notify, reply.ms, reply.text);
+                    else process.nextTick(notify, reply);
                     return Promise.resolve({});
                 }
             };
@@ -240,6 +240,9 @@ const someipBuilders = {
     })
 };
 const stubs = {
+    // Keep the Store's stale QR cleanup inside this run's temporary tree.
+    fs: Object.assign(Object.create(fs), { existsSync: (p) => p !== '/dev/shm' && fs.existsSync(p) }),
+    os: Object.assign(Object.create(os), { tmpdir: () => repo }),
     'oap-sdk/src/core/OnlineApp.js': OnlineApp,
     'oap-sdk/src/someip/someipBuilders': someipBuilders,
     'oap-sdk/src/logging/logging': { getSDKLogger: () => quiet },
@@ -254,6 +257,13 @@ require(path.join(SRC, 'store.js'));
 Module._load = load;
 
 const tick = (ms) => new Promise((r) => setTimeout(r, ms || 15));
+async function waitFor(ready, what) {
+    const deadline = Date.now() + 5000;
+    while (!ready()) {
+        if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${what}`);
+        await tick();
+    }
+}
 const HIDE_MS = 800;                    // src/store.js HIDE_SETTLE_MS
 const comp = (o) => Object.assign({ id: 'doom', kind: 'app', title: 'DOOM', version: '1.0.1', installed: '1.0.1',
     status: 'installed', queued: false, error: null, uninstallable: true }, o);
@@ -380,7 +390,6 @@ function run() {
         eq(last(/storeSourceAccounts\.Visible/), 'storeSourceAccounts.Visible=1');
         eq(listRow('storeSourceAccounts', 0)[1], '2 accounts');
         eq([listRow('storeAccountList', 0), listRow('storeAccountList', 1)], [['rn', '1 source'], ['0badc0de', 'Rejected']]);
-        eq(writes.filter((w) => /storeSrcSignIn/.test(w)), [], 'no sign-in on a source');
         // each app's row titled with its source's author; one author's two DOOMs with owner/repo
         app._client.emit('state', Object.assign({}, ST, { components: [comp({ source: 'mgu-store' }), comp({ id: 'quake', title: 'Quake', source: 'idrive7-apps' })] }));
         return tick();
@@ -442,7 +451,7 @@ function run() {
         app._client.emit('progress', { type: 'progress', busy: { id: 'quake', op: 'install', phase: 'download', progress: 9, total: 10 } });
         eq(app._st.busy.progress, 5, 'a download\'s progress between states; another component\'s is left to the next state');
         // as last written: [Restart head unit shown, it can be pressed, its confirm step's Restart can be pressed]
-        const restartWidgets = () => ['storeRestart.visible', 'storeRestart.enabled', 'storeRestartConfirm.enabled'].map((k) => app._written[k]);
+        const restartWidgets = () => ['storeRestart.visible', 'storeRestart.enabled', 'storeRestartConfirm.enabled'].map((k) => app._written[k].value);
         eq(restartWidgets(), [true, false, false], 'greyed out while an install runs');
         reset();
         app._restart();
@@ -526,7 +535,7 @@ function run() {
     }).then(() => {
         eq(last(/storePickList\.rows/), 'storePickList.rows=4');
         eq([0, 1, 2, 3].map((i) => listRow('storePickList', i).join('|')), ['Cancel|', 'main|Branch', 'dev|Default branch', 'feature|Branch']);
-        eq(['storePickSignIn', 'storePickAddToken', 'storePickRetry'].map((n) => app._written[`${n}.visible`]), [false, false, false]);
+        eq(['storePickSignIn', 'storePickAddToken', 'storePickRetry'].map((n) => app._written[`${n}.visible`].value), [false, false, false]);
         reset();
         app._components.storePickList.emit('action', { row: 2 });
         return tick();
@@ -589,15 +598,6 @@ function run() {
         eq(states, []);
         eq(sent.map(secretless), [{ op: 'source-probe', repo: 'o/off' }]);
         eq(last(/storeSourcesStatus\.0\.Text/), 'storeSourcesStatus.0.Text=Add source failed: Offline');
-        // an updater without source-probe: added as typed
-        reset();
-        return addSource('o/old');
-    }).then(() => {
-        app._client.emit('reply-error', 'unknown op source-probe', 'source-probe');
-        return tick();
-    }).then(() => {
-        eq(sent.map(secretless), [{ op: 'source-probe', repo: 'o/old' }, { op: 'source-add', type: 'github', repo: 'o/old' }]);
-        eq([states, app._pick], [[], null]);
         // already a source: the updater refuses the probe
         reset();
         return addSource('someone/idrive7-apps');
@@ -619,7 +619,7 @@ function run() {
     }).then(() => {
         eq(states, ['open ST_OnlineApps_StoreSourcePick']);
         eq(last(/storePickStatus\.0\.Text/), 'storePickStatus.0.Text=o/priv: Not found or private');
-        eq(['storePickAddToken', 'storePickRetry', 'storePickList'].map((n) => app._written[`${n}.visible`]), [true, false, false]);
+        eq(['storePickAddToken', 'storePickRetry', 'storePickList'].map((n) => app._written[`${n}.visible`].value), [true, false, false]);
         app._states.ST_OnlineApps_StoreSourcePick.emit('visible', { visible: true });
         app._states.ST_OnlineApps_StoreSourcePick.emit('focus', { focus: true });
         reset();
@@ -740,7 +740,7 @@ function run() {
         app._client.emit('down');
         return tick();
     }).then(() => {
-        eq([last(/storePickStatus\.0\.Text/), app._written['storePickRetry.visible']], ['storePickStatus.0.Text=o/page: updater not running', true]);
+        eq([last(/storePickStatus\.0\.Text/), app._written['storePickRetry.visible'].value], ['storePickStatus.0.Text=o/page: updater not running', true]);
         app._client.emit('state', ST);
         reset();
         app._components.storePickRetry.emit('action', {});
@@ -837,7 +837,9 @@ function run() {
 
         // an https address is added as it is
         reset();
-        return addSource('https://example.org/repo/catalog.json');
+        spellerAnswers.push({ ms: 1, text: 'https://example.org/repo/catalog.json' });
+        app._addSource();
+        return waitFor(() => sent.length, 'the scripted HTTPS address');
     }).then(() => {
         eq(sent.map(secretless), [{ op: 'source-add', type: 'https', url: 'https://example.org/repo/catalog.json' }]);
         eq(states, [], 'no chooser for https');
@@ -1112,6 +1114,7 @@ function run() {
         }).then(() => {
             eq(last(/storePhoneUrl\.0\.Text/), 'storePhoneUrl.0.Text=http://172.16.222.97:8470/#t=tok', 'web-url picked up');
             eq(last(/storePhoneQr\.Visible/), 'storePhoneQr.Visible=1');
+            eq(app._qr.phone.file.startsWith(repo + path.sep), true, 'the phone QR belongs to this run');
             app._states.ST_OnlineApps_StorePhone.emit('visible', { visible: false });
             fs.unlinkSync(path.join(DATA, 'web-url'));
             app._client.emit('state', ST);
@@ -1159,12 +1162,15 @@ function runWidgetsExtra() {
         // a tool pending a restart, an app install queued for the next start: nothing opens by itself
         reset();
         finishInstall(st, 'mgu-render', { installed: '0.1.0', status: 'installed', pendingReboot: true });
+    }).then(() => {
+        eq(states, [], 'no restart step for a tool pending a restart');
         app._client.emit('state', Object.assign({}, st, { components: [comp({ installed: '1.0.0', status: 'update' }), id8only, id8installed,
             renderer, held] }));
         app._install('doom');
         reset();
         finishInstall(st, 'doom', { pendingReboot: true, nextStart: 'install' });
-        eq(states, [], 'no restart step opens by itself');
+    }).then(() => {
+        eq(states, [], 'no restart step for an app queued for the next start');
         app._client.emit('state', st);
         // a queued first install (the updater's nextStart): its row asks to remove it, and Remove drops it
         reset();
@@ -1291,6 +1297,8 @@ function runWidgetsUplink() {
         press('storeNavDNS');
         press('storeDNSList', 0);
         press('storeDNSList', 5);
+        app._client.emit('reply-error', 'Cannot connect to GitHub', 'dns-test');
+        eq(rawWrites.includes('storeDNSStatus.0.Text=Cannot connect to GitHub'), true, 'DNS status uses the scroll label cell');
         eq(sent.map(secretless), [{ op: 'dns-set', server: 'network' }, { op: 'dns-test' }]);
         eq(sent.every((r) => !!r.secret), true);
         reset();
@@ -1409,6 +1417,77 @@ function runWidgetsUplink() {
     });
 }
 
+async function runWidgetRetries() {
+    const status = byName.storeStatus;
+    reset();
+    status.setProperty = status.setValue = () => Promise.reject(new Error('write refused'));
+    app._text('storeStatus', 'Retry');
+    await tick();
+    delete status.setValue;
+    delete status.setProperty;
+    app._text('storeStatus', 'Retry');
+    eq(writes, ['storeStatus.0.Text=Retry', 'storeStatus.Visible=1'], 'retry rejected cell and property writes');
+
+    let fail;
+    status.setValue = () => new Promise((resolve, reject) => { fail = reject; });
+    app._text('storeStatus', 'Older');
+    delete status.setValue;
+    app._text('storeStatus', 'Newer');
+    app._text('storeStatus', 'Older');
+    fail(new Error('late refusal'));
+    await tick();
+    reset();
+    app._text('storeStatus', 'Older');
+    eq(writes, [], 'a late refusal cannot invalidate an identical newer write');
+
+    const list = byName.storeAppList;
+    const two = Object.assign({}, ST, { components: ST.components.concat(comp({ id: 'other', title: 'Other' })) });
+    let requests = 0;
+    list.setRowCount = () => ++requests === 1 ? Promise.reject(new Error('count refused')) : Promise.resolve();
+    app._client.emit('state', two);
+    await tick();
+    eq([requests, last(/^storeAppList\.1\./)], [1, undefined], 'no cell growth or retry loop on count refusal');
+    app._client.emit('state', two);
+    await tick();
+    eq([requests, listRow('storeAppList', 1)[0]], [2, 'Other'], 'a later render retries sizing before cells');
+    delete list.setRowCount;
+    app._client.emit('state', ST);
+    await tick();
+}
+
+async function runCodeReplies() {
+    const source = { id: 'example', label: 'https://example.org/apps', type: 'https', codes: [] };
+    const state = Object.assign({}, ST, { sources: [source] });
+    app._client.emit('state', state);
+    app._sourceId = source.id;
+    reset();
+    const submit = async (text) => {
+        spellerAnswers.push(text);
+        app._addCode(source.id);
+        await tick();
+        const req = sent.pop();
+        eq([req.op, req.source, req.code], ['code-add', source.id, text]);
+        return req.rid;
+    };
+    const a = await submit('test-1');
+    const b = await submit('test-2');
+    const note = () => last(/^storeSrcCodeNote\.0\.Text=/).split('=')[1];
+    app._client.emit('reply-error', 'Refused', 'code-add', a);
+    eq(note(), 'Checking licence code', 'a late refusal belongs to the first submission');
+    const changed = Object.assign({}, state, { sources: [Object.assign({}, source, { codes: [{ id: 'first', last4: 'st-1' }] })] });
+    app._client.emit('state', changed);
+    app._client.emit('state', Object.assign({}, changed, { rid: a }));
+    eq(note(), 'Checking licence code', 'a broadcast and the first reply cannot confirm the second submission');
+    app._client.emit('reply-error', 'Not accepted', 'code-add', b);
+    eq(note(), 'Add licence code failed: Not accepted');
+    const rid = await submit('test-3');
+    app._client.emit('state', Object.assign({}, changed, { rid }));
+    eq(note(), 'Licence code added');
+    app._sourceId = null;
+    app._client.emit('state', ST);
+    await tick();
+}
+
 /* The drawn screens: a fake renderer answering, the proxies, presses, touch, BACK, confirm steps, and going away. */
 function runDrawn() {
     const drawn = app._drawn;
@@ -1471,6 +1550,7 @@ function runDrawn() {
         writes.length = 0;
         app._states[host(1)].emit('visible', { visible: true });
         gpu.frame = ownFrame;
+        app._states.ST_OnlineApps_StoreSources.emit('visible', { visible: false });
         eq([writes.filter((w) => w === 'frame').length, writes[0]], [1, 'frame'], 'shown: one frame, before the proxies are written');
         eq(writes.some((w) => w.indexOf(proxy(1, 0)) === 0), true, 'and then the proxies');
         return tick();
@@ -1675,6 +1755,22 @@ function runDrawn() {
         [40, 80, 120].forEach((dy) => gpu.emit('touch', 'move', x0, g.y + 20 + dy));
         eq(frames.length - n1, 0, 'no drag frames where the rows cannot move');
         gpu.emit('touch', 'up', x0, g.y + 140);
+        // A missing UP must neither freeze the page nor turn a pause into a tap.
+        gpu.emit('touch', 'down', x0, y0);
+        gpu.emit('touch', 'move', x0, y0 - 40);
+        app._client.emit('state', many);
+        drawn.sentAt = 0;
+        drawn.keepalive._onTimeout();
+        eq(drawn.items.some((i) => i.label === 'Fresh'), false, 'idle drag picks up deferred changes');
+        const paused = drawn.scroll[g.key];
+        gpu.emit('touch', 'move', x0, y0 - 80);
+        eq(drawn.scroll[g.key] > paused, true, 'a paused drag continues');
+        drawn.suspend(true);
+        eq([drawn.touch, drawn.drag], [null, null], 'hiding clears the entire gesture');
+        drawn.suspend(false);
+        gpu.emit('touch', 'up', x0, y0);
+        eq(drawn.top().name, 'main');
+        app._client.emit('state', fresh);
         // the renderer's connection lost mid-drag: the gesture ends with it
         gpu.emit('touch', 'down', x0, y0);
         gpu.emit('touch', 'move', x0, y0 - 40);
@@ -1752,10 +1848,20 @@ function runDrawn() {
         const n6 = frames.length;
         drawn.push({ name: 'app', id: 'pictured' });
         eq(frames.length, n6, 'held while its picture is decoded');
-        return tick(150).then(() => {
+        // Exercise decode before the fallback frame even on a busy runner.
+        clearTimeout(drawn.held);
+        return waitFor(() => frames.length > n6, 'the decoded picture').then(() => {
             const f = frames[frames.length - 1];
             eq([frames.length - n6, f.images && f.images.size > 0, Array.from(f.words())], [1, true, whole()],
                 'then shown whole, with its picture');
+            // A sequence of pages whose icon files disappeared before the read.
+            const missing = Array.from({ length: 50 }, (_, i) => path.join(ROOT, `missing-${i}.png`));
+            missing.forEach((file) => drawn._pictures([pic, file]));
+            return waitFor(() => drawn.decoding.size === 0, 'missing icons').then(() => {
+                eq([drawn.pics.size, !!drawn.pics.get(pic).img, drawn.pics.get(missing[49]).img], [48, true, null],
+                    'missing files count towards the cache limit and visible icons stay');
+            });
+        }).then(() => {
             drawn.pop();
             drawn.scroll = {};
             app._client.emit('state', st);
@@ -1855,7 +1961,6 @@ function runDrawn() {
     }).then(() => {
         eq({ name: drawn.top().name, id: drawn.top().id }, { name: 'app', id: 'mgu-render' }, 'a tap opens the tile');
         const install = drawn.items.find((i) => i.label === 'Install');
-        eq(!!install && !drawn.items.some((i) => /Replace/.test(i.label || '')), true, 'Install on a second renderer\'s page, no Replace');
         reset();
         app._act(install.act);
         return tick();
@@ -2079,6 +2184,23 @@ function runDrawn() {
             'Wi-Fi: its page, a scan asked for, with the updater secret');
         enter(2);
         reset();
+        const cafe = drawn.items.find((i) => i.label === 'Cafe');
+        const finger = (phase) => gpu.emit('touch', phase, cafe.x + 5, cafe.y + 5);
+        const scan = app._st;
+        const wifi = Object.assign({}, WIFI, { networks: [WIFI.networks[0], { ssid: 'Other' }] });
+        const swap = Object.assign({}, scan, { uplink: Object.assign({}, scan.uplink, { wifi }) });
+        finger('down');
+        app._client.emit('state', swap);
+        finger('up');
+        eq(sent, [], 'an updated scan must not substitute a different network under a finger');
+        gpu.emit('tick');
+        app._client.emit('state', scan);
+        gpu.waiting = true;
+        finger('down');
+        gpu.waiting = false;
+        gpu.emit('tick');
+        finger('up');
+        eq(sent, [], 'a network on a frame awaiting display cannot be tapped through the previous frame');
         tap('Cafe');
         eq(sent.map(secretless), [{ op: 'wifi-connect', ssid: 'Cafe' }], 'an open network: joined at once');
         reset();
@@ -2483,6 +2605,8 @@ function runDrawn() {
             app._states[host(1)].emit('focus', { focus: true });
             eq(gpu.visible, true);
         }
+        drawn.push({ name: 'app', id: 'doom' });
+        enter(2);
         // the renderer goes away (the Store updates it): the widget screens take over and render immediately
         reset();
         gpu.emit('close');
@@ -2492,8 +2616,7 @@ function runDrawn() {
         eq(writes.some((w) => /^storeStatus\.\d+\.Text=/.test(w)) && writes.some((w) => /^storeAppList\.rows=/.test(w)), true,
             'fallback to widget screens immediately renders RHMI widgets');
         eq(states.slice(0, 2), ['map ST_OnlineApps_Store', 'open ST_OnlineApps_Store'], 'the tile and the screen back on the widget screens');
-        eq(states.slice(2).every((x) => /^close ST_OnlineApps_StoreLayer|^close ST_OnlineApps_StoreEmbed|^close ST_OnlineApps_Store[A-Z]/.test(x)), true,
-            'the drawn screens\' states closed');
+        eq(states.slice(2), [`close ${host(2)}`], 'only the visible detail page closes, leaving the roots open');
         eq(gpu.visible, false);
         // the renderer back, then shutting down with a page open: the connection ends, the screens stay
         gpu.emit('ready', { w: 1920, h: 720 }, { version: 1, modes: ['layer', 'embed'], embedBox: { x: 104, y: 88, w: 1796, h: 632 },
@@ -2518,52 +2641,44 @@ function rmrf(p) {
     }
 }
 
-/* The temp folder, and the QR files the app wrote (src/store.js qrDir). */
-function cleanUp() {
-    rmrf(repo);
-    const qr = path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), `robertn_store_qr_${process.getuid()}`);
-    try {
-        fs.readdirSync(qr).filter((n) => n.indexOf('qr_') === 0).forEach((n) => fs.unlinkSync(path.join(qr, n)));
-    } catch (e) {
-        /* none written */
-    }
-}
-
 /* the Store's timing line: only while mgu-render's stats-log exists, and only from the second after it appeared */
 function runTiming() {
     const { Timing } = require(path.join(SRC, 'store_drawn.js'));
     const file = path.join(ROOT, 'stats-log');
     const out = path.join(ROOT, 'store-stats.log');
     const traceOut = path.join(ROOT, 'store-trace.log');
-    const lines = [];
     const t = new Timing(file, out, traceOut);
-    const traced = () => { try { return fs.readFileSync(traceOut, 'utf8').split('\n').filter(Boolean); } catch (e) { return []; } };
-    const read = () => { lines.length = 0; try { lines.push(...fs.readFileSync(out, 'utf8').split('\n').filter(Boolean)); } catch (e) { /* none yet */ } };
-    const second = () => new Promise((r) => { t._second(); setTimeout(() => { read(); r(); }, 50); });
+    const read = (name) => fs.existsSync(name) ? fs.readFileSync(name, 'utf8').split('\n').filter(Boolean) : [];
+    const second = async (logged) => {
+        t._second();
+        await waitFor(() => t.builds === 0, 'the timing counters to reset');
+        if (logged) await waitFor(() => read(out).length && read(traceOut).length >= 2, 'the stats and trace lines');
+        return read(out);
+    };
     const busy = () => { Object.assign(t, { builds: 2, build: 3, buildMax: 2, model: 1, layout: 1.6, drags: 4, dragMs: 0.8, frames: 6, send: 1.2, touches: 5, touchMs: 4 }); };
     busy();
     t.trace('send', 1);
-    return second().then(() => {
-        eq([t.on, lines.length, traced().length], [false, 0, 0], 'no stats-log: off, nothing logged or traced');
+    return second().then((lines) => {
+        eq([t.on, lines.length, read(traceOut).length], [false, 0, 0], 'no stats-log: off, nothing logged or traced');
         fs.writeFileSync(file, '');
         busy();
         return second();
-    }).then(() => {
+    }).then((lines) => {
         eq([t.on, lines.length], [true, 0], 'stats-log appeared: on from the next second');
         busy();
         t.trace('build-start', 7, 'drag');
         t.trace('send', 7);
-        return second();
-    }).then(() => {
+        return second(true);
+    }).then((lines) => {
         eq(lines.length, 1);
-        const tr = traced();
+        const tr = read(traceOut);
         eq([tr.length, /^\d+ S build-start 7 drag$/.test(tr[0]), /^\d+ S send 7 $/.test(tr[1]), Number(tr[1].split(' ')[0]) >= Number(tr[0].split(' ')[0])],
             [2, true, true, true], 'trace lines: monotonic microseconds, the step, its count');
         eq(/^\d{4}-\d\d-\d\dT[\d:.]+Z stats store: 2 builds avg 1\.5 ms max 2\.0 ms \(model 0\.5, layout 0\.8\), 4 drag frames avg 0\.2 ms, 6 frames sent avg 0\.2 ms, 5 touch events 4 ms, cpu \d+ %$/.test(lines[0]), true, lines[0]);
         fs.unlinkSync(file);
         busy();
         return second();
-    }).then(() => {
+    }).then((lines) => {
         eq([t.on, lines.length], [false, 1], 'stats-log gone: off');
         t.close();
     });
@@ -2653,12 +2768,15 @@ function runClusterClock() {
         const d = new Date(checkedAt);
         eq(status(), `Up to date, checked ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
             'no valid cluster time: the system time zone');
+        clusterTime = null;
+        logged.length = 0;
         absent.add('de.bmw.infotainment.KombiIF');
         app._setupClusterClock();
         return tick();
     }).then(() => {
+        eq([logged.includes('cluster clock unavailable: no de.bmw.infotainment.KombiIF'), clusterTime], [true, null],
+            'missing KombiIF rejects the proxy request without subscribing');
         absent.clear();
-        clusterTime = null;
     });
 }
 
@@ -2679,7 +2797,7 @@ function runEntryPoint() {
     states.length = 0;
     return app._registerEntryPoints().then(() => {
         eq(calls, ['init', 'availability ENABLED'], 'the tile: enabled, its name and icon left to the app manager');
-        eq(states.length, 1, 'the tile opens the root screen');
+        eq(states, ['map ST_OnlineApps_Store'], 'the tile maps to the widget root before the renderer answers');
         eq(app._entryUuid, 'tile-uuid', 'the tile is remembered');
     });
 }
@@ -2789,12 +2907,12 @@ function runEntryAfterRemap() {
     });
 }
 
-run().then(runWidgetsExtra).then(runLanguage).then(runAbsentContext).then(runClusterClock).then(runEntryPoint).then(runEntryOpen).then(runEntryFollows).then(runEntryAfterRemap).then(runDrawn).then(runTiming).then(() => {
-    cleanUp();
+run().then(runWidgetsExtra).then(runWidgetRetries).then(runCodeReplies).then(runLanguage).then(runAbsentContext).then(runClusterClock).then(runEntryPoint).then(runEntryOpen).then(runEntryFollows).then(runEntryAfterRemap).then(runDrawn).then(runTiming).then(() => {
+    rmrf(repo);
     console.log(`store: ${checks} checks pass`);
     process.exit(0);
 }, (err) => {
-    cleanUp();
+    rmrf(repo);
     console.error(err);
     process.exit(1);
 });

@@ -19,6 +19,17 @@ func writeFile(t *testing.T, path, body string) {
 	}
 }
 
+func TestShippedConfig(t *testing.T) {
+	c := defaults()
+	if err := c.read("mgu-uplink.conf", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.validate(); err != nil || !c.USBPhone || c.WiFi || c.Preferred != "" ||
+		c.Settings != "/var/opt/mgu-uplink/mgu-uplink.settings.conf" {
+		t.Fatalf("shipped conf: %+v %v", c, err)
+	}
+}
+
 func TestLoadConfig(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "c.conf")
@@ -111,7 +122,10 @@ func TestResolveUIDs(t *testing.T) {
 	c.Apps = []string{"store", "missing", "doom"}
 	c.UIDs = []int{12990, 12207}
 	writeFile(t, c.uidsFile(), "12203=trigger_service\n12205=store\n12207=doom")
-	uids, byApp, missing := resolveUIDsWith(c, nil, nil)
+	uids, byApp, missing, err := resolveUIDsWith(c, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !reflect.DeepEqual(uids, []int{12205, 12207, 12990}) ||
 		!reflect.DeepEqual(byApp, map[string]int{"store": 12205, "doom": 12207}) ||
 		!reflect.DeepEqual(missing, []string{"missing"}) {
@@ -429,44 +443,46 @@ func TestReconcileAppStateSkipAndResync(t *testing.T) {
 
 func TestEnsureUnitAcceptDeleteErrorStillInserts(t *testing.T) {
 	defer func(f func(string, ...string) (string, error)) { runNFT = f }(runNFT)
-	var inserts [][]string
+	var changes []string
 	runNFT = func(stdin string, args ...string) (string, error) {
 		if len(args) > 0 && args[0] == "-a" {
 			return "table ip filter {\n\tchain output {\n\t\toifname \"" + Ifname + "\" accept comment \"" + nftComment + "\" # handle 12\n\t}\n}\n", nil
 		}
+		changes = append(changes, strings.Join(args, " "))
 		if len(args) > 0 && args[0] == "delete" {
 			return "", errors.New("stale handle")
-		}
-		if len(args) > 0 && args[0] == "insert" {
-			inserts = append(inserts, args)
 		}
 		return "", nil
 	}
 	if err := ensureUnitAccept([]string{Ifname, "wlan0"}); err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	if len(inserts) != 2 {
-		t.Fatalf("inserts=%v, want 2", inserts)
+	want := []string{
+		"delete rule ip filter output handle 12",
+		`insert rule ip filter output oifname "` + Ifname + `" accept comment "` + nftComment + `"`,
+		`insert rule ip filter output oifname "wlan0" accept comment "` + nftComment + `"`,
+	}
+	if !reflect.DeepEqual(changes, want) {
+		t.Fatalf("changes=%q, want %q", changes, want)
 	}
 }
 
 func TestWiFiSignalHysteresis(t *testing.T) {
 	p := newWiFiProvider(defaults(), "")
-	sig := func(v int) *int { return &v }
-	p.publish(wifiStatus{Enabled: true, Link: "connected", SSID: "Home", Signal: sig(-60)})
-	if got := p.status().Signal; got == nil || *got != -60 {
-		t.Fatalf("initial signal: %v", got)
+	check := func(sample, want int) {
+		t.Helper()
+		p.publish(wifiStatus{Enabled: true, Link: "connected", SSID: "Home", Signal: &sample})
+		got := p.status().Signal
+		if got == nil {
+			t.Fatalf("missing signal after %d dBm", sample)
+		}
+		if *got != want {
+			t.Fatalf("after %d dBm: got %d, want %d", sample, *got, want)
+		}
 	}
-	// +/- 2 dBm jitter within signalRefresh is suppressed.
-	p.publish(wifiStatus{Enabled: true, Link: "connected", SSID: "Home", Signal: sig(-58)})
-	if got := p.status().Signal; got == nil || *got != -60 {
-		t.Fatalf("jitter should be suppressed, got %v", *got)
-	}
-	// >= 3 dBm change publishes immediately.
-	p.publish(wifiStatus{Enabled: true, Link: "connected", SSID: "Home", Signal: sig(-57)})
-	if got := p.status().Signal; got == nil || *got != -57 {
-		t.Fatalf("3 dBm change should publish, got %v", *got)
-	}
+	check(-60, -60)
+	check(-58, -60) // suppress 2 dBm jitter
+	check(-57, -57) // publish a 3 dBm change immediately
 }
 
 func TestPhoneBandRetriesEachTick(t *testing.T) {
@@ -537,7 +553,14 @@ func TestFramerTXBufReuse(t *testing.T) {
 	small := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}
 	// NCM reuse from larger frame to smaller frame preserves zero terminator.
 	buf := buildNTB16Into(nil, 1, big, par)
+	if len(buf) < 28 {
+		t.Fatalf("short NCM block: %x", buf)
+	}
+	copy(buf[24:28], []byte{0xff, 0xff, 0xff, 0xff})
 	buf = buildNTB16Into(buf, 2, small, par)
+	if len(buf) < 28 || string(buf[24:28]) != "\x00\x00\x00\x00" {
+		t.Fatalf("missing NCM terminator: %x", buf)
+	}
 	var got [][]byte
 	if err := parseNTB16(buf, func(f []byte) { got = append(got, append([]byte{}, f...)) }); err != nil {
 		t.Fatalf("parseNTB16: %v", err)
@@ -547,9 +570,12 @@ func TestFramerTXBufReuse(t *testing.T) {
 	}
 	// RNDIS reuse clears trailing pad byte after a larger frame.
 	rbuf := rndisPacketInto(nil, make([]byte, 600), 512)
+	if len(rbuf) <= 512 {
+		t.Fatalf("short RNDIS packet: %x", rbuf)
+	}
 	rbuf[512] = 0xff
 	rbuf = rndisPacketInto(rbuf, make([]byte, 468), 512)
 	if len(rbuf) != 513 || rbuf[512] != 0 {
-		t.Fatalf("rndis reuse pad byte: len=%d pad=%x", len(rbuf), rbuf[512])
+		t.Fatalf("rndis reuse pad byte: len=%d packet=%x", len(rbuf), rbuf)
 	}
 }

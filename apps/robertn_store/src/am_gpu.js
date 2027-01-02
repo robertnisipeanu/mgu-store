@@ -33,13 +33,6 @@ const DRAW = Object.assign({
     rect: (cv, t, b, o) => cv.roundRect(b.x, b.y, b.w, b.h, Math.min(o.radius || 0, b.w / 2, b.h / 2), t[o.color] || o.color || t.panelTop),
 }, W.DRAW, S.DRAW, Q.DRAW);
 
-const DEFAULTS = Object.create(null);
-const COLOR_KEYS = Object.create(null);
-Object.keys(E.ELEMENTS).forEach((k) => {
-    DEFAULTS[k] = E.defaults(k);
-    COLOR_KEYS[k] = E.ELEMENTS[k].fields.filter((f) => f.kind === 'color').map((f) => f.key);
-});
-
 /**
  * Record one frame of a renderer screen. opts: { textScale (device px per design px),
  * design and area (layout size and app bounds, default to iDrive 8), rec (Recorder to reuse) }.
@@ -54,13 +47,8 @@ function record(st, opts = {}) {
         rec.fillRect(a.x, a.y, a.w, a.h, st.bg && st.bg !== 'theme' ? st.bg : t.bg);
     }
     (st.components || []).forEach((c) => {
-        const def = E.ELEMENTS[c.gpu];
-        if (!def || !DRAW[c.gpu] || (c.opts && c.opts.hidden)) return;
-        const o = Object.assign({}, DEFAULTS[c.gpu], c.opts || {});
-        const ck = COLOR_KEYS[c.gpu];
-        for (let j = 0; j < ck.length; j++) if (!o[ck[j]]) delete o[ck[j]];
-        o.smooth = false;
-        o.area = area;                          // the head unit's app area (a sheet dims only that, never the HMI's menus)
+        if (!Object.prototype.hasOwnProperty.call(E.DEFAULTS, c.gpu) || !DRAW[c.gpu] || (c.opts && c.opts.hidden)) return;
+        const o = Object.assign({}, E.DEFAULTS[c.gpu], c.opts, { area });
         const b = { x: c.x || 0, y: c.y || 0, w: c.w || 0, h: c.h || 0 };
         try { DRAW[c.gpu](rec, t, b, o); } catch (e) {
             rec.errors = (rec.errors || []).concat(`${c.name}: ${e.message}`);

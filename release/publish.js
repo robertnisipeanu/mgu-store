@@ -71,15 +71,17 @@ function published() {
     }
 }
 
-/* sha256 of a release's one asset, as GitHub serves it. */
-function assetSha256(tag) {
+/* Only replace an asset when the release metadata or the bytes prove it
+ * incomplete. A failed download or local read says nothing about the asset. */
+function assetMatches(tag, asset, expected) {
+    if (asset.state === 'starter' || asset.size !== expected.size) return false;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-asset-'));
     try {
-        gh(['release', 'download', tag, '-R', WHERE, '-D', dir]);
-        const files = fs.readdirSync(dir);
-        return files.length === 1 ? crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, files[0]))).digest('hex') : null;
-    } catch (e) {
-        return null; // an asset GitHub cannot serve is uploaded again
+        const file = path.join(dir, 'artifact');
+        gh(['release', 'download', tag, '-R', WHERE, '-O', file]);
+        const data = fs.readFileSync(file);
+        if (data.length !== asset.size) throw new Error(`${tag}: incomplete download`);
+        return crypto.createHash('sha256').update(data).digest('hex') === expected.sha256;
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -160,13 +162,16 @@ const targets = {
         /* The newest status named context on a commit of the repository
          * (GitHub's status object: state, description, ...), or null. */
         commitStatus(sha, context) {
-            let statuses;
             try {
-                statuses = JSON.parse(gh(['api', `repos/${WHERE}/commits/${sha}/statuses?per_page=100`]));
+                for (let page = 1; ; page++) {
+                    const statuses = JSON.parse(gh(['api', `repos/${WHERE}/commits/${sha}/statuses?per_page=100&page=${page}`]));
+                    const status = statuses.find((st) => st.context === context);
+                    if (status) return status;
+                    if (statuses.length < 100) return null;
+                }
             } catch (e) {
                 throw new Error(`cannot read the statuses of ${sha.slice(0, 12)} in ${WHERE}: ${String(e.stderr || e.message).trim()}`);
             }
-            return statuses.find((st) => st.context === context) || null;
         },
         fetchCatalogText() {
             const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-catalog-'));
@@ -220,7 +225,7 @@ const targets = {
                 gh(['release', 'create', tag, file, '-R', WHERE, '--target', commit, '--latest',
                     '--title', `${entry.title} ${entry.version}`, '--notes', entry.description || tag]);
                 release = releaseOf(tag);
-            } else if (release.assets.length !== 1 || assetSha256(tag) !== entry.artifact.sha256) {
+            } else if (release.assets.length !== 1 || !assetMatches(tag, release.assets[0], entry.artifact)) {
                 release.assets.forEach((a) => gh(['api', '-X', 'DELETE', `repos/${WHERE}/releases/assets/${a.id}`]));
                 gh(['release', 'upload', tag, file, '-R', WHERE]);
                 release = releaseOf(tag);

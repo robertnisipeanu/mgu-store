@@ -11,7 +11,12 @@ set -eu
 B=$1
 T=$(mktemp -d)
 pids=
-trap 'for p in $pids; do kill $p 2>/dev/null || true; done; rm -rf "$T"' EXIT
+cleanup() {
+	for p in $pids; do kill "$p" 2>/dev/null || true; done
+	for p in $pids; do wait "$p" 2>/dev/null || true; done
+	rm -rf "$T"
+}
+trap cleanup EXIT
 export XDG_RUNTIME_DIR=$T WAYLAND_DISPLAY=w0
 pass=0
 ok() { if eval "$2"; then pass=$((pass + 1)); else echo "FAIL: $1"; echo "order: $(order)"; exit 1; fi; }
@@ -32,8 +37,8 @@ say() {
 order() { grep '^order' "$T/winston.log" | tail -n 1 | sed 's/^order *//'; }
 client() {
 	mkfifo "$T/$1.pipe"
-	# a reader that outlives each writer: the fifo is reopened for every batch of commands
-	( while :; do cat "$T/$1.pipe"; done ) | "$B/ivi_client" > "$T/$1.out" 2>&1 &
+	# Keep the FIFO open for writing between batches so the client never reads EOF.
+	"$B/ivi_client" 0<> "$T/$1.pipe" > "$T/$1.out" 2>&1 &
 	pids="$pids $!"
 	i=0; while ! grep -q ready "$T/$1.out" 2>/dev/null; do   # its copy of the list is taken by now
 		i=$((i + 1)); [ $i -lt 100 ] || { echo "FAIL: $1 did not connect"; cat "$T/$1.out"; exit 1; }; sleep 0.05
@@ -53,10 +58,12 @@ ok 'another renderer adds its layer' '[ "$(order)" = "0x64 0x4d470000" ]'
 
 say ours 'layer 0x4d520000' 'add 0x4d520000' commit
 ok 'add_layer on a connection open since before drops the other layer' '[ "$(order)" = "0x64 0x4d520000" ]'
+say other
 ok 'the other renderer hears its layer left the screen' 'grep -q "ev 0x4d470000 screen none" "$T/other.out"'
 
 say other 'add 0x4d470000' commit
 ok 'the other renderer puts its layer back from its own copy, dropping ours' '[ "$(order)" = "0x64 0x4d470000" ]'
+say ours
 ok 'we hear our layer left the screen' 'grep -q "ev 0x4d520000 screen none" "$T/ours.out"'
 
 heard=$(grep -c "ev 0x4d470000" "$T/other.out")
@@ -64,6 +71,7 @@ say ours 'put 0x4d520000'
 ok 'relist_put: ours on top, the other renderer and the HMI kept' '[ "$(order)" = "0x64 0x4d470000 0x4d520000" ]'
 ok 'relist_put answers ok' 'grep -q "put ok" "$T/ours.out"'
 ok 'we hear our layer is on the screen again' '[ "$(grep "ev 0x4d520000" "$T/ours.out" | tail -n 1)" = "ev 0x4d520000 screen set" ]'
+say other
 ok 'the other renderer heard nothing about its layer' '[ "$(grep -c "ev 0x4d470000" "$T/other.out")" = "$heard" ]'
 
 say ours 'layer 0x4d520001' 'put 0x4d520001'
@@ -78,5 +86,9 @@ say early 'destroy 0x4d470001' commit
 say hmi 'order 100' commit
 say early 'layer 0x4d470002' 'put 0x4d470002'
 ok 'relist_put from that renderer keeps the HMI layer' '[ "$(order)" = "0x64 0x4d470002" ]'
+
+say ours 'put 0xbad'
+ok 'relist_put reports a layer rejected by the controller' 'grep -q "^put failed$" "$T/ours.out" &&
+    grep -q "relist: ivi error object 2989 type 1 code 1: layer rejected" "$T/ours.out"'
 
 echo "test_relist: $pass passed"

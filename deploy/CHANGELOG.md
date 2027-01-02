@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+## 0.8.63
+
+- No changes on the head unit: a stopped build ends.
+- Older iDrive 7 firmware: an app's update waits for the app manager to come back when it is gone for a moment after its restart, instead of failing.
+
+## 0.8.62
+
+- An app the installer rejects for the car interfaces it declares shows the reason.
+
+## 0.8.61
+
+- iDrive 7: when the restarted app manager rejects an app's update, the update fails right away with the installer's reason instead of after 10 minutes without one.
+- iDrive 8: a rejected install or update starts with the installer's reason.
+
+## 0.8.60
+
+- `status` lists the App privacy versions that ran on the head unit and what each found.
+
+## 0.8.59
+
+- `first-install` works again on a head unit whose app manager carries changes from a newer App privacy than the one installed.
+
+## 0.8.58
+
+- Install and build apps on Node 8.9.4 (2019 MGU) again: they were refused with "Octal escape sequences are not allowed in strict mode".
+
+## 0.8.57
+
+- Keep other apps’ download caches intact during removal. Report a failed SSH launch once and detect imports after a line without a semicolon when checking on-demand modules.
+
+## 0.8.56
+
+- iDrive 7: when the restarted app manager rejects a first install, the install fails right away with the installer's reason instead of "no registry entry" after 10 minutes. An install that does not finish in time says what the installer is doing.
+
+## 0.8.55
+
+- Repair missing or damaged tool files when reinstalling the same version. Bound the wait for the app manager to start.
+
 ## 0.8.54
 
 - Keep app data and registry entries together when recovering a failed update or undoing an install. Package cleanup distinguishes apps whose names end in a version number.

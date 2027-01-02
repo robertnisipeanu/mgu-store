@@ -197,11 +197,19 @@ func (l *attachedLink) release() {
 	os.Remove(l.record)
 }
 
+func (st linkState) currentLink() netlink.Link {
+	link, err := netlink.LinkByIndex(st.Index)
+	if err != nil || link.Attrs().Name != st.Name && link.Attrs().Name != st.OrigName {
+		return nil
+	}
+	return link
+}
+
 // restore puts back the IPv6 setting, name and admin state attach found, if
 // the interface still exists under either name.
 func (st linkState) restore() {
-	link, err := netlink.LinkByIndex(st.Index)
-	if err != nil || link.Attrs().Name != st.Name && link.Attrs().Name != st.OrigName {
+	link := st.currentLink()
+	if link == nil {
 		return
 	}
 	if link.Attrs().Name != st.OrigName {
@@ -211,7 +219,10 @@ func (st linkState) restore() {
 		}
 	}
 	if st.IPv6 != "" {
-		writeSysctl(ipv6Sysctl(st.OrigName), st.IPv6)
+		// Another adapter may have claimed OrigName during the attachment.
+		if current := st.currentLink(); current != nil {
+			writeSysctl(ipv6Sysctl(current.Attrs().Name), st.IPv6)
+		}
 	}
 	if st.WasUp {
 		netlink.LinkSetUp(link)

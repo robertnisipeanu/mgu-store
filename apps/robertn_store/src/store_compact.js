@@ -38,7 +38,7 @@ function compact(W, H) {
         components: [nav(sel)].concat(components) });
     // the header row: the title, then the status on its baseline (one right after the title moved right of a longer title)
     const HEAD = M + 64;
-    const title = (t, x) => text('title', x === undefined ? X : x, M + 2, 640, 60, t, 50, 'bold');
+    const title = (t, x = X, w = 640) => text('title', x, M + 2, w, 60, t, 50, 'bold');
     const status = (name, x, w, color) => text(name, x, M + 24, w, 30, '', 23, 'label', color || DIM);
     const after = (name, x, w, color) => text(name, x, M + 24, w, 30, '', 23, 'label', color || DIM, { after: 'title' });
     const back = () => el('back', 'vbutton', X, M, 64, 64, { text: '', vicon: 'back', style: 'round', color: '#f4f7fb' }, 'event:back');
@@ -231,7 +231,7 @@ function compact(W, H) {
     const aboutY = HEAD + 14 + LIST.rowH + 20;
     const stats = screen('stats', 3, [
         back(),
-        title('Usage statistics', titleX),
+        title('Usage statistics', titleX, R - titleX),
         list('rows', X, HEAD + 14, proxyW, LIST.rowH, { empty: '' }),
         text('about', X, aboutY, CW, B - aboutY, '', 25, 'label', TEXT, { wrap: true })
     ]);

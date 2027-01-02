@@ -477,6 +477,10 @@ func runBuild(o buildOpts) (*got, error) {
 				say(fmt.Sprintf("build %s: %s", str(entry, "id"), l))
 			}
 		}
+		// An oversized line stops the scanner, but the child can still fill the pipe.
+		if errors.Is(sc.Err(), bufio.ErrTooLong) {
+			_, _ = io.Copy(io.Discard, r)
+		}
 	}
 	wg.Add(2)
 	go feed(stdout)

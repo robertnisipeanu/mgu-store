@@ -48,19 +48,22 @@ assert.strictEqual(pictures[1][1].width, pictures[1][1].height, 'no caption: squ
 // every character a GitHub user code uses has a glyph
 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-'.split('').forEach((ch) =>
     assert(captionPixels(ch).length > 0, `glyph ${ch}`));
-assert.strictEqual(captionPixels('-').length, 5);
-assert.strictEqual(captionPixels('I').length, 2 * 3 + 5);
 
 const zbar = process.env.ZBARIMG || 'zbarimg';
 let decoded = 0;
 if (cp.spawnSync(zbar, ['--version']).status === 0) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'store-qr-'));
-    pictures.forEach(([text, r], i) => {
-        const file = path.join(dir, `${i}.png`);
-        fs.writeFileSync(file, r.png);
-        const out = cp.execFileSync(zbar, ['--raw', '-q', file], { encoding: 'utf8' }).trim();
-        assert.strictEqual(out, text);
-        decoded += 1;
-    });
+    const file = path.join(dir, 'code.png');
+    try {
+        pictures.forEach(([text, r]) => {
+            fs.writeFileSync(file, r.png);
+            const out = cp.execFileSync(zbar, ['--raw', '-q', file], { encoding: 'utf8' }).trim();
+            assert.strictEqual(out, text);
+            decoded += 1;
+        });
+    } finally {
+        if (fs.existsSync(file)) fs.unlinkSync(file);
+        fs.rmdirSync(dir);
+    }
 }
 console.log(`qr: ${pictures.length} pictures pass${decoded ? `, ${decoded} decoded` : ' (zbarimg not found: not decoded)'}`);

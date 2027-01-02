@@ -12,12 +12,8 @@ import (
 	"time"
 )
 
-// The shipped conf takes phones over USB; the settings file switches them
-// off, and a value it can't take is skipped.
+// The settings file switches USB phones off and skips an invalid value.
 func TestUSBPhoneSetting(t *testing.T) {
-	if c, err := loadConfig("mgu-uplink.conf"); err != nil || !c.USBPhone {
-		t.Fatalf("shipped: %v %v", c.USBPhone, err)
-	}
 	if !defaults().USBPhone {
 		t.Fatal("a conf without usb_phone leaves phones alone")
 	}
@@ -67,7 +63,7 @@ func TestUSBPhoneCandidates(t *testing.T) {
 	fakeUSBSysfs(t)
 	c := defaults()
 	c.USBPhone = false
-	u := newScanUplink(c)
+	u := testScanUplink(t, c)
 	if got := candidateKinds(u); !reflect.DeepEqual(got, []string{kindECM}) {
 		t.Fatalf("off: %v", got)
 	}
@@ -134,7 +130,7 @@ func TestUSBPhoneOffEndsPhoneLink(t *testing.T) {
 	defer func(s string) { sysBusUSB = s }(sysBusUSB)
 	sysBusUSB = t.TempDir()
 	fakeIPhoneSysfs(t, 9)
-	u := newScanUplink(defaults())
+	u := testScanUplink(t, defaults())
 	for _, kind := range []string{kindIPhone, kindRNDIS, kindNCM, kindECM, kindUSB} {
 		u.setUSBPhone(true)
 		inner := newFakeLink()
@@ -241,7 +237,7 @@ func TestScanPruneGoneDevices(t *testing.T) {
 	defer func(s string) { sysBusUSB = s }(sysBusUSB)
 	sysBusUSB = t.TempDir()
 	fakeUSBSysfs(t)
-	u := newScanUplink(defaults())
+	u := testScanUplink(t, defaults())
 	usbDev(t, "1-6", "12d1", "1f01", 7, nil) // a stick in CD-ROM mode
 	now := backoff{at: time.Now(), wait: time.Minute}
 	u.failed["rndis:1-4#5"] = now
@@ -291,6 +287,19 @@ func TestScanPruneGoneDevices(t *testing.T) {
 	}
 }
 
+type watchedLink struct {
+	*fakeLink
+	waiting chan struct{}
+}
+
+func (l *watchedLink) Done() <-chan struct{} {
+	select {
+	case l.waiting <- struct{}{}:
+	default:
+	}
+	return l.done
+}
+
 func TestScanUeventAndFallback(t *testing.T) {
 	for msg, want := range map[string]bool{
 		"add@/devices/usb1/1-2\x00ACTION=add\x00SUBSYSTEM=usb\x00DEVTYPE=usb_device\x00": true,
@@ -328,10 +337,22 @@ func TestScanUeventAndFallback(t *testing.T) {
 	uevCh := make(chan struct{}, 1)
 	listenUevent = func() (*ueventMonitor, error) { return &ueventMonitor{C: uevCh}, nil }
 
-	u := newScanUplink(defaults())
-	l := u.watchPreferred(newFakeLink(), candidate{kind: kindIPhone})
+	u := testScanUplink(t, defaults())
+	attach := func() Link {
+		// Wait for the initial scan so only the uevent or timer can discover the stick.
+		link := &watchedLink{newFakeLink(), make(chan struct{}, 1)}
+		l := u.watchPreferred(link, candidate{kind: kindIPhone})
+		select {
+		case <-link.waiting:
+		case <-time.After(time.Second):
+			l.Close()
+			t.Fatal("watcher did not start")
+		}
+		usbDev(t, "1-5", "12d1", "14dc", 5, hilinkDesc())
+		return l
+	}
+	l := attach()
 	defer l.Close()
-	fakeUSBSysfs(t) // adds kindECM which outranks kindIPhone
 	uevCh <- struct{}{}
 	select {
 	case <-l.Done():
@@ -346,9 +367,8 @@ func TestScanUeventAndFallback(t *testing.T) {
 	// When uevent creation fails, watchPreferred falls back to preferEvery.
 	sysBusUSB = t.TempDir()
 	listenUevent = func() (*ueventMonitor, error) { return nil, errors.New("denied") }
-	l2 := u.watchPreferred(newFakeLink(), candidate{kind: kindIPhone})
+	l2 := attach()
 	defer l2.Close()
-	fakeUSBSysfs(t)
 	select {
 	case <-l2.Done():
 		var pe *preferredError

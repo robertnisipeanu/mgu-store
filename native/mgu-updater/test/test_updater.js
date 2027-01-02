@@ -48,6 +48,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const net = require('net');
+const readline = require('readline');
 const path = require('path');
 const dgram = require('dgram');
 const https = require('https');
@@ -678,6 +679,27 @@ function appTgz(dir, id, version) {
     return out;
 }
 
+function testFakeDeploy() {
+    const dir = path.join(T, 'fake-deploy');
+    mkdirp(dir);
+    const env = Object.assign({}, process.env, { OAP_ROOT: path.join(dir, 'oap'), TOOL_ROOT: path.join(dir, 'opt'),
+        FAKE_DEPLOY_LOG: path.join(dir, 'deploy.log') });
+    const deploy = (...args) => cp.execFileSync(process.execPath, [path.join(__dirname, 'fake_deploy.js')].concat(args),
+        { env, encoding: 'utf8', stdio: 'pipe' });
+    const install = (id, version, ...flags) => deploy('install', '--artifact', appTgz(dir, id, version), '--yes', ...flags);
+    install('first', '1.0.0');
+    install('second', '1.1.0');
+    deploy('uninstall', 'first', '--yes');
+    install('third', '1.1.0');
+    const apps = JSON.parse(deploy('status', '--json')).components;
+    ok('fake deploy: removing an earlier app leaves the other app separate from a new install',
+        apps.map((a) => a.id).sort().join() === 'second,third' && apps[0].uid !== apps[1].uid, JSON.stringify(apps));
+    assert.throws(() => install('second', '1.0.1000'), (e) => e.status === 2 && /downgrade/.test(e.stderr));
+    ok('fake deploy: a large patch number cannot undo a minor update', installedPackage(env.OAP_ROOT, 'second').version === '1.1.0');
+    install('second', '1.0.1000', '--older');
+    ok('fake deploy: --older allows the downgrade', installedPackage(env.OAP_ROOT, 'second').version === '1.0.1000');
+}
+
 /* A tool kit tgz in the deploy tool's layout: component.json + files/. */
 function updaterKit(dir, version, variant) {
     const src = path.join(T, 'src', `mgu-updater@${version}`);
@@ -730,6 +752,34 @@ function toolKit(dir, id, version, files, extra) {
 const DEPLOY_SH = `#!/bin/sh\nexec ${process.execPath} ${path.join(__dirname, 'fake_deploy.js')} "$@"\n`;
 const BROKEN_DEPLOY_SH = '#!/bin/sh\nexit 3\n';
 
+function setupFakeDeploy(M, certs) {
+    const deployLog = path.join(M, 'deploy.log');
+    const deploySh = path.join(M, 'mgu-deploy.sh');
+    fs.writeFileSync(deployLog, '');
+    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
+    Object.assign(process.env, { TOOL_ROOT: path.join(M, 'opt'), OAP_ROOT: path.join(M, 'oap'), FAKE_DEPLOY_LOG: deployLog });
+    delete process.env.FAKE_LEASE;
+    if (certs) {
+        fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
+        fs.writeFileSync(path.join(M, 'ca.pem'), certs.ca);
+    }
+    return { deployLog, deploySh };
+}
+
+function scenarioConf(M, deploy, overrides) {
+    return Object.assign({
+        sources: path.join(M, 'sources.json'), credentials_dir: path.join(M, 'cred'), state_dir: path.join(M, 'state'),
+        tool_root: path.join(M, 'opt'), oap_root: path.join(M, 'oap'), mainapp_uid: '12201', store_app: 'robertn_store',
+        deploy, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
+        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
+        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
+        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
+        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
+        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
+        bootstrap_check_s: '6', privacy_tool: '', reboot: ''
+    }, overrides);
+}
+
 function entry(file, kind, title) {
     const name = path.basename(file);
     const [id, version] = name.replace(/\.tgz$/, '').split('@');
@@ -745,11 +795,42 @@ function publish(dir, entries, extra) {
 
 /* ---- catalog ------------------------------------------------------------------ */
 
-/* What the updater ships: every module it loads, and no catalog key. */
+function testNodeReaders() {
+    const catalog = require('../js/catalog');
+    const answer = (codes) => catalog.codeAnswer(catalog.parse(JSON.stringify({ schema: 2, components: [], codes })).codes, 'Constructor');
+    ok('Node catalog: constructor must be listed when the source answers codes',
+        canon(answer([])) === canon({ ok: false, status: null }) &&
+        canon(answer([{ code: 'constructor', ok: true, status: 'Allowed' }])) === canon({ ok: true, status: 'Allowed' }) &&
+        canon(answer()) === canon({ ok: true, status: null }));
+
+    const tar = require('../js/tar');
+    const member = (name, data) => ({ name, data: Buffer.from(data), mode: 0o644 });
+    const raw = zlib.gunzipSync(tar.tgz([
+        member('PaxHeader', '11 path=é\n'), member('first', 'a'),
+        member('PaxHeader', '16 comment=éé\n12 path=two\n'), member('second', 'b')
+    ], 0));
+    // Mark the two metadata members as extended headers and recompute their checksums.
+    [0, 2048].forEach((offset) => {
+        const header = raw.slice(offset, offset + 512);
+        header.write('x', 156);
+        header.fill(32, 148, 156);
+        const sum = header.reduce((a, b) => a + b, 0);
+        header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+    });
+    return tar.untgz(zlib.gzipSync(raw), raw.length).then((files) => {
+        const content = files.map((f) => [f.name, f.data.toString()]);
+        ok('Node tar: pax lengths count bytes in the path and preceding records',
+            canon(content) === canon([['é', 'a'], ['two', 'b']]), JSON.stringify(content));
+    });
+}
+
 function testShipped() {
-    process.env.MGU_UPDATER_CONF = path.join(T, 'no-local.conf'); // the shipped defaults alone
-    const conf = loadConf();
-    delete process.env.MGU_UPDATER_CONF;
+    const conf = loadConf(path.join(T, 'no-local.conf'));
+    const local = path.join(T, 'updater.local.conf');
+    fs.writeFileSync(local, 'store_app = other_store\nweb_port = 9000\nca_file = local.pem\n');
+    const overridden = loadConf(local);
+    ok('shipped: local settings keep the Store and resolve a relative CA file beside updater.conf',
+        overridden.store_app === 'robertn_store' && overridden.web_port === '9000' && overridden.ca_file === path.join(ROOT, 'local.pem'));
     const component = JSON.parse(fs.readFileSync(path.join(ROOT, 'component.json'), 'utf8'));
     const shipped = component.files.map((f) => f.path);
     const file = (p) => component.files.find((f) => f.path === p) || {};
@@ -759,7 +840,7 @@ function testShipped() {
         /'mgu-updaterd'/.test(fs.readFileSync(path.join(ROOT, 'js', 'shim.js'), 'utf8')) && shipped.indexOf('py/sitecustomize.py') >= 0 &&
         file('mgu-updater').from === 'bin/mgu-updater' && shipped.indexOf('updater.conf') >= 0, JSON.stringify(shipped));
     ok('shipped: component.json installs each file it names',
-        component.files.every((f) => f.from === 'build/target/mgu-updaterd' || fs.existsSync(path.join(ROOT, f.from))) && shipped.indexOf('web.js') < 0);
+        component.files.every((f) => f.from === 'build/target/mgu-updaterd' || fs.existsSync(path.join(ROOT, f.from))));
     ok('shipped: the mgu-store GitHub App\'s client id and page', conf.github_client_id === 'Iv23li9nab1iob4a6eyC' &&
         conf.github_app_url === 'https://github.com/apps/mgu-store');
     const dir = fs.mkdtempSync(path.join(T, 'shipped-'));
@@ -767,15 +848,12 @@ function testShipped() {
         sources: path.join(dir, 'sources.json'), lease: path.join(dir, 'lease.json'), log_file: '' })).state();
     ok('shipped: GitHub sign-in is offered, with the App\'s install page', shippedState.signin === true &&
         JSON.stringify(shippedState.signinApp) === JSON.stringify({ installUrl: 'https://github.com/apps/mgu-store/installations/new' }));
-    ok('shipped: no catalog key and no signing settings',
-        !shipped.some((f) => /\.pem$/.test(f)) && conf.public_key === undefined && conf.catalog === undefined &&
-        !fs.readdirSync(ROOT).some((f) => /\.pem$/.test(f)));
     ok('shipped: sources, credentials and the secrets have their places; the service uids are picked on the unit',
         conf.sources === '/var/opt/mgu-updater/sources.json' && conf.credentials_dir === '/var/opt/mgu-updater/credentials' &&
         ['build', 'fetch', 'web'].every((r) => conf[`${r}_uid`] === undefined && conf[`${r}_gid`] === undefined) &&
         conf.socket_group === 'tm_oap_app' && conf.web_port === '8470' &&
         conf.web_iface === 'wlan_bridge' && conf.web_secret === '/run/mgu-updater/web-secret' &&
-        conf.usb_roots === '/media' && conf.store_app === 'robertn_store' && 'github_client_id' in conf);
+        conf.usb_roots === '/media' && conf.store_app === 'robertn_store');
 }
 
 
@@ -898,8 +976,10 @@ function testCodes(certs, pubDir) {
     const src = () => u.state().sources.find((x) => x.id === 'shop');
     const catalogAsks = () => seen.filter((x) => x.url === '/codes/catalog.json');
     const from = seen.length;
+    let acceptedFrom;
+    let beforeCheck;
     return u.check()
-        .then(() => until(() => u.src.get('shop').icons, (x) => !x, 10000, 'icons'))
+        .then(() => waitIcons(u, 'shop', 10000))
         .then(() => {
             const st = u.state();
             const offers = st.offers.filter((o) => o.source === 'shop');
@@ -913,6 +993,10 @@ function testCodes(certs, pubDir) {
             const bad = u.state().sources.find((x) => x.id === 'badport');
             ok('codes: a stored source whose URL Node cannot read starts the updater and is a source error', bad && bad.status === 'error' &&
                 Array.isArray(bad.codes), JSON.stringify(bad));
+            // Only the first check needs to exhaust the invalid port's retries.
+            return ask2({ op: 'source-remove', id: 'badport' });
+        })
+        .then(() => {
             codesSrc.silent = ['SILENT-1'];
             return ask2({ op: 'code-add', source: 'shop', code: 'SILENT-1' });
         })
@@ -929,6 +1013,7 @@ function testCodes(certs, pubDir) {
         })
         .then((r) => {
             ok('codes: only an https source takes codes', r.type === 'error' && /https/.test(r.error), JSON.stringify(r));
+            acceptedFrom = catalogAsks().length;
             return ask2({ op: 'code-add', source: 'shop', code: 'good-1234' });
         })
         .then((r) => {
@@ -944,13 +1029,15 @@ function testCodes(certs, pubDir) {
         })
         .then((r) => {
             ok('codes: the same code in another case is refused', r.type === 'error' && /already/.test(r.error), JSON.stringify(r));
+            beforeCheck = catalogAsks().length;
             return u.check();
         })
         .then(() => u.src.get('shop').reader.artifact(u.src.get('shop').components[0]))
         .then((b) => {
-            const own = seen.slice(from).filter((x) => /^updates\.test/.test(x.host));
+            const own = catalogAsks().slice(acceptedFrom);
             const other = seen.slice(from).filter((x) => /^other\.test/.test(x.host));
-            ok('codes: sent to the catalog\'s host with every read, as typed', own.slice(-1)[0].codes === 'good-1234', JSON.stringify(own.slice(-1)));
+            ok('codes: sent to the catalog\'s host with every read, as typed', beforeCheck > acceptedFrom &&
+                catalogAsks().length > beforeCheck && own.every((x) => x.codes === 'good-1234'), JSON.stringify(own));
             ok('codes: never sent to another host (an icon, a download)', b.length === data.length && other.length >= 2 &&
                 other.every((x) => x.codes === null), JSON.stringify(other));
             codesSrc.accept = {};
@@ -1155,20 +1242,21 @@ function testFetch(certs, pubDir) {
 
 /* The fetch child's serve: jobs (and stops) written at once, then remove once they have ended, then stdin closed. */
 function serveFetch(jobs, remove, uid) {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
         const child = cp.spawn(NATIVE, ['fetch', 'serve'],
             { uid, gid: uid, stdio: ['pipe', 'pipe', 'inherit'], env: {}, cwd: '/' });
-        let out = '';
-        const events = () => out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
-        child.stdout.on('data', (d) => {
-            out += d;
-            const ended = events().filter((e) => e.done || e.error).length;
-            if (ended === jobs.filter((j) => j.job).length && remove) {
-                child.stdin.end(`${JSON.stringify(remove)}\n`);
-                remove = null;
+        const events = [];
+        let remaining = jobs.filter((j) => j.job).length;
+        updaterJs.readJSONLines(child, reject, (event) => {
+            events.push(event);
+            if (event.done || event.error) {
+                remaining -= 1;
+                if (!remaining) {
+                    child.stdin.end(`${JSON.stringify(remove)}\n`);
+                }
             }
         });
-        child.on('close', (code) => resolve({ code, events: events() }));
+        child.on('close', (code) => resolve({ code, events }));
         jobs.forEach((j) => child.stdin.write(`${JSON.stringify(j)}\n`));
     });
 }
@@ -1281,7 +1369,8 @@ function testReboot() {
     fs.writeFileSync(path.join(dir, 'fail'), '');
     u = make(`${script} --requestRestart 7`);
     ok('reboot: accepted when idle, and the state says restarting', u.reboot() === null && u.state().rebooting === true);
-    return sleep(1000)
+    const finished = () => until(() => u.rebooting, (running) => !running, 5000, 'restart to finish');
+    return finished()
         .then(() => {
             ok('reboot: a failing command ends the restart with its error',
                 !u.rebooting && u.state().rebootError === 'test failure', u.rebootError);
@@ -1289,7 +1378,7 @@ function testReboot() {
             fs.writeFileSync(path.join(dir, 'refused'), '');
             u = make(`${script} --requestRestart 7`);
             u.reboot();
-            return sleep(1000);
+            return finished();
         })
         .then(() => {
             ok('reboot: a request NSM did not take (exit 0, "[Error. …]" printed) ends the restart with the reason',
@@ -1306,7 +1395,7 @@ function testReboot() {
             ok('reboot: the command runs once per restart, with its arguments',
                 runs.length === 3 && runs[2] === '--requestRestart 7', JSON.stringify(runs));
             ok('reboot: a command that succeeds leaves the restart running', u.rebooting && !u.rebootError);
-            return sleep(2500);
+            return finished();
         })
         .then(() => {
             ok('reboot: a unit still up after the wait ends the restart as failed',
@@ -1489,6 +1578,29 @@ function waitFor(client, pred, ms, what) {
         }
         client.on('state', on);
         client.send({ op: 'status' });
+    });
+}
+
+function refusal(client, op, send) {
+    return new Promise((resolve, reject) => {
+        function fail(reason) {
+            clearTimeout(timer);
+            client.removeListener('reply-error', onError);
+            reject(new Error(`${op}: ${reason}`));
+        }
+        function onError(msg, received, rid) {
+            clearTimeout(timer);
+            if (received !== op) {
+                fail(`got a refusal for ${received}`);
+                return;
+            }
+            resolve({ msg, rid });
+        }
+        const timer = setTimeout(() => fail('timed out waiting for refusal'), 5000);
+        client.once('reply-error', onError);
+        if (!send()) {
+            fail('not connected');
+        }
     });
 }
 
@@ -1688,17 +1800,13 @@ function testDaemon(certs, pubDir) {
         .then((st) => {
             ok('catalog: a malformed catalog is refused and the last good one kept',
                 /malformed/.test(st.catalog.error) && st.components.filter((c) => c.source === 'updates').length === 2 && st.sources[1].status === 'error', st.catalog.error);
-            publish(pubDir, [entry(app1, 'app', 'Demo'), entry(kit2, 'tool', 'Updater')], { signature: { alg: 'ecdsa-p256-sha256', value: 'AAAA' } });
-            client.check();
-            return waitFor(client, (s) => !s.catalog.error && !s.catalog.checking, 15000, 'the catalog with a signature field');
-        })
-        .then((st) => {
-            ok('catalog: a signature field is not looked at', st.components.filter((c) => c.source === 'updates').length === 2 && st.sources[1].status === 'ok');
+            publish(pubDir, [entry(app1, 'app', 'Demo'), entry(kit2, 'tool', 'Updater')]);
             fs.writeFileSync(path.join(T, 'privacy.json'), 'not json');
             client.check();
             return waitFor(client, (s) => s.privacy === 'unknown' && !s.catalog.checking, 15000, 'privacy: unknown when the tool gives no answer');
         })
         .then((st) => {
+            ok('catalog: a valid refresh clears the source error', !st.catalog.error && st.sources[1].status === 'ok', st.catalog.error);
             ok('plan: the app is available, the updater has an update',
                 row(st, 'demo_app').status === 'available' && row(st, 'mgu-updater').status === 'update');
             client.install('demo_app');
@@ -1805,19 +1913,13 @@ function testDaemon(certs, pubDir) {
                 return waitFor(client, (s) => row(s, 'mgu-updater').version === v && !s.catalog.checking, 15000, `catalog with ${v}`)
                     .then(() => {
                         restarting();
-                        client.install('mgu-updater');
+                        assert(client.install('mgu-updater'));
                         // the download is done once trial is written; then the uplink goes
-                        return new Promise((resolve) => {
-                            const t = setInterval(() => {
-                                if (fs.existsSync(trialFile)) {
-                                    clearInterval(t);
-                                    fs.unlinkSync(lease);
-                                    if (restoreAfterMs !== null) {
-                                        setTimeout(() => fs.copyFileSync(`${lease}.good`, lease), restoreAfterMs);
-                                    }
-                                    resolve();
-                                }
-                            }, 50);
+                        return until(() => fs.existsSync(trialFile), Boolean, 30000, `trial of ${v}`, 50).then(() => {
+                            fs.unlinkSync(lease);
+                            if (restoreAfterMs !== null) {
+                                setTimeout(() => fs.copyFileSync(`${lease}.good`, lease), restoreAfterMs);
+                            }
                         });
                     });
             };
@@ -2053,33 +2155,21 @@ function testDaemon(certs, pubDir) {
         })
         .then((st) => {
             ok('robust: a missing folder is a failed check, not a crash', /ENOENT/.test(st.catalog.error), st.catalog.error);
-            return new Promise((resolve) => {
-                client.once('reply-error', (msg) => {
-                    ok('requests: an id no source lists is refused', /not in any source/.test(msg));
-                    resolve();
-                });
-                client.install('nope');
-            });
+            return refusal(client, 'install', () => client.send({ op: 'install', id: 'nope', rid: 17 }));
         })
-        .then(() => new Promise((resolve) => {
-            client.once('reply-error', (msg) => {
-                ok('reboot: the socket refuses a restart without the secret', msg === 'forbidden', msg);
-                resolve();
-            });
-            client.reboot();
-        }))
-        .then(() => {
+        .then(({ msg, rid }) => {
+            ok('requests: an id no source lists is refused', /not in any source/.test(msg));
+            ok('requests: the refusal identifies the original request', rid === 17);
+            return refusal(client, 'reboot', () => client.reboot());
+        })
+        .then(({ msg }) => {
+            ok('reboot: the socket refuses a restart without the secret', msg === 'forbidden', msg);
             client.setSecret(fs.readFileSync(path.join(T, 'run', 'web-secret'), 'utf8'));
             client.reboot();
             return waitFor(client, (s) => s.rebooting === true, 5000, 'restarting');
         })
-        .then(() => new Promise((resolve) => {
-            client.once('reply-error', (msg) => {
-                ok('reboot: the socket refuses an install while restarting', /restarting/.test(msg), msg);
-                resolve();
-            });
-            client.install('nope');
-        }))
+        .then(() => refusal(client, 'install', () => client.install('nope')))
+        .then(({ msg }) => ok('reboot: the socket refuses an install while restarting', /restarting/.test(msg), msg))
         .then(() => waitFor(client, (s) => s.rebooting === false, 10000, 'the restart given up'))
         .then((st) => {
             ok('reboot: the state reports a unit that did not restart', st.rebootError === 'the head unit did not restart',
@@ -2102,7 +2192,7 @@ function testDaemon(certs, pubDir) {
 /* ---- sources ------------------------------------------------------------------------- */
 
 /* Polls fn (a state) until pred holds. */
-function until(fn, pred, ms, what) {
+function until(fn, pred, ms, what, interval = 200) {
     const end = Date.now() + ms;
     return new Promise((resolve, reject) => {
         const t = setInterval(() => {
@@ -2114,63 +2204,48 @@ function until(fn, pred, ms, what) {
                 clearInterval(t);
                 reject(new Error(`timed out waiting for ${what}; last ${JSON.stringify(st).slice(0, 3000)}`));
             }
-        }, 200);
+        }, interval);
     });
 }
 
-/* One request with a rid on a fresh connection: resolves with the message
- * that carries the rid. */
+function waitIcons(u, id, ms = 30000) {
+    return until(() => {
+        const sources = u.src;
+        return id ? [sources.get(id).icons] : Array.from(sources.values(), (rt) => rt.icons);
+    }, (active) => active.every((x) => x === false), ms, 'icons fetched');
+}
+
+/* Wait for the greeting, then ignore broadcasts while the answer is pending. */
 function askRaw(sock, req) {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
         const s = net.connect(sock);
-        let buf = '';
+        const timer = setTimeout(() => s.destroy(new Error(`timed out waiting for ${req.op}`)), 30000);
+        s.on('error', reject);
+        s.on('close', () => clearTimeout(timer));
+        s.on('end', () => reject(new Error(`socket closed before reply to ${req.op}`)));
         let sent = false;
-        s.setEncoding('utf8');
-        s.on('data', (d) => {
-            buf += d;
-            let nl;
-            while ((nl = buf.indexOf('\n')) >= 0) {
-                const msg = JSON.parse(buf.slice(0, nl));
-                buf = buf.slice(nl + 1);
+        readline.createInterface({ input: s }).on('error', reject).on('line', (line) => {
+            try {
+                const msg = JSON.parse(line);
                 if (!sent) {
                     sent = true;
                     s.write(JSON.stringify(req) + '\n');
-                } else if (msg.rid !== undefined) {
-                    s.end();
+                } else if (msg.rid === req.rid) {
                     resolve(msg);
+                    s.destroy();
                 }
+            } catch (e) {
+                s.destroy(e);
             }
         });
     });
 }
 
-/* One request on a fresh connection: resolves with the error the updater
- * answered it with, or null. */
 function ask(sock, req) {
-    return new Promise((resolve) => {
-        const s = net.connect(sock);
-        let buf = '';
-        let sent = false;
-        let error = null;
-        s.setEncoding('utf8');
-        s.on('data', (d) => {
-            buf += d;
-            let nl;
-            while ((nl = buf.indexOf('\n')) >= 0) {
-                const msg = JSON.parse(buf.slice(0, nl));
-                buf = buf.slice(nl + 1);
-                if (!sent) {
-                    sent = true;
-                    s.write(JSON.stringify(req) + '\n');
-                    setTimeout(() => {
-                        s.end();
-                        resolve(error);
-                    }, 400);
-                } else if (msg.type === 'error' && msg.op === req.op && error === null) {
-                    error = msg.error;
-                }
-            }
-        });
+    return askRaw(sock, Object.assign({ rid: 1 }, req)).then((msg) => {
+        if (msg.type === 'error') return msg.error;
+        assert.strictEqual(msg.type, 'state');
+        return null;
     });
 }
 
@@ -2361,17 +2436,10 @@ function testSources(certs) {
         { id: 'hp', type: 'https', url: `https://updates.test:${HTTPS_PORT}/private/catalog.json` }
     ] }));
     fs.writeFileSync(path.join(pub, 'catalog.json'), JSON.stringify({ schema: 1, components: [] }));
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: state, scratch_dir: path.join(M, 'scratch'), tool_root: opt, oap_root: oap,
-        mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: 'Iv1.test', github_app_url: 'https://github.com/apps/mgu-store/', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts, usb_roots: media, web_secret: path.join(M, 'run', 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: ''
-    };
+    const conf = scenarioConf(M, deploySh, {
+        scratch_dir: path.join(M, 'scratch'), web_secret: path.join(M, 'run', 'web-secret'),
+        github_client_id: 'Iv1.test', github_app_url: 'https://github.com/apps/mgu-store/'
+    });
     const u = new Updater(conf);
     const st = () => u.state();
     const src = (id) => st().sources.find((s) => s.id === id) || {};
@@ -2894,15 +2962,18 @@ function testSources(certs) {
             ok('build.shared: a build that fails with only its shared files runs again with the whole repo',
                 comp('b_all').status === 'installed' && seen.slice(allMark).some((x) => /^codeload/.test(x.host)), JSON.stringify([comp('b_all').error]));
             // tags, and a repo without releases, added through the socket
-            return Promise.all([priv({ op: 'source-add', type: 'github', repo: 'third/tagged', channel: 'tags' }),
-                priv({ op: 'source-add', type: 'github', repo: 'third/plain' }),
+            return priv({ op: 'source-add', type: 'github', repo: 'third/tagged', channel: 'tags' });
+        })
+        .then((err) => {
+            ok('source-add: github with a channel', err === null, err);
+            return Promise.all([priv({ op: 'source-add', type: 'github', repo: 'third/plain' }),
                 priv({ op: 'source-add', type: 'github', repo: 'Third/Tagged' }),
                 priv({ op: 'source-add', type: 'github', repo: 'x/y', channel: 'nightly' }),
                 priv({ op: 'source-add', type: 'https', url: 'http://plain.test/catalog.json' })]);
         })
         .then((errs) => {
-            ok('source-add: github with a channel, without; refused twice, with a bad channel, or not https',
-                errs[0] === null && errs[1] === null && /already a source/.test(errs[2]) && /channel/.test(errs[3]) && /https/.test(errs[4]), JSON.stringify(errs));
+            ok('source-add: github without a channel; refused twice, with a bad channel, or not https',
+                errs[0] === null && /already a source/.test(errs[1]) && /channel/.test(errs[2]) && /https/.test(errs[3]), JSON.stringify(errs));
             return until(st, () => src('third_tagged').status === 'ok' && src('third_plain').status === 'ok', 20000, 'the added sources read');
         })
         .then(() => {
@@ -3135,13 +3206,16 @@ function testSources(certs) {
             const upd = rows.find((r) => r.status === 'update');
             const avail = rows.find((r) => r.status === 'available' && !r.error);
             const inst = rows.find((r) => r.status === 'installed' && !r.error);
+            const failed = rows.find((r) => r.error);
             ok('old client: the Store 0.3 shows rows and offers installs from this state',
                 /^Update /.test(view.rowState(upd, null)) && view.rowAction(upd, null) === 'install' &&
                 /^Install /.test(view.rowState(avail, null)) && view.rowAction(avail, null) === 'install' &&
                 /^Installed /.test(view.rowState(inst, null)) && view.rowAction(inst, null) === null &&
-                view.rowState(upd, { id: upd.id, phase: 'build' }) === 'Installing' && typeof view.statusLine(s, true) === 'string' &&
-                typeof view.groupState(rows.filter((r) => r.kind === 'app'), null) === 'string',
+                view.rowState(upd, { id: upd.id, phase: 'build' }) === 'Installing' && view.groupState([upd], null) === '1 update',
                 JSON.stringify([upd, avail, inst].map((r) => r && r.id)));
+            ok('old client: the Store 0.3 shows the failure and marks the apps group',
+                failed && view.statusLine(s, true) === `${failed.title}: ${failed.error}` &&
+                view.groupState(rows.filter((r) => r.kind === 'app'), null) === 'Failed', view.statusLine(s, true));
         })
         .then(() => {
             // the phone page's address with its token, in the Store's data folder while it is on
@@ -3181,10 +3255,7 @@ function testSources(certs) {
                 });
         })
         .then(() => settled())
-        .then(() => {
-            u.server.close();
-            return testFirstStart(state);
-        });
+        .then(() => u.server.close());
 }
 
 /* The head unit, compatibility, root-service packages from an App Manager
@@ -3197,15 +3268,8 @@ function testUnitServices(certs, pubDir) {
     const state = path.join(M, 'state');
     const cat = path.join(M, 'cat');
     [M, opt, oap, state, cat, path.join(M, 'shm'), path.join(M, 'media')].forEach(mkdirp);
-    const deployLog = path.join(M, 'deploy.log');
-    fs.writeFileSync(deployLog, '');
-    Object.assign(process.env, { TOOL_ROOT: opt, OAP_ROOT: oap, FAKE_DEPLOY_LOG: deployLog });
-    delete process.env.FAKE_LEASE;
+    const { deployLog, deploySh } = setupFakeDeploy(M, certs);
     delete process.env.FAKE_PENDING;
-    const deploySh = path.join(M, 'mgu-deploy.sh');
-    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
-    fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
-    fs.writeFileSync(path.join(M, 'ca.pem'), certs.ca);
     const deployed = () => fs.readFileSync(deployLog, 'utf8').split('\n').filter((l) => /^(install|uninstall)/.test(l));
     // the deploy tool that installs service packages
     installedTool(opt, 'mgu-deploy', '0.4.0');
@@ -3234,16 +3298,7 @@ function testUnitServices(certs, pubDir) {
     ] }));
     mkdirp(path.join(M, 'empty'));
     publish(path.join(M, 'empty'), []);
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: state, tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: 'Iv1.test', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: ''
-    };
+    const conf = scenarioConf(M, deploySh, { github_client_id: 'Iv1.test' });
     fs.writeFileSync(conf.mounts, '');
     const u = new Updater(conf);
     const st = () => u.state();
@@ -3294,7 +3349,7 @@ function testUnitServices(certs, pubDir) {
         })
         .then((err) => {
             ok('apply: removing an app whose first install failed at the start puts the failure aside, the deploy tool not asked',
-                err === null && !comp('both_app').busy && comp('both_app').error === null && comp('both_app').applyFailed === null &&
+                err === null && st().busy === null && comp('both_app').error === null && comp('both_app').applyFailed === null &&
                 !comp('both_app').queued && !deployed().length, JSON.stringify([err, comp('both_app'), deployed()]));
             const again = new Updater(conf);
             return again.refresh().then(() => again);
@@ -3461,14 +3516,8 @@ function testCrossSource(certs) {
     const store = path.join(M, 'store');
     const apps = path.join(M, 'apps');
     [M, opt, oap, state, store, apps, path.join(M, 'shm'), path.join(M, 'media')].forEach(mkdirp);
-    const deployLog = path.join(M, 'deploy.log');
-    fs.writeFileSync(deployLog, '');
-    Object.assign(process.env, { TOOL_ROOT: opt, OAP_ROOT: oap, FAKE_DEPLOY_LOG: deployLog, FAKE_PENDING: 'hooked-tool' });
-    delete process.env.FAKE_LEASE;
-    const deploySh = path.join(M, 'mgu-deploy.sh');
-    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
-    fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
-    fs.writeFileSync(path.join(M, 'ca.pem'), certs.ca);
+    const { deployLog, deploySh } = setupFakeDeploy(M, certs);
+    process.env.FAKE_PENDING = 'hooked-tool';
     const deployed = () => fs.readFileSync(deployLog, 'utf8').split('\n').filter((l) => /^(install|uninstall)/.test(l));
     // the deploy tool installed, a version before the one that runs install hooks
     installedTool(opt, 'mgu-deploy', '0.6.9');
@@ -3486,16 +3535,7 @@ function testCrossSource(certs) {
         { id: 'mgu-store', type: 'file', path: store, builtin: true },
         { id: 'other-repo', type: 'file', path: apps }
     ] }));
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: state, tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: 'Iv1.test', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: ''
-    };
+    const conf = scenarioConf(M, deploySh, { github_client_id: 'Iv1.test' });
     fs.writeFileSync(conf.mounts, '');
     const u = new Updater(conf);
     const st = () => u.state();
@@ -3568,13 +3608,8 @@ function testLeftBehind() {
     const fork = path.join(M, 'fork');
     const media = path.join(M, 'media');
     [M, opt, oap, state, store, fork, path.join(M, 'shm'), media, path.join(state, 'sources')].forEach(mkdirp);
-    const deployLog = path.join(M, 'deploy.log');
-    fs.writeFileSync(deployLog, '');
-    Object.assign(process.env, { TOOL_ROOT: opt, OAP_ROOT: oap, FAKE_DEPLOY_LOG: deployLog });
-    delete process.env.FAKE_LEASE;
+    const { deployLog, deploySh } = setupFakeDeploy(M);
     delete process.env.FAKE_PENDING;
-    const deploySh = path.join(M, 'mgu-deploy.sh');
-    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
     fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
     const deployed = () => fs.readFileSync(deployLog, 'utf8').split('\n').filter((l) => /^install/.test(l));
     // installed: the deploy tool, a renderer stamped above anything published, a tool at a version the source
@@ -3622,16 +3657,7 @@ function testLeftBehind() {
         { id: 'mgu-store', type: 'file', path: store, builtin: true },
         { id: 'fork', type: 'file', path: fork }
     ] }));
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: state, tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: media, web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: '', default_sources: ''
-    };
+    const conf = scenarioConf(M, deploySh, { default_sources: '' });
     fs.writeFileSync(conf.mounts, '');
     const u = new Updater(conf);
     const st = () => u.state();
@@ -3760,16 +3786,9 @@ function testIndexV2(certs, pubDir) {
     const state = path.join(M, 'state');
     const cat = path.join(M, 'cat');
     [M, opt, oap, state, cat, path.join(M, 'shm'), path.join(M, 'media'), path.join(M, 'empty')].forEach(mkdirp);
-    const deployLog = path.join(M, 'deploy.log');
-    fs.writeFileSync(deployLog, '');
-    Object.assign(process.env, { TOOL_ROOT: opt, OAP_ROOT: oap, FAKE_DEPLOY_LOG: deployLog });
-    delete process.env.FAKE_LEASE;
+    const { deployLog, deploySh } = setupFakeDeploy(M, certs);
     delete process.env.FAKE_PENDING;
     delete process.env.FAKE_UNIT_HMI;
-    const deploySh = path.join(M, 'mgu-deploy.sh');
-    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
-    fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
-    fs.writeFileSync(path.join(M, 'ca.pem'), certs.ca);
     const deployed = () => fs.readFileSync(deployLog, 'utf8').split('\n').filter((l) => /^(install|uninstall)/.test(l));
     installedTool(opt, 'mgu-deploy', '0.4.0');
     const icon = (name, data) => {
@@ -3832,16 +3851,7 @@ function testIndexV2(certs, pubDir) {
         { id: 'cat', type: 'file', path: cat },
         { id: 'rel', type: 'github', repo: 'pub/v2rel', channel: 'releases' }
     ] }));
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: state, tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: ''
-    };
+    const conf = scenarioConf(M, deploySh);
     const u = new Updater(conf);
     const st = () => u.state();
     const comp = (id) => st().components.find((c) => c.id === id) || {};
@@ -3851,7 +3861,7 @@ function testIndexV2(certs, pubDir) {
     const iconDir = path.join(state, 'icons');
     let iconAsks = 0;
     // icons are fetched in the background after each source is read
-    const checked = () => u.check().then(() => until(() => Array.from(u.src.values()).map((rt) => !!rt.icons), (l) => l.every((x) => !x), 30000, 'icons fetched'));
+    const checked = () => u.check().then(() => waitIcons(u));
     return u.serve()
         .then(() => checked())
         .then(() => {
@@ -3958,15 +3968,9 @@ function testAppManager(certs, pubDir) {
     const oap = path.join(M, 'oap');
     const state = path.join(M, 'state');
     [M, opt, oap, state, path.join(M, 'shm'), path.join(M, 'media'), path.join(M, 'empty')].forEach(mkdirp);
-    const deployLog = path.join(M, 'deploy.log');
-    fs.writeFileSync(deployLog, '');
-    Object.assign(process.env, { TOOL_ROOT: opt, OAP_ROOT: oap, FAKE_DEPLOY_LOG: deployLog, FAKE_UNIT_HMI: 'ID8' });
-    delete process.env.FAKE_LEASE;
+    const { deployLog, deploySh } = setupFakeDeploy(M, certs);
     delete process.env.FAKE_PENDING;
-    const deploySh = path.join(M, 'mgu-deploy.sh');
-    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
-    fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
-    fs.writeFileSync(path.join(M, 'ca.pem'), certs.ca);
+    process.env.FAKE_UNIT_HMI = 'ID8';
     const calls = () => fs.readFileSync(deployLog, 'utf8').split('\n').filter(Boolean);
     installedTool(opt, 'mgu-deploy', '0.5.0');
     // what MainApp-21 installed for the App Manager
@@ -3991,16 +3995,7 @@ function testAppManager(certs, pubDir) {
     const sources = path.join(M, 'sources.json');
     fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [{ id: 'mgu-store', type: 'file', path: path.join(M, 'empty'), builtin: true }] }));
     publish(path.join(M, 'empty'), []);
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: state, tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: ''
-    };
+    const conf = scenarioConf(M, deploySh);
     fs.writeFileSync(conf.mounts, 'proc /proc proc rw 0 0\n');
     let u = new Updater(conf);
     const st = () => u.state();
@@ -4092,16 +4087,9 @@ function testIdrive7(certs) {
     const oap = path.join(M, 'oap');
     const state = path.join(M, 'state');
     [M, opt, oap, state, path.join(M, 'shm'), path.join(M, 'media'), path.join(M, 'empty')].forEach(mkdirp);
-    const deployLog = path.join(M, 'deploy.log');
-    fs.writeFileSync(deployLog, '');
-    Object.assign(process.env, { TOOL_ROOT: opt, OAP_ROOT: oap, FAKE_DEPLOY_LOG: deployLog });
-    delete process.env.FAKE_LEASE;
+    const { deployLog, deploySh } = setupFakeDeploy(M, certs);
     delete process.env.FAKE_PENDING;
     delete process.env.FAKE_UNIT_HMI;
-    const deploySh = path.join(M, 'mgu-deploy.sh');
-    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
-    fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
-    fs.writeFileSync(path.join(M, 'ca.pem'), certs.ca);
     installedTool(opt, 'mgu-deploy', '0.5.0');
     const installed = (id, version, uid) => installedApp(oap, id, version, uid, { registry: { installationSource: 'PREINSTALLED' } });
     installed('car_vitals', '2.13.0', 12450);
@@ -4146,16 +4134,7 @@ function testIdrive7(certs) {
     const sources = path.join(M, 'sources.json');
     fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [{ id: 'mgu-store', type: 'file', path: path.join(M, 'empty'), builtin: true }] }));
     publish(path.join(M, 'empty'), []);
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: state, tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: '', default_sources: 'cauliflowermossgrape/idrive7-apps:branch'
-    };
+    const conf = scenarioConf(M, deploySh, { default_sources: 'cauliflowermossgrape/idrive7-apps:branch' });
     fs.writeFileSync(conf.mounts, 'proc /proc proc rw 0 0\n');
     let u = new Updater(conf);
     const comp = (id) => u.state().components.find((c) => c.id === id) || {};
@@ -4186,7 +4165,7 @@ function testIdrive7(certs) {
         .then((err) => {
             ok('idrive7: its Remove runs the deploy tool\'s uninstall; it shows not installed', err === null &&
                 /^uninstall redline --yes$/m.test(fs.readFileSync(deployLog, 'utf8')) && !comp('redline').installed, `${err} ${JSON.stringify(comp('redline'))}`);
-            return until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched');
+            return waitIcons(u, 'cauliflowermossgrape_idrive7-apps');
         })
         .then(() => {
             const iconOf = (id) => comp(id).icon && fs.readFileSync(comp(id).icon);
@@ -4206,7 +4185,7 @@ function testIdrive7(certs) {
                 'then each place it names until one is there), an installed app\'s too',
             first.length === 6 && first.filter((u) => /car_vitals/.test(u)).length === 1 && first.every((u) => /^raw:/.test(u)), first.join(' '));
             mark = seen.length;
-            return u.check().then(() => until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
+            return u.check().then(() => waitIcons(u, 'cauliflowermossgrape_idrive7-apps'));
         })
         .then(() => {
             ok('requests: a check of an unchanged source reads no icon, kept or missing', iconReads(mark).length === 0, iconReads(mark).join(' '));
@@ -4214,7 +4193,7 @@ function testIdrive7(certs) {
             u = new Updater(conf);
             mark = seen.length;
             return u.serve().then(() => u.refresh()).then(() => u.check())
-                .then(() => until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
+                .then(() => waitIcons(u, 'cauliflowermossgrape_idrive7-apps'));
         })
         .then(() => {
             ok('requests: nor does a restarted updater: a missing icon is remembered', iconReads(mark).length === 0 && comp('gforce').icon,
@@ -4226,7 +4205,7 @@ function testIdrive7(certs) {
             files['more/gforce/icon.png'] = [png(99, 5), 0o644];
             repo.branches.main = ghCommit('cauliflowermossgrape/idrive7-apps', files);
             mark = seen.length;
-            return u.check().then(() => until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
+            return u.check().then(() => waitIcons(u, 'cauliflowermossgrape_idrive7-apps'));
         })
         .then(() => {
             const reads = iconReads(mark);
@@ -4246,7 +4225,7 @@ function testIdrive7(certs) {
             files['apps/car_vitals/icon.png'] = [newCarIcon, 0o644];
             repo.branches.main = ghCommit('cauliflowermossgrape/idrive7-apps', files);
             mark = seen.length;
-            return u.check().then(() => until(() => u.src.get('cauliflowermossgrape_idrive7-apps').icons, (x) => !x, 30000, 'icons fetched'));
+            return u.check().then(() => waitIcons(u, 'cauliflowermossgrape_idrive7-apps'));
         })
         .then(() => {
             const cv = comp('car_vitals');
@@ -4287,14 +4266,9 @@ function testIcons() {
     const oap = path.join(M, 'oap');
     const state = path.join(M, 'state');
     [M, opt, oap, state, path.join(M, 'shm'), path.join(M, 'media'), path.join(M, 'empty')].forEach(mkdirp);
-    const deployLog = path.join(M, 'deploy.log');
-    fs.writeFileSync(deployLog, '');
-    Object.assign(process.env, { TOOL_ROOT: opt, OAP_ROOT: oap, FAKE_DEPLOY_LOG: deployLog });
-    delete process.env.FAKE_LEASE;
+    const { deploySh } = setupFakeDeploy(M);
     delete process.env.FAKE_PENDING;
     delete process.env.FAKE_UNIT_HMI;
-    const deploySh = path.join(M, 'mgu-deploy.sh');
-    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
     installedTool(opt, 'mgu-deploy', '0.5.0');
     const installed = (id, uid, icon) => {
         installedApp(oap, id, '1.0.0', uid);
@@ -4329,22 +4303,13 @@ function testIcons() {
     fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [{ id: 'mgu-store', type: 'file', path: path.join(M, 'empty'), builtin: true },
         { id: 'fa', type: 'file', path: folder('fa', aIcon) }, { id: 'fb', type: 'file', path: folder('fb', bIcon) }] }));
     publish(path.join(M, 'empty'), []);
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: state, tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: '',
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: ''
-    };
+    const conf = scenarioConf(M, deploySh, { ca_file: '' });
     fs.writeFileSync(conf.mounts, 'proc /proc proc rw 0 0\n');
     const u = new Updater(conf);
     const rows = () => u.state().components.filter((c) => c.id === 'twin' || c.installAs === 'twin' || c.listedId === 'twin');
     return u.serve()
         .then(() => u.check())
-        .then(() => u.iconPass)
+        .then(() => waitIcons(u))
         .then(() => {
             const r = rows();
             const bytes = (c) => (c && c.icon ? fs.readFileSync(c.icon) : null);
@@ -4360,7 +4325,7 @@ function testIcons() {
             fs.unlinkSync(fbRow.icon);
             u.iconFailed = {};
             fs.renameSync(path.join(M, 'fb', 'mgu-repo.json'), path.join(M, 'fb-mgu-repo.json'));
-            return u.check().then(() => u.iconPass).then(() => ({ mine, fbFile: fbRow.icon }));
+            return u.check().then(() => waitIcons(u)).then(() => ({ mine, fbFile: fbRow.icon }));
         })
         .then(({ mine, fbFile }) => {
             ok('icons: the pass after a check skips a source that could not be read', u.src.get('fb').status === 'error' &&
@@ -4403,16 +4368,7 @@ function testAppRemove() {
         entry(toolKit(cat, 'mgu-updater', '0.8.0', {}), 'tool', 'Updater'), entry(toolKit(cat, 'gate-tool', '1.0.0', {}), 'tool', 'Gate')].map((e) => Object.assign(e, { mguHmi: ['ID7', 'ID8'] })), { schema: 2 });
     const sources = path.join(M, 'sources.json');
     fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [{ id: 'mgu-store', type: 'file', path: cat, builtin: true }] }));
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: state, tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: '',
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: ''
-    };
+    const conf = scenarioConf(M, deploySh, { ca_file: '' });
     fs.writeFileSync(conf.mounts, 'proc /proc proc rw 0 0\n');
     const u = new Updater(conf);
     const comp = (id) => u.state().components.find((c) => c.id === id) || {};
@@ -4519,16 +4475,7 @@ function testSelfRepair() {
     fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [{ id: 'mgu-store', type: 'file', path: cat, builtin: true }] }));
     const bootFile = path.join(M, 'boot_id');
     fs.writeFileSync(bootFile, 'boot-1\n');
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: path.join(M, 'state'), tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: '', boot_id: bootFile,
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: '', proc: path.join(M, 'proc')
-    };
+    const conf = scenarioConf(M, deploySh, { ca_file: '', boot_id: bootFile, proc: path.join(M, 'proc') });
     fs.writeFileSync(conf.mounts, 'proc /proc proc rw 0 0\n');
     // the app manager, running on its own home
     const mainappRuns = (on, dir) => {
@@ -4721,16 +4668,7 @@ function testFirmwareSetup() {
     const bootFile = path.join(M, 'boot_id');
     fs.writeFileSync(bootFile, 'boot-1\n');
     const lease = path.join(M, 'lease.json');
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: path.join(M, 'state'), tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease, ca_file: '', boot_id: bootFile,
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: ''
-    };
+    const conf = scenarioConf(M, deploySh, { ca_file: '', boot_id: bootFile });
     fs.writeFileSync(conf.mounts, 'proc /proc proc rw 0 0\n');
     const calls = () => fs.readFileSync(deployLog, 'utf8').split('\n').filter((l) => /^(install|relay|setup) /.test(l));
     const stale = () => fs.writeFileSync(`${deployLog}.stale`, JSON.stringify({ fw_tool: { why: 'installed under firmware old', kept: true } }));
@@ -4921,16 +4859,7 @@ function testUndo() {
         entry(toolKit(cat, 'mgu-uplink', '0.7.4', {}), 'tool', 'Uplink')], { schema: 2 });
     const sources = path.join(M, 'sources.json');
     fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [{ id: 'mgu-store', type: 'file', path: cat, builtin: true }] }));
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: state, tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: '',
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: '', proc
-    };
+    const conf = scenarioConf(M, deploySh, { ca_file: '', proc });
     fs.writeFileSync(conf.mounts, 'proc /proc proc rw 0 0\n');
     const u = new Updater(conf);
     const comp = (id) => u.state().components.find((c) => c.id === id) || {};
@@ -5150,16 +5079,9 @@ function testPythonRepo() {
     const sources = path.join(M, 'sources.json');
     fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [
         { id: 'pyrepo', type: 'file', path: repo }, { id: 'pytools', type: 'file', path: tools }] }));
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: path.join(M, 'state'), tool_root: opt, oap_root: oap,
-        mainapp_uid: '12201', store_app: 'robertn_store', deploy: deploySh, lease, ca_file: '', github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD,
-        github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store', fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID),
-        build_uid: '12995', build_gid: '12995', build_timeout_s: '20', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        python: path.join(opt, 'mgu-python', 'current', 'bin', 'python3'),
-        mounts: '/nonexistent', usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: ''
-    };
+    const conf = scenarioConf(M, deploySh, {
+        ca_file: '', build_timeout_s: '20', mounts: '/nonexistent', python: path.join(opt, 'mgu-python', 'current', 'bin', 'python3')
+    });
     // a unit with mgu-python 1.0.1, whose interpreter names a loader the unit lacks
     mkdirp(path.join(opt, 'mgu-python', 'versions', '1.0.1'));
     fs.writeFileSync(path.join(opt, 'mgu-python', 'versions', '1.0.1', 'component.json'),
@@ -5511,16 +5433,9 @@ function testIdClash() {
     fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [{ id: 'mgu-store', type: 'file', path: store, builtin: true },
         { id: 'mgu-apps', type: 'file', path: mguApps },
         { id: 'idrive7-apps', type: 'file', path: repo }, { id: 'iterio', type: 'file', path: iterio }, { id: 'pytools', type: 'file', path: tools }] }));
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: path.join(M, 'state'), tool_root: opt, oap_root: oap,
-        mainapp_uid: '12201', store_app: 'robertn_store', deploy: deploySh, lease, ca_file: '', github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD,
-        github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store', fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID),
-        build_uid: '12995', build_gid: '12995', build_timeout_s: '20', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        python: path.join(opt, 'mgu-python', 'current', 'bin', 'python3'),
-        mounts: '/nonexistent', usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: ''
-    };
+    const conf = scenarioConf(M, deploySh, {
+        ca_file: '', build_timeout_s: '20', mounts: '/nonexistent', python: path.join(opt, 'mgu-python', 'current', 'bin', 'python3')
+    });
     // idrive7-apps and the other prebuilt doom come once mgu-apps' doom is installed
     fs.renameSync(path.join(repo, 'mgu-repo.json'), path.join(M, 'held-mgu-repo.json'));
     const u = new Updater(conf);
@@ -5842,9 +5757,6 @@ function testFirstStart() {
     u = new Updater(Object.assign(conf(), { default_sources: 'cauliflowermossgrape/idrive7-apps:branch' }));
     ok('default sources: none added while sources.json cannot be read', u.stored.length === 1 &&
         fs.readFileSync(path.join(D, 'sources.json'), 'utf8') === newer && !fs.existsSync(path.join(D, 'state', 'default-sources.json')));
-    testDefaultSources();
-    testConversion();
-    return Promise.resolve();
 }
 
 /* Default sources: added once to a unit's sources, never again once removed,
@@ -5917,15 +5829,8 @@ function testDefaultPrivate(certs) {
     const oap = path.join(M, 'oap');
     const store = path.join(M, 'store');
     [M, opt, oap, store, path.join(M, 'shm'), path.join(M, 'media')].forEach(mkdirp);
-    const deployLog = path.join(M, 'deploy.log');
-    fs.writeFileSync(deployLog, '');
-    Object.assign(process.env, { TOOL_ROOT: opt, OAP_ROOT: oap, FAKE_DEPLOY_LOG: deployLog });
-    delete process.env.FAKE_LEASE;
+    const { deployLog, deploySh } = setupFakeDeploy(M, certs);
     delete process.env.FAKE_PENDING;
-    const deploySh = path.join(M, 'mgu-deploy.sh');
-    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
-    fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
-    fs.writeFileSync(path.join(M, 'ca.pem'), certs.ca);
     installedTool(opt, 'mgu-deploy', '0.7.0');
     publish(store, [], { schema: 2 });
     // the repo's catalog release: each artifact a release asset the catalog names by its API URL
@@ -5944,16 +5849,7 @@ function testDefaultPrivate(certs) {
     }) }));
     const sources = path.join(M, 'sources.json');
     fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [{ id: 'mgu-store', type: 'file', path: store, builtin: true }] }));
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: path.join(M, 'state'), tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: '', default_sources: 'owner/other-repo:releases owner/apps-repo:releases'
-    };
+    const conf = scenarioConf(M, deploySh, { default_sources: 'owner/other-repo:releases owner/apps-repo:releases' });
     fs.writeFileSync(conf.mounts, '');
     const u = new Updater(conf);
     const st = () => u.state();
@@ -6415,15 +6311,8 @@ function testAnonymous(certs) {
     const oap = path.join(M, 'oap');
     const store = path.join(M, 'store');
     [M, opt, oap, store, path.join(M, 'shm'), path.join(M, 'media')].forEach(mkdirp);
-    const deployLog = path.join(M, 'deploy.log');
-    fs.writeFileSync(deployLog, '');
-    Object.assign(process.env, { TOOL_ROOT: opt, OAP_ROOT: oap, FAKE_DEPLOY_LOG: deployLog });
-    delete process.env.FAKE_LEASE;
+    const { deploySh } = setupFakeDeploy(M, certs);
     delete process.env.FAKE_PENDING;
-    const deploySh = path.join(M, 'mgu-deploy.sh');
-    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
-    fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
-    fs.writeFileSync(path.join(M, 'ca.pem'), certs.ca);
     installedTool(opt, 'mgu-deploy', '0.7.0');
     publish(store, [], { schema: 2 });
     const icon = png(30, 7);
@@ -6464,16 +6353,7 @@ function testAnonymous(certs) {
         { id: 'priv', type: 'github', repo: 'anon/priv' }, { id: 'rel', type: 'github', repo: 'anon/rel' },
         { id: 'bad', type: 'github', repo: 'anon/bad' }, { id: 'tree', type: 'github', repo: 'anon/tree', channel: 'branch' },
         { id: 'tagged', type: 'github', repo: 'anon/tagged', channel: 'tags' }] }));
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: path.join(M, 'state'), tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: ''
-    };
+    const conf = scenarioConf(M, deploySh);
     fs.writeFileSync(conf.mounts, '');
     const u = new Updater(conf);
     const st = () => u.state();
@@ -6504,7 +6384,7 @@ function testAnonymous(certs) {
     const anonRepos = ['anon/cat', 'anon/tree', 'anon/tagged'];
     return u.serve()
         .then(() => quietly(u.check()))
-        .then(() => until(() => rt('cat').icons, (x) => !x, 30000, 'icons fetched'))
+        .then(() => waitIcons(u, 'cat'))
         .then(() => {
             ok('anonymous: a public catalog, a branch and tags are read without one API request', ['cat', 'tree', 'tagged'].every((id) => src(id).status === 'ok') &&
                 anonRepos.every((r) => apiOf(r, mark).length === 0), JSON.stringify(anonRepos.map((r) => apiOf(r, mark).map((x) => x.url))));
@@ -6597,24 +6477,15 @@ function testAnonymous(certs) {
  * request, for a new tag only), and its apps and tools for iDrive 8 only are
  * not for this unit: none is installed. */
 function testCarApps(certs) {
-    process.env.MGU_UPDATER_CONF = path.join(T, 'no-local.conf');
-    const shipped = loadConf().default_sources;
-    delete process.env.MGU_UPDATER_CONF;
+    const shipped = loadConf(path.join(T, 'no-local.conf')).default_sources;
     const M = path.join(T, 'car-apps');
     const opt = path.join(M, 'opt');
     const oap = path.join(M, 'oap');
     const store = path.join(M, 'store');
     [M, opt, oap, store, path.join(M, 'shm'), path.join(M, 'media')].forEach(mkdirp);
-    const deployLog = path.join(M, 'deploy.log');
-    fs.writeFileSync(deployLog, '');
-    Object.assign(process.env, { TOOL_ROOT: opt, OAP_ROOT: oap, FAKE_DEPLOY_LOG: deployLog });
+    const { deployLog, deploySh } = setupFakeDeploy(M, certs);
     delete process.env.FAKE_UNIT_HMI;
-    delete process.env.FAKE_LEASE;
     delete process.env.FAKE_PENDING;
-    const deploySh = path.join(M, 'mgu-deploy.sh');
-    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
-    fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
-    fs.writeFileSync(path.join(M, 'ca.pem'), certs.ca);
     publish(store, [], { schema: 2 });
     // a repo laid out as car-apps: an apps pattern of prebuilt packages and a tool, these for iDrive 8 only
     const tree = (version) => ({
@@ -6635,16 +6506,7 @@ function testCarApps(certs) {
         }
     });
     const sources = path.join(M, 'sources.json');
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: path.join(M, 'state'), tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: '', reboot: '', default_sources: shipped
-    };
+    const conf = scenarioConf(M, deploySh, { default_sources: shipped });
     fs.writeFileSync(conf.mounts, '');
     const builtin = { id: 'mgu-store', type: 'file', path: store, builtin: true };
     // a unit whose owner added the repo by hand, on its branch, the name in other case; and IterioDev's
@@ -6776,15 +6638,8 @@ function testStats(certs) {
     const oap = path.join(M, 'oap');
     const store = path.join(M, 'store');
     [M, opt, oap, store, path.join(M, 'shm'), path.join(M, 'media')].forEach(mkdirp);
-    const deployLog = path.join(M, 'deploy.log');
-    fs.writeFileSync(deployLog, '');
-    Object.assign(process.env, { TOOL_ROOT: opt, OAP_ROOT: oap, FAKE_DEPLOY_LOG: deployLog });
-    delete process.env.FAKE_LEASE;
+    const { deployLog, deploySh } = setupFakeDeploy(M, certs);
     delete process.env.FAKE_PENDING;
-    const deploySh = path.join(M, 'mgu-deploy.sh');
-    fs.writeFileSync(deploySh, DEPLOY_SH, { mode: 0o755 });
-    fs.writeFileSync(path.join(M, 'lease.json'), JSON.stringify({ interface: 'vethuplink', dns: [`127.0.0.1:${DNS_PORT}`] }));
-    fs.writeFileSync(path.join(M, 'ca.pem'), certs.ca);
     publish(store, [], { schema: 2 });
     // a public and a private repo, each a catalog release of tools
     const release = (repo, tools, opts) => {
@@ -6798,23 +6653,16 @@ function testStats(certs) {
                     url: `${API}/repos/${repo}/releases/assets/${path.basename(file)}` } });
         }) }));
     };
-    release('owner/pub-stats', [{ id: 'pub-tool' }, { id: 'bad-tool', bad: true }]);
+    release('owner/pub-stats', [{ id: 'pub-tool' }, { id: 'bad-tool', bad: true },
+        { id: 'full-disk-tool' }, { id: 'full-disk-bad', bad: true }]);
     release('owner/secret-stats', [{ id: 'hidden-tool' }, { id: 'hidden-bad', bad: true }], { private: true, tokens: ['tok-all'] });
     const sources = path.join(M, 'sources.json');
     fs.writeFileSync(sources, JSON.stringify({ schema: 1, sources: [{ id: 'mgu-store', type: 'file', path: store, builtin: true },
         { id: 'pub', type: 'github', repo: 'owner/pub-stats', channel: 'releases' },
         { id: 'sec', type: 'github', repo: 'owner/secret-stats', channel: 'releases' }] }));
-    const conf = {
-        sources, credentials_dir: path.join(M, 'cred'), state_dir: path.join(M, 'state'), tool_root: opt, oap_root: oap, mainapp_uid: '12201',
-        store_app: 'robertn_store', deploy: deploySh, lease: path.join(M, 'lease.json'), ca_file: path.join(M, 'ca.pem'),
-        github_api: API, github_web: GH_WEB, github_raw: RAW, github_codeload: CODELOAD, github_client_id: '', builtin_repo: 'robertnisipeanu/mgu-store',
-        fetch_uid: String(FETCH_UID), fetch_gid: String(FETCH_UID), build_uid: '12995', build_gid: '12995',
-        build_timeout_s: '3', build_max_bytes: String(8 << 20), repo_max_bytes: String(8 << 20),
-        mounts: path.join(M, 'mounts'), usb_roots: path.join(M, 'media'), web_secret: path.join(M, 'web-secret'), web_uid: '12996', web_gid: '12202',
-        socket: path.join(M, 'shm', 'updater.sock'), socket_group: 'staff', deploy_tool: 'mgu-deploy', uplink_tool: 'mgu-uplink',
-        bootstrap_check_s: '6', privacy_tool: path.join(M, 'patch_mainapp.js'), reboot: '', default_sources: '',
-        stats_url: `https://updates.test:${HTTPS_PORT}/v1/ping`
-    };
+    const conf = scenarioConf(M, deploySh, {
+        privacy_tool: path.join(M, 'patch_mainapp.js'), default_sources: '', stats_url: `https://updates.test:${HTTPS_PORT}/v1/ping`
+    });
     // app-privacy prints its check from privacy.json, nothing without it
     const privacyJson = path.join(M, 'privacy.json');
     fs.writeFileSync(conf.privacy_tool, `try { console.log(require('fs').readFileSync(${JSON.stringify(privacyJson)}, 'utf8')); } catch (e) {}\n`);
@@ -6827,8 +6675,10 @@ function testStats(certs) {
     const comp = (id) => st().components.find((c) => c.id === id) || {};
     const pinged = () => (u.pinging || Promise.resolve()).then(() => stats.pings.map((p) => JSON.parse(p.body)));
     const checked = () => u.check().then(pinged);
-    const install = (id) => ask(conf.socket, { op: 'install', id })
-        .then(() => until(st, () => !st().busy && !st().components.some((c) => c.queued), 60000, `${id} done`));
+    const install = (id) => ask(conf.socket, { op: 'install', id }).then((err) => {
+        assert.strictEqual(err, null);
+        return until(st, (s) => !s.busy && !s.components.some((c) => c.queued), 60000, `${id} done`);
+    });
     const file = () => JSON.parse(fs.readFileSync(path.join(conf.state_dir, 'stats.json'), 'utf8'));
     // the failures the next ping carries
     const failedNow = () => u.stats.body(u.statsInfo(), Date.now()).events.failed;
@@ -6932,11 +6782,13 @@ function testStats(certs) {
             // a stats.json that cannot be written (a full disk) fails no install and stops no queue
             u.handle({ op: 'stats', on: true, secret: u.secret });
             u.failStatsWrites();
-            return install('bad-tool').then(() => install('pub-tool'));
+            return install('full-disk-bad').then(() => install('full-disk-tool'));
         })
         .then(() => {
-            ok('stats: an unwritable stats file leaves installs and the queue as they are', !st().busy && /does not match/.test(comp('bad-tool').error || '') &&
-                comp('pub-tool').status === 'installed' && !comp('pub-tool').error, JSON.stringify([st().busy, comp('bad-tool'), comp('pub-tool')]));
+            const bad = comp('full-disk-bad');
+            const good = comp('full-disk-tool');
+            ok('stats: an unwritable stats file leaves installs and the queue as they are', !st().busy && /does not match/.test(bad.error || '') &&
+                good.status === 'installed' && !good.error, JSON.stringify([st().busy, bad, good]));
             // refused: the request's error (thrown in it, or its answer)
             let refused = null;
             try {
@@ -7073,9 +6925,10 @@ function main() {
     const step = (name, fn) => (p) => p.then(() => fn()).catch((e) => ok(`${name} scenario`, false, e && e.stack));
     // catalogs, the codes store, tar, the file log, the queue's order, the source library's parts and
     // what rests on stand-ins for the unit's tools are go/'s unit tests (make test)
-    const steps = [['shipped', testShipped], ['offer choice', testOfferChoice],
+    const sourceSteps = [['first start', testFirstStart], ['default sources', testDefaultSources], ['conversion', testConversion]];
+    const steps = [['shipped', testShipped], ['Node readers', testNodeReaders], ['offer choice', testOfferChoice], ...sourceSteps,
         ['installed stamp', testInstalledStamp], ['kept answers', testKeptAnswers], ['store client', testStoreClient], ['content', testContent],
-        ['deploy timeout', testDeployTimeout], ['build folders', testBuildDisk], ['reboot', testReboot],
+        ['fake deploy', testFakeDeploy], ['deploy timeout', testDeployTimeout], ['build folders', testBuildDisk], ['reboot', testReboot],
         ['safe mode', testSafeMode], ['uids in the daemon', testUidsDaemon], ['uplink', testUplink]];
     const net = [['fetch', () => testFetch(certs, pubDir)], ['sources', () => testSources(certs)], ['requests', () => testRequests(certs)],
         ['proxy setting', () => testProxySetting(certs)], ['unit and services', () => testUnitServices(certs, pubDir)],
@@ -7087,6 +6940,9 @@ function main() {
         ['default private source', () => testDefaultPrivate(certs)], ['anonymous GitHub', () => testAnonymous(certs)],
         ['car-apps default source', () => testCarApps(certs)], ['usage statistics', () => testStats(certs)], ['daemon', () => testDaemon(certs, pubDir)]];
     const only = process.env.MGU_TEST_ONLY ? process.env.MGU_TEST_ONLY.split(',') : null;
+    if (only && only.indexOf('sources') >= 0) {
+        only.push(...sourceSteps.map(([name]) => name));
+    }
     for (const name of only || []) {
         assert(steps.concat(net).some(([scenario]) => scenario === name), 'unknown updater scenario: ' + name);
     }

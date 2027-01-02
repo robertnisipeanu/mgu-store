@@ -44,7 +44,8 @@ jobs:
             while read -r f; do
               case $f in
               README.md|CONTRIBUTING.md|AGENTS.md|CLAUDE.md|LICENSE|LICENSES/*|docs/*) ;;
-              apps/robertn_store/*|native/mgu-store-fonts/*) store=true ;;
+              apps/robertn_store/*) store=true render=true tools=true ;;
+              native/mgu-store-fonts/*) store=true ;;
               native/mgu-updater/*) updater=true store=true ;;
               native/mgu-uplink/*) uplink=true ;;
               native/mgu-render/*) render=true store=true ;;
@@ -103,7 +104,10 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: 1.27.2
+          cache-dependency-path: native/mgu-updater/go/go.sum
       - run: sh native/mgu-updater/test/run.sh
+        env:
+          GOFLAGS: -count=1
 
   uplink:
     needs: changes
@@ -116,7 +120,10 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: 1.27.2
+          cache-dependency-path: native/mgu-uplink/go.sum
       - run: make -C native/mgu-uplink test
+        env:
+          GOFLAGS: -count=1
 
   render:
     needs: changes
@@ -168,6 +175,10 @@ jobs:
         with:
           persist-credentials: false
       - run: sh tools/test/run.sh
+      # the 2019 MGU's Node
+      - run: sh tools/test/run.sh
+        env:
+          MGU_TEST_NODE_VERSION: 8.9.4
 
   ci:
     needs: [changes, store, updater, uplink, render, privacy, deploy, tools]

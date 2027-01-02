@@ -98,6 +98,7 @@ func kindRank(kind string) int {
 }
 
 type scanUplink struct {
+	netRoot string
 	record  string        // link.json, for a kernel adapter it renames
 	pairDir string        // the iPhone pairing's host identity
 	wifi    *wifiProvider // nil: no Wi-Fi
@@ -132,7 +133,7 @@ func doubled(first, max time.Duration, fails int) time.Duration {
 }
 
 func newScanUplink(c config) *scanUplink {
-	u := &scanUplink{record: c.linkFile(), pairDir: c.pairDir(), prefer: c.Preferred,
+	u := &scanUplink{netRoot: sysClassNet, record: c.linkFile(), pairDir: c.pairDir(), prefer: c.Preferred,
 		phones: true, phoneOff: make(chan struct{}), changed: make(chan struct{}),
 		failed: map[string]backoff{}, switched: map[string]backoff{},
 		logged: map[string]string{}}
@@ -191,12 +192,20 @@ func (u *scanUplink) phoneGate() (bool, <-chan struct{}) {
 
 func isPhoneKind(kind string) bool { return slices.Contains(preferGroups["phone"], kind) }
 
-// rank orders kinds: the preferred group's first, then the others, each in
-// autoKinds' order.
-func (u *scanUplink) rank(kind string) int {
+// One scan uses the same preferred group for sorting and handoff, even
+// if the owner changes it during discovery.
+type kindOrder []string
+
+func (u *scanUplink) order() kindOrder {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if slices.Contains(preferGroups[u.prefer], kind) {
+	return preferGroups[u.prefer]
+}
+
+func (u *scanUplink) rank(kind string) int { return u.order().rank(kind) }
+
+func (order kindOrder) rank(kind string) int {
+	if slices.Contains(order, kind) {
 		return kindRank(kind)
 	}
 	return len(autoKinds) + kindRank(kind)
@@ -217,6 +226,10 @@ type candidate struct {
 // candidates lists what is plugged in or joined, best first, and prunes
 // tracking state for devices that are no longer present.
 func (u *scanUplink) candidates() []candidate {
+	return u.candidatesBy(u.order())
+}
+
+func (u *scanUplink) candidatesBy(order kindOrder) []candidate {
 	var out []candidate
 	presentKeys := map[string]bool{}
 	inCDROM := map[string]bool{} // bus positions of sticks in CD-ROM mode
@@ -228,12 +241,12 @@ func (u *scanUplink) candidates() []candidate {
 				dev: statusDevice{Kind: kindWiFi, Name: ssid}})
 		}
 	}
-	for _, n := range usbNetdevs(sysClassNet) {
+	for _, n := range usbNetdevs(u.netRoot) {
 		// The interface index is new for each attachment, the name may not be.
-		idx, _ := readSysctl(sysClassNet + "/" + n + "/ifindex")
+		idx, _ := readSysctl(u.netRoot + "/" + n + "/ifindex")
 		key := "netdev:" + n + "#" + idx
 		presentKeys[key] = true
-		out = append(out, candidate{kind: kindUSB, key: key, netdev: n, dev: netdevDevice(sysClassNet, n)})
+		out = append(out, candidate{kind: kindUSB, key: key, netdev: n, dev: netdevDevice(u.netRoot, n)})
 	}
 	devs := scanUSBDevices()
 	iphoneForgetGone(devs)
@@ -289,7 +302,7 @@ func (u *scanUplink) candidates() []candidate {
 		}
 	}
 	u.prune(presentKeys, inCDROM)
-	sort.SliceStable(out, func(i, j int) bool { return u.rank(out[i].kind) < u.rank(out[j].kind) })
+	sort.SliceStable(out, func(i, j int) bool { return order.rank(out[i].kind) < order.rank(out[j].kind) })
 	return out
 }
 
@@ -500,11 +513,13 @@ func (u *scanUplink) modeSwitch(info usbDeviceInfo) time.Duration {
 // working link down again and again. A stick in CD-ROM mode is switched
 // from here; it is preferred once it returns as a network device.
 func (u *scanUplink) preferred(cur candidate) *candidate {
-	if u.rank(cur.kind) == 0 {
+	order := u.order()
+	current := order.rank(cur.kind)
+	if current == 0 {
 		return nil
 	}
-	for _, c := range u.candidates() {
-		if u.rank(c.kind) >= u.rank(cur.kind) || c.busy != "" {
+	for _, c := range u.candidatesBy(order) {
+		if order.rank(c.kind) >= current || c.busy != "" {
 			continue
 		}
 		if c.toSwitch {
@@ -533,19 +548,21 @@ func (e *preferredError) Error() string {
 // when phones over USB are switched off while it runs on a phone.
 type preferLink struct {
 	Link
-	done chan struct{}
-	stop chan struct{}
-	once sync.Once
-	err  error
+	done    chan struct{}
+	stop    chan struct{}
+	stopped chan struct{}
+	once    sync.Once
+	err     error
 }
 
 func (u *scanUplink) watchPreferred(l Link, cur candidate) Link {
-	p := &preferLink{Link: l, done: make(chan struct{}), stop: make(chan struct{})}
+	p := &preferLink{Link: l, done: make(chan struct{}), stop: make(chan struct{}), stopped: make(chan struct{})}
 	var phoneOff <-chan struct{} // nil: never, for a device that is no phone
 	if isPhoneKind(cur.kind) {
 		_, phoneOff = u.phoneGate()
 	}
 	go func() {
+		defer close(p.stopped)
 		uev, err := listenUevent()
 		var uevCh <-chan struct{}
 		every := preferEvery
@@ -556,8 +573,14 @@ func (u *scanUplink) watchPreferred(l Link, cur candidate) Link {
 		}
 		t := time.NewTicker(every)
 		defer t.Stop()
-		changed := u.changedCh()
 		for {
+			// A change during Open can precede this watcher's subscription.
+			changed := u.changedCh()
+			if c := u.preferred(cur); c != nil {
+				p.err = &preferredError{*c}
+				close(p.done)
+				return
+			}
 			select {
 			case <-p.stop:
 				return
@@ -572,12 +595,6 @@ func (u *scanUplink) watchPreferred(l Link, cur candidate) Link {
 			case <-changed:
 			case <-uevCh:
 			case <-t.C:
-			}
-			changed = u.changedCh()
-			if c := u.preferred(cur); c != nil {
-				p.err = &preferredError{*c}
-				close(p.done)
-				return
 			}
 		}
 	}()
@@ -654,8 +671,11 @@ func isRelevantUevent(b []byte) bool {
 func (p *preferLink) Done() <-chan struct{} { return p.done }
 func (p *preferLink) Err() error            { return p.err }
 func (p *preferLink) Close() {
-	p.once.Do(func() { close(p.stop) })
-	p.Link.Close()
+	p.once.Do(func() {
+		close(p.stop)
+		p.Link.Close()
+		<-p.stopped
+	})
 }
 
 func (p *preferLink) device() statusDevice {

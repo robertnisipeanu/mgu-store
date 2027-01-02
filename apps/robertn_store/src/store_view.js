@@ -75,14 +75,9 @@ function listed(row) {
     return row.compat !== 'no' || !!row.installed;
 }
 
-/* An app install queued for the next start (iDrive 8: MainApp takes it
- * only then): the updater reports it pending (nextStart "install", an
- * updater before 0.8.2 reports no nextStart: an app pending a restart that
- * would update) while the car still lists the old version, or none. Not
- * offered again. */
+/* MainApp can keep listing the old version until the next start. */
 function startPending(row) {
-    return row.nextStart !== undefined ? row.nextStart === 'install'
-        : !!row.pendingReboot && row.kind === 'app' && (row.status === 'update' || row.status === 'available');
+    return row.nextStart === 'install';
 }
 
 /* Where a source's components come from, as their rows show it: a GitHub

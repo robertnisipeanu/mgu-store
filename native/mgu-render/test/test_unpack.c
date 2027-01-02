@@ -15,10 +15,11 @@ static size_t flen;
 static void put32(uint32_t v) { file[flen++] = v >> 24; file[flen++] = v >> 16; file[flen++] = v >> 8; file[flen++] = v; }
 static void chunk(const char *type, const uint8_t *d, size_t n) {
     put32((uint32_t)n);
+    size_t start = flen;
     memcpy(file + flen, type, 4); flen += 4;
     if (n) memcpy(file + flen, d, n);
     flen += n;
-    put32((uint32_t)crc32(crc32(0, (const Bytef *)type, 4), d, (uInt)n));
+    put32((uint32_t)crc32(0, file + start, (uInt)(4 + n)));
 }
 
 enum { CYCLE_FILTERS = -1 };
@@ -73,9 +74,9 @@ static void make(int w, int h, int type, int depth, const uint8_t *rows, size_t 
 static uint8_t pm(int c, int a) { return (uint8_t)((c * a + 127) / 255); }
 
 /* decodes file and compares it with want (straight RGBA, w x h) premultiplied */
-static void same(const char *what, int w, int h, const uint8_t *want) {
+static void same_fit(const char *what, int max, int w, int h, const uint8_t *want) {
     uint8_t *px; int ow, oh; char err[160];
-    if (unpack_png(file, flen, 1024, &px, &ow, &oh, err, sizeof err) < 0) { CHECK(0, "%s: %s", what, err); return; }
+    if (unpack_png(file, flen, max, &px, &ow, &oh, err, sizeof err) < 0) { CHECK(0, "%s: %s", what, err); return; }
     CHECK(ow == w && oh == h, "%s: %dx%d", what, ow, oh);
     for (int i = 0; i < w * h && ow == w && oh == h; i++) {
         const uint8_t *s = want + i * 4, *g = px + i * 4;
@@ -83,6 +84,10 @@ static void same(const char *what, int w, int h, const uint8_t *want) {
         if (memcmp(e, g, 4)) { CHECK(0, "%s: pixel %d is %d %d %d %d, not %d %d %d %d", what, i, g[0], g[1], g[2], g[3], e[0], e[1], e[2], e[3]); break; }
     }
     unpack_free(px, (size_t)ow * oh * 4);
+}
+
+static void same(const char *what, int w, int h, const uint8_t *want) {
+    same_fit(what, 1024, w, h, want);
 }
 
 static void refused(const char *what, const char *why) {
@@ -136,7 +141,7 @@ int main(void) {
             }
         }
         char what[32]; snprintf(what, sizeof what, "palette %d bit", depth);
-        make(W, H, 3, depth, rows, stride, CYCLE_FILTERS, plte, (size_t)n * 3, trns, 3, 2, 0);
+        make(W, H, 3, depth, rows, stride, CYCLE_FILTERS, plte, (size_t)n * 3, trns, n < 3 ? n : 3, 2, 0);
         same(what, W, H, want);
     }
 
@@ -144,19 +149,16 @@ int main(void) {
     uint8_t q[4 * 2 * 4] = { 255, 0, 0, 255,  0, 0, 255, 0,    10, 10, 10, 255,  20, 20, 20, 255,
                               0, 255, 0, 255,  0, 0, 255, 0,    30, 30, 30, 255,  40, 40, 40, 255 };
     make(4, 2, 6, 8, q, 16, 0, NULL, 0, NULL, 0, 1, 0);
-    uint8_t *px; int ow, oh; char err[160];
-    CHECK(unpack_png(file, flen, 2, &px, &ow, &oh, err, sizeof err) == 0 && ow == 2 && oh == 1, "fit: %s", err);
-    if (ow == 2 && oh == 1) {
-        uint8_t e[8] = { 64, 64, 0, 128,  25, 25, 25, 255 };   /* red and green, half each, at 50 %, premultiplied */
-        CHECK(!memcmp(px, e, 8), "fit: %d %d %d %d  %d %d %d %d", px[0], px[1], px[2], px[3], px[4], px[5], px[6], px[7]);
-        unpack_free(px, 8);
-    }
+    uint8_t e[8] = { 128, 128, 0, 128,  25, 25, 25, 255 };   /* red and green, half each, at 50 % */
+    same_fit("fit", 2, 2, 1, e);
     static uint8_t blank[140 * 100 * 4];
     make(140, 100, 6, 8, blank, 140 * 4, 0, NULL, 0, NULL, 0, 1, 0);
-    CHECK(unpack_png(file, flen, 128, &px, &ow, &oh, err, sizeof err) == 0 && ow == 128 && oh == 91, "fit 140x100 to 128: %dx%d", ow, oh);
-    unpack_free(px, (size_t)ow * oh * 4);
-    int sw = 0, sh = 0;
-    CHECK(unpack_png(file, flen, 128, NULL, &sw, &sh, err, sizeof err) == 0 && sw == 128 && sh == 91, "size only: %dx%d", sw, sh);
+    same_fit("fit 140x100 to 128", 128, 128, 91, blank);
+    int sw = 0, sh = 0; char err[160] = "";
+    if (unpack_png(file, flen, 128, NULL, &sw, &sh, err, sizeof err) < 0)
+        CHECK(0, "size only: %s", err);
+    else
+        CHECK(sw == 128 && sh == 91, "size only: %dx%d", sw, sh);
 
     /* refused */
     make(W, H, 6, 8, rgba, W * 4, 0, NULL, 0, NULL, 0, 1, 0);

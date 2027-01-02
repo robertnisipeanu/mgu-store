@@ -22,9 +22,27 @@ done
 W=$B/replay
 rm -rf "$W"; mkdir -p "$W/synthetic"
 node "$S/gen_sessions.js" "$W/synthetic" >/dev/null || exit 1
+# The streams name fixed files. Link complete fixtures without replacing anything,
+# and keep their inodes for cleanup even when only some links succeeded.
+fixtures=$(mktemp -d /dev/shm/replay.XXXXXX) || exit 1
+cleanup() {
+    for f in "$fixtures"/*; do
+        [ -f "$f" ] || continue
+        dest=/dev/shm/${f##*/}
+        if [ "$dest" -ef "$f" ]; then rm -f "$dest"; fi
+        rm -f "$f"
+    done
+    rmdir "$fixtures"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+cp "$W/synthetic/mgu-video-replay-a" "$W/synthetic/mgu-video-replay-b" "$fixtures/" || exit 1
 # the kit's recorded iterio/video reads mgu-video-test: the same frame file as A
-cp "$W"/synthetic/mgu-video-replay-* /dev/shm/ && cp "$W/synthetic/mgu-video-replay-a" /dev/shm/mgu-video-test || exit 1
-trap 'rm -f /dev/shm/mgu-video-replay-* /dev/shm/mgu-video-test' EXIT
+cp "$fixtures/mgu-video-replay-a" "$fixtures/mgu-video-test" || exit 1
+cp "$fixtures/mgu-video-replay-a" "$fixtures/mgu-video-replay-owner" || exit 1
+owner=$(id -u); other=$((owner + 1))
+if [ "$owner" = 0 ]; then chown 4242 "$fixtures/mgu-video-replay-owner" || exit 1; owner=4242; other=4243; fi
+for f in "$fixtures"/*; do ln -T "$f" "/dev/shm/${f##*/}" || exit 1; done
 fail=0; n=0
 
 run() {  # daemon stream outbase -> exit status in $rc, log in outbase.log
@@ -69,7 +87,9 @@ compare() {  # dialect stream
 
 for d in upstream iterio; do
     mkdir -p "$W/recorded/$d"
-    for z in "$S/sessions/$d"/*.bin.gz; do gunzip -c "$z" > "$W/recorded/$d/$(basename "$z" .gz)"; done
+    for z in "$S/sessions/$d"/*.bin.gz; do
+        gunzip -c "$z" > "$W/recorded/$d/$(basename "$z" .gz)" || exit 1
+    done
     for f in "$W/recorded/$d"/*.bin "$W/synthetic/$d"-*.bin; do
         [ -f "$f" ] && compare "$d" "$f"
     done
@@ -110,9 +130,6 @@ for k in index8 rgba video packed unpacked; do
 done
 
 # a frame file the app's uid does not own: refused (as the original draws iterio-refused-path), shown to its owner
-cp /dev/shm/mgu-video-replay-a /dev/shm/mgu-video-replay-owner || exit 1
-owner=$(id -u); other=$((owner + 1))
-if [ "$owner" = 0 ]; then chown 4242 /dev/shm/mgu-video-replay-owner || exit 1; owner=4242; other=4243; fi
 o=$W/refused-owner
 "$B/mgu-render" --replay "$W/synthetic/refused-owner.bin" --uid $other --out "$o.pam" --raw "$o.rgba" > "$o.log" 2>&1; a=$?
 "$B/mgu-render" --replay "$W/synthetic/refused-owner.bin" --uid $owner --out "$o.own.pam" --raw "$o.own.rgba" > "$o.own.log" 2>&1; b=$?
@@ -136,10 +153,11 @@ done
 # the two originals cannot read each other's sessions: what the dialect detection is for
 run "$B/ref-iterio" "$W/recorded/upstream/doom.bin" "$W/control-iterio"; a=$rc
 run "$B/ref-upstream" "$W/recorded/iterio/screen-car-data-sketches-A_dash.bin" "$W/control-upstream"; b=$rc
-if [ $a = 1 ] && [ $b = 1 ]; then
+if [ $a = 1 ] && [ $b = 1 ] && grep -q 'bad message 10$' "$W/control-iterio.log" && grep -q 'bad message 9$' "$W/control-upstream.log"; then
     echo "ok   control: IterioDev's daemon refuses upstream's doom, upstream's refuses IterioDev's screen"
 else
-    echo "FAIL control: exits $a $b (expected each original to refuse the other dialect)"; fail=1
+    echo "FAIL control: exits $a $b (expected bad message 10 and 9)"; fail=1
+    sed 's/^/     /' "$W/control-iterio.log" "$W/control-upstream.log"
 fi
 
 echo "$n replays, $([ $fail = 0 ] && echo 'all identical' || echo 'FAILURES')"

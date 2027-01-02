@@ -687,6 +687,10 @@ function sshArgs(o, remote) {
 /* The ssh processes running, stopped with this one (stopOn). */
 const sshRunning = new Set();
 
+function sshError(e) {
+    return e.code === 'ENOENT' ? 'no ssh command found; install the OpenSSH client' : `ssh: ${e.message}`;
+}
+
 /* Runs remote on the unit; input on its stdin; capture: its stdout
  * returned; wait: the progress line's text while it takes long; lost:
  * a connection that fails or ends without the command's exit status
@@ -700,7 +704,8 @@ function ssh(o, remote, { input, capture, wait, lost } = {}) {
         sshRunning.add(child);
         const out = [];
         const end = (err, value) => {
-            sshRunning.delete(child);
+            // A failed spawn emits both error and close.
+            if (!sshRunning.delete(child)) return;
             logLine(`[ssh: ${remote.length > 60 ? `${remote.slice(0, 60)}...` : remote}: ${err ? err.message : `exit ${value.status}`}]\n`);
             if (err) {
                 reject(err);
@@ -714,7 +719,7 @@ function ssh(o, remote, { input, capture, wait, lost } = {}) {
             child.stdin.on('error', () => {});
             child.stdin.end(input);
         }
-        child.on('error', (e) => end(new Error(e.code === 'ENOENT' ? 'no ssh command found; install the OpenSSH client' : `ssh: ${e.message}`)));
+        child.on('error', (e) => end(new Error(sshError(e))));
         child.on('close', (code) => (code === 255 && !lost ? end(new Error(`ssh to ${o.user}@${o.host}:${o.port} failed`)) :
             end(null, { status: code === null ? 1 : code, stdout: capture ? Buffer.concat(out).toString() : '' })));
     }));
@@ -979,15 +984,15 @@ function signsIn(o, key) {
             { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
         sshRunning.add(child);
         const err = [];
-        const end = (code) => {
-            sshRunning.delete(child);
+        const end = (code, error) => {
+            if (!sshRunning.delete(child)) return;
             const said = Buffer.concat(err).toString().trim();
-            logLine(`[ssh sign-in${key ? ` with ${key}` : ''}: exit ${code}]\n${said ? `${said}\n` : ''}`);
-            resolve({ ok: code === 0 ? true : /Permission denied/.test(said) ? false : null, said });
+            logLine(`[ssh sign-in${key ? ` with ${key}` : ''}: ${error || `exit ${code}`}]\n${said ? `${said}\n` : ''}`);
+            resolve({ ok: code === 0 ? true : /Permission denied/.test(said) ? false : null, said: error || said });
         };
         child.stderr.on('data', (d) => err.push(d));
-        child.on('error', () => end(null));
-        child.on('close', end);
+        child.on('error', (e) => end(null, sshError(e)));
+        child.on('close', (code) => end(code));
     });
 }
 
@@ -1789,9 +1794,9 @@ async function statusCommand(o) {
 
 /* A folder name under mgu-repo/: safe on FAT, exFAT and NTFS. */
 function folderName(s) {
-    const n = String(s).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 64) || 'repo';
-    // names Windows reserves for devices
-    return /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/.test(n) ? `${n}-repo` : n;
+    const n = String(s).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '') || 'repo';
+    // Windows reserves device names even with an extension.
+    return n.replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/, '$1-repo').slice(0, 64).replace(/\.+$/, '');
 }
 
 /* A file name a catalog gives: one plain name, no folder. */
@@ -1888,6 +1893,17 @@ function restoreFolder(dest) {
  * at the stick's root (where the updater looks for no source), then in
  * the old folder's place. */
 function writeFolder(dest, files, catalog) {
+    if (catalog) {
+        // Windows ignores case and strips trailing periods when opening a file.
+        const names = new Set(['catalog.json']);
+        for (const f of files) {
+            const key = f.name.toLowerCase().replace(/\.+$/, '');
+            if (names.has(key)) {
+                throw new Error(`${path.basename(dest)}: duplicate output name ${f.name}`);
+            }
+            names.add(key);
+        }
+    }
     const stick = path.dirname(path.dirname(dest));
     const tmp = path.join(stick, `.mgu-repo-${path.basename(dest)}.partial`);
     const old = backupFolder(dest);

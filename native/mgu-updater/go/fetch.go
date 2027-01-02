@@ -460,6 +460,17 @@ func (s *connSettings) dial(ctx context.Context, addr string) (net.Conn, error) 
 		return cctx.Err() == context.DeadlineExceeded || (ctx.Err() == nil && !time.Now().Before(deadline))
 	}
 	timeout := fmt.Sprintf("no connection in %d s", (connectMs+500)/1000)
+	dialFailure := func(err error) *netErr {
+		if late() {
+			return &netErr{msg: timeout, connect: true}
+		}
+		code := errCode(err)
+		msg := code
+		if msg == "" {
+			msg = err.Error()
+		}
+		return &netErr{msg: msg, code: code, connect: true}
+	}
 	lookup := lookupVia(s.dns)
 	if s.probe {
 		lookup = func(ctx context.Context, host string) (string, error) {
@@ -501,26 +512,12 @@ func (s *connSettings) dial(ctx context.Context, addr string) (net.Conn, error) 
 	} else {
 		ip, err := lookup(cctx, host)
 		if err != nil {
-			if late() {
-				return nil, &netErr{msg: timeout, connect: true}
-			}
-			code := errCode(err)
-			if code == "" {
-				code = err.Error()
-			}
-			return nil, &netErr{msg: code, code: errCode(err), connect: true}
+			return nil, dialFailure(err)
 		}
 		var d net.Dialer
 		raw, err = d.DialContext(cctx, "tcp", net.JoinHostPort(ip, portText))
 		if err != nil {
-			if late() {
-				return nil, &netErr{msg: timeout, connect: true}
-			}
-			code := errCode(err)
-			if code == "" {
-				code = err.Error()
-			}
-			return nil, &netErr{msg: code, code: errCode(err), connect: true}
+			return nil, dialFailure(err)
 		}
 	}
 	cfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10}
@@ -535,14 +532,7 @@ func (s *connSettings) dial(ctx context.Context, addr string) (net.Conn, error) 
 		if errors.As(err, &ne) {
 			return nil, ne
 		}
-		if late() {
-			return nil, &netErr{msg: timeout, connect: true}
-		}
-		code := errCode(err)
-		if code == "" {
-			code = err.Error()
-		}
-		return nil, &netErr{msg: code, code: errCode(err), connect: true}
+		return nil, dialFailure(err)
 	}
 	return tc, nil
 }

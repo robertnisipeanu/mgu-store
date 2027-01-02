@@ -58,9 +58,9 @@ Object.keys(UNITS).forEach((unit) => fixture.screens().forEach(([name, over, stO
     const out = f.items.filter((it) => {
         const ring = p.layout && !f.values.sourceList && it.act !== (f.values.sourceFilter || {}).act ? RING : 0;
         return !it.reveal && !(it.x - ring >= vp.x - 1 && it.x + it.w + ring <= vp.x + vp.w + 1 &&
-            (!p.layout || (it.y - ring >= vp.y && it.y + it.h + ring <= vp.y + vp.h)));
+            it.y - ring >= vp.y && it.y + it.h + ring <= vp.y + vp.h);
     });
-    eq(out.map((it) => it.label), [], `${unit} ${name}: items and their focus ring in view`);
+    eq(out.map((it) => it.label), [], `${unit} ${name}: items in view including compact layout ring margins where reserved`);
 }));
 
 // the Store tab: side menu, filters, a tile per component with its state
@@ -76,7 +76,10 @@ const subs = f.values.grid.items.map((t) => t.sub);
 eq(f.values.nav.items.map((i) => i.badge), ['', '3', '1', ''], 'badges: updates, new on the stick (not one for another head unit)');
 eq(f.values.online.items[0].text, 'Online');
 eq(text(f, 'subtitle'), 'Downloading 42 % · DOOM');
-ok(screen('store-apps').values.grid.items.every((t) => t.kind === 'app'), 'Apps leaves the tools out');
+const apps = screen('store-apps').values.grid.items;
+eq(apps.map((t) => t.id).sort(), ['car_vitals', 'doom', 'drive_recorder', 'extended_dashboard', 'gauges', 'robertn_store', 'vehicle_control'],
+    'Apps lists every compatible app');
+ok(apps.every((t) => t.kind === 'app'), 'Apps leaves the tools out');
 
 const choices = screen('repositories', { sourceFilter: [] }, { sources: [{ id: null }, { id: 2 }, { id: '' }, { id: 'one', label: 'Same' },
     { id: 'one', label: 'Duplicate' }, { id: 'two', label: 'Same' }, { id: 'stick', usb: true }, { id: 'stick2', type: 'usb' }] });
@@ -253,15 +256,15 @@ eq(own(f), ['Back'], 'nothing to press while it downloads');
 eq([f.values.progress.label, f.values.progress.right, f.values.icon.progress], ['Downloading', '42 %', 0.42]);
 // an app install queued for the next start (iDrive 8): Restart pending and Restart head unit, no Install or Update
 const later = Object.assign(fixture.state(), { busy: null });
-later.components = [Object.assign({}, later.components[3], { pendingReboot: true }), Object.assign({}, later.components[1], { pendingReboot: true })];
+later.components = [later.components[3], later.components[1]].map((c) => Object.assign({}, c, { pendingReboot: true, nextStart: 'install' }));
 const laterOf = (over) => frame(fixture.model(over, later), { textScale: 1, focus: 0, scroll: {} });
 f = laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'car_vitals' }] });
-eq([f.items.map((i) => i.label).slice(0, -4), text(f, 'note1')], [['Restart head unit', 'Back'], 'Restart pending'], 'first install');
+eq([f.items.map((i) => i.label).slice(0, -4), text(f, 'note1')], [['Restart head unit', 'Remove', 'Back'], 'Restart pending'], 'a queued first install can be removed');
 eq(laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'doom' }] }).items.map((i) => i.label).slice(0, -4),
     ['Restart head unit', 'Remove', 'Back'], 'update of an installed app');
 later.busy = { id: 'other', op: 'install', phase: 'install' };
 f = laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'car_vitals' }] });
-eq([f.values.primary.text, f.values.primary.disabled, f.items.map((i) => i.label).slice(0, -4)], ['Restart head unit', true, ['Back']], 'greyed out while another install runs');
+eq([f.values.primary.text, f.values.primary.disabled, f.items.map((i) => i.label).slice(0, -4)], ['Restart head unit', true, ['Remove', 'Back']], 'greyed out while another install runs');
 later.busy = null;
 f = laterOf({});
 eq([f.values.grid.items.map((t) => [t.id, t.sub, t.badge]), f.values.nav.items[1].badge],
@@ -282,18 +285,15 @@ setup.components = [Object.assign({}, setup.components[1], { kind: 'tool', statu
 f = frame(fixture.model({}, setup), { textScale: 1, focus: 0, scroll: {} });
 eq(f.values.grid.items.map((t) => [t.id, t.sub, t.badge]), [['doom', 'Needs setup', 'installed']], 'a tool that needs setup');
 f = frame(fixture.model({ stack: [{ name: 'main' }, { name: 'app', id: 'doom' }] }, setup), { textScale: 1, focus: 0, scroll: {} });
-eq([f.items[0].label, JSON.stringify(f.items[0].act)], ['Set up', JSON.stringify({ do: 'setup', id: 'doom' })], 'Set up on its page');
+eq([f.items[0].label, f.items[0].act], ['Set up', { do: 'setup', id: 'doom' }], 'Set up on its page');
 setup.components[0].pendingReboot = true;
 f = frame(fixture.model({ stack: [{ name: 'main' }, { name: 'app', id: 'doom' }] }, setup), { textScale: 1, focus: 0, scroll: {} });
 eq([text(f, 'note1'), f.items[0].label], ['Needs setup', 'Set up'], 'its page says Needs setup, also with a restart pending');
 setup.components[0].error = 'setup failed: activate exited 3';
 f = frame(fixture.model({ stack: [{ name: 'main' }, { name: 'app', id: 'doom' }] }, setup), { textScale: 1, focus: 0, scroll: {} });
-eq([f.items[0].label, JSON.stringify(f.items[0].act)], ['Try again', JSON.stringify({ do: 'setup', id: 'doom' })], 'a failed Set up: Try again sets it up again');
-// with the updater's nextStart: a queued first install has Remove (drops it), a queued removal none; a failed apply shows why
-later.components = [Object.assign({}, later.components[0], { nextStart: 'install' }),
-    Object.assign({}, later.components[1], { status: 'installed', installed: '1.0.1', nextStart: 'remove' })];
-eq(laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'car_vitals' }] }).items.map((i) => i.label).slice(0, -4),
-    ['Restart head unit', 'Remove', 'Back'], 'a queued first install can be removed');
+eq([f.items[0].label, f.items[0].act], ['Try again', { do: 'setup', id: 'doom' }], 'a failed Set up: Try again sets it up again');
+// a queued removal cannot be requested again
+later.components[1] = Object.assign({}, later.components[1], { status: 'installed', installed: '1.0.1', nextStart: 'remove' });
 eq(laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'doom' }] }).items.map((i) => i.label).slice(0, -4),
     ['Restart head unit', 'Back'], 'a queued removal: not offered again');
 eq(text(laterOf({ stack: [{ name: 'main' }, { name: 'app', id: 'car_vitals' }, { name: 'confirm', kind: 'remove', id: 'car_vitals' }] }), 'title'),
@@ -474,6 +474,9 @@ const withoutNetwork = screen('settings', {}, { uplink: null, proxy: null });
 eq(withoutNetwork.labels.includes('Network options'), false);
 eq(withoutNetwork.items.find((b) => b.label === 'Accounts').y, f.items.find((b) => b.label === 'Wi-Fi').y,
     'without network controls the shortcuts start at the top');
+f = screen('stats');
+eq([f.items[0].label, f.items[0].act, f.values.rows.items[0].right], ['Share anonymous usage statistics', { do: 'stats-toggle' }, 'toggle:on']);
+ok(text(f, 'about').includes('once a day') && text(f, 'about').includes('You can turn this off here.'), 'frequency and opt-out on the statistics page');
 f = screen('system');
 eq(text(f, 'unit'), 'iDrive 7 · BMW MGU P18_23w44.2-1-3 mgu-high');
 eq(text(f, 'versions'), 'Updater 0.4.0 · Store 0.7.0 · Renderer mgu-renderd 1.1.0');
@@ -829,6 +832,17 @@ eq([text(f, 'title'), text(f, 'field')], ['Proxy', 'socks5://192.168.8.1:7891'])
 f = screen('login');
 eq([text(f, 'code'), text(f, 'status'), f.values.qr.text], ['WDJB-MJHT', 'Waiting for sign-in', 'https://github.com/login/device']);
 eq(own(f), ['Cancel', 'Back']);
+const drawQr = require('../src/store_elements.js').DRAW.qr;
+function drawsCode(url) {
+    let ink = false;
+    drawQr({ roundRect() {}, fillRect() { ink = true; } }, {}, { x: 0, y: 0, w: 360, h: 360 }, { text: url });
+    return ink;
+}
+const oversized = 'https://example.test/' + 'x'.repeat(4096);
+ok(drawsCode(f.values.qr.text), 'a valid sign-in code draws');
+ok(!drawsCode(oversized), 'an oversized URL leaves the QR blank');
+ok(!drawsCode(oversized), 'the next frame cannot reuse the cached sign-in code');
+ok(drawsCode(f.values.qr.text), 'the valid sign-in code still draws');
 f = screen('phone');
 eq(own(f), ['Phone access', 'Back']);
 ok(/#t=6f1c/.test(f.values.qr.text), 'the access URL as QR code');
@@ -878,6 +892,13 @@ Object.keys(UNITS).forEach((u) => {
     const g = screen('offer', {}, listedElsewhere);
     eq([g.screen, text(g, 'name'), g.labels.indexOf('Install') >= 0], ['app', 'Radar', true],
         'an offer page whose app another source lists turns into that app\'s page');
+}
+
+// An unusable output path makes sure name validation runs before any recording.
+for (const [names, unknown] of [[['missing'], 'missing'], [['login', 'missing', 'bogus'], 'missing, bogus']]) {
+    const result = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'shots.js'), __filename, ...names], { encoding: 'utf8' });
+    eq(result.status, 1, 'reject unknown screenshot names');
+    ok(result.stderr.includes('unknown screen(s): ' + unknown), result.stderr);
 }
 
 console.log(`screens: ${fixture.screens().length} screens in ${Object.keys(UNITS).length} boxes, ${checks} checks pass`);

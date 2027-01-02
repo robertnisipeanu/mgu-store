@@ -31,18 +31,26 @@ expect() { # name, called or left, exit code
     if [ "$got" != "$2" ] || [ "$code" != "${3:-0}" ]; then
         echo "FAIL $1: $got, exit $code"; cat "$T/out"; exit 1
     fi
+    [ ! -e "$T/run/mgu-store-guard" ] || { echo "FAIL $1: the unpacked deploy tool stays in /run"; exit 1; }
     n=$((n + 1))
 }
 deploy="var STORE_APP = 'robertn_store';"
 store=robertn_store@1.0.0.tgz
 
 unit "$own" "$deploy" "$store"; expect "the Store's own tools" left
+padded=$(printf 'store_app = robertn_store \r\n\tbuiltin_repo\t=\trobertnisipeanu/mgu-store\r\n builtin_url = \t\r')
+unit "$padded" "$deploy" "$store"
+expect "the Store's own tools with whitespace and CRLF" left
+unit "$own
+    store_app = other_store" "$deploy" "$store"; expect "an indented final override" called
+unit "$own
+builtin_url = https://example.com/catalog.json
+    builtin_url = " "$deploy" "$store"; expect "an indented empty override" left
 unit "store_app = other_store
 builtin_repo = robertnisipeanu/mgu-store" "$deploy" "$store"; expect "another Store's updater" called
 for a in mgu-deploy mgu-updater; do
     grep -q -- "--artifact $T/guard/$a.tgz" "$T/called" || { echo "FAIL: $a is not put back"; exit 1; }
 done
-[ ! -e "$T/run/mgu-store-guard" ] || { echo "FAIL: the unpacked deploy tool stays in /run"; exit 1; }
 unit "store_app = robertn_store
 builtin_repo = other/mgu-store" "$deploy" "$store"; expect "another repository's updater" called
 unit "$own
@@ -52,5 +60,11 @@ unit "store_app = other_store" "$deploy" other_store@1.0.0.tgz; expect "without 
 unit "store_app = other_store" "$deploy" other_store@1.0.0.tgz '{ "apps": { "robertn_store": { "uid": 12204 } } }'
 expect "the Store in the deploy tool's record alone" called
 unit "store_app = other_store" "$deploy" "$store"; rm -r "$T/opt/mgu-updater/current"; expect "without an updater" left
-unit "store_app = other_store" "$deploy" "$store"; FAKE_EXIT=1; export FAKE_EXIT; expect "an install that fails" called 1
+unit "store_app = other_store" "$deploy" "$store"; FAKE_EXIT=42; export FAKE_EXIT; expect "an install that fails" called 42
+unit "store_app = other_store" "$deploy" "$store"
+archive="$T/guard/mgu-deploy.tgz"
+size=$(wc -c < "$archive")
+dd if="$archive" of="$T/truncated" bs=1 count=$((size - 8)) 2>/dev/null
+mv "$T/truncated" "$archive"
+expect "a deploy archive missing its gzip trailer" left 1
 echo "$n passed"

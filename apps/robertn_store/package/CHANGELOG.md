@@ -6,6 +6,14 @@
 - iDrive 7: opening text entry with the controller no longer types a first letter by itself.
 - iDrive 7: text entry for the proxy's and the DNS server's address opens with the current one.
 
+## 0.9.67
+
+- Keep the sign-in QR code tied to the current address, limit memory use when icons are missing, and fit the usage statistics text in Japanese, Russian and Ukrainian.
+
+## 0.9.66
+
+- Keep a Wi-Fi tap on the network you chose when the list refreshes. Recover from interrupted scrolling and show the result of the latest licence check.
+
 ## 0.9.65
 
 - With an updater that reports a failed save, Phone access warns when the setting may change back after a restart.

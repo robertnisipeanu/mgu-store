@@ -18,7 +18,7 @@ struct share {
 enum { SHARE_TAKEN = 1, SHARE_HELD, SHARE_DROPPED, SHARE_OTHER, SHARE_NONE };
 
 /* One pass of the rule: another renderer installed -> our link goes (if it is there); else, the path free or a
- * socket nobody listens on (share.c) -> our link is made. Never removes anything else. Returns what the path is
+ * stale socket (share.c) -> our link is made. Never removes anything else. Returns what the path is
  * now: SHARE_TAKEN (linked now), SHARE_HELD (ours already), SHARE_DROPPED (our link removed now), SHARE_OTHER (another renderer's, or
  * anything not ours), SHARE_NONE (nothing there). */
 int share_update(const struct share *s);

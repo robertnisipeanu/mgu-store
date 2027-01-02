@@ -8,7 +8,31 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestIPhethControlOnly(t *testing.T) {
+	for _, ncm := range []bool{false, true} {
+		f := &iphethFramer{ncm: ncm, sysName: t.Name(), devnum: 1}
+		emit := func(frame []byte) { t.Fatalf("ncm=%v: emitted %x", ncm, frame) }
+		trusted := time.Now().Add(-time.Minute)
+		f.unpack(nil, emit)
+		if seen, err := f.checkStall(trusted, 20*time.Second, false); seen || err == nil {
+			t.Fatalf("ncm=%v: empty transfer prevented retake", ncm)
+		}
+		wait := iphoneStallWait(f.sysName, f.devnum)
+		if wait != 40*time.Second {
+			t.Fatalf("ncm=%v: backoff %v", ncm, wait)
+		}
+		f.unpack([]byte{0, 1, 2, 3}, emit)
+		if seen, err := f.checkStall(trusted, wait, false); !seen || err != nil {
+			t.Fatalf("ncm=%v: control message ignored: %v", ncm, err)
+		}
+		if wait := iphoneStallWait(f.sysName, f.devnum); wait != 20*time.Second {
+			t.Fatalf("ncm=%v: backoff after control message %v", ncm, wait)
+		}
+	}
+}
 
 func TestIPhethLegacy(t *testing.T) {
 	frame := bytes.Repeat([]byte{7}, 60)
@@ -121,7 +145,10 @@ func TestDropIns(t *testing.T) {
 	writeFile(t, filepath.Join(c.appsDir(), "maps"), "")
 	writeFile(t, filepath.Join(c.appsDir(), "bad"), "a/b\n")
 	dUIDs, dApps, bad := dropIns(c)
-	uids, byApp, missing := resolveUIDsWith(c, dUIDs, dApps)
+	uids, byApp, missing, err := resolveUIDsWith(c, dUIDs, dApps)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !reflect.DeepEqual(uids, []int{12205, 12207, 12209, 12990, 12993, 12994, 12995}) ||
 		!reflect.DeepEqual(byApp, map[string]int{"store": 12205, "doom": 12207, "maps": 12209}) || len(missing) != 0 {
 		t.Fatalf("uids %v byApp %v missing %v", uids, byApp, missing)
@@ -132,7 +159,10 @@ func TestDropIns(t *testing.T) {
 	// Removing a drop-in takes its uid away at the next rescan.
 	os.Remove(filepath.Join(c.uidsDir(), "vpn"))
 	dUIDs, dApps, _ = dropIns(c)
-	uids, _, _ = resolveUIDsWith(c, dUIDs, dApps)
+	uids, _, _, err = resolveUIDsWith(c, dUIDs, dApps)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, u := range uids {
 		if u == 12993 {
 			t.Fatalf("uids %v still hold 12993", uids)

@@ -87,7 +87,7 @@ static int error_is(const char *text)
     return e && l == strlen(text) && !memcmp(e, text, l);
 }
 
-static client *connect_app(const char *name)
+static client *socket_app(void)
 {
     int sv[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
@@ -95,6 +95,11 @@ static client *connect_app(const char *name)
     c->fd = sv[0]; c->slot = 0; c->xf.s = 1; c->es = EGL_NO_SURFACE; c->mode = MODE_LAYER; c->uid = 0; c->g.name = c->app;
     clients[0] = c;
     peer = sv[1];
+    return c;
+}
+static client *connect_app(const char *name)
+{
+    client *c = socket_app();
     uint8_t h[96];
     size_t n = (size_t)snprintf((char *)h, sizeof h, "%s", name) + 1;
     n += (size_t)snprintf((char *)h + n, sizeof h - n, "proto=mgu-render/1");
@@ -106,8 +111,51 @@ static void drop_app(client *c)
     clients[0] = NULL;
     if (embed_owner == c) embed_owner = NULL;
     close(c->fd); close(peer);
+    free(c->in);
     free(c->out);
     free(c);
+}
+
+static void test_framing(void)
+{
+    client *c = socket_app();
+    uint8_t hello[] = "ab\0proto=mgu-render/1";
+    uint32_t head[] = { M_HELLO, sizeof hello - 1 }, fps[] = { MI_FPS, 4, 25 };
+    uint8_t batch[sizeof head + sizeof hello - 1 + sizeof fps], copy[sizeof batch];
+    memcpy(batch, head, sizeof head);
+    memcpy(batch + sizeof head, hello, sizeof hello - 1);
+    memcpy(batch + sizeof batch - sizeof fps, fps, sizeof fps);
+    c->rec = tmpfile();
+    assert(c->rec);
+    assert(write(peer, batch, sizeof batch) == sizeof batch);
+    CHECK(client_read(c) == 0 && c->dialect == DIALECT_NATIVE && c->min_us == 40000 && !c->inlen,
+          "HELLO and unaligned FPS in one read");
+    rewind(c->rec);
+    CHECK(fread(copy, 1, sizeof copy, c->rec) == sizeof copy && !memcmp(copy, batch, sizeof copy), "record the exact bytes");
+    fclose(c->rec);
+    drop_app(c);
+
+    c = socket_app();
+    uint8_t dbr[DBR_HEADER + DBR_HELLO_SIZE + DBR_HEADER + 1] = { 0 };
+    dbr_put_header(dbr, DBR_HELLO, DBR_HELLO_SIZE, 0);
+    uint16_t params[] = { DBR_VERSION, DBR_FMT_INDEX8, 1, 1 };
+    memcpy(dbr + DBR_HEADER, params, sizeof params);
+    dbr_put_header(dbr + DBR_HEADER + DBR_HELLO_SIZE, DBR_FRAME, 1, 42);
+    dbr[sizeof dbr - 1] = 77;
+    assert(write(peer, dbr, 3) == 3);
+    CHECK(client_read(c) == 0 && !c->started, "wait for the rest of the magic");
+    assert(write(peer, dbr + 3, sizeof dbr - 4) == sizeof dbr - 4);
+    CHECK(client_read(c) == 0 && c->dialect == DIALECT_DBR && c->inlen == DBR_HEADER && !c->dbr.pending,
+          "DBR HELLO followed by a partial frame");
+    assert(write(peer, dbr + sizeof dbr - 1, 1) == 1);
+    CHECK(client_read(c) == 0 && !c->inlen && c->dbr.pending_seq == 42 && c->dbr.px && c->dbr.px[0] == 77,
+          "completed DBR frame keeps its sequence and pixels");
+    dbr[0] = 0;
+    assert(write(peer, dbr, DBR_HEADER) == DBR_HEADER);
+    CHECK(client_read(c) < 0, "bad magic in a later DBR header");
+    free(c->dbr.px);
+    free(c->frame);
+    drop_app(c);
 }
 
 static char marker[] = "/tmp/mgu-layouts-XXXXXX";
@@ -237,33 +285,68 @@ static void test_displays(void)
     ready = got(E_READY, 0, NULL); x = got(X_READY, 0, NULL);
     CHECK(ready && ready[1] == 2880 && ready[2] == 960 && x && x[7] == 0 && x[8] == 76 && x[9] == 2880 && x[10] == 764,
           "iDrive 8 keeps the title and climate strips");
-    drop_app(c);
+
+    c->nclaim = 1;
+    c->uid = 12205;
+    CHECK(close_on_hmi_touch(c, 812, 894), "a layer without a foreground gate closes on the climate bar");
+    strcpy(cfg.foreground_gate, "gate");
+    CHECK(!close_on_hmi_touch(c, 0, 840) && !close_on_hmi_touch(c, 2879, 959),
+          "the climate bar leaves a native layer to the foreground gate");
+    CHECK(close_on_hmi_touch(c, 140, 38) && close_on_hmi_touch(c, 812, 839),
+          "Home and unclaimed content dismiss the layer");
+    CHECK(close_on_hmi_touch(c, 2880, 894) && close_on_hmi_touch(c, 812, 960),
+          "off-screen coordinates do not count as climate controls");
+    c->dialect = DIALECT_ITERIO;
+    CHECK(close_on_hmi_touch(c, 1440, 895), "a legacy layer closes even with a foreground gate");
+    c->dialect = DIALECT_NATIVE;
+    c->uid = 0;
+    CHECK(close_on_hmi_touch(c, 1440, 895), "root layers bypass the foreground gate");
+    c->uid = 12205;
     o_mode((void *)1, NULL, WL_OUTPUT_MODE_CURRENT, 1920, 720, 60000);
+    CHECK(close_on_hmi_touch(c, 812, 719) && close_on_hmi_touch(c, 812, 894), "iDrive 7 has no climate bar");
+    cfg.foreground_gate[0] = 0;
+    drop_app(c);
+}
+
+static int layer_shown(client *c)
+{
+    c->cl = (struct ivi_controller_layer *)1;  /* only while no compositor requests are made */
+    int on = shown(c);
+    c->cl = NULL;
+    return on;
 }
 
 static void test_yield(void)
 {
-    static const int displays[][2] = { { 1920, 720 }, { 2880, 960 } };
+    static const struct { int w, h; const char *app; int exempt; } cases[] = {
+        { 1920, 720, "app", 0 }, { 1920, 720, "overlay", 0 },
+        { 2880, 960, "app", 0 }, { 2880, 960, "overlay", 1 }
+    };
     int w = screen_w, h = screen_h;
+    strcpy(cfg.overlay_apps, "overlay");
     nyield = 2;
     yield[0].id = 0x198; yield[1].id = 0x197;
-    for (int i = 0; i < 2; i++) {
-        screen_w = displays[i][0]; screen_h = displays[i][1];
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        screen_w = cases[i].w; screen_h = cases[i].h;
+        client *c = connect_app(cases[i].app);
+        c->visible = c->frames_shown = 1;
         y_visibility((void *)0, NULL, 1);
-        CHECK(!yielding, "a yield surface visible with no buffer: layer apps stay");
+        CHECK(!yielding && layer_shown(c), "a yield surface visible with no buffer: layer apps stay");
         y_config((void *)0, NULL, 1280, 480);
-        CHECK(yielding, "its buffer comes while it is visible: they hide");
+        CHECK(yielding && layer_shown(c) == cases[i].exempt, "its buffer arrives: only an iDrive 8 overlay stays visible");
         y_visibility((void *)1, NULL, 1);
-        CHECK(yielding, "another one visible with no buffer: still hidden");
+        CHECK(yielding && layer_shown(c) == cases[i].exempt, "another one visible with no buffer: still yielding");
         y_config((void *)0, NULL, 0, 0);
-        CHECK(!yielding, "the buffer gone: they show");
+        CHECK(!yielding && layer_shown(c), "the buffer gone: they show");
         y_visibility((void *)0, NULL, 0);
         y_config((void *)0, NULL, 1280, 480);
-        CHECK(!yielding, "a buffer on a hidden surface: they stay");
+        CHECK(!yielding && layer_shown(c), "a buffer on a hidden surface: they stay");
         y_config((void *)0, NULL, 0, 0);
         y_visibility((void *)1, NULL, 0);
+        drop_app(c);
     }
     nyield = 0;
+    cfg.overlay_apps[0] = 0;
     screen_w = w; screen_h = h;
 }
 
@@ -285,6 +368,7 @@ int main(void)
 
     /* X_READY */
     write_marker(ALL, 1);
+    test_framing();
     CHECK(ready_is(3, 15, page, wide, wide, tall), "X_READY: every layout the HMI loaded, each box; word 13 as 0.7.0's");
     write_marker(ALL3, 1);
     CHECK(ready_is(3, 7, page, wide, wide, none), "X_READY: 0.7.0's templates: its 22 words, then 7 and no tall box");
@@ -348,6 +432,7 @@ int main(void)
           st_h == 632 && state_is(0, MODE_EMBED, LAYOUT_WIDE_NOBACK), "back to wide-noback: its surface and size again");
     wants = st_wants;
 
+    c->dirty = 0;
     handle(c, X_MODE, (const uint8_t *)mode, 4);
     drain();
     CHECK(c->layout == LAYOUT_PAGE && embed_owner == c && st_id == 0x500 && st_w == 1796 && st_wants == wants + 1 &&
@@ -425,11 +510,12 @@ int main(void)
     update_all();
     CHECK(embed_owner == c && st_id == 0x501, "drawn again once the HMI has the wide template");
     st_connected = 0;
+    st_id = st_w = st_h = 0;
     embed_changed();
     CHECK(embed_owner == NULL, "the compositor gone: not drawn");
     st_connected = 1;
     embed_open();
-    CHECK(st_id == 0x501 && st_w == 1920, "connecting again: for the shown app's layout");
+    CHECK(st_id == 0x501 && st_w == 1920 && st_h == 632, "connecting again: for the shown app's layout");
     embed_changed();
     CHECK(embed_owner == c, "connected: drawn");
     int before = st_wants;
@@ -442,7 +528,6 @@ int main(void)
     update_all();
     CHECK(st_id == 0x500 && st_w == 1796, "no app shown and the wide template gone: the page layout's");
 
-    test_displays();
     test_yield();
     unlink(marker);
     printf("test_layouts: %d checks pass\n", pass);

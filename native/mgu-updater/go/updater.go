@@ -136,6 +136,7 @@ type client struct {
 	closed   bool
 	language any
 	progress bool
+	handover bool
 	greeted  bool
 	close    func()
 }
@@ -595,37 +596,32 @@ func (u *updater) loadSources() {
 
 // freeSourceID: the id a removed source of the same repo or URL had, else
 // want when nothing has it, else s-<random>.
-func (u *updater) freeSourceID(want, from string) string {
+func (u *updater) freeSourceID(want, from string, pending ...O) string {
+	taken := make(map[string]bool)
+	for _, list := range [][]O{u.stored, pending} {
+		for _, s := range list {
+			taken[str(s, "id")] = true
+		}
+	}
 	same := strings.ToLower(from)
 	for _, c := range sortedKeys(u.origins) {
 		o := obj(u.origins[c])
-		if r, ok := o["removed"].(string); ok && strings.ToLower(r) == same {
-			taken := false
-			for _, s := range u.stored {
-				taken = taken || s["id"] == o["source"]
-			}
-			if !taken {
-				return str(o, "source")
-			}
+		id := str(o, "source")
+		if r, ok := o["removed"].(string); ok && strings.ToLower(r) == same && !taken[id] {
+			return id
 		}
 	}
-	taken := func(id string) bool {
-		for _, s := range u.stored {
-			if s["id"] == id {
-				return true
-			}
-		}
-		for _, c := range u.origins {
-			if obj(c)["source"] == id {
-				return true
-			}
-		}
-		return false
+	for _, c := range u.origins {
+		taken[str(obj(c), "source")] = true
 	}
-	if want != "" && idRe.MatchString(want) && !taken(want) {
+	if idRe.MatchString(want) && !taken[want] {
 		return want
 	}
-	return "s-" + randHex(2)
+	id := "s-" + randHex(2)
+	for taken[id] {
+		id = "s-" + randHex(4)
+	}
+	return id
 }
 
 func (u *updater) reclaimOrigins(def O) {
@@ -661,7 +657,7 @@ func (u *updater) addDefaultSources() {
 	if len(fresh) == 0 {
 		return
 	}
-	list := u.stored
+	list := append([]O(nil), u.stored...)
 	var defs []O
 	for _, w := range fresh {
 		repo, channel, hasChannel := strings.Cut(w, ":")
@@ -670,7 +666,7 @@ func (u *updater) addDefaultSources() {
 			have = have || (s["type"] == "github" && strings.EqualFold(str(s, "repo"), repo))
 		}
 		if !have {
-			def := O{"id": u.freeSourceID(repoID(repo), repo), "type": "github", "repo": repo}
+			def := O{"id": u.freeSourceID(repoID(repo), repo, defs...), "type": "github", "repo": repo}
 			if hasChannel {
 				def["channel"] = channel
 			}
@@ -678,7 +674,7 @@ func (u *updater) addDefaultSources() {
 				logLine(fmt.Sprintf("default_sources: %s: %s", w, err.Error()))
 				continue
 			}
-			list = append(append([]O(nil), list...), def)
+			list = append(list, def)
 			defs = append(defs, def)
 		}
 		added = append(added, strings.ToLower(repo))

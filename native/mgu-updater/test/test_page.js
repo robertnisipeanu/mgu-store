@@ -76,11 +76,13 @@ const sent = [];
 let queued = false;
 const pending = [];
 let iconFetches = 0;
+let iconFailure = null;
 const archives = [];
 let state = { updater: { version: 'x' }, online: true, catalog: {}, sources: [], tokens: [], components: [] };
 global.fetch = (p, o) => {
     if (/^\/api\/icon/.test(p)) {
         iconFetches++;
+        if (iconFailure) { return iconFailure(); }
         return Promise.resolve({ ok: true, status: 200, blob: () => Promise.resolve({}) });
     }
     if (/^\/api\/saved/.test(p)) {
@@ -399,6 +401,35 @@ const picks = () => els.pickList.children.map((r) => r.textContent);
     assert.deepStrictEqual(sent.filter((b) => b.op === 'install' || b.op === 'uninstall'), [{ op: 'install', id: 'doom' }, { op: 'uninstall', id: 'doom', tools: ['r'] }]);
     assert.strictEqual(iconFetches, 1, 'the icon is fetched once, however often it is drawn');
 
+    iconFetches = 0;
+    const image = () => all(els.view).find((n) => n.tagName === 'IMG');
+    const failed = [];
+    els['tab-settings'].onclick();
+    state.components[0].icon = '/x/doom2.png';
+    await pollNow();
+    for (const [reason, fail] of [
+        ['HTTP error', () => Promise.resolve({ ok: false, status: 503 })],
+        ['fetch rejection', () => Promise.reject(new Error('offline'))],
+        ['blob rejection', () => Promise.resolve({ ok: true, status: 200, blob: () => Promise.reject(new Error('interrupted')) })]
+    ]) {
+        iconFailure = fail;
+        els['tab-installed'].onclick();
+        failed.push(image());
+        els['tab-store'].onclick();
+        await new Promise(setImmediate);
+        assert.strictEqual(iconFetches, failed.length, 'share the pending request on ' + reason);
+        assert(!image().src, 'keep the letter on ' + reason);
+    }
+    iconFailure = null;
+    els['tab-installed'].onclick();
+    await new Promise(setImmediate);
+    assert.strictEqual(image().src, 'blob:x', 'a later render retries the same icon');
+    failed.forEach((img) => assert(!img.src, 'a retry leaves detached images alone'));
+    tap('DOOM1.0.0');
+    await new Promise(setImmediate);
+    assert.strictEqual(iconFetches, 4, 'the successful retry is cached');
+    assert.strictEqual(image().src, 'blob:x', 'the app page uses the cached icon');
+
     // a waiting update: Cancel on its page, Cancel all on Installed; neither from an updater that cannot cancel
     sent.length = 0;
     state = Object.assign({}, state, { components: [
@@ -448,8 +479,15 @@ const picks = () => els.pickList.children.map((r) => r.textContent);
     await pollNow();
     assert.strictEqual(els.stats.checked, false);
     assert(!byText('DNS'));
-    state.uplink = { dns: 'network' };
+    state.uplink = { dns: 'network', wifi: { enabled: true, link: 'idle', error: null } };
     await pollNow();
+    assert.strictEqual(byText('Wi-Fi').textContent, 'Wi-FiNot connected');
+    state.uplink.wifi.error = 'Scan failed';
+    await pollNow();
+    assert.strictEqual(byText('Wi-Fi').textContent, 'Wi-FiError');
+    state.uplink.wifi.error = null;
+    await pollNow();
+    assert.strictEqual(byText('Wi-Fi').textContent, 'Wi-FiNot connected');
     sent.length = 0;
     tap('DNS');
     tap('Google');

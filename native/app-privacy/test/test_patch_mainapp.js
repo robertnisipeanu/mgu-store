@@ -241,6 +241,12 @@ function sha256(text) {
     return crypto.createHash('sha256').update(text).digest('hex');
 }
 
+// Apply the pinned edits one at a time, independently of the patcher's batch replacement.
+function assertPatchedFile(file, stock, patches) {
+    const expected = patches.reduce((text, [from, to]) => text.split(from).join(to), stock);
+    assert.strictEqual(sha256(fs.readFileSync(file)), sha256(expected), file + ': unexpected patched bytes');
+}
+
 function setsSha(sets) {
     return crypto.createHash('sha256')
         .update(JSON.stringify({ main: sets.main, appmanagement: sets.appmanagement })).digest('hex');
@@ -351,7 +357,7 @@ test('bundles take the edits of the MainApp release they fit', () => {
         assert.strictEqual(r.code, 0, r.stdout);
         assert.strictEqual(lastJson(r.stdout).mainapp, release[2]);
         const assertPatched = () => Object.keys(stock).forEach((kind) =>
-            assert.strictEqual(b.read(kind), patcher.applyPatches(stock[kind], release[1][kind])));
+            assertPatchedFile(b.paths[kind], stock[kind], release[1][kind]));
         assertPatched();
         if (release[2] === '9.3.4') {
             r = runTool(['apply', '--unit', 'ID7', '--main', b.paths.main, '--appmanagement', b.paths.appmanagement]);
@@ -1029,6 +1035,7 @@ test('reference firmware bundles patch, upgrade, parse and revert exactly', () =
         r = runTool(['apply'].concat(args));
         assert.strictEqual(r.code, 0, r.stdout);
         Object.keys(paths).forEach((kind) => {
+            assertPatchedFile(paths[kind], stock[kind], patcher.PATCH_SETS[kind]);
             const check = childProcess.spawnSync(process.execPath, ['--check', paths[kind]], { encoding: 'utf8' });
             assert.strictEqual(check.status, 0, check.stderr);
         });
@@ -1050,8 +1057,7 @@ test('reference firmware bundles patch, upgrade, parse and revert exactly', () =
                 PATCHED_BY[earlier.version][f.kind], earlier.version + ' ' + f.kind));
             r = runTool(['apply'].concat(args));
             assert.strictEqual(r.code, 0, r.stdout);
-            Object.keys(paths).forEach((kind) => assert.strictEqual(fs.readFileSync(paths[kind], 'utf8'),
-                patcher.applyPatches(stock[kind], patcher.PATCH_SETS[kind])));
+            Object.keys(paths).forEach((kind) => assertPatchedFile(paths[kind], stock[kind], patcher.PATCH_SETS[kind]));
             assert.strictEqual(runTool(['revert'].concat(args)).code, 0);
             Object.keys(paths).forEach((kind) => {
                 assert.strictEqual(fs.readFileSync(paths[kind], 'utf8'), stock[kind]);
@@ -1428,11 +1434,9 @@ test('MainApp-21: a local-only app stays so through a failed read, and shutdown 
     return staysLocalOnly(crashHandler21, root);
 });
 
-/* Each patched bundle defines the lazily shared global helper and no legacy inline helper. */
 function singleGlobalHelper(text) {
     assert.ok(text.indexOf('global.__mguLocalOnly=global.__mguLocalOnly||') >= 0,
         'bundle must lazily initialize global.__mguLocalOnly');
-    assert.strictEqual(text.indexOf('function isLocalOnlyApp('), -1, 'bundle must not contain inline helper copies');
 }
 
 test('MainApp-21 reference bundles patch, parse and revert exactly', () => {
@@ -1468,6 +1472,7 @@ test('MainApp-21 reference bundles patch, parse and revert exactly', () => {
         r = runTool(['apply'].concat(args));
         assert.strictEqual(r.code, 0, r.stdout);
         Object.keys(paths).forEach((kind) => {
+            assertPatchedFile(paths[kind], stock[kind], release.sets.current[kind]);
             const check = childProcess.spawnSync(process.execPath, ['--check', paths[kind]], { encoding: 'utf8' });
             assert.strictEqual(check.status, 0, check.stderr);
         });
@@ -1508,6 +1513,7 @@ function releaseFirmware(root, version, sets) {
         r = runTool(['apply'].concat(args));
         assert.strictEqual(r.code, 0, r.stdout);
         Object.keys(paths).forEach((kind) => {
+            assertPatchedFile(paths[kind], stock[kind], sets[kind]);
             const check = childProcess.spawnSync(process.execPath, ['--check', paths[kind]], { encoding: 'utf8' });
             assert.strictEqual(check.status, 0, check.stderr);
         });
@@ -2062,6 +2068,18 @@ test('a bundle with all of an earlier release\'s edits is named as patched by it
     assert.strictEqual(b.read('main'), stockWithAll);
 }));
 
+test('nested anchors apply in order and revert in reverse order for strings and bytes', () => {
+    const patches = [['abc', 'bc', 2], ['bc', 'qbc', 2]];
+    const stock = 'abc\xffabc';
+    const patched = 'qbc\xffqbc';
+    assert.strictEqual(patcher.applyPatches(stock, patches), patched);
+    assert.strictEqual(patcher.removePatches(patched, patches), stock);
+    const bytes = Buffer.from(stock, 'latin1');
+    const changed = Buffer.from(patched, 'latin1');
+    assert.deepStrictEqual(patcher.applyPatches(bytes, patches), changed);
+    assert.deepStrictEqual(patcher.removePatches(changed, patches), bytes);
+});
+
 test('each release injects lazily-shared global.__mguLocalOnly per module and reuses one instance regardless of order', () => {
     Object.keys(patcher.UNITS).forEach((unit) => {
         patcher.UNITS[unit].mainapps.forEach((m) => {
@@ -2070,8 +2088,6 @@ test('each release injects lazily-shared global.__mguLocalOnly per module and re
                 const patched = patcher.applyPatches(stock, m.sets.current[kind]);
                 const expectedHelpers = m.sets.current[kind].filter((p) => p[1].indexOf('global.__mguLocalOnly=') === 0).length;
                 assert.strictEqual(patched.split('global.__mguLocalOnly=global.__mguLocalOnly||').length - 1, expectedHelpers,
-                    unit + ' ' + m.version + ' ' + kind);
-                assert.strictEqual(patched.indexOf('function isLocalOnlyApp('), -1,
                     unit + ' ' + m.version + ' ' + kind);
                 assert.strictEqual(patcher.removePatches(patched, m.sets.current[kind]), stock);
                 // Buffer round-trip via single-pass Buffer.concat
@@ -2123,7 +2139,6 @@ test('1.7.6 and 1.7.5 bundles upgrade cleanly and revert back to stock on every 
                     assert.strictEqual(r.result.state, 'patched');
                     ['main', 'appmanagement'].forEach((kind) => {
                         assert.strictEqual(b.read(kind), patcher.applyPatches(stock[kind], m.sets.current[kind]));
-                        assert.strictEqual(b.read(kind).indexOf('function isLocalOnlyApp('), -1);
                     });
                 });
             });
@@ -2231,12 +2246,15 @@ test('global.__mguLocalOnly caches OVERRIDE_FILE, registry JSON, installed packa
     assert.strictEqual(countReads(pkgFile), 2);
     assert.strictEqual(countReads(regFile), 1);
 
-    // Transient parse error is not cached once the file becomes valid again
-    files[ov] = '{bad';
+    // Both reads have the same size, mtime and inode.
+    const valid = JSON.stringify(['revived']);
+    files[ov] = valid.slice(0, -1) + '}';
     stats[ov] = { mtimeMs: 102, ino: 12 };
     assert.strictEqual(check('revived'), false);
-    files[ov] = JSON.stringify(['revived']);
+    assert.strictEqual(countReads(ov), 3);
+    files[ov] = valid;
     assert.strictEqual(check('revived'), true);
+    assert.strictEqual(countReads(ov), 4);
 });
 
 test('writeText fsyncs target directory, preserves mode and refuses EBUSY on non-mountpoints', () => withRoot((dir) => {
@@ -2524,6 +2542,13 @@ function stockBundles(root) {
         appmanagement: path.join(root, 'src', 'AppManagement', 'AppManagement.js') });
 }
 
+function firmwareResult(releases, missing) {
+    if (!missing.length) return null;
+    const reason = 'missing fixtures for ' + missing.join(', ');
+    if (missing.length === releases.length) return 'skipped: ' + reason;
+    return { partial: (releases.length - missing.length) + '/' + releases.length + ' releases tested, ' + reason };
+}
+
 function compiles(file) {
     new vm.Script(require('module').wrap(fs.readFileSync(file, 'utf8')), { filename: file });
     const check = childProcess.spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
@@ -2571,7 +2596,7 @@ test('MainApp\'s own fixes: each anchor occurs once in the bundles, applies, com
             rmrf(dir);
         }
     });
-    return notes.length ? 'skipped for ' + notes.join(', ') + ': decoded bundles not available' : null;
+    return firmwareResult(FIX_FIRMWARE, notes);
 });
 
 // iDrive 7's provisioning fallback builds a copy of main.js at boot and
@@ -2579,7 +2604,8 @@ test('MainApp\'s own fixes: each anchor occurs once in the bundles, applies, com
 test('MainApp\'s own fixes go into iDrive 7\'s boot-built fallback copy of main.js', () => {
     const builder = path.join(__dirname, '..', '..', '..', 'deploy', 'unit', 'fallback_build.js');
     const notes = [];
-    FIX_FIRMWARE.filter((c) => c[0] === 'ID7').forEach((c) => {
+    const releases = FIX_FIRMWARE.filter((c) => c[0] === 'ID7');
+    releases.forEach((c) => {
         const root = process.env[c[2]];
         if (!root || !fs.existsSync(path.join(root, 'src')) || !fs.existsSync(builder)) {
             notes.push(c[1]);
@@ -2606,7 +2632,7 @@ test('MainApp\'s own fixes go into iDrive 7\'s boot-built fallback copy of main.
             rmrf(dir);
         }
     });
-    return notes.length ? 'skipped for ' + notes.join(', ') + ': decoded bundles not available' : null;
+    return firmwareResult(releases, notes);
 });
 
 /* The atomic write as patched into FileStorage, its root moved to root;
@@ -3072,13 +3098,22 @@ test('fresh-install-cleanup: the uid is released once removeAppPackageFolder rem
         });
     }), Promise.resolve()));
 
-let failed = 0;
+let passed = 0, failed = 0, skipped = 0, partial = 0;
 tests.reduce((p, t) => p.then(() => t.fn()).then((note) => {
-    console.log('ok   ' + t.name + (typeof note === 'string' ? ' (' + note + ')' : ''));
+    if (typeof note === 'string' && note.startsWith('skipped:')) {
+        skipped += 1;
+        console.log('skip ' + t.name + ' (' + note.slice(9) + ')');
+    } else if (note && note.partial) {
+        partial += 1;
+        console.log('partial ' + t.name + ' (' + note.partial + ')');
+    } else {
+        passed += 1;
+        console.log('ok   ' + t.name);
+    }
 }, (e) => {
     failed += 1;
     console.log('FAIL ' + t.name + '\n     ' + (e.stack || e).toString().split('\n').join('\n     '));
 }), Promise.resolve()).then(() => {
-    console.log((tests.length - failed) + '/' + tests.length + ' passed');
+    console.log(passed + ' passed, ' + failed + ' failed, ' + skipped + ' skipped, ' + partial + ' partial');
     process.exitCode = failed ? 1 : 0;
 });

@@ -581,6 +581,7 @@ function buildRevision(c, repo = REPO) {
  * entries. With `failed` (an array), a component that does not build is
  * recorded there and the others are built. */
 function build(ids, outDir, failed, carried) {
+    const failuresBefore = failed && failed.length;
     const exportDir = exportHead();
     let ok = false;
     try {
@@ -619,7 +620,7 @@ function build(ids, outDir, failed, carried) {
             console.log(`${entry.artifact.sha256.slice(0, 12)} ${entry.artifact.size} bytes`);
             entries.push(entry);
         });
-        ok = !failed || !failed.length;
+        ok = !failed || failed.length === failuresBefore;
         return entries;
     } finally {
         if (ok) {
@@ -1067,7 +1068,12 @@ function unmetRequires(uploads, current) {
     const final = new Map([...current.values()].map((e) => [e.id, e]));
     uploads.forEach((e) => final.set(e.id, e));
     const unmet = [];
-    final.forEach((e) => {
+    const visited = new Set();
+    const path = [];
+    function visit(e) {
+        if (visited.has(e.id)) return;
+        visited.add(e.id);
+        path.push(e.id);
         Object.keys(e.requires || {}).forEach((dep) => {
             const d = final.get(dep);
             if (dep === e.id) {
@@ -1076,8 +1082,17 @@ function unmetRequires(uploads, current) {
                 unmet.push(`${e.id}@${e.version} needs ${dep} ${e.requires[dep]}, ` +
                     (d ? `but the catalog would have ${dep} ${d.version}` : `which the catalog would not have`));
             }
+            if (!d || dep === e.id) return;
+            const start = path.indexOf(dep);
+            if (start >= 0) {
+                unmet.push('dependency cycle: ' + path.slice(start).concat(dep).join(' -> '));
+            } else {
+                visit(d);
+            }
         });
-    });
+        path.pop();
+    }
+    final.forEach(visit);
     return unmet;
 }
 
@@ -1223,6 +1238,11 @@ function main(argv) {
     const [cmd, ...rest] = argv;
     const flags = rest.filter((a) => a.startsWith('--'));
     const args = rest.filter((a) => !a.startsWith('--'));
+    const allowed = cmd === 'publish' ? ['--dry-run', '--stamped'] : [];
+    for (const flag of flags) {
+        if (!allowed.includes(flag)) throw new Error(`${cmd}: unknown option ${flag}`);
+    }
+    if (args.length && flags.includes('--stamped')) throw new Error('publish: choose component IDs or --stamped');
     switch (cmd) {
     case 'list': return cmdList();
     case 'build': return cmdBuild(args);

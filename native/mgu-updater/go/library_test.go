@@ -104,6 +104,30 @@ func TestRepoRateLimit(t *testing.T) {
 	}
 }
 
+func TestGithubArtifactLink(t *testing.T) {
+	const link = "https://github.com/o/r/releases/download/a%401.0.0/a%401.0.0.tgz"
+	var asked []string
+	f := newFetcher(map[string]string{}, newScratch(map[string]string{}, nil), func(string) {})
+	f.stub = func(r req) (*got, error) {
+		asked = append(asked, r.url)
+		return &got{inMemory: true, headers: O{}}, nil
+	}
+	r := newGithubReader(O{"id": "s", "repo": "o/r"}, &sourceCtx{net: f, tokenFor: func(string) string { return "" }})
+	for _, u := range []any{nil, "", "a@1.0.0.tgz", "github.com/o/r/a.tgz", "http://github.com/a.tgz", "https:///a.tgz", "https://[", link} {
+		_, err := r.artifact(O{"artifact": O{"name": "a@1.0.0.tgz", "size": 1.0, "url": u}}, nil, artOpts{})
+		if u == link {
+			if err != nil {
+				t.Errorf("%v: %v", u, err)
+			}
+		} else if err == nil || err.Error() != "the catalog has no valid download link for this app" {
+			t.Errorf("%v: %v", u, err)
+		}
+	}
+	if len(asked) != 1 || asked[0] != link {
+		t.Errorf("asked for %v", asked)
+	}
+}
+
 func TestOrderBranches(t *testing.T) {
 	if a, b := asJSON(orderBranches([]string{"a", "master", "trunk"}, "trunk")), asJSON(orderBranches([]string{"x"}, "")); a != `["master","trunk","a"]` || b != `["x"]` {
 		t.Errorf("source-probe: ordering: %s %s", a, b)

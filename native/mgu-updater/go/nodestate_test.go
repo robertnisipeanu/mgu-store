@@ -105,7 +105,8 @@ func TestNodeState(t *testing.T) {
 	tokens := fixture("credentials/tokens.json").([]any)
 	// a field the file leaves out reads as null
 	var read []any
-	for _, x := range u.tokens.read() {
+	tokenList := u.tokens.read()
+	for _, x := range tokenList {
 		o := O{}
 		for k, v := range x {
 			if v != nil {
@@ -134,6 +135,13 @@ func TestNodeState(t *testing.T) {
 	same("queue.json", u.queue, fixture("state/queue.json"))
 
 	// written back: the same, through the updater's own writers
+	outputs := []string{"state/apply-seen.json", "state/appmanager.json", "state/origins.json", "state/aliases.json", "state/boot.json", "state/icon-failures.json",
+		"state/store-trial.json", "credentials/tokens.json", "credentials/codes.json", "sources.json"}
+	for _, rel := range outputs {
+		if err := os.Remove(filepath.Join(dir, rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	u.saveQueue()
 	u.saveApplySeen()
 	u.saveAdopted()
@@ -142,10 +150,10 @@ func TestNodeState(t *testing.T) {
 	u.saveBoot()
 	u.saveIconFailures()
 	u.startStoreTrial("0.9.52", true)
-	if err := u.tokens.save(u.tokens.read()); err != nil {
+	if err := u.tokens.save(tokenList); err != nil {
 		t.Fatal(err)
 	}
-	if err := u.codes.save(); err != nil {
+	if err := u.codes.save(u.codes.list); err != nil {
 		t.Fatal(err)
 	}
 	u.stats.written = ""
@@ -153,8 +161,8 @@ func TestNodeState(t *testing.T) {
 	if err := u.saveSources(u.stored); err != nil {
 		t.Fatal(err)
 	}
-	for _, rel := range []string{"state/queue.json", "state/apply-seen.json", "state/appmanager.json", "state/origins.json", "state/aliases.json", "state/boot.json", "state/icon-failures.json",
-		"state/store-trial.json", "credentials/tokens.json", "credentials/codes.json", "sources.json"} {
+	same("state/queue.json written", jsonOf(t, state("queue.json")), fixture("state/queue.json"))
+	for _, rel := range outputs {
 		same(rel+" written", jsonOf(t, filepath.Join(dir, rel)), fixture(rel))
 	}
 	same("state/stats.json written", jsonOf(t, filepath.Join(dir, "state/stats.json")), stats)

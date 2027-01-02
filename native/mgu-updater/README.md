@@ -584,7 +584,8 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   among its entries, read only), so the Store was installed within the
   last day.
 - `hw` and `istep`: the hardware variant and build train of the
-  firmware string (`unit.firmware`), each left out when it has none.
+  firmware string (`unit.firmware`), each left out when it has none; a
+  train's single letter is left out (`D_19w31.3`: `19w31.3`).
 - `versions`: each with its source, `src`: the public repo it was
   installed from, or `installer` when an installer put it there. A
   component from any other source is left out.
@@ -595,12 +596,13 @@ is sent and what waited is dropped. An empty `stats_url` sends nothing.
   anything installed from them.
 - `events`: first installs and failures since the last ping that got
   through, kept in `state/stats.json`. `installed`, at most 50, is written
-  when it changes. `failed`, at most 10, is each failed install or update,
+  when it changes. `failed`, at most 10 (past that the oldest failure of the
+  car's connection goes, or else the oldest), is each failed install or update,
   updater version not kept, Store version rolled back and install or
   check that failed at the head unit's start, with its error as `reason`:
   the names of other sources and the proxy, e-mail addresses, GitHub
   tokens, MAC and IP addresses, anything shaped like a VIN, a stick's name
-  and a URL's query taken out; printable ASCII, at most 160 bytes. It is
+  and a URL's query taken out; printable ASCII, at most 400 bytes. It is
   saved with the file's next write, and at once for an updater version not
   kept. `sources_added` and `sources_removed` compare the sources with the
   last ping's.
@@ -850,6 +852,11 @@ Requests: `{"op":"status"}`, `{"op":"check"}`, `{"op":"install","id"}`
 (with its missing requirements first), from any app. `{"op":"check","open":true}`
 (the Store opening) reads the sources and keeps the deploy tool's last
 answer.
+
+An install of `mgu-updater` can request `"notifyHandover":true`. The
+updater echoes that field in its reply and sends `{"type":"handover"}`
+before yielding to the installed version. A disconnect alone does not
+confirm the handover.
 `{"op":"hello","id","version","language"?,"progress"?}` (no answer): a
 client says what it is; a `language` other than the one it named before
 sends it the state again.

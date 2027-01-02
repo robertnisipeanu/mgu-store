@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.8.5
+
+- Requires deploy tool 0.8.52 or newer, which keeps the apps on the head unit's Apps page when an App privacy update fails.
+
+## 1.8.4
+
+- Maintenance update for installing and removing privacy settings on older software versions.
+
 ## 1.8.3
 
 - Restore the affected files after a partial write or a failed directory sync. Give each settings update its own temporary file.

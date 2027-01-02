@@ -379,6 +379,9 @@ func (s *supplicant) status() map[string]string {
 		return map[string]string{}
 	}
 	st := parseKV(r)
+	if ssid, ok := st["ssid"]; ok {
+		st["ssid"] = unescape(ssid)
+	}
 	s.mu.Lock()
 	s.noAnswer = 0
 	if s.inTick {
@@ -815,11 +818,8 @@ func unescape(s string) string {
 
 // ---- other processes ----
 
-// supplicants lists the wpa_supplicant processes under proc (/proc), ours
-// (wpaBin) among them, that run on iface: pid -> whether its config is conf
-// (ours).
-func supplicants(proc, iface, conf string) map[int]bool {
-	out := map[int]bool{}
+func ownSupplicants(proc, conf string) []int {
+	var out []int
 	dirs, _ := os.ReadDir(proc)
 	for _, d := range dirs {
 		pid, err := strconv.Atoi(d.Name())
@@ -834,13 +834,11 @@ func supplicants(proc, iface, conf string) map[int]bool {
 		if base := filepath.Base(args[0]); !strings.Contains(base, "wpa_supplicant") && base != wpaBin {
 			continue
 		}
-		on, own := false, false
 		for i, a := range args {
-			on = on || a == "-i"+iface || a == "-i" && i+1 < len(args) && args[i+1] == iface
-			own = own || a == conf || a == "-c"+conf
-		}
-		if on || own {
-			out[pid] = own
+			if a == "-c"+conf || a == "-c" && i+1 < len(args) && args[i+1] == conf {
+				out = append(out, pid)
+				break
+			}
 		}
 	}
 	return out
@@ -849,10 +847,7 @@ func supplicants(proc, iface, conf string) map[int]bool {
 // killOwnSupplicants ends what a killed run left: wpa_supplicants with our
 // config, never another one.
 func killOwnSupplicants(proc, conf string) {
-	for pid, own := range supplicants(proc, "", conf) {
-		if !own {
-			continue
-		}
+	for _, pid := range ownSupplicants(proc, conf) {
 		logf("ending a wpa_supplicant a previous run left (pid %d)", pid)
 		syscall.Kill(pid, syscall.SIGTERM)
 		for i := 0; i < 30 && exists(filepath.Join(proc, strconv.Itoa(pid))); i++ {

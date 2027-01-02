@@ -446,20 +446,19 @@ test('an address it cannot listen on: the error, tried again', () => {
     });
 });
 
-test('10 wrong tokens in a minute: 429, the right one too; requests without one do not count', () => {
-    // the 2 wrong ones of 'api without, or with a wrong, token' were the first; the
-    // server takes requests side by side, so those without a token go before the 10th
-    const all = (n, opts) => Promise.all(Array.from({ length: n }, () => get('/api/state', opts)));
-    return all(12, {}).then((none) => all(8, { token: 'cd'.repeat(16) }).then((wrong) => none.concat(wrong))).then((rs) => {
-        rs.forEach((r) => assert.strictEqual(r.status, 401));
-        return get('/api/state', { token });
-    }).then((r) => {
-        assert.strictEqual(r.status, 429);
-        return get('/api/state');
-    }).then((r) => {
-        assert.strictEqual(r.status, 429);
-        return get('/api/state', { token }, HOT); // another client address
-    }).then((r) => assert.strictEqual(r.status, 200));
+test('10 wrong tokens in a minute: 429, the right one too; requests without one do not count', async () => {
+    const localAddress = '127.0.0.4';
+    const attempt = (guess) => get('/api/state', { localAddress, token: guess });
+    for (let i = 0; i < 12; i++) {
+        assert.strictEqual((await attempt()).status, 401);
+    }
+    for (let i = 0; i < 10; i++) {
+        assert.strictEqual((await attempt('cd'.repeat(16))).status, 401);
+    }
+    assert.strictEqual((await attempt(token)).status, 429);
+    assert.strictEqual((await attempt()).status, 429);
+    assert.strictEqual((await get('/api/state', { token })).status, 200);
+    assert.strictEqual((await get('/api/state', { token }, HOT)).status, 200);
 });
 
 test('the hotspot address going away stops serving it', () => {

@@ -69,13 +69,13 @@ function analyse(render, store) {
         add(2, en, se);
         if (se && rx && rx.us < se.us) offClock++;
         add(3, se, rx);
+        add(8, prev, se);
         if (R.same.has(n)) { same++; return; }
         if (!R.ds.has(n)) { notDrawn++; return; }
         add(4, rx, R.ds.get(n));
         add(5, R.ds.get(n), R.de.get(n));
         add(6, R.de.get(n), R.commit.get(n));
         add(7, R.commit.get(n), R.cb.get(n));
-        if (prev) add(8, prev, se);
     });
     const touch = [];
     [...R.tin.keys()].forEach((n) => { const a = R.tin.get(n), b = S.touch.get(n); if (b && b.us >= a.us) touch.push((b.us - a.us) / 1000); });
@@ -111,7 +111,7 @@ function analyse(render, store) {
 function report(a) {
     const f = (x) => (x === null ? '     -' : x.toFixed(1).padStart(6));
     const row = (name, xs) => `  ${name.padEnd(36)} ${f(quantile(xs, 0.5))} ${f(quantile(xs, 0.9))}  (${xs.length})`;
-    const out = [`${a.sent} frames sent in ${a.seconds.toFixed(1)} s (${a.seconds ? (a.sent / a.seconds).toFixed(1) : '-'} a second), ` +
+    const out = [`${a.sent} frames sent in ${a.seconds.toFixed(1)} s (${a.seconds ? ((a.sent - 1) / a.seconds).toFixed(1) : '-'} a second), ` +
         `${a.notDrawn} never drawn (a newer one drawn in their place), ${a.same} the picture on screen again (not drawn)`,
     `built after: the renderer's TICK ${a.trig.tick}, a touch ${a.trig.touch}, neither ${a.trig.none}`,
     `  ${'step'.padEnd(36)} median    p90  (frames) ms`];

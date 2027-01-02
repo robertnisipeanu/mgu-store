@@ -309,12 +309,14 @@ function storePids() {
         return m !== null && Number(m[1]) === uid;
     });
 }
-/* utime + stime in clock ticks, from /proc/.../stat (fields after the ')' of comm). */
+/* utime, stime and starttime (fields 14, 15 and 22). A PID or TID can be reused between samples. */
 function ticks(file) {
     const s = read(file);
     if (s === null) return null;
     const f = s.slice(s.lastIndexOf(')') + 2).split(' ');
-    return Number(f[11]) + Number(f[12]);
+    const total = Number(f[11]) + Number(f[12]);
+    if (!Number.isFinite(total) || !/^\d+$/.test(f[19])) return null;
+    return { ticks: total, start: f[19] };
 }
 function systemTicks() {
     const s = read('/proc/stat');
@@ -436,7 +438,7 @@ function threadTicks(pid) {
     const out = {};
     ls('/proc/' + pid + '/task').forEach((tid) => {
         const t = ticks('/proc/' + pid + '/task/' + tid + '/stat');
-        if (t !== null) out[tid] = { ticks: t, name: comm(pid, tid) || '?' };
+        if (t !== null) out[tid] = { ticks: t.ticks, start: t.start, name: comm(pid, tid) || '?' };
     });
     return out;
 }
@@ -480,14 +482,19 @@ function cmdCpu(seconds, gpuFreq) {
     console.log('== cpu, ' + seconds + ' s\n' + head);
     if (gpuFreq && !card) console.log('gpu frequency: no gt_act_freq_mhz found');
     console.log('cpu clock: ' + (policy || 'no cpufreq'));
+    const starts = {};
     const snap = () => {
         const s = { t: process.hrtime(), sys: systemTicks(), groups: {}, threads: {} };
         Object.keys(found).forEach((k) => {
-            s.groups[k] = found[k].reduce((a, p) => {
+            let total = 0, complete = found[k].length > 0;
+            found[k].forEach((p) => {
                 const t = ticks('/proc/' + p + '/stat');
-                return t === null ? a : a + t;
-            }, 0);
-            if (k !== 'store') found[k].forEach((p) => { s.threads[k + ':' + p] = threadTicks(p); });
+                if (t && starts[p] === undefined) starts[p] = t.start;
+                if (!t || t.start !== starts[p]) { complete = false; return; }
+                total += t.ticks;
+                if (k !== 'store') s.threads[k + ':' + p] = threadTicks(p);
+            });
+            s.groups[k] = complete ? total : null;
         });
         return s;
     };
@@ -504,12 +511,13 @@ function cmdCpu(seconds, gpuFreq) {
                 row.system = dTot > 0 ? Math.round(1000 * (1 - dIdle / dTot)) / 10 : null;
             }
             cols.forEach((k) => {
-                row.groups[k] = found[k].length ? Math.round(1000 * (cur.groups[k] - prev.groups[k]) / CLK_TCK / dt) / 10 : null;
+                const a = cur.groups[k], b = prev.groups[k];
+                row.groups[k] = a !== null && b !== null && a >= b ? Math.round(1000 * (a - b) / CLK_TCK / dt) / 10 : null;
             });
             Object.keys(cur.threads).forEach((key) => {
                 const a = cur.threads[key], b = prev.threads[key] || {};
                 Object.keys(a).forEach((tid) => {
-                    if (!b[tid]) return;
+                    if (!b[tid] || a[tid].start !== b[tid].start || a[tid].ticks < b[tid].ticks) return;
                     row.threads[key + ':' + tid] = { name: a[tid].name, pct: Math.round(1000 * (a[tid].ticks - b[tid].ticks) / CLK_TCK / dt) / 10 };
                 });
             });

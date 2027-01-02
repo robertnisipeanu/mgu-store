@@ -233,25 +233,20 @@ function byLine(c) {
 function comps() { return ((st && st.components) || []).filter(listed); }
 function find(id) { return ((st && st.components) || []).filter(function (c) { return c.id === id; })[0] || null; }
 
-/* Icons: the component's own picture (fetched once per file), else its letter on its colour. */
+/* Share each icon request across renders. A failure leaves the letter until the next render. */
 var pictures = {};
 function picture(c, img) {
   var key = c.id + '\n' + c.icon;
-  var p = pictures[key];
-  if (!p) {
-    p = pictures[key] = { url: null, waiting: [] };
-    fetch('/api/icon?id=' + encodeURIComponent(c.id), { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
-      .then(function (r) { return r.ok ? r.blob() : null; })
-      .then(function (b) {
-        p.url = b ? URL.createObjectURL(b) : '';
-        p.waiting.forEach(function (i) { paint(i); });
-        p.waiting = [];
-      }, function () { p.url = ''; });
+  if (!pictures[key]) {
+    pictures[key] = fetch('/api/icon?id=' + encodeURIComponent(c.id), { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) { throw new Error('HTTP ' + r.status); }
+        return r.blob();
+      })
+      .then(function (b) { return URL.createObjectURL(b); })
+      .catch(function () { delete pictures[key]; });
   }
-  var paint = function (i) {
-    if (p.url) { i.src = p.url; }
-  };
-  if (p.url === null) { p.waiting.push(img); } else { paint(img); }
+  pictures[key].then(function (url) { if (url) { img.src = url; } });
 }
 function colors(id) {
   var h = 0;
@@ -533,8 +528,9 @@ pages.settings = {
   update: function (root) {
     var u = st.uplink;
     var w = wifiOf();
+    var wifiLabel = w && wifiState(w)[0];
     var px = st.proxy;
-    if (!changed('settings', [(st.sources || []).length, (st.tokens || []).length, u ? [u.device, u.state, u.dns, w && w.link, w && w.ssid] : null,
+    if (!changed('settings', [(st.sources || []).length, (st.tokens || []).length, u ? [u.device, u.state, u.dns, wifiLabel] : null,
       px || null, st.stats || null, st.updater || null, asked.stats || null])) { return; }
     var slot = root.children[1];
     slot.textContent = '';
@@ -542,7 +538,7 @@ pages.settings = {
       navRow('source', 'Sources', String((st.sources || []).length), 'sources'),
       navRow('account', 'GitHub accounts', String((st.tokens || []).length), 'accounts')]));
     var net = [];
-    if (w) { net.push(navRow('wifi', 'Wi-Fi', wifiState(w)[0], 'wifi')); }
+    if (w) { net.push(navRow('wifi', 'Wi-Fi', wifiLabel, 'wifi')); }
     if (u) { net.push(navRow('route', 'Connection', u.device ? groupOf(u.device.kind) : 'Offline', 'connection')); }
     if (u && u.dns) { net.push(navRow('globe', 'DNS', dnsLabel(u.dns), 'dns')); }
     if (px) { net.push(navRow('proxy', 'Proxy', px.on ? px.kind || 'On' : 'Off', 'proxy')); }

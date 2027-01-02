@@ -114,6 +114,10 @@ static void s_add(struct wl_client *c, struct wl_resource *r, struct wl_resource
     struct conn *k = conn_of(c);
     struct layer *l = wl_resource_get_user_data(lr);
     if (!l) return;
+    if (l->id == 0xbad) {
+        ivi_controller_send_error(k->ctl, l->id, 1, 1, "layer rejected");
+        return;
+    }
     int n = 0;
     for (int i = 0; i < k->nview; i++) if (k->view[i] != l->id) k->view[n++] = k->view[i];
     k->view[n++] = l->id;

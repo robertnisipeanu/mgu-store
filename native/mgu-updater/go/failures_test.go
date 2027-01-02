@@ -140,3 +140,100 @@ func TestFailedDeployRollback(t *testing.T) {
 		t.Fatalf("rollback: %v", err)
 	}
 }
+
+func TestCodeWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	c := newCodes(dir)
+	block := func() { c.dir = filepath.Join(dir, "codes.json", "blocked") }
+	id, err := c.add("s", "abcd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block()
+	if _, err := c.add("s", "other"); err == nil || len(c.of("s")) != 1 {
+		t.Fatal("failed addition changed the active codes")
+	}
+	if _, err := c.remove("s", id); err == nil || len(c.of("s")) != 1 {
+		t.Fatal("failed removal changed the active codes")
+	}
+	c.dir = dir
+	if _, err := c.add("s", "other"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := c.remove("s", id); !ok || err != nil {
+		t.Fatalf("cannot retry removal: %v", err)
+	}
+	if have := newCodes(dir).of("s"); len(have) != 1 || have[0].Code != "other" {
+		t.Fatal("retry not persisted")
+	}
+	block()
+	if err := c.removeSource("s"); err == nil || len(c.of("s")) != 0 {
+		t.Fatal("the removed source should have no active codes even on a cleanup failure")
+	}
+}
+
+func TestDefaultSourceCollision(t *testing.T) {
+	conf := map[string]string{"sources": filepath.Join(t.TempDir(), "sources.json"), "default_sources": "owner/foo.bar owner/foo-bar"}
+	u := testUpdater(t, conf)
+	for _, current := range []*updater{u, testUpdater(t, conf)} {
+		if len(current.stored) != 3 || len(current.src) != 3 {
+			t.Fatalf("expected both repos and the builtin: %v, %v", current.stored, current.src)
+		}
+		for _, d := range current.stored {
+			if rt := current.src[str(d, "id")]; rt == nil || rt.def["repo"] != d["repo"] {
+				t.Fatalf("wrong runtime for %v", d)
+			}
+		}
+	}
+}
+
+func TestBootstrapOrigin(t *testing.T) {
+	const id = "mgu-deploy"
+	for _, rollback := range []bool{false, true} {
+		dir := t.TempDir()
+		entry := tool(id, "2.0.0", O{})
+		entry["commit"] = "new"
+		a := newAheadUnit(t, &stepReader{}, map[string]string{"tool_root": dir}, entry)
+		root := filepath.Join(dir, id)
+		if err := os.Mkdir(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := switchCurrent(root, "versions/1.0.0"); err != nil {
+			t.Fatal(err)
+		}
+		old := O{"source": "s", "commit": "old", "content": "before", "requires": O{"lib": "1.0.0"}}
+		a.origins[id] = cloneO(old)
+		a.saveOrigins()
+		a.stub.deployTool = func(args []string) int {
+			if err := switchCurrent(root, "versions/2.0.0"); err != nil {
+				t.Error(err)
+			}
+			if err := os.Remove(a.conf["deploy"]); err != nil {
+				t.Error(err)
+			}
+			if !rollback {
+				if err := os.MkdirAll(filepath.Join(root, "current.switch", "block"), 0o700); err != nil {
+					t.Error(err)
+				}
+			}
+			return 0
+		}
+		a.start(id)
+		a.idle(t)
+		saved, err := readJSONObj(filepath.Join(a.conf["state_dir"], "origins.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		link, err := os.Readlink(filepath.Join(root, "current"))
+		if err != nil || !strings.Contains(a.errors[id], "does not run") {
+			t.Fatalf("bootstrap: %v %v", err, a.errors)
+		}
+		want, origin := "versions/2.0.0", O{"source": "s", "commit": "new", "content": nil, "requires": O{}}
+		if rollback {
+			want, origin = "versions/1.0.0", old
+		}
+		if link != want || asJSON(saved[id]) != asJSON(origin) || asJSON(a.origins[id]) != asJSON(origin) {
+			t.Errorf("rollback %v: current %s, saved %v, active %v", rollback, link, saved[id], a.origins[id])
+		}
+	}
+}

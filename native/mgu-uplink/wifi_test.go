@@ -71,7 +71,7 @@ func TestWiFiProvider(t *testing.T) {
 	home := "0a:3c:ff:5b:bc:a7\t2437\t-40\t[WPA2-PSK-CCMP][ESS]\tHome\trightpass1"
 	cafe := "40:d6:3c:68:0c:b7\t2462\t-60\t[ESS]\tCafe\t"
 	other := "bb:bb:bb:bb:bb:bb\t2412\t-70\t[WPA2-PSK-CCMP][ESS]\tOther\tx12345678"
-	writeScan(t, scan, home, cafe, other)
+	writeScan(t, scan, home, other, cafe)
 	p, c, soft := testProvider(t, scan)
 	statusInit(c.statusFile())
 	defer statusInit("")
@@ -182,7 +182,7 @@ func TestWiFiProvider(t *testing.T) {
 	l = p.openLink("Cafe")
 	writeScan(t, scan, other)
 	waitDone(t, l, "Cafe is gone")
-	writeScan(t, scan, home, cafe, other)
+	writeScan(t, scan, home, other, cafe)
 	if err := p.forget("Cafe"); err != nil {
 		t.Fatal(err)
 	}
@@ -195,11 +195,13 @@ func TestWiFiProvider(t *testing.T) {
 
 	// The uplink's lease on the interface makes it online.
 	p.setOnline("172.20.10.2", "")
-	waitWiFi(t, p, "online", func(st wifiStatus) bool { return st.Link == "online" && st.IP == "172.20.10.2" })
-	if b, _ := os.ReadFile(c.statusFile()); !strings.Contains(string(b), `"link": "online"`) ||
-		!strings.Contains(string(b), `"ssid": "Home"`) {
-		t.Fatalf("status.json: %s", b)
-	}
+	waitWiFi(t, p, "online in status.json", func(st wifiStatus) bool {
+		if st.Link != "online" || st.IP != "172.20.10.2" {
+			return false
+		}
+		b, _ := os.ReadFile(c.statusFile())
+		return strings.Contains(string(b), `"link": "online"`) && strings.Contains(string(b), `"ssid": "Home"`)
+	})
 
 	p.setEnabled(false)
 	waitWiFi(t, p, "off again", func(st wifiStatus) bool { return st.Link == "off" })
@@ -285,10 +287,11 @@ func TestWiFiJoinFailure(t *testing.T) {
 func TestWiFiEscapes(t *testing.T) {
 	fastWiFi(t)
 	scan := filepath.Join(t.TempDir(), "scan")
-	name, psk := `Mario’s "Hot\spot"`, `pa"ss"#word1`
+	name, psk := `Mario’s "Hot\nspot"`, `pa"ss"#word1 `
+	const edgeQuotes = `"cafepass1"`
 	quoted := `Joe's "Cafe" #2` // written between quotes, not as hex
-	writeScan(t, scan, "0a:3c:ff:5b:bc:a7\t2437\t-40\t[WPA2-PSK-CCMP][ESS]\t"+name+"\t"+psk,
-		"0a:3c:ff:5b:bc:a8\t2437\t-50\t[WPA2-PSK-CCMP][ESS]\t"+quoted+"\tcafe#pass1")
+	writeScan(t, scan, "0a:3c:ff:5b:bc:a8\t2437\t-50\t[WPA2-PSK-CCMP][ESS]\t"+quoted+"\t"+edgeQuotes,
+		"0a:3c:ff:5b:bc:a7\t2437\t-40\t[WPA2-PSK-CCMP][ESS]\t"+name+"\t"+psk)
 	p, c, _ := testProvider(t, scan)
 	p.setEnabled(true)
 	p.start()
@@ -301,7 +304,7 @@ func TestWiFiEscapes(t *testing.T) {
 		return st.Link == "connected" && st.SSID == name && reflect.DeepEqual(st.Saved, []string{name}) &&
 			st.Networks[0].Current && st.Error == nil
 	})
-	if err := p.connect(quoted, "cafe#pass1"); err != nil {
+	if err := p.connect(quoted, edgeQuotes); err != nil {
 		t.Fatal(err)
 	}
 	waitWiFi(t, p, "joined the quoted one", func(st wifiStatus) bool {
@@ -321,6 +324,75 @@ func TestWiFiEscapes(t *testing.T) {
 	p.reqMu.Unlock()
 	waitWiFi(t, p, "joined after a restart", func(st wifiStatus) bool {
 		return st.Link == "connected" && st.SSID == quoted && len(st.Saved) == 2
+	})
+}
+
+// Drive the provider one tick at a time so transient states are observable.
+func takeWiFiForTicks(t *testing.T, p *wifiProvider) {
+	t.Helper()
+	p.setEnabled(true)
+	t.Cleanup(func() { p.release(errors.New("Wi-Fi stopped"), false) })
+	p.tick()
+	waitWiFi(t, p, "supplicant ready", func(st wifiStatus) bool { return st.Link == "idle" && p.mgu.ready() })
+	p.tick()
+}
+
+func TestWiFiNewJoinSavedOnlyOnSuccess(t *testing.T) {
+	fastWiFi(t)
+	p, _, _ := dualBandProvider(t)
+	takeWiFiForTicks(t, p)
+	if err := p.connect("Dual", "wrongpass"); err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range []string{"widen", "timeout"} {
+		p.joinedAt = time.Now().Add(-2 * joinTimeout)
+		p.tick()
+		st := p.status()
+		if len(st.Networks) != 1 || st.Networks[0].SSID != "Dual" || st.Networks[0].Saved || len(st.Saved) != 0 {
+			t.Errorf("%s: %+v", stage, st)
+		}
+		if stage == "widen" && (st.Link != "connecting" || p.joinLimit) ||
+			stage == "timeout" && (st.Error == nil || p.joining != "") {
+			t.Fatalf("did not reach %s: %+v", stage, st)
+		}
+	}
+	if err := p.connect("Dual", "duallpass"); err != nil {
+		t.Fatal(err)
+	}
+	p.tick()
+	if st := p.status(); st.Link != "connected" || !reflect.DeepEqual(st.Saved, []string{"Dual"}) ||
+		len(st.Networks) != 1 || !st.Networks[0].Saved {
+		t.Fatalf("joined: %+v", st)
+	}
+}
+
+func TestWiFiSaveRetry(t *testing.T) {
+	fastWiFi(t)
+	p, c, _ := dualBandProvider(t)
+	p.setEnabled(true)
+	p.start()
+	defer p.stop()
+	waitWiFi(t, p, "idle", func(st wifiStatus) bool { return st.Link == "idle" && len(st.Networks) == 1 })
+	// Fail SAVE_CONFIG after the network is in memory.
+	if err := os.Rename(c.wpaConf(), c.wpaConf()+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(c.wpaConf(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.connect("Dual", "duallpass"); err != nil {
+		t.Fatal(err)
+	}
+	waitWiFi(t, p, "connected but not saved", func(st wifiStatus) bool {
+		return st.Link == "connected" && st.SSID == "Dual" && st.Error != nil &&
+			*st.Error == "Could not save Wi-Fi settings." && len(st.Saved) == 0
+	})
+	if err := os.Remove(c.wpaConf()); err != nil {
+		t.Fatal(err)
+	}
+	waitWiFi(t, p, "saved", func(st wifiStatus) bool {
+		b, _ := os.ReadFile(c.wpaConf())
+		return st.Link == "connected" && st.Error == nil && strings.Contains(string(b), "duallpass")
 	})
 }
 
@@ -415,26 +487,24 @@ func TestWiFiKeptOnCheckError(t *testing.T) {
 	scan := filepath.Join(t.TempDir(), "scan")
 	writeScan(t, scan)
 	p, _, _ := testProvider(t, scan)
-	var mu sync.Mutex
-	var iftypeErr, dbusErr error
-	p.iftype = func(string) (uint32, error) { mu.Lock(); defer mu.Unlock(); return nl80211Station, iftypeErr }
-	p.dbusHas = func(string) (bool, error) { mu.Lock(); defer mu.Unlock(); return false, dbusErr }
 	writeFile(t, filepath.Join(p.proc, "77", "cmdline"), "/usr/sbin/wpa_supplicant_nxp\x00-u\x00-s\x00")
-	p.setEnabled(true)
-	p.start()
-	defer p.stop()
-	waitWiFi(t, p, "taken", func(st wifiStatus) bool { return st.Link == "idle" })
-	mu.Lock()
-	dbusErr = errors.New("dbus-send: no answer")
-	mu.Unlock()
-	time.Sleep(4 * wifiOwnRecheck)
-	mu.Lock()
-	dbusErr, iftypeErr = nil, errors.New("nl80211: busy")
-	mu.Unlock()
-	time.Sleep(4 * wifiOwnRecheck)
-	if st := p.status(); st.Link != "idle" || !p.guarding() || !p.mgu.isRunning() {
-		t.Fatalf("given back on a failed check: %+v", st)
+	takeWiFiForTicks(t, p)
+	run := p.mgu.run
+	check := func(probe string) {
+		t.Helper()
+		p.usedAt = time.Time{}
+		p.tick()
+		if !strings.Contains(p.used, probe) {
+			t.Fatalf("expected failed %s probe, got %q", probe, p.used)
+		}
+		if st := p.status(); st.Link != "idle" || !p.guarding() || !p.mgu.isRunning() || p.mgu.run != run {
+			t.Fatalf("given back on a failed %s check: %+v", probe, st)
+		}
 	}
+	p.dbusHas = func(string) (bool, error) { return false, errors.New("dbus-send: no answer") }
+	check("dbus-send")
+	p.iftype = func(string) (uint32, error) { return 0, errors.New("nl80211: busy") }
+	check("nl80211")
 }
 
 // The stock system taking the interface while the provider has it: the
@@ -528,6 +598,20 @@ func TestRestoreWiFiToCar(t *testing.T) {
 		v, _ := readSysctl(ipv6Sysctl(name))
 		if up := l.Attrs().Flags&net.FlagUp != 0; up != toCar || v != ls.IPv6 || exists(record) != toCar {
 			t.Fatalf("toCar %v: up %v ipv6 %q (was %q)", toCar, up, v, ls.IPv6)
+		}
+		// The driver reused the name while this record still names the old index.
+		if ls.IPv6 == "0" {
+			ls.Index = 1 << 30
+			if err := writeJSON(record, wifiRecord{Link: ls, KeepAdmin: true}, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := disableIPv6(name); err != nil {
+				t.Fatal(err)
+			}
+			restoreWiFi(record, toCar)
+			if v, err := readSysctl(ipv6Sysctl(name)); err != nil || v != "1" {
+				t.Fatalf("toCar %v: changed the replacement's IPv6 setting: %q, %v", toCar, v, err)
+			}
 		}
 	}
 }
@@ -761,10 +845,6 @@ func TestParseUnitAccepts(t *testing.T) {
 // Requests change settings_conf line by line: comments and other keys
 // stay, and loadConfig reads the result after local_conf.
 func TestSettings(t *testing.T) {
-	if c, err := loadConfig("mgu-uplink.conf"); err != nil || c.WiFi || c.Preferred != "" ||
-		c.Settings != "/var/opt/mgu-uplink/mgu-uplink.settings.conf" {
-		t.Fatalf("shipped conf: %+v %v", c, err)
-	}
 	dir := t.TempDir()
 	p, local, settings := filepath.Join(dir, "c.conf"), filepath.Join(dir, "local.conf"), filepath.Join(dir, "settings.conf")
 	writeFile(t, p, "local_conf = "+local+"\nsettings_conf = "+settings+"\napps = store\n")

@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -27,7 +28,8 @@ import (
 const (
 	statsMaxEvents  = 50
 	statsMaxFailed  = 10
-	statsMaxReason  = 160
+	statsMaxReason  = 400 // a failure's
+	statsMaxWhy     = 160 // an edit's not applied
 	statsMaxApps    = 100
 	statsMaxSources = 50
 	statsMaxBytes   = 8192
@@ -44,7 +46,7 @@ var (
 	repoRe         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$`)
 	trainRe        = regexp.MustCompile(`^([A-Z][0-9]{2}[A-Z]?_)?[0-9]{2}w[0-9]{2}(\.[0-9]{1,2})?$`)
 	variantRe      = regexp.MustCompile(`^mgu-[a-z0-9]{1,16}$`)
-	trainTailRe    = regexp.MustCompile(`-[0-9]+-[0-9]+$`)
+	trainTrimRe    = regexp.MustCompile(`^[A-Z]_|-[0-9]+-[0-9]+$`) // D_19w31.3-1-3: 19w31.3
 	// what a failure's reason leaves out (statsReason)
 	reasonProxy = regexp.MustCompile(`proxy \S+:[0-9]+`)
 	reasonEmail = regexp.MustCompile(`\S+@\S+`)
@@ -52,10 +54,13 @@ var (
 	reasonMAC   = regexp.MustCompile(`\b[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}\b`)
 	reasonIP    = regexp.MustCompile(`\b[0-9]{1,3}(\.[0-9]{1,3}){3}(:[0-9]+)?\b`)
 	reasonIP6   = regexp.MustCompile(`(^|[^0-9A-Za-z_:])\[?(([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4})*)?::([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4})*)?)(%[0-9A-Za-z_.-]+)?\]?(:[0-9]+)?`)
-	reasonSaved = regexp.MustCompile(`^[\x20-\x7e]{1,160}$`)
+	reasonSaved = regexp.MustCompile(`^[\x20-\x7e]{1,400}$`)
+	whyRe       = regexp.MustCompile(`^[\x20-\x7e]{1,160}$`)
 	reasonVIN   = regexp.MustCompile(`\b[A-HJ-NPR-Z0-9]{17}\b`)
 	reasonStick = regexp.MustCompile(`(/media/|\busb:)[^/\s]+`)
 	reasonQuery = regexp.MustCompile(`\?[^\s)"']*`)
+	// a failure of the car's connection, the first to go from a full list (add)
+	reasonNetwork = regexp.MustCompile(`(internet( to build)? \(the uplink is down\)|no (connection in|data for) [0-9]+ s|: E[A-Z_]+|GitHub limit reached\. Try later or sign in\.)( \([0-9]+ tries\))?$`)
 )
 
 // The ping's MainApp and app uid parts (mainappOf, uidsOf).
@@ -78,11 +83,11 @@ var (
 	patchResults = []string{"applied", "skipped", "refused", "other"}
 )
 
-// statsReason: a failure's message for the ping, without the proxy's
+// statsReason: a failure's message, or an edit's reason, for the ping, without the proxy's
 // name, e-mail addresses and URL credentials, GitHub tokens, MAC and IP
 // addresses, anything shaped like a VIN, a stick's name or a URL's query;
-// printable ASCII, at most statsMaxReason bytes.
-func statsReason(m string) string {
+// printable ASCII, at most limit bytes.
+func statsReason(m string, limit int) string {
 	m = reasonProxy.ReplaceAllString(m, "proxy <proxy>")
 	m = reasonEmail.ReplaceAllString(m, "<email>")
 	m = reasonToken.ReplaceAllString(m, "<token>")
@@ -98,8 +103,8 @@ func statsReason(m string) string {
 			b[i] = '_'
 		}
 	}
-	if len(b) > statsMaxReason {
-		b = b[:statsMaxReason]
+	if len(b) > limit {
+		b = b[:limit]
 	}
 	return strings.TrimSpace(string(b))
 }
@@ -110,7 +115,7 @@ func utcMonth(now float64) string { return time.UnixMilli(int64(now)).UTC().Form
 // unitParts: the I-Step train and hardware variant of the firmware string.
 func unitParts(firmware string) (istep, hw string) {
 	for _, w := range strings.Fields(firmware) {
-		t := trainTailRe.ReplaceAllString(w, "")
+		t := trainTrimRe.ReplaceAllString(w, "")
 		if istep == "" && trainRe.MatchString(t) {
 			istep = t
 		}
@@ -261,7 +266,8 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
-// add: whether entry joined list (statistics on, no same entry there).
+// add: whether entry was taken (statistics on, no same entry there). Past
+// limit the oldest network failure goes, or else the oldest entry.
 func (s *stats) add(list *[]O, limit int, entry O, same func(O) bool) bool {
 	if !s.d.On {
 		return false
@@ -273,7 +279,8 @@ func (s *stats) add(list *[]O, limit int, entry O, same func(O) bool) bool {
 	}
 	*list = append(*list, entry)
 	if len(*list) > limit {
-		*list = (*list)[1:]
+		i := slices.IndexFunc(*list, func(e O) bool { return reasonNetwork.MatchString(str(e, "reason")) })
+		*list = slices.Delete(*list, max(i, 0), max(i, 0)+1)
 	}
 	return true
 }
@@ -288,7 +295,7 @@ func (s *stats) installed(id, src string) {
 // failed: why an update or install of a public source's component failed;
 // saved at once with save, else with the file's next write.
 func (s *stats) failed(id, src, message string, save bool) {
-	reason := statsReason(message)
+	reason := statsReason(message, statsMaxReason)
 	if statsIDRe.MatchString(id) && repoRe.MatchString(src) && reason != "" &&
 		s.add(&s.d.Events.Failed, statsMaxFailed, O{"id": id, "reason": reason}, func(e O) bool { return e["id"] == id && e["reason"] == reason }) && save {
 		s.save()
@@ -478,10 +485,10 @@ func patchTarget(t O) O {
 			continue
 		}
 		why, _ := reasons[id].(string)
-		if !reasonSaved.MatchString(why) {
+		if !whyRe.MatchString(why) {
 			return nil
 		}
-		if outReasons[id] = statsReason(why); outReasons[id] == "" {
+		if outReasons[id] = statsReason(why, statsMaxWhy); outReasons[id] == "" {
 			return nil
 		}
 	}

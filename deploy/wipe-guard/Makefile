@@ -13,7 +13,9 @@ SHA256 := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo
 TARGET_HASH := $(shell cd docker/target && find . -type f | LC_ALL=C sort | while read -r f; do echo "$$f"; cat "$$f"; done | $(SHA256) | cut -c1-16)
 TARGET_IMAGE = mgu-wipe-guard-target:$(TARGET_HASH)
 TEST_IMAGE ?= node:8.16.2
-RUN = $(DOCKER) run --rm -v "$(CURDIR):/w" -w /w -u $$(id -u):$$(id -g)
+# Without --init, make is the container's first process, ignores the signal it ends itself with, and a stopped build
+# runs on forever.
+RUN = $(DOCKER) run --rm --init -v "$(CURDIR):/w" -w /w -u $$(id -u):$$(id -g)
 
 .PHONY: target check-target test in-build
 
@@ -32,7 +34,7 @@ check-target:
 
 # as root: the boot check gives its state folder to oapcontroller's user; the tests write only in /tmp
 test:
-	$(DOCKER) run --rm -v "$(CURDIR)/..:/w:ro" -w /w/wipe-guard --platform linux/amd64 $(TEST_IMAGE) sh test/run.sh
+	$(DOCKER) run --rm --init -v "$(CURDIR)/..:/w:ro" -w /w/wipe-guard --platform linux/amd64 $(TEST_IMAGE) sh test/run.sh
 
 in-build: $(LIB)
 

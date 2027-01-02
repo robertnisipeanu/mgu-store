@@ -48,7 +48,12 @@ setInterval(() => {
     const yb = (y0 + 100) % (H - 10);
     for (let y = yb; y < yb + 10; y++) for (let x = 40; x < 280; x++) px[y * W + x] = (frame * 5 + y) & 255;
     gpu.pixels(1, [{ x: 0, y: y0, w: W, h: 20 }, { x: 40, y: yb, w: 240, h: 10 }], px);
-    if (frame % 35 === 0) { pal.copyWithin(0, 3); gpu.palette(1, pal); }
+    if (frame % 35 === 0) {
+        const first = Buffer.from(pal.subarray(0, 3));
+        pal.copyWithin(0, 3);
+        pal.set(first, pal.length - 3);
+        gpu.palette(1, pal);
+    }
     const w = W * scale, h = H * scale;
     gpu.frameWords(new Uint32Array([1, 0x000000ff].concat(Array.from(imageOp(1, (box.w - w) / 2, (box.h - h) / 2, w, h, 0)))));
 }, 1000 / 35);

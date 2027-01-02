@@ -157,14 +157,12 @@ const cases = [
     [rowAction(row({ status: 'update', needsSetup: 'x', error: 'no connection' }), null), 'install'],
     [rowState(row({ kind: 'tool', status: 'installed', pendingReboot: true }), null), 'Restart pending'],
     [rowState(row({ kind: 'tool', status: 'update', pendingReboot: true }), null), 'Update 1.0.1'],
-    // an app install queued for the next start (iDrive 8): not offered again
-    [rowState(row({ status: 'available', installed: null, pendingReboot: true }), null), 'Restart pending'],
-    [rowAction(row({ status: 'available', installed: null, pendingReboot: true, uninstallable: true }), null), null],
-    [rowState(row({ pendingReboot: true }), null), 'Restart pending'],
-    [rowAction(row({ pendingReboot: true }), null), null],
-    [rowAction(row({ pendingReboot: true, uninstallable: true }), null), 'remove'],
-    [rowAction(row({ pendingReboot: true, error: 'x' }), null), 'install'],
-    [groupState([row({ pendingReboot: true })], null), ''],
+    // a queued update is not offered again
+    [rowState(row({ pendingReboot: true, nextStart: 'install' }), null), 'Restart pending'],
+    [rowAction(row({ pendingReboot: true, nextStart: 'install' }), null), null],
+    [rowAction(row({ pendingReboot: true, nextStart: 'install', uninstallable: true }), null), 'remove'],
+    [rowAction(row({ pendingReboot: true, nextStart: 'install', error: 'x' }), null), 'install'],
+    [groupState([row({ pendingReboot: true, nextStart: 'install' })], null), ''],
     // the updater's nextStart (0.8.2): a queued first install can be removed (dropped), a queued removal not again
     [rowState(row({ status: 'available', installed: null, pendingReboot: true, nextStart: 'install' }), null), 'Restart pending'],
     [rowAction(row({ status: 'available', installed: null, pendingReboot: true, nextStart: 'install', uninstallable: true }), null), 'remove'],
@@ -345,7 +343,7 @@ const cases = [
     [probeStatus({ status: 'error', error: 'HTTP 500 from api.github.com' }), 'HTTP 500 from api.github.com'],
     // a proxy address: what the updater takes
     [['http://192.168.8.1:7890', 'socks5://192.168.8.1:7891', 'socks5h://u:p@proxy.lan', 'http://[fd00::1]:3128/', ' http://h:1 ', 'SOCKS5://u:p%40ss@h:1']
-        .map(proxyUrlError).join(','), ',,,,,'],
+        .map(proxyUrlError), [null, null, null, null, null, null]],
     [['', 'https://h:1', 'socks4://h:1', 'h:1', 'http://h:1/x', 'http://h:99999', 'http://h :1', 'http://h:1?x', 'socks5://u:p%zz@h:1']
         .map(proxyUrlError).filter((e) => e === 'Use http://host:port or socks5://host:port').length, 9]
 ];
