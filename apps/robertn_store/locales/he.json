@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "לא ניתן להתחבר אל GitHub",
     "Save logs": "שמירת יומנים",
     "Saving": "שומר",
-    "Logs saved": "היומנים נשמרו"
+    "Logs saved": "היומנים נשמרו",
+    "Edit": "עריכה",
+    "Edit source": "עריכת מקור",
+    "Name": "שם"
   }
 }

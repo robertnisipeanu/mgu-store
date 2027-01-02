@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Connexion à GitHub impossible",
     "Save logs": "Enregistrer les journaux",
     "Saving": "Enregistrement",
-    "Logs saved": "Journaux enregistrés"
+    "Logs saved": "Journaux enregistrés",
+    "Edit": "Modifier",
+    "Edit source": "Modifier la source",
+    "Name": "Nom"
   }
 }

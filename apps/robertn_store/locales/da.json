@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Kan ikke oprette forbindelse til GitHub",
     "Save logs": "Gem logfiler",
     "Saving": "Gemmer",
-    "Logs saved": "Logfiler gemt"
+    "Logs saved": "Logfiler gemt",
+    "Edit": "Rediger",
+    "Edit source": "Rediger kilde",
+    "Name": "Navn"
   }
 }

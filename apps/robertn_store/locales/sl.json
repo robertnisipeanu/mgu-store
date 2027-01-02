@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Povezava z GitHubom ni mogoča",
     "Save logs": "Shrani dnevnike",
     "Saving": "Shranjevanje",
-    "Logs saved": "Dnevniki shranjeni"
+    "Logs saved": "Dnevniki shranjeni",
+    "Edit": "Uredi",
+    "Edit source": "Uredi vir",
+    "Name": "Ime"
   }
 }

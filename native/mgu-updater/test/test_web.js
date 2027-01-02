@@ -348,6 +348,26 @@ test('requests the page cannot make are refused before the updater', () => {
     }).then((r) => assert.strictEqual(r.status, 415));
 });
 
+test('source-edit sends the name, and an address only with its type; source-probe the source being edited', () => {
+    received.length = 0;
+    const bodies = [{ op: 'source-probe', repo: 'a/d', id: 'a_d' }, { op: 'source-edit', id: 'a_d', name: '', url: 'https://x.org/other.json' },
+        { op: 'source-edit', id: 'a_d', name: 'Mine', type: 'github', repo: 'a/e', channel: 'tags', extra: 1 }];
+    return bodies.reduce((p, body) => p.then(() => post('/api/op', { token, body })), Promise.resolve()).then(() => {
+        assert.deepStrictEqual(received.map((q) => { const r = Object.assign({}, q); delete r.rid; delete r.secret; return r; }), [
+            { op: 'source-probe', repo: 'a/d', id: 'a_d' }, { op: 'source-edit', id: 'a_d', name: '' },
+            { op: 'source-edit', id: 'a_d', name: 'Mine', type: 'github', repo: 'a/e', channel: 'tags' }]);
+    });
+});
+
+test('source-edit without an id, with a bad name or type is refused before the updater', () => {
+    received.length = 0;
+    const bad = [{ op: 'source-edit', name: 'x' }, { op: 'source-edit', id: 'a', name: 5 }, { op: 'source-edit', id: 'a', name: 'x'.repeat(65) },
+        { op: 'source-edit', id: 'a', type: 'file', path: '/' }];
+    return Promise.all(bad.map((body) => post('/api/op', { token, body }))).then((rs) => {
+        assert.deepStrictEqual([rs.map((r) => r.status), received.length], [[400, 400, 400, 400], 0]);
+    });
+});
+
 test('a body over 16 KiB: 413', () => post('/api/op', { token, body: { op: 'token-add', token: 'a'.repeat(20000) } })
     .then((r) => assert.strictEqual(r.status, 413)).catch((e) => assert(/ECONNRESET|EPIPE/.test(e.code), e.message)));
 

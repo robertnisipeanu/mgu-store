@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Não é possível ligar ao GitHub",
     "Save logs": "Guardar registos",
     "Saving": "A guardar",
-    "Logs saved": "Registos guardados"
+    "Logs saved": "Registos guardados",
+    "Edit": "Editar",
+    "Edit source": "Editar fonte",
+    "Name": "Nome"
   }
 }

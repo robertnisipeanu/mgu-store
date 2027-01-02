@@ -233,6 +233,9 @@
     "Cannot connect to GitHub": "无法连接到GitHub",
     "Save logs": "保存记录",
     "Saving": "正在保存",
-    "Logs saved": "记录已保存"
+    "Logs saved": "记录已保存",
+    "Edit": "更改",
+    "Edit source": "更改来源",
+    "Name": "显示名"
   }
 }

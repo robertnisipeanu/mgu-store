@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Kan inte ansluta till GitHub",
     "Save logs": "Spara loggar",
     "Saving": "Sparar",
-    "Logs saved": "Loggar sparade"
+    "Logs saved": "Loggar sparade",
+    "Edit": "Redigera",
+    "Edit source": "Redigera källa",
+    "Name": "Namn"
   }
 }

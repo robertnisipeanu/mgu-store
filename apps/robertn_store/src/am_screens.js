@@ -983,6 +983,22 @@ module.exports = {
       "style": "outline"
      },
      "onTap": "event:remove"
+    },
+    {
+     "name": "edit",
+     "rtype": "gpu",
+     "gpu": "vbutton",
+     "x": 1030,
+     "y": 720,
+     "w": 520,
+     "h": 106,
+     "opts": {
+      "text": "Edit",
+      "vicon": "wrench",
+      "style": "outline",
+      "hidden": true
+     },
+     "onTap": "event:edit"
     }
    ]
   },

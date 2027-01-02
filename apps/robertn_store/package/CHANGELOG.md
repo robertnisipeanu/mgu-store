@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A source can be edited: its page has Edit, for its channel, its address while nothing is installed from it, and a name of your own shown beside the address.
+- iDrive 7: opening text entry with the controller no longer types a first letter by itself.
+- iDrive 7: text entry for the proxy's and the DNS server's address opens with the current one.
+
 ## 0.9.67
 
 - Keep the sign-in QR code tied to the current address, limit memory use when icons are missing, and fit the usage statistics text in Japanese, Russian and Ukrainian.

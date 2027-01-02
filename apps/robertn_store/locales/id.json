@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Tidak dapat terhubung ke GitHub",
     "Save logs": "Simpan log",
     "Saving": "Menyimpan",
-    "Logs saved": "Log tersimpan"
+    "Logs saved": "Log tersimpan",
+    "Edit": "Edit",
+    "Edit source": "Edit sumber",
+    "Name": "Nama"
   }
 }

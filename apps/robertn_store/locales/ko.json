@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "GitHub에 연결할 수 없습니다",
     "Save logs": "로그 저장",
     "Saving": "저장 중",
-    "Logs saved": "로그 저장됨"
+    "Logs saved": "로그 저장됨",
+    "Edit": "수정",
+    "Edit source": "소스 수정",
+    "Name": "표시명"
   }
 }

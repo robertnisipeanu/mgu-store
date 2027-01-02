@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Keine Verbindung zu GitHub",
     "Save logs": "Protokolle speichern",
     "Saving": "Wird gespeichert",
-    "Logs saved": "Protokolle gespeichert"
+    "Logs saved": "Protokolle gespeichert",
+    "Edit": "Bearbeiten",
+    "Edit source": "Quelle bearbeiten",
+    "Name": "Name"
   }
 }

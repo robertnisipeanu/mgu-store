@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Yhteys GitHubiin ei onnistu",
     "Save logs": "Tallenna lokit",
     "Saving": "Tallennetaan",
-    "Logs saved": "Lokit tallennettu"
+    "Logs saved": "Lokit tallennettu",
+    "Edit": "Muokkaa",
+    "Edit source": "Muokkaa lähdettä",
+    "Name": "Nimi"
   }
 }

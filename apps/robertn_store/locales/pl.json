@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Nie można połączyć się z GitHub",
     "Save logs": "Zapisz dzienniki",
     "Saving": "Zapisywanie",
-    "Logs saved": "Dzienniki zapisane"
+    "Logs saved": "Dzienniki zapisane",
+    "Edit": "Edytuj",
+    "Edit source": "Edytuj źródło",
+    "Name": "Nazwa"
   }
 }

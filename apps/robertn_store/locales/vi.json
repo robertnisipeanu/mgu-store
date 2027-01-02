@@ -231,6 +231,9 @@
     "Cannot connect to GitHub": "Không thể kết nối với GitHub",
     "Save logs": "Lưu nhật ký",
     "Saving": "Đang lưu",
-    "Logs saved": "Đã lưu nhật ký"
+    "Logs saved": "Đã lưu nhật ký",
+    "Edit": "Sửa",
+    "Edit source": "Sửa nguồn",
+    "Name": "Tên"
   }
 }

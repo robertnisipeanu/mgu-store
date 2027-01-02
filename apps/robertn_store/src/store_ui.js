@@ -376,7 +376,8 @@ function sourceRow(s) {
     const bad = [tr("Sign in"), tr("Error"), tr("Offline")].indexOf(status) >= 0;
     const line = [sourceChannel(s), sourceAccount(s), typeof s.components === 'number' ? plural(s.components, 'component') : '']
         .filter(Boolean).join(' · ');
-    return { title: s.usb && !/^USB\b/i.test(sourceLabel(s)) ? 'USB · ' + sourceLabel(s) : sourceLabel(s), sub: bad || status === tr("Checking") ? status : line || status,
+    return { title: s.usb && !/^USB\b/i.test(sourceLabel(s)) ? 'USB · ' + sourceLabel(s) : sourceLabel(s),
+        sub: [s.name, bad || status === tr("Checking") ? status : line || status].filter(Boolean).join(' · '),
         subColor: bad ? AMBER : status === tr("Checking") ? BLUE : DIM,
         vicon: bad ? 'warning' : s.usb ? 'usb' : s.auth ? 'lock' : 'unlock', iconColor: bad ? AMBER : GREEN,
         act: { do: 'open', page: { name: 'source', id: s.id } } };
@@ -601,7 +602,7 @@ function confirmView(m, page) {
     } else if (page.kind === 'source-remove') {
         const s = find(sources(m), page.id);
         title = tr("Remove source?");
-        line = s ? sourceLabel(s) : page.id;
+        line = s ? [sourceLabel(s), s.name].filter(Boolean).join(' · ') : page.id;
         now = button(tr("Remove"), { do: 'source-remove', id: page.id }, { vicon: 'trash', style: 'primary', color: RED });
     } else if (page.kind === 'account-remove') {
         const t = find(tokens(m), page.id);
@@ -626,7 +627,7 @@ function sourceView(m, id) {
     const s = find(sources(m), id);
     if (!s) {
         return { name: { text: tr("Not listed") }, state: { text: '' }, facts: { items: [] }, desc: { text: '' }, appLabel: { text: '' },
-            appQr: { text: '' }, appUrl: { text: '' }, codes: { items: [], empty: '' }, codeNote: { text: '' }, addCode: hidden, remove: hidden };
+            appQr: { text: '' }, appUrl: { text: '' }, codes: { items: [], empty: '' }, codeNote: { text: '' }, addCode: hidden, remove: hidden, edit: hidden };
     }
     const r = sourceRow(s);
     const app = m.st && m.st.signinApp;
@@ -640,8 +641,10 @@ function sourceView(m, id) {
         name: { text: sourceLabel(s) },
         state: { text: sourceState(s), color: r.subColor },
         facts: { items: [sourceChannel(s) && { text: sourceChannel(s) }, sourceAccount(s) && { text: sourceAccount(s) },
-            typeof s.components === 'number' && { text: plural(s.components, 'component') }].filter(Boolean) },
-        desc: { text: s.error ? String(s.error) : '' },
+            typeof s.components === 'number' && { text: plural(s.components, 'component') }, s.name && { text: s.name }].filter(Boolean) },
+        // m.note: the Sources status line, where a change picked on the repo's page is refused
+        // an address the title cuts, in full
+        desc: { text: [m.note, sourceLabel(s).length > TITLE_CHARS && sourceLabel(s), s.error && String(s.error)].filter(Boolean).join(' · '), color: m.note || s.error ? AMBER : DIM },
         panel: { hidden: !installUrl && !codes },
         appLabel: { text: installUrl ? tr("Install on GitHub") : '' },
         appQr: { text: installUrl },
@@ -652,7 +655,21 @@ function sourceView(m, id) {
         codeNote: { text: note ? note.text : '', color: note && !note.error ? DIM : AMBER },
         addCode: codes && m.connected ? button(tr("Add licence code"), { do: 'code-add', source: s.id }, { vicon: 'plus', style: 'outline' }) : hidden,
         remove: sourceActions(s).remove ? button(tr("Remove"), { do: 'open', page: { name: 'confirm', kind: 'source-remove', id: s.id } },
-            { vicon: 'trash', style: 'outline' }) : hidden
+            { vicon: 'trash', style: 'outline' }) : hidden,
+        edit: sourceActions(s).edit ? button(tr("Edit"), { do: 'open', page: { name: 'edit', id: s.id } }, { vicon: 'wrench', style: 'outline' }) : hidden
+    };
+}
+
+const TITLE_CHARS = 28;                 // of a source's page title shown on every unit
+
+/* A source's name, address and channel, each changed on its own. */
+function editView(m, id) {
+    const s = find(sources(m), id);
+    const row = (what, title, sub, vicon) => ({ id: what, title, sub, plain: true, vicon, iconColor: 'text', right: 'chevron', act: { do: `source-${what}`, id } });
+    return {
+        rows: { items: s ? [row('name', tr("Name"), s.name || tr("None"), 'tag'), row('address', tr("Address"), sourceLabel(s), 'wrench'),
+            s.type === 'github' && row('channel', tr("Channel"), sourceChannel(s), 'branch')].filter(Boolean) : [], empty: '' },
+        note: { text: m.note || '' }
     };
 }
 
@@ -1050,6 +1067,7 @@ function view(m) {
     case 'app': values = appView(m, page); break;
     case 'confirm': values = confirmView(m, page); break;
     case 'source': values = sourceView(m, page.id); break;
+    case 'edit': values = editView(m, page.id); break;
     case 'offer': {
         // a code unlocked it: the component's page in its place
         const c = !offerOf(m, page) && unlockedOf(m, page);
